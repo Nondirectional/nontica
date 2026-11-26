@@ -1,54 +1,78 @@
-# Directory Structure
+# Directory Structure (desktop/)
 
-> How frontend code is organized in this project.
-
----
-
-## Overview
-
-<!--
-Document your project's frontend directory structure here.
-
-Questions to answer:
-- Where do components live?
-- How are features/modules organized?
-- Where are shared utilities?
-- How are assets organized?
--->
-
-(To be filled by the team)
-
----
-
-## Directory Layout
+> Layout and process boundaries of the Electron app. `desktop/` is a standalone package (its own `package.json`, `"type": "module"`, not a Go module and not a pnpm workspace member).
 
 ```
-<!-- Replace with your actual structure -->
-src/
-├── ...
-└── ...
+desktop/
+  electron.vite.config.ts      three outputs: main (.cjs), preload (.cjs), renderer (ESM)
+  electron-builder.yml         appId dev.nontica.desktop, extraResources bin → resources/bin, Linux AppImage
+  vitest.config.ts             jsdom + src/renderer/src/test/setup.ts; alias @shared → src/shared
+  bin/                         gitignored; filled by `make build-desktop` (nontica-server, nontica, nontica-migrate)
+  out/  release/               gitignored build outputs
+  src/
+    shared/                    ---------- imported by BOTH main and renderer ----------
+      protocol.ts              wire types mirroring Go DTOs (Task, Message, Runtime, Agent, UI frame types)
+      types.ts                 IPC-facing types: SupervisorState/Reason/Status, DesktopConfig, LogLine, …
+    main/                      ---------- Node process (supervisor, tray, IPC) ----------
+      index.ts                 app lifecycle, single-instance lock, createWindow
+      tray.ts                  BrowserWindow (webPreferences), tray menu, hide-on-close
+      supervisor.ts            process supervisor (state machine, spawn, health wait, stop order)
+      supervisor-logic.ts      PURE functions: resolveBin, classifyHealthProbe, STATE_TRANSITIONS, backoffDelayMs, RingLog
+      config.ts                ~/.nontica/desktop.json read/write (0600), renderDaemonYaml
+      config-merge.ts          config patch merge (pure, unit-tested)
+      log.ts                   desktop.log writer
+      ipc.ts                   ipcMain.handle for every `nontica:*` channel; pushes `nontica:status`
+    preload/index.ts           the ONLY file allowed to import electron's ipcRenderer; exposes window.nontica
+    renderer/
+      index.html               CSP meta; theme anti-flash script
+      src/
+        main.tsx  App.tsx  index.css (@non/ui wiring: tokens.css + @source)
+        api/client.ts          HumanApi — HTTP writes + bootstrapping reads
+        realtime/ws.ts         RealtimeClient — WS connect/reconnect/subscribe
+        store/realtime.ts      RealtimeStore + pure helpers (sortTasks, mergeMessages, maxSeq)
+        store/hooks.ts         useTasks/useTask/useMessages/useRuntimes/useAgents/useWsState/useOnline
+        store/providers.tsx    Confirm/Toast/Tooltip providers
+        store/status-labels.ts supervisor state → Chinese label
+        features/tasks/        business widgets: TaskList, TaskDetail, MessageStream, NewTaskDialog, Markdown,
+                              pair-tool-calls, task-status, prompt-summary, relative-time
+        components/LogDrawer.tsx
+        test/setup.ts
 ```
 
----
+## Process boundary (security baseline)
 
-## Module Organization
+Defined in `src/main/tray.ts` `createWindow` — do not relax:
 
-<!-- How should new features be organized? -->
+```ts
+webPreferences: { preload, contextIsolation: true, nodeIntegration: false, sandbox: true, spellcheck: false }
+```
 
-(To be filled by the team)
+- **main** owns processes and files; it never imports business logic and never imports renderer code.
+- **renderer** owns business state; it reaches main only through `window.nontica` and reaches the server only over loopback HTTP/WS.
+- **preload** is the single bridge. `contextBridge.exposeInMainWorld('nontica', bridge)` where `bridge: NonticaBridge` is a typed whitelist (`getStatus`, `onStatus`, `restart`, `quit`, `selectDirectory`, `getConfig`, `saveConfig`, `readLog`). To add a capability: extend `NonticaBridge` + `shared/types.ts`, add an `ipcMain.handle` in `ipc.ts`, then the preload method — in that order.
+- CSP in `renderer/index.html`: `default-src 'self'; connect-src 'self' ws://127.0.0.1:* ws://localhost:* http://127.0.0.1:* http://localhost:*`. Any new remote origin must be added there explicitly.
 
----
+## IPC channel naming
 
-## Naming Conventions
+`ipc.ts` uses one namespace with a colon separator; main→renderer events use the same namespace.
 
-<!-- File and folder naming rules -->
+| Channel | Direction | Payload |
+|---|---|---|
+| `nontica:getStatus` | renderer→main (invoke) | → `SupervisorStatus` |
+| `nontica:status` | main→renderer (send) | `SupervisorStatus` |
+| `nontica:getConfig` / `nontica:saveConfig` | invoke | `PublicDesktopConfig` / `DesktopConfigPatch` → `PublicDesktopConfig \| null` |
+| `nontica:readLog` | invoke | `tail` → `LogLine[]` |
+| `nontica:selectDirectory` | invoke | `defaultPath?` → `string \| null` |
+| `nontica:restart` / `nontica:quit` | invoke | — |
 
-(To be filled by the team)
+## File locations (runtime)
 
----
+| What | Path | Notes |
+|---|---|---|
+| User config | `~/.nontica/desktop.json` | mode `0600`; written with `mode: 0o600` **and** `chmod` afterwards (an existing file keeps its old mode otherwise) |
+| Generated daemon config | `~/.nontica/desktop-daemon.yaml` | rendered by `renderDaemonYaml(cfg, serverUrl)`, passed via `--config` |
+| Desktop log | `~/.nontica/desktop.log` | `[server]` / `[daemon]` / `[migrate]` prefixed lines; `RingLog` keeps the last 500 in memory for `readLog` |
+| Binaries (dev) | `<repo>/desktop/bin/<name>` | `resolveBinDir` walks up to `go.mod` or uses `NONTICA_REPO` |
+| Binaries (packaged) | `process.resourcesPath/bin/<name>` | `electron-builder.yml` `extraResources` |
 
-## Examples
-
-<!-- Link to well-organized modules as examples -->
-
-(To be filled by the team)
+`REQUIRED_BINARIES = ['nontica-server', 'nontica', 'nontica-migrate']`; any missing → supervisor `unavailable` (the UI tells the user to run `make build-desktop`), never a crash.

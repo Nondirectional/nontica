@@ -1,39 +1,32 @@
 # Frontend Development Guidelines
 
-> Best practices for frontend development in this project.
+> Conventions for `desktop/` — the Electron app of nontica (electron-vite 6, React 19, TypeScript strict, Tailwind v4, `@non/ui`). The renderer talks to `nontica-server` over loopback HTTP (writes) and WebSocket (`GET /api/ws`, all reads); it never touches Node directly.
 
----
+## Pre-Development Checklist
 
-## Overview
+- [ ] Read [Quality Guidelines](./quality-guidelines.md) §Toolchain before running anything (`pnpm -C desktop …`, the `@non/ui` source-direct quirk, the headless-GUI caveat)
+- [ ] Touching the main process (supervisor / IPC / tray)? Read [Directory Structure](./directory-structure.md) §Process boundary and §Security baseline — `sandbox: true` + `contextIsolation: true` are non-negotiable
+- [ ] Touching task/runtime data? Read [State Management](./state-management.md) — WS events are the only source of truth, HTTP polling is forbidden (D2)
+- [ ] Adding a UI control? Read [Component Guidelines](./component-guidelines.md) — `@non/ui` first, business widgets live under `features/`
+- [ ] Writing any hook or async effect? Read [Hook Guidelines](./hook-guidelines.md) — `useSyncExternalStore` selectors must be stable
+- [ ] Read [Type Safety](./type-safety.md) — `shared/protocol.ts` mirrors the Go wire types; drift is a bug
 
-This directory contains guidelines for frontend development. Fill in each file with your project's specific conventions.
+## Quality Check
 
----
+- [ ] `pnpm -C desktop exec tsc --noEmit` → 0 errors (this also type-checks `@non/ui`'s `.ts` sources because the package ships source, not `dist`)
+- [ ] `pnpm -C desktop test` → all green (vitest, jsdom; 12 files / 123 tests as of M4)
+- [ ] `pnpm -C desktop build` → main + preload emitted as **`.cjs`** (`out/main/index.cjs`, `out/preload/index.cjs`), renderer as ESM
+- [ ] No new `ipcRenderer` usage outside `src/preload/index.ts`; every new capability is added to the `NonticaBridge` whitelist first
+- [ ] UI copy is Simplified Chinese (D10); status labels come from `features/tasks/task-status.ts` / `store/status-labels.ts`, never inline strings
+- [ ] `pnpm -C desktop dist` on Linux produces `release/` with `resources/bin/{nontica-server,nontica,nontica-migrate}` (after `make build-desktop`)
 
 ## Guidelines Index
 
 | Guide | Description | Status |
 |-------|-------------|--------|
-| [Directory Structure](./directory-structure.md) | Module organization and file layout | To fill |
-| [Component Guidelines](./component-guidelines.md) | Component patterns, props, composition | To fill |
-| [Hook Guidelines](./hook-guidelines.md) | Custom hooks, data fetching patterns | To fill |
-| [State Management](./state-management.md) | Local state, global state, server state | To fill |
-| [Quality Guidelines](./quality-guidelines.md) | Code standards, forbidden patterns | To fill |
-| [Type Safety](./type-safety.md) | Type patterns, validation | To fill |
-
----
-
-## How to Fill These Guidelines
-
-For each guideline file:
-
-1. Document your project's **actual conventions** (not ideals)
-2. Include **code examples** from your codebase
-3. List **forbidden patterns** and why
-4. Add **common mistakes** your team has made
-
-The goal is to help AI assistants and new team members understand how YOUR project works.
-
----
-
-**Language**: All documentation should be written in **English**.
+| [Directory Structure](./directory-structure.md) | `desktop/src` layout, main/preload/renderer boundary, IPC channel naming, config file locations | Filled |
+| [Component Guidelines](./component-guidelines.md) | `@non/ui` usage rules, mandatory wiring, business widgets in `features/`, Markdown/shiki, Chinese copy | Filled |
+| [Hook Guidelines](./hook-guidelines.md) | `useSyncExternalStore` store hooks, stable selectors, WS reconnect/subscribe effects, IPC subscriptions | Filled |
+| [State Management](./state-management.md) | Single `RealtimeStore`, snapshot-replaces/upsert-by-id, `seq` dedup, supervisor state machine and transitions | Filled |
+| [Type Safety](./type-safety.md) | `shared/protocol.ts` ↔ Go DTO contract, `unknown` at IPC/HTTP boundaries, no `any`, branded numeric clamps | Filled |
+| [Quality Guidelines](./quality-guidelines.md) | Toolchain, build/packaging gotchas (`.cjs`, electron cache, `@non/ui` pin), testing rules, review-derived rules | Filled |

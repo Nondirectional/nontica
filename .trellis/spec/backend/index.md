@@ -15,6 +15,7 @@
 - [ ] `DATABASE_URL=… go test -race -count=1 ./...` → all green (DB tests skip without the env)
 - [ ] Daemon API changes keep terminal reports idempotent (200 on already-terminal rows)
 - [ ] Any new retry path checks `cancel_requested_at IS NULL`
+- [ ] New task/runtime/agent mutation broadcasts the matching `ui:*` frame **after** commit; sweeper paths go through `NotifyTasksChanged` / `NotifyRuntimesChanged`
 
 ## Guidelines Index
 
@@ -25,3 +26,4 @@
 | [Error Handling](./error-handling.md) | Daemon API status-code matrix lives in Quality §Errors | Partial |
 | [Quality Guidelines](./quality-guidelines.md) | Toolchain, layout, attribution, cancellation/process/goroutine/logging rules, review-derived rules | Filled |
 | [Logging Guidelines](./logging-guidelines.md) | Keys and levels live in Quality §Logging | Partial |
+| [Human-side WebSocket](./quality-guidelines.md#human-side-websocket-get-apiws-internaluiws) | `internal/uiws` hub, `ui:*` frames, hook rule (commit → notify), snapshot ordering, auth + origin | Filled |

@@ -1,0 +1,5 @@
+{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "lint/test 门、通知在提交之后、日志键约定——审查 M1 时对照"}
+{"file": ".trellis/spec/backend/database-guidelines.md", "reason": "检查 sqlc 生成物已提交、查询改动符合锁顺序/CAS 约定"}
+{"file": ".trellis/tasks/11-26-electron-ui/design.md", "reason": "核对实现与设计一致性：帧类型、挂钩点全覆盖（§2.3 逐行）、IPC 白名单未暴露 ipcRenderer、安全开关"}
+{"file": ".trellis/tasks/11-26-electron-ui/implement.md", "reason": "逐里程碑核对验证命令是否已跑、回滚点是否独立提交"}
+{"file": ".trellis/tasks/11-26-electron-ui/research/non-ui-kit-integration.md", "reason": "核对 @non/ui 三项必配是否齐全、是否误把业务组件塞进组件库、tag 是否已推送"}

@@ -28,13 +28,14 @@ internal/protocol   wire types shared by server and daemon (JSON tags are the co
 internal/handler    HTTP handlers (human API + daemon API); no business transactions here
 internal/service    transactional task state machine (claim, retry, fail)
 internal/daemonws   WebSocket hub (zero DB access; heartbeat logic injected)
+internal/uiws       human-side WebSocket hub (GET /api/ws; zero DB access, snapshot/subscribe injected)
 internal/daemon     the machine agent: poll loop, pi execution, outbox, cancel watcher
 internal/agent      Backend interface + pi RPC implementation (stdlib only)
 internal/execenv    workdir / worktree preparation
 pkg/db/queries      sqlc sources      pkg/db/generated  sqlc output (committed)
 ```
 
-Dependency direction: `handler → service → db`; `daemonws` must not import `handler` (inject `HeartbeatHandler` instead). `internal/agent` must stay import-free of the rest so it can be tested alone.
+Dependency direction: `handler → service → db`; `daemonws` must not import `handler` (inject `HeartbeatHandler` instead); `uiws` likewise takes a `SnapshotFunc` / `SubscribeHandler` instead of importing `handler`. `internal/agent` must stay import-free of the rest so it can be tested alone.
 
 ---
 
@@ -106,5 +107,17 @@ Never make a 409 mean "permanent failure" for a terminal report; that was the ca
 4. SIGTERM lost tasks (`agent_error`, not retried) → `runtime_recovery`.
 5. No `recover` in task goroutines → one panic killed all tasks.
 6. Human API unauthenticated on `:8080` → default `BIND_ADDR=127.0.0.1` + optional `HUMAN_TOKEN`.
+
+7. Human-side realtime had no channel → `internal/uiws` hub + `ui:*` frames; every task/runtime/agent mutation in a handler broadcasts **after** the DB call succeeds (see §Human-side WebSocket).
+
+### Human-side WebSocket (`GET /api/ws`, `internal/uiws`)
+
+- **Hook rule**: a handler notifies through `h.Notifier` only after the row is committed, and a notify failure is logged, never returned to the caller. Task mutations call `NotifyTaskUpserted(newTaskResponse(row))`; message inserts call `NotifyTaskMessages(taskID, rows)` with the rows actually returned by `CreateTaskMessages` (`:many` + `RETURNING *`, so `ON CONFLICT DO NOTHING` re-reports push nothing). The sweeper does not build DTOs — it calls `h.NotifyTasksChanged(ctx, ids...)` / `h.NotifyRuntimesChanged(ctx, ids...)`, which re-read the rows and broadcast.
+- **Heartbeat throttle**: `notifyRuntimeHeartbeat` pushes `ui:runtime` immediately on status change, otherwise at most once per 30 s; never broadcast on every 5 s heartbeat.
+- **Snapshot ordering**: the hub registers a client in `buffering` state under `h.mu`, renders the snapshot, queues it, then flushes the frames broadcast during rendering in order before starting the write pump. The snapshot is therefore always the first frame and no increment is lost or reordered. All reads/writes of `buffering` happen under `h.mu` (an unsynchronised write here was a real review finding). Regression tests: `TestSnapshotPrecedesFramesBroadcastDuringRender`, `TestSnapshotFirstUnderConcurrentBroadcast`.
+- **Delivery semantics**: at-most-once, lossy. Per-client `sendBuffer = 64`; a full queue evicts the client (it reconnects → `ui:snapshot` → `ui:subscribe{after_seq}`). `writeWait` 10 s, `pingPeriod` 20 s, `pongWait` 60 s, `maxFrameBytes` 64 KiB. `ui:subscribe` replays `ListTaskMessages(after_seq)` in frames of ≤ 2000 rows.
+- **Auth**: `appmw.HumanAuthWS` checks `Authorization: Bearer` first, then the `token` query parameter (browsers cannot set headers on `WebSocket`), and rejects with a plain 401 **before** the upgrade. Empty `HUMAN_TOKEN` disables auth, same as `HumanAuth`.
+- **Origin**: `allowLocalOrigin` is the only barrier when no token is configured (cross-site WS handshakes are not subject to CORS). Admit only loopback origins (`127.0.0.1`, `localhost`, `*.localhost`, `[::1]`), `file://` (packaged Electron), and requests with no `Origin` header (CLI/tests). Do not widen it.
+- **Upstream frame**: only `ui:subscribe` and `ui:pong` are accepted; every write goes over HTTP. Reuse the `protocol.Message` envelope and the `ui:` prefix; never add a field to a `daemon:*` frame from this code path.
 
 Other conventions worth keeping: request bodies capped (`decodeJSON` 1 MiB, message batches 32 MiB), NUL stripped from every string column, tool `input` truncated to a `{"truncated":true,"preview":…}` JSON object (never cut a JSONB string mid-way), WS heartbeat handler runs with a 5 s timeout, `daemon:task_cancelled` only broadcasts when it lacks a `task_id`.

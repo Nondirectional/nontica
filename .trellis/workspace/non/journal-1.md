@@ -56,3 +56,31 @@
 - 质量门：build / vet / lint 0 issues / `go test -race` 全绿
 - spec：`.trellis/spec/backend/{index,database-guidelines,quality-guidelines}.md` 已填充（含 sqlc 坑表、CAS 模式、审查结论变规则）
 - 未决：根目录是否 `git init`（当前非 git 仓库）；bootstrap 任务 `00-bootstrap-guidelines` 的 frontend 部分仍未填
+
+## 2026-11-26（晚）— Electron 桌面 UI（任务 11-26-electron-ui）
+
+### 决策
+- D1 React + `@non/ui`；D2 **零 HTTP 轮询**（WS 为唯一事实来源）；D3 自托管 server + daemon；D4 `GET /api/ws`；D6 Markdown + 工具调用折叠；D7 托盘常驻；D8 二进制 `extraResources`；D9 不内嵌 Postgres；D10 简体中文。
+- 规划期修正：health 判据不能用 `db.user_version`——那是本机 8080 上 nginx 反代的 quant-web 的响应，被误当成 nontica；nontica 只返回 `{"status":"ok"}`。验收端口改 18080，8080 作 AC3 反例。
+- `@non/ui` 引用方式：用户选 **commit 哈希** `#46274ef…`（= v0.5.0）而非 tag。「远端无 tag」是 `git ls-remote` 超时误判，实际已有 v0.3.0–v0.5.0。组件库未改动，无需发版。
+
+### 交付（M1–M4，4 次工作提交）
+- M1 `5a89ce8` 后端：`internal/uiws` hub（有界队列 64、慢客户端逐出、snapshot 先于增量且不越序）、`ui:*` 协议、`HumanAuthWS`（header 优先 / `?token=` 回退）、Origin 白名单、`CreateTaskMessages` → `RETURNING`、全部挂钩点 + sweeper 经 `NotifyTasksChanged`。20 个新测试。
+- M2 `6853371` 壳：supervisor 状态机（表驱动转移 + 预算：health 15s / migrate 60s / daemon 35s / server 10s）、`desktop.json`（0600）、托盘、单实例、preload 白名单；renderer `RealtimeStore` + WS 重连。
+- M3 `8945cf2` 任务列表 / 详情 / 消息流 / 新建对话框 / cancel / steer。
+- M4 打包：AppImage 145MB 含三二进制；README「桌面应用」。
+
+### 验收
+- 自动化全绿：Go `build/vet/lint` 0 issues、`go test -race` 9 包 ok；`tsc` 0 错误；vitest 123 passed；`NONTICA_ACCEPT=1` 真实二进制集成 **7/7**（AC2/AC3±/AC4/AC12/无泄漏/yaml）。
+- 后端链路实测（真实 pi，端口 18091）：`ui:task` 推送 queued +8ms → dispatched +10ms → running +14ms；cancel → 3.25s 内 `cancelled`。
+- **prd AC 勾 9/14**：AC6/7/8/10/11 的界面交互在本无头环境**未真机点验**，只由 vitest + 后端链路覆盖，已如实保留未勾。
+
+### 踩坑（已沉淀到 spec）
+1. `"type":"module"` 下 main 输出 `.js` 被 Electron 当 ESM → `module is not defined`；vitest 直 import 源码抓不到 → 输出 `.cjs`。**每个里程碑必须用真实 Electron 跑一次打包产物**。
+2. shiki 包根只导出名字列表不含语法对象，失败被 catch 吞掉 → 高亮永远降级；改子路径导入 + 用真实 shiki 的测试。
+3. `pnpm dist` 卡 30 分钟：`@electron/get` 缓存目录名 = `sha256(下载 URL 前缀)`，不匹配就每次重下 110MB 撞 GitHub CDN；破局靠 `DEBUG='@electron/get:*'` 的一手日志而非逐层推断。
+4. 状态转移表漏了两条边（`migrating→starting-daemon`、`stopped→db-unreachable`）→ supervisor 永久卡死；转移表必须穷举单测。
+5. 一次 oracle 派发的 prompt 被我写坏了（路径混乱）→ 超时无产出；改为亲自读代码写 spec。
+
+### spec
+- `.trellis/spec/frontend/*` 7 份空模板 → 基于真实代码的规范；`backend/quality-guidelines.md` 增「Human-side WebSocket」小节。

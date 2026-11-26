@@ -1,51 +1,34 @@
-# Hook Guidelines
+# Hook Guidelines (desktop/renderer)
 
-> How hooks are used in this project.
+> Hooks are thin adapters over the external store, the WS client, and `window.nontica`. Business logic stays in pure `.ts` modules.
 
----
+## Store hooks (`store/hooks.ts`)
 
-## Overview
+`useTasks`, `useTask(id)`, `useMessages(taskId)`, `useRuntimes`, `useAgents`, `useWsState`, `useOnline` are all `useSyncExternalStore(realtimeStore.subscribe, selector)`.
 
-<!--
-Document your project's hook conventions here.
+- Selectors must return **stable references** (see State Management → cached getters). Do not write `useSyncExternalStore(sub, () => tasks.filter(…))` inline — it returns a new array every call and triggers an infinite-loop warning / re-render storm.
+- `useTask(null)` / `useMessages(null)` return `null` / `[]` without subscribing to a map entry — use them for "no selection" rather than conditionally calling the hook.
+- Read server data only through these hooks or the `realtimeStore` getters; do not copy store data into component `useState` (it goes stale on the next frame).
 
-Questions to answer:
-- What custom hooks do you have?
-- How do you handle data fetching?
-- What are the naming conventions?
-- How do you share stateful logic?
--->
+## Effects and IPC subscriptions
 
-(To be filled by the team)
+- `window.nontica.onStatus(cb)` returns an unsubscribe function — always return it from `useEffect` so a remount (strict mode double-invoke, Ctrl+R) does not leak listeners.
+- Async effects: `let cancelled = false` guard around `await` before calling `setState`; cancel in-flight work in cleanup where an API exists.
+- Prefer event-driven updates over timers. If a relative timestamp must tick (`relative-time.ts`), scope the interval to the visible component and clear it on unmount.
 
----
+## WS client lifecycle (`realtime/ws.ts`)
 
-## Custom Hook Patterns
+- `connectRealtime(url, store)` is created once per app (module-level or in the shell component's effect); call `.close()` on teardown.
+- The client is given the `RealtimeStore` directly and mutates it through `applySnapshot` / `upsert*` / `appendMessages` — components never talk to the socket.
+- Resubscription on reconnect reads `store.lastSeq(selectedTaskId)`; when the selected task changes, call `client.subscribe(taskId, lastSeq)` from the effect that tracks selection.
+- Do not swallow `onerror`: the reconnect path is driven by `onclose` (which always follows), and the attempt counter is the only backoff state. Never set `wsState` to `open` anywhere but `onopen`.
 
-<!-- How to create and structure custom hooks -->
+## Forms and dialogs (`features/tasks/NewTaskDialog.tsx`)
 
-(To be filled by the team)
+- Controlled inputs only; validation is a pure function of form state (prompt required, `provider/model` free text, thinking level from the fixed set `off|minimal|low|medium|high`).
+- Submit is `async` → call `HumanApi.createTask`, then close on success and surface `ApiError.message` inline on failure; the list updates itself via the ensuing `ui:task` frame (no manual refetch, no optimistic insert).
+- Directory picking goes through `window.nontica.selectDirectory(defaultPath)` (native dialog); the field stays editable by hand.
 
----
+## Toast / confirm
 
-## Data Fetching
-
-<!-- How data fetching is handled (React Query, SWR, etc.) -->
-
-(To be filled by the team)
-
----
-
-## Naming Conventions
-
-<!-- Hook naming rules (use*, etc.) -->
-
-(To be filled by the team)
-
----
-
-## Common Mistakes
-
-<!-- Hook-related mistakes your team has made -->
-
-(To be filled by the team)
+- `useToast` for action acknowledgements (已发送 after steer); `useConfirm` for destructive actions (cancel). Both are hooks under their providers — call them at the top level of the component, not inside callbacks.

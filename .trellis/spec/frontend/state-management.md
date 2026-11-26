@@ -1,51 +1,65 @@
-# State Management
+# State Management (desktop/renderer)
 
-> How state is managed in this project.
+> One external store, fed only by WebSocket events. HTTP is for writes. There is no polling anywhere (decision D2), and no React state library.
 
----
+## The one store: `RealtimeStore` (`store/realtime.ts`)
 
-## Overview
+- Four `Map`s: `tasks`, `runtimes`, `agents`, plus `messagesByTask`; plus a `wsState: 'connecting' | 'open' | 'reconnecting'`.
+- Consumers use `useSyncExternalStore(store.subscribe, store.getSnapshot)` through the hooks in `store/hooks.ts` — never `useState` for server data.
+- **Selector results are cached by revision**: the store bumps an internal `rev` on every change and memoises selector output in a `Map<string, {rev, value}>`, so `getTasks()` returns the *same array reference* until the data actually changes. Consequences:
+  - A new hook must select through the store's cached getters (`getTasks`, `getRuntimes`, …), not build a fresh array/`filter` inline, or every store change re-renders the consumer.
+  - `Map`s are replaced (not mutated) on change so reference equality is meaningful.
 
-<!--
-Document your project's state management conventions here.
+## Event → store mapping (`ui:*` frames, `shared/protocol.ts`)
 
-Questions to answer:
-- What state management solution do you use?
-- How is local vs global state decided?
-- How do you handle server state?
-- What are the patterns for derived state?
--->
+| Frame | Store method | Semantics |
+|---|---|---|
+| `ui:snapshot` | `applySnapshot({tasks, runtimes, agents})` | **Replaces** the three maps (reconciliation). Always the first frame after connect; it does **not** clear `messagesByTask` |
+| `ui:task` | `upsertTask(task)` | by `id`; the payload is the complete row, no client-side diffing |
+| `ui:runtime` | `upsertRuntime(rt)` | by `id` |
+| `ui:agent` | `upsertAgent(agent)` | by `id` |
+| `ui:messages` | `appendMessages(taskId, msgs)` | merge by `seq`, sorted ascending; a later frame with the same `seq` overwrites (idempotent replay) |
 
-(To be filled by the team)
+Pure helpers (unit-tested in `store/realtime.test.ts`):
 
----
+- `sortTasks` — active (`dispatched` / `running` / cancel-requested) first, then `created_at` descending.
+- `mergeMessages(existing, incoming)` — dedup by `seq`, keep the incoming copy on collision, stable order.
+- `maxSeq(messages)` — `lastSeq(taskId)` on the store is what the WS client sends as `after_seq` when resubscribing.
 
-## State Categories
+## Reconnect / resume (`realtime/ws.ts`)
 
-<!-- Local state, global state, server state, URL state -->
+- Backoff: `backoffDelayMs(attempt)` in `main/supervisor-logic.ts` — 1 s × 2 per attempt, capped at 30 s, ±20 % jitter; reset to 0 on `onopen`.
+- On every (re)connect the server sends `ui:snapshot` unprompted; the client then resubscribes **only the currently selected task**: `ui:subscribe {task_id, after_seq: store.lastSeq(taskId)}` (full history when nothing is cached locally).
+- The client closes and reconnects when main reports a server restart (via `onStatus`).
+- Message dedup is mandatory because frames are at-most-once and a `ui:subscribe` replay can overlap with live `ui:messages`.
 
-(To be filled by the team)
+## Supervisor state machine (`main/supervisor-logic.ts`, mirrored in UI by `store/status-labels.ts`)
 
----
+`SupervisorState` (`shared/types.ts`): `unavailable | stopped | migrating | starting-server | waiting-health | starting-daemon | running | degraded | db-unreachable | stopping`.
 
-## When to Use Global State
+Allowed transitions (`STATE_TRANSITIONS`, enforced by `canTransition`; `supervisor.ts` logs and refuses anything else):
 
-<!-- Criteria for promoting state to global -->
+```
+unavailable      → stopped | stopping
+stopped          → migrating | db-unreachable | stopping | unavailable
+migrating        → starting-server | starting-daemon | db-unreachable | degraded | stopping   # → starting-daemon = reuse existing server
+starting-server  → waiting-health | starting-daemon | degraded | stopping
+waiting-health   → starting-daemon | degraded | stopping
+starting-daemon  → running | degraded | stopping
+running          → degraded | stopping
+degraded         → stopping | starting-server | migrating
+db-unreachable   → stopping | migrating | starting-server
+stopping         → stopped | unavailable | stopping
+```
 
-(To be filled by the team)
+`SupervisorReason`: `no-dsn | migrate-failed | port-in-use | server-exited | daemon-exited | health-timeout`. Every non-`running` state carries a reason so the UI can show a concrete fix (`REASON_MESSAGES`), not just "degraded".
 
----
+Health verdict (`classifyHealthProbe(status, body)`): a probe is nontica iff HTTP 200 **and** the body is exactly `{status: "ok"}` with no other keys (`isNonticaHealth`). Anything else that answers is `foreign` → `degraded(port-in-use)`; nothing listening is `refused` → spawn our own server. This strictness is deliberate: another local service was once mistaken for nontica because it also answered `/api/health` with `status: ok` plus extra fields.
 
-## Server State
+Budgets: health wait 15 s (poll 250 ms), migrate 60 s, daemon kill grace 35 s (daemon's own shutdown grace is 30 s), server kill grace 10 s.
 
-<!-- How server data is cached and synchronized -->
+## Rules of thumb
 
-(To be filled by the team)
-
----
-
-## Common Mistakes
-
-<!-- State management mistakes your team has made -->
-
-(To be filled by the team)
+- Any piece of server data rendered in the UI must arrive through the store. If you need something the WS does not carry, extend the protocol (backend + `shared/protocol.ts`) rather than adding a `setInterval` fetch.
+- Derive presentation from data with pure functions in `features/tasks/task-status.ts` (`taskStatusView`, `isCancelRequested`, `isTerminalStatus`); never store derived labels in the store.
+- Actions (create / cancel / steer) call `HumanApi` and let the resulting `ui:*` frame update the store — do not optimistic-write server data.

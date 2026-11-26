@@ -1,51 +1,60 @@
-# Quality Guidelines
+# Quality Guidelines (desktop/)
 
-> Code quality standards for frontend development.
+> Toolchain, build/packaging pitfalls, testing rules and review-derived rules for the Electron app. Everything under "Gotchas" cost real debugging time during the Electron UI task — read before touching build config.
 
----
+## Toolchain
 
-## Overview
+```bash
+pnpm -C desktop install            # first time; needs network to codeload.github.com for @non/ui
+pnpm -C desktop exec tsc --noEmit  # type gate (includes @non/ui sources)
+pnpm -C desktop test               # vitest, jsdom
+pnpm -C desktop build              # main/preload → out/**/*.cjs, renderer → out/renderer
+make build-desktop                 # Go → desktop/bin/{nontica-server,nontica,nontica-migrate}
+pnpm -C desktop dev                # electron-vite dev (needs a display)
+pnpm -C desktop dist               # electron-builder → desktop/release/ (Linux AppImage)
+```
 
-<!--
-Document your project's quality standards here.
+Node 22 / pnpm 12. Go toolchain PATH for `make build-desktop`: `export PATH=$PATH:/usr/local/go/bin:$HOME/go/bin`.
 
-Questions to answer:
-- What patterns are forbidden?
-- What linting rules do you enforce?
-- What are your testing requirements?
-- What code review standards apply?
--->
+## Build & packaging gotchas
 
-(To be filled by the team)
+1. **`"type": "module"` + Electron main** → the main/preload bundles must be emitted as **`.cjs`** (`electron.vite.config.ts`), and `package.json#main` points to `out/main/index.cjs`. Emitting `.js` makes Electron load main as ESM and die with `ReferenceError: module is not defined in ES module scope`. Vitest imports the `.ts` sources directly, so unit tests cannot catch this — verify with a real Electron run (`ELECTRON_RUN_AS_NODE=1 out/.../electron` or `pnpm dev`).
+2. **Electron download cache** (`@electron/get`): the cache directory name is `sha256(<download base URL>)`, not the filename's hash. A mismatch logs `Cache miss` and re-downloads ~110 MB on every `dist`, which can hang on a flaky GitHub CDN link. Diagnose with `DEBUG='@electron/get:*'`; fix by placing the verified zip (checked against `SHASUMS256.txt`) into the expected directory. `electronDownload.checksums` in `electron-builder.yml` keeps even a cache hit offline.
+3. **`@non/ui` is source-direct** (no `dist`): it must be Vite-consumed, `optimizeDeps.exclude` + paired `include` are mandatory, and a commit-hash pin is immutable and proxy-free to install (verified with an isolated `--store-dir`, no proxy, `--frozen-lockfile`).
+4. **CSP**: `connect-src` lists `ws://127.0.0.1:* ws://localhost:* http://127.0.0.1:* http://localhost:*`. A WebSocket to any other host is blocked by design.
+5. **App icon**: the repo has no icon asset, so electron-builder logs `default Electron icon is used`. Intentional; adding one is a separate art task.
+6. **Linux desktop integration**: `desktopName` + `linux.syncDesktopName: true` are required so the window can be re-associated with its `.desktop` entry (affects tray "show window" on some DEs).
 
----
+## Process-level acceptance (not part of `pnpm test` by default)
 
-## Forbidden Patterns
+`src/main/supervisor.integration.test.ts` spawns the real `nontica-server` / `nontica` / `nontica-migrate` binaries from `desktop/bin/` and needs Postgres. It is gated:
 
-<!-- Patterns that should never be used and why -->
+```bash
+NONTICA_ACCEPT=1 pnpm -C desktop test supervisor.integration   # 7 tests: AC2 / AC3± / AC4 / AC12 / no-leak / yaml
+```
 
-(To be filled by the team)
+- It runs against the real dev database by default (`NONTICA_ACCEPT_DSN`), on port `NONTICA_ACCEPT_PORT` (default 18090), with an isolated `HOME` so `~/.nontica/desktop.json` is not touched. **Never run it against a HOME whose `desktop.json` you care about.**
+- Without `NONTICA_ACCEPT=1` it reports `skipped` — that is the expected state of a plain `pnpm test`.
 
----
+## Testing rules
 
-## Required Patterns
+- Co-locate tests as `<name>.test.ts(x)` next to the source; pure logic (status views, pairing, config merge, transitions, backoff) is tested without rendering.
+- Component tests use `@testing-library/react` + jsdom; mock `window.nontica` and `WebSocket` (see `realtime/ws.test.ts`), never the kit components themselves.
+- Tests that need real shiki must import it for real (`highlighter.test.ts`); a mock hid the "root export has no grammars" bug.
+- `supervisor-logic.test.ts` must cover every `STATE_TRANSITIONS` edge, including the two that were missing once (`migrating → starting-daemon`, `stopped → db-unreachable`) — add a case whenever you add an edge.
+- Headless caveat: there is no display in CI/dev-container, so GUI interactions (AC6/7/8/10/11 click-paths) are verified manually; do not claim them from unit tests.
 
-<!-- Patterns that must always be used -->
+## Review findings that became rules
 
-(To be filled by the team)
+1. A unit test drove the supervisor via source imports and passed while the real app crashed at module load — **always exercise the bundled output under real Electron once per milestone**.
+2. shiki registered through the package root silently degraded to plain `<pre>` — subpath imports + a real-shiki test.
+3. Health check accepted any `{"status":"ok"}` with extra fields and reused a foreign nginx-fronted service as "nontica" — exact-shape match, `foreign` → `port-in-use`.
+4. Missing transition edges froze the supervisor in `migrating` forever — transitions are table-driven and exhaustively unit-tested.
+5. `pnpm install` from a fresh clone hung on GitHub — pin `@non/ui` by commit hash; cold install verified without proxy.
 
----
+## Other conventions worth keeping
 
-## Testing Requirements
-
-<!-- What level of testing is expected -->
-
-(To be filled by the team)
-
----
-
-## Code Review Checklist
-
-<!-- What reviewers should check -->
-
-(To be filled by the team)
+- UI language Simplified Chinese; labels centralised (`task-status.ts`, `status-labels.ts`, `STATE_LABELS`, `REASON_MESSAGES`).
+- Binary resolution: dev = `<repo>/desktop/bin`, packaged = `process.resourcesPath/bin`; missing → `unavailable`, never crash.
+- Graceful stop order: daemon SIGTERM → ≤35 s → SIGKILL, then server SIGTERM → ≤10 s; tray 退出 is the only path that stops services (closing the window just hides it, D7).
+- Config file is `0600`; tokens are never handed to the renderer.
