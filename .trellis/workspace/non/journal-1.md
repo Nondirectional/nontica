@@ -84,3 +84,28 @@
 
 ### spec
 - `.trellis/spec/frontend/*` 7 份空模板 → 基于真实代码的规范；`backend/quality-guidelines.md` 增「Human-side WebSocket」小节。
+
+
+## Session 1: Electron 桌面 UI：人类侧 WS 推送 + 自托管 server/daemon 的桌面应用
+<!-- trellis-session: v=2 fp=068435e93cf15e64 -->
+
+**Date**: 2026-11-26
+**Task**: Electron 桌面 UI：人类侧 WS 推送 + 自托管 server/daemon 的桌面应用
+**Branch**: `main`
+
+### Summary
+
+为 nontica 增加 Electron 桌面应用（React + @non/ui）。后端新增 GET /api/ws 人类侧 WebSocket（internal/uiws hub，ui:snapshot/ui:task/ui:messages/ui:runtime/ui:agent，先提交后通知，快照首帧有序，loopback Origin 白名单）；桌面端 main 进程托管 nontica-migrate/server/daemon（health 形状判别复用已有 server、端口被占/错 DSN 引导、exit→degraded、托盘常驻与优雅退出），渲染进程零 HTTP 轮询、useSyncExternalStore 按 seq 去重、after_seq 断点续传；任务列表/详情/消息流（Markdown + shiki 懒加载 + 工具调用配对）/新建对话框/取消/插话。electron-builder 打包 Linux AppImage（三 Go 二进制 extraResources），@non/ui 固定 commit 46274ef。质量门：go build/vet/lint 0 issues、go test -race 全绿、tsc 0 错误、vitest 123 passed、NONTICA_ACCEPT=1 进程级验收 7/7。AC 勾 9/14，AC6/7/8/10/11 的界面交互在无头环境未真机点验。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `5a89ce8` | feat(server): 人类侧 WS 推送（GET /api/ws） |
+| `6853371` | feat(desktop): Electron 壳与进程托管 + 实时数据层 |
+| `8945cf2` | feat(desktop): 任务列表 / 详情 / 消息流 / 新建对话框 |
+| `ea65a70` | build(desktop): 打包配置、@non/ui 固定 commit、集成测试与 README |
+
+### Status
+
+[OK] **Completed**
