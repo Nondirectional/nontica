@@ -40,7 +40,8 @@ func run() error {
 		slog.Warn("DAEMON_TOKEN is empty: every /api/daemon request will be rejected")
 	}
 	if cfg.HumanToken == "" {
-		slog.Warn("HUMAN_TOKEN is empty: the human API is unauthenticated", "bind_addr", cfg.BindAddr)
+		// config.Load has already verified BindAddr is loopback in this case.
+		slog.Warn("HUMAN_TOKEN is empty: the human API is unauthenticated (loopback only)", "bind_addr", cfg.BindAddr)
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -111,9 +112,10 @@ func router(h *handler.Handler, cfg config.Config) http.Handler {
 	// middleware is per-group.
 	r.With(appmw.HumanAuthWS(cfg.HumanToken)).Get("/api/ws", h.UIWebSocket)
 
-	// Human API. HUMAN_TOKEN is optional (empty disables the check) and the
-	// listener defaults to loopback, so the MVP stays usable on one machine
-	// without pretending to be a multi-tenant service.
+	// Human API. HUMAN_TOKEN is optional (empty disables the check) only while
+	// the listener is loopback — config.Load rejects any other BIND_ADDR without
+	// a token — so the MVP stays usable on one machine without pretending to be
+	// a multi-tenant service.
 	r.Group(func(r chi.Router) {
 		r.Use(appmw.HumanAuth(cfg.HumanToken))
 

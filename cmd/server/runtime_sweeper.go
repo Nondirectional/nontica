@@ -104,7 +104,7 @@ func sweepOfflineRuntimeTasks(ctx context.Context, h *handler.Handler, cfg confi
 func sweepStaleActiveTasks(ctx context.Context, h *handler.Handler, cfg config.Config) {
 	failed, err := h.DB.ReclaimStaleActiveTasks(ctx, db.ReclaimStaleActiveTasksParams{
 		DispatchedStaleSecs: dispatchedStaleSecs,
-		RunningStaleSecs:    cfg.RuntimeReconnectGraceSeconds,
+		RunningStaleSecs:    cfg.RunningStaleSeconds,
 		StaleSecs:           cfg.RuntimeStaleSeconds,
 		MaxPerTick:          offlineTaskFailBatchSize,
 	})
