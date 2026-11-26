@@ -1,0 +1,216 @@
+-- Queries for the task table and its state machine.
+-- Derived from Multica (https://github.com/multica-ai/multica),
+-- pkg/db/queries/agent.sql ClaimAgentTask.
+
+-- name: CreateTask :one
+INSERT INTO task (agent_id, source, priority, prompt, cwd, model, thinking_level)
+VALUES (@agent_id, @source, @priority, @prompt, @cwd, @model, @thinking_level)
+RETURNING *;
+
+-- name: GetTask :one
+SELECT * FROM task WHERE id = @id;
+
+-- name: ListTasks :many
+SELECT * FROM task
+WHERE (sqlc.narg('status')::text IS NULL OR status = sqlc.narg('status')::text)
+  AND (sqlc.narg('agent_id')::uuid IS NULL OR agent_id = sqlc.narg('agent_id')::uuid)
+ORDER BY created_at DESC
+LIMIT @lim OFFSET @off;
+
+-- name: ClaimNextTask :one
+-- Claims the next queued task for one healthy runtime, enforcing agent-level and
+-- runtime-level concurrency caps. Callers must hold LockRuntimeClaimCapacity in
+-- the same transaction; that advisory lock is what makes the capacity reads and
+-- the claim atomic with respect to other claims on the same runtime.
+--
+-- dispatched_at is the claim generation: StartTaskForClaim / CompleteTask /
+-- FailTask all compare it before transitioning so a stale handler cannot
+-- overwrite a newer claim.
+UPDATE task
+SET status = 'dispatched',
+    runtime_id = @runtime_id,
+    dispatched_at = now()
+WHERE id = (
+    SELECT t.id
+    FROM task t
+    WHERE t.status = 'queued'
+      AND EXISTS (
+          SELECT 1
+          FROM agent a
+          JOIN agent_runtime r ON r.id = @runtime_id::uuid
+          WHERE a.id = t.agent_id
+            -- An unbound agent may run on any online runtime.
+            AND (a.runtime_id IS NULL OR a.runtime_id = @runtime_id::uuid)
+            AND r.status = 'online'
+            AND r.last_seen_at >= now() - make_interval(secs => @stale_secs::double precision)
+            AND (
+                SELECT count(*) FROM task active
+                WHERE active.agent_id = t.agent_id
+                  AND active.status IN ('dispatched', 'running')
+            ) < a.max_concurrent_tasks
+            AND (
+                SELECT count(*) FROM task active2
+                WHERE active2.runtime_id = @runtime_id::uuid
+                  AND active2.status IN ('dispatched', 'running')
+            ) < r.max_concurrent_tasks
+      )
+    ORDER BY t.priority DESC, t.created_at ASC, t.id ASC
+    LIMIT 1
+    FOR UPDATE SKIP LOCKED
+)
+RETURNING *;
+
+-- name: StartTaskForClaim :one
+-- Claim-generation CAS: only the exact (runtime_id, dispatched_at) pair the
+-- daemon received at claim time may transition the task to running.
+UPDATE task
+SET status = 'running',
+    started_at = now()
+WHERE id = @id
+  AND status = 'dispatched'
+  AND runtime_id = @runtime_id
+  AND dispatched_at = @dispatched_at
+  AND cancel_requested_at IS NULL
+RETURNING *;
+
+-- name: CompleteTask :one
+UPDATE task
+SET status = 'completed',
+    completed_at = now(),
+    result = @result,
+    session_id = COALESCE(NULLIF(@session_id::text, ''), session_id),
+    work_dir = COALESCE(NULLIF(@work_dir::text, ''), work_dir),
+    error = NULL
+WHERE id = @id AND status = 'running'
+RETURNING *;
+
+-- name: FailTask :one
+UPDATE task
+SET status = 'failed',
+    completed_at = now(),
+    error = @error,
+    failure_reason = NULLIF(@failure_reason::text, ''),
+    session_id = COALESCE(NULLIF(@session_id::text, ''), session_id),
+    work_dir = COALESCE(NULLIF(@work_dir::text, ''), work_dir)
+WHERE id = @id AND status IN ('dispatched', 'running')
+RETURNING *;
+
+-- name: RequestTaskCancel :one
+UPDATE task
+SET cancel_requested_at = now()
+WHERE id = @id AND status IN ('dispatched', 'running')
+RETURNING *;
+
+-- name: CancelQueuedTask :one
+UPDATE task
+SET status = 'cancelled', completed_at = now()
+WHERE id = @id AND status = 'queued'
+RETURNING *;
+
+-- name: ListCancelRequestedTaskIDsByRuntime :many
+-- Heartbeat fast path: the daemon asks "what should I interrupt?" every beat
+-- instead of polling each running task.
+SELECT id FROM task
+WHERE runtime_id = @runtime_id
+  AND status IN ('dispatched', 'running')
+  AND cancel_requested_at IS NOT NULL;
+
+-- name: MarkTaskCancelled :one
+UPDATE task
+SET status = 'cancelled', completed_at = now()
+WHERE id = @id
+  AND status IN ('dispatched', 'running')
+  AND cancel_requested_at IS NOT NULL
+RETURNING *;
+
+-- name: CreateRetryTask :one
+INSERT INTO task (
+    agent_id, runtime_id, source, status, priority, prompt, cwd,
+    model, thinking_level, attempt, max_attempts, parent_task_id
+)
+SELECT
+    parent.agent_id, NULL, parent.source, 'queued', parent.priority, parent.prompt, parent.cwd,
+    parent.model, parent.thinking_level, parent.attempt + 1, parent.max_attempts, parent.id
+FROM task AS parent
+WHERE parent.id = @parent_task_id
+  AND parent.cancel_requested_at IS NULL
+RETURNING *;
+
+-- name: FailTasksForOfflineRuntimes :many
+-- Fails in-flight tasks whose runtime has stayed offline past the reconnect
+-- grace. Bounded per tick so a large backlog cannot monopolise the sweeper.
+-- Retry scheduling happens in Go (service layer), not in this statement.
+WITH victims AS (
+    SELECT task.id
+    FROM task
+    JOIN agent_runtime runtime ON runtime.id = task.runtime_id
+    WHERE task.status IN ('dispatched', 'running')
+      AND runtime.status = 'offline'
+      AND COALESCE(runtime.last_seen_at, runtime.created_at) <
+          now() - make_interval(secs => @reconnect_grace_secs::double precision)
+    ORDER BY COALESCE(runtime.last_seen_at, runtime.created_at), task.created_at
+    LIMIT @max_per_tick::int
+    FOR UPDATE OF task SKIP LOCKED
+)
+UPDATE task AS t
+SET status = 'failed',
+    completed_at = now(),
+    error = 'runtime went offline',
+    failure_reason = 'runtime_offline'
+FROM victims
+WHERE t.id = victims.id AND t.status IN ('dispatched', 'running')
+RETURNING t.*;
+
+-- name: FailActiveTasksForRuntime :many
+-- Daemon recovery: fail every in-flight task still bound to a runtime that a
+-- freshly started daemon owns. Those tasks were claimed by a previous daemon
+-- process that died before reporting a terminal state, so no other process can
+-- still be running them. Retry scheduling happens in Go (service layer).
+UPDATE task
+SET status = 'failed',
+    completed_at = now(),
+    error = 'daemon restarted before task finished',
+    failure_reason = 'runtime_recovery'
+WHERE id IN (
+    SELECT t.id FROM task t
+    WHERE t.runtime_id = @runtime_id
+      AND t.status IN ('dispatched', 'running')
+    FOR UPDATE SKIP LOCKED
+)
+RETURNING *;
+
+-- name: ReclaimStaleActiveTasks :many
+-- Sweeper safety net for tasks no daemon will ever report on: the claim
+-- response was lost, the daemon was kill -9'd between claims, or a task stayed
+-- "running" after its runtime's last heartbeat. A task is only reclaimed once
+-- its runtime is offline or its heartbeat is stale, so a healthy long-running
+-- task is never touched.
+UPDATE task
+SET status = 'failed',
+    completed_at = now(),
+    error = 'runtime went offline or task was orphaned',
+    failure_reason = 'runtime_offline'
+-- The runtime check is an anti-join on purpose: a nullable side of an outer
+-- join cannot be locked, and FOR UPDATE SKIP LOCKED is what makes concurrent
+-- sweepers safe.
+WHERE id IN (
+    SELECT t.id
+    FROM task t
+    WHERE (
+            t.status = 'dispatched'
+            AND t.dispatched_at < now() - make_interval(secs => @dispatched_stale_secs::double precision)
+            OR t.status = 'running'
+            AND COALESCE(t.started_at, t.dispatched_at) <
+                now() - make_interval(secs => @running_stale_secs::double precision)
+          )
+      AND NOT EXISTS (
+            SELECT 1 FROM agent_runtime r
+            WHERE r.id = t.runtime_id
+              AND r.status = 'online'
+              AND r.last_seen_at >= now() - make_interval(secs => @stale_secs::double precision)
+          )
+    ORDER BY t.created_at
+    LIMIT @max_per_tick::int
+    FOR UPDATE SKIP LOCKED
+)
+RETURNING *;

@@ -1,0 +1,81 @@
+# ================================================================
+# nontica — repo ignore rules
+#
+# 原则：只忽略「本地产物 / 凭据 / 工具运行时状态」。
+# 以下内容必须入库，不要加规则忽略它们：
+#   - pkg/db/generated/   sqlc 生成代码（CI 不跑 sqlc）
+#   - .trellis/tasks/**   含 *.jsonl 上下文清单、research/、prd.md
+#   - .pi-loop.json       持久化 cron 定义
+#
+# 规则尽量用前导 `/` 锚定到仓库根：裸写 `nontica` 会连
+# `cmd/nontica/` 整个源码目录一起忽略。
+# ================================================================
+
+# ---- Go 构建产物 ------------------------------------------------
+/bin/
+/build/
+/dist/
+/out/
+# 根目录直接 go build 出来的二进制
+/nontica
+/nontica-server
+/nontica.exe
+/nontica-server.exe
+# 其它平台的可执行/动态库产物
+*.exe
+*.dll
+*.dylib
+*.so
+
+# ---- 测试 / 覆盖率 / profile ------------------------------------
+*.test
+*.coverprofile
+coverage.out
+coverage.html
+coverage.txt
+*.prof
+*.pprof
+
+# ---- 本地环境 / 凭据 --------------------------------------------
+.env
+.env.*
+!.env.example
+!.env.sample
+!.env.template
+*.local.yaml
+*.local.yml
+*.secret
+/secrets/
+
+# ---- 运行期状态 --------------------------------------------------
+/tmp/
+/logs/
+*.log
+*.pid
+*.pid.lock
+
+# pi 本地配置（settings / extensions / prompts / agents，按机器、按人而异）
+/.pi/
+
+# agent 技能/配置目录（trellis 脚手架生成，可重新 init）
+/.agents/
+
+# pi-loop（多会话调度锁）。.pi-loop.json 是持久化任务定义，保留入库
+.pi-loop.json.lock
+
+# ---- 编辑器 / 操作系统 ------------------------------------------
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# ---- 依赖 / 缓存 ------------------------------------------------
+node_modules/
+.cache/
+
+# 注：.trellis/ 自己的运行时状态（.runtime/、.developer、任务内 *.tmp 等）
+# 由 .trellis/.gitignore 负责，不在此重复。

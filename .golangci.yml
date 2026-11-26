@@ -1,0 +1,29 @@
+version: "2"
+
+linters:
+  default: none
+  enable:
+    - errcheck
+    - govet
+    - staticcheck
+    - ineffassign
+    - unused
+  # gosec intentionally disabled for the MVP.
+  settings:
+    govet:
+      enable-all: true
+      disable:
+        - fieldalignment
+  exclusions:
+    rules:
+      # sqlc-generated code is not hand-maintained.
+      - path: pkg/db/generated/
+        linters:
+          - errcheck
+          - govet
+          - staticcheck
+          - ineffassign
+          - unused
+
+formatters:
+  enable: []

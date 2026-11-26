@@ -1,0 +1,234 @@
+// Package protocol defines the wire format shared by the server and the daemon.
+//
+// Derived from Multica (https://github.com/multica-ai/multica), pkg/protocol.
+package protocol
+
+import "encoding/json"
+
+// Message is the WebSocket envelope: {"type": "...", "payload": {...}}.
+type Message struct {
+	Type    string          `json:"type"`
+	Payload json.RawMessage `json:"payload,omitempty"`
+}
+
+// Daemon-facing event types (server → daemon).
+const (
+	EventTaskAvailable           = "daemon:task_available"
+	EventTaskCancelled           = "daemon:task_cancelled"
+	EventTaskSupplementAvailable = "daemon:task_supplement_available"
+	EventHeartbeat               = "daemon:heartbeat"
+	EventHeartbeatAck            = "daemon:heartbeat_ack"
+)
+
+// ServerCapabilityRPCV1 marks a server that understands the RPC-style daemon
+// heartbeat ack (cancel_task_ids piggy-backing on the heartbeat response).
+const ServerCapabilityRPCV1 = "rpc-v1"
+
+// TaskAvailablePayload wakes a daemon so it claims work. It is content-free:
+// the task body is never pushed, only the claim hint.
+type TaskAvailablePayload struct {
+	RuntimeID string `json:"runtime_id"`
+	TaskID    string `json:"task_id,omitempty"`
+}
+
+// TaskCancelledPayload tells a daemon to interrupt a running task. The daemon
+// confirms with POST /api/daemon/tasks/{id}/cancel-ack.
+type TaskCancelledPayload struct {
+	TaskID string `json:"task_id"`
+}
+
+// TaskSupplementAvailablePayload tells a daemon that a steering message is
+// waiting to be claimed for the task.
+type TaskSupplementAvailablePayload struct {
+	TaskID string `json:"task_id"`
+}
+
+// DaemonHeartbeatRequestPayload is sent over the WS heartbeat frame.
+type DaemonHeartbeatRequestPayload struct {
+	RuntimeID string `json:"runtime_id"`
+}
+
+// DaemonHeartbeatAckPayload is the reply to a daemon heartbeat. CancelTaskIDs
+// carries cancellation requests so the daemon does not need a second poll,
+// and RuntimeGone tells it to re-register.
+type DaemonHeartbeatAckPayload struct {
+	RuntimeID          string   `json:"runtime_id"`
+	Status             string   `json:"status"`
+	ServerCapabilities []string `json:"server_capabilities,omitempty"`
+	CancelTaskIDs      []string `json:"cancel_task_ids,omitempty"`
+	RuntimeGone        bool     `json:"runtime_gone,omitempty"`
+}
+
+// DaemonRegisterRequest registers one daemon (a machine) and its provider
+// runtimes. One runtime row exists per (daemon_id, provider).
+type DaemonRegisterRequest struct {
+	DaemonID   string                  `json:"daemon_id"`
+	DeviceName string                  `json:"device_name"`
+	CLIVersion string                  `json:"cli_version"`
+	Runtimes   []DaemonRegisterRuntime `json:"runtimes"`
+}
+
+// DaemonRegisterRuntime describes one provider runtime owned by a daemon.
+type DaemonRegisterRuntime struct {
+	Provider           string `json:"provider"`
+	CLIVersion         string `json:"cli_version,omitempty"`
+	MaxConcurrentTasks int    `json:"max_concurrent_tasks,omitempty"`
+}
+
+// DaemonRegisterResponse echoes the runtime rows the server now considers
+// registered, so the daemon can heartbeat and claim by runtime_id.
+type DaemonRegisterResponse struct {
+	Runtimes []RegisteredRuntime `json:"runtimes"`
+}
+
+// RegisteredRuntime is the server-side view of a runtime after registration.
+type RegisteredRuntime struct {
+	ID                 string `json:"id"`
+	Provider           string `json:"provider"`
+	Status             string `json:"status"`
+	DeviceName         string `json:"device_name,omitempty"`
+	MaxConcurrentTasks int32  `json:"max_concurrent_tasks"`
+}
+
+// ClaimTasksRequest asks for up to MaxTasks queued tasks across RuntimeIDs.
+// Claiming only ever happens over HTTP: the WS channel carries wake-ups, never
+// task bodies.
+type ClaimTasksRequest struct {
+	DaemonID   string   `json:"daemon_id"`
+	RuntimeIDs []string `json:"runtime_ids"`
+	MaxTasks   int      `json:"max_tasks"`
+}
+
+// ClaimTasksResponse is the claim result.
+type ClaimTasksResponse struct {
+	Tasks []ClaimedTask `json:"tasks"`
+}
+
+// ClaimedTask is one task handed to a daemon. DispatchedAt is the claim
+// generation and must be echoed back on start.
+type ClaimedTask struct {
+	ID            string `json:"id"`
+	AgentID       string `json:"agent_id"`
+	RuntimeID     string `json:"runtime_id"`
+	Status        string `json:"status"`
+	Priority      int32  `json:"priority"`
+	Prompt        string `json:"prompt"`
+	Cwd           string `json:"cwd"`
+	Model         string `json:"model,omitempty"`
+	ThinkingLevel string `json:"thinking_level,omitempty"`
+	DispatchedAt  string `json:"dispatched_at"`
+}
+
+// TaskStatusResponse is the daemon's authoritative cancellation view.
+type TaskStatusResponse struct {
+	TaskID             string `json:"task_id"`
+	Status             string `json:"status"`
+	CancelRequested    bool   `json:"cancel_requested"`
+	SupplementsPending int64  `json:"supplements_pending"`
+}
+
+// StartTaskRequest acknowledges a claim. RuntimeID + DispatchedAt form the
+// generation CAS; a stale pair is rejected with 409.
+type StartTaskRequest struct {
+	RuntimeID    string `json:"runtime_id"`
+	DispatchedAt string `json:"dispatched_at"`
+}
+
+// TaskMessage is one transcript entry reported by the daemon. Seq is assigned
+// by the daemon and must increase within a task. IdempotencyKey, when set,
+// derives a stable row id so a retried batch does not duplicate entries.
+type TaskMessage struct {
+	IdempotencyKey  string          `json:"idempotency_key,omitempty"`
+	Seq             int32           `json:"seq"`
+	Type            string          `json:"type"`
+	Tool            string          `json:"tool,omitempty"`
+	CallID          string          `json:"call_id,omitempty"`
+	Content         string          `json:"content,omitempty"`
+	Input           json.RawMessage `json:"input,omitempty"`
+	Output          string          `json:"output,omitempty"`
+	OutputTruncated *bool           `json:"output_truncated,omitempty"`
+}
+
+// ReportTaskMessagesRequest batches transcript entries in one request.
+type ReportTaskMessagesRequest struct {
+	Messages []TaskMessage `json:"messages"`
+}
+
+// ReportTaskMessagesResponse reports how many rows were actually inserted
+// (replayed idempotency keys are silently ignored).
+type ReportTaskMessagesResponse struct {
+	Created int64 `json:"created"`
+}
+
+// TaskUsageEntry is one model usage counter reported at terminal time.
+type TaskUsageEntry struct {
+	Model      string `json:"model,omitempty"`
+	Input      int64  `json:"input"`
+	Output     int64  `json:"output"`
+	CacheRead  int64  `json:"cache_read"`
+	CacheWrite int64  `json:"cache_write"`
+}
+
+// TaskResult is the JSONB payload persisted on successful completion.
+type TaskResult struct {
+	Output    string           `json:"output,omitempty"`
+	SessionID string           `json:"session_id,omitempty"`
+	WorkDir   string           `json:"work_dir,omitempty"`
+	Usage     []TaskUsageEntry `json:"usage,omitempty"`
+}
+
+// TaskCompleteRequest reports a successful run.
+type TaskCompleteRequest struct {
+	Output    string           `json:"output"`
+	SessionID string           `json:"session_id"`
+	WorkDir   string           `json:"work_dir"`
+	Usage     []TaskUsageEntry `json:"usage,omitempty"`
+}
+
+// TaskFailRequest reports a failed run. FailureReason is a controlled
+// vocabulary word (runtime_offline / runtime_recovery / timeout /
+// provider_network / agent_error).
+type TaskFailRequest struct {
+	Error         string           `json:"error"`
+	FailureReason string           `json:"failure_reason"`
+	SessionID     string           `json:"session_id"`
+	WorkDir       string           `json:"work_dir"`
+	Usage         []TaskUsageEntry `json:"usage,omitempty"`
+}
+
+// TaskCancelAckRequest confirms that a cancelled task's process is gone.
+type TaskCancelAckRequest struct {
+	Output    string `json:"output,omitempty"`
+	SessionID string `json:"session_id,omitempty"`
+	WorkDir   string `json:"work_dir,omitempty"`
+}
+
+// RecoverOrphansRequest asks the server to fail tasks still bound to one of
+// this daemon's runtimes. DaemonID is checked against the runtime owner so one
+// daemon cannot reclaim another's work.
+type RecoverOrphansRequest struct {
+	DaemonID string `json:"daemon_id"`
+}
+
+// RecoverOrphansResponse reports how many orphaned tasks were failed and how
+// many retries were queued for them.
+type RecoverOrphansResponse struct {
+	Recovered int `json:"recovered"`
+	Retried   int `json:"retried"`
+}
+
+// SupplementsResponse returns the steering messages claimed for a task.
+type SupplementsResponse struct {
+	Supplements []Supplement `json:"supplements"`
+}
+
+// Supplement is a pending steering message.
+type Supplement struct {
+	ID      string `json:"id"`
+	Message string `json:"message"`
+}
+
+// AckSupplementRequest acknowledges delivery of a steering message.
+type AckSupplementRequest struct {
+	Status string `json:"status"`
+}

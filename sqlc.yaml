@@ -1,0 +1,31 @@
+version: "2"
+
+sql:
+  - engine: "postgresql"
+    schema: "pkg/db/migrations/001_init.up.sql"
+    queries: "pkg/db/queries"
+    gen:
+      go:
+        package: "db"
+        out: "pkg/db/generated"
+        sql_package: "pgx/v5"
+        emit_json_tags: false
+        emit_pointers_for_null_types: false
+        emit_empty_slices: true
+        overrides:
+          - db_type: "pg_catalog.timestamptz"
+            go_type:
+              import: "github.com/jackc/pgx/v5/pgtype"
+              type: "Timestamptz"
+          - db_type: "pg_catalog.uuid"
+            go_type:
+              import: "github.com/jackc/pgx/v5/pgtype"
+              type: "UUID"
+          - db_type: "jsonb"
+            go_type:
+              type: "byte"
+              slice: true
+          - db_type: "json"
+            go_type:
+              type: "byte"
+              slice: true
