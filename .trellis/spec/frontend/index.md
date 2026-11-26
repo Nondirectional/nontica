@@ -1,11 +1,12 @@
 # Frontend Development Guidelines
 
-> Conventions for `desktop/` — the Electron app of nontica (electron-vite 6, React 19, TypeScript strict, Tailwind v4, `@non/ui`). The renderer talks to `nontica-server` over loopback HTTP (writes) and WebSocket (`GET /api/ws`, all reads); it never touches Node directly.
+> Conventions for `desktop/` — the Electron app of nontica (electron-vite 6, React 19, TypeScript strict, Tailwind v4, `@non/ui`). The renderer talks to `nontica-server` over HTTP (writes) and WebSocket (`GET /api/ws`, all reads) at the URL main hands it (`SupervisorStatus.httpUrl` / `wsUrl` — loopback by default, a specific `bind_addr` otherwise); it never touches Node directly.
 
 ## Pre-Development Checklist
 
 - [ ] Read [Quality Guidelines](./quality-guidelines.md) §Toolchain before running anything (`pnpm -C desktop …`, the `@non/ui` source-direct quirk, the headless-GUI caveat)
 - [ ] Touching the main process (supervisor / IPC / tray)? Read [Directory Structure](./directory-structure.md) §Process boundary and §Security baseline — `sandbox: true` + `contextIsolation: true` are non-negotiable
+- [ ] Changing how the desktop reaches the server (`bind_addr`, URLs, probes)? Read [Directory Structure](./directory-structure.md) §Server address — every local dial goes through `connectableHost`
 - [ ] Touching task/runtime data? Read [State Management](./state-management.md) — WS events are the only source of truth, HTTP polling is forbidden (D2)
 - [ ] Adding a UI control? Read [Component Guidelines](./component-guidelines.md) — `@non/ui` first, business widgets live under `features/`
 - [ ] Writing any hook or async effect? Read [Hook Guidelines](./hook-guidelines.md) — `useSyncExternalStore` selectors must be stable
@@ -24,7 +25,7 @@
 
 | Guide | Description | Status |
 |-------|-------------|--------|
-| [Directory Structure](./directory-structure.md) | `desktop/src` layout, main/preload/renderer boundary, IPC channel naming, config file locations | Filled |
+| [Directory Structure](./directory-structure.md) | `desktop/src` layout, main/preload/renderer boundary, IPC channel naming, config file locations, `bind_addr` / `connectableHost` server-address rule | Filled |
 | [Component Guidelines](./component-guidelines.md) | `@non/ui` usage rules, mandatory wiring, business widgets in `features/`, Markdown/shiki, Chinese copy | Filled |
 | [Hook Guidelines](./hook-guidelines.md) | `useSyncExternalStore` store hooks, stable selectors, WS reconnect/subscribe effects, IPC subscriptions | Filled |
 | [State Management](./state-management.md) | Single `RealtimeStore`, snapshot-replaces/upsert-by-id, `seq` dedup, supervisor state machine and transitions | Filled |

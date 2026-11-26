@@ -8,6 +8,7 @@
 - [ ] Touching SQL or the task state machine? Read [Database Guidelines](./database-guidelines.md) §Query conventions (lock order, CAS, retry whitelist, orphan recovery)
 - [ ] Porting code from Multica? Add the attribution header (see Quality §Attribution)
 - [ ] Run `sqlc generate` after editing `pkg/db/queries/*.sql`; commit `pkg/db/generated`
+- [ ] Touching listener / env config (`BIND_ADDR`, `HUMAN_TOKEN`, sweeper knobs)? Read [Quality Guidelines](./quality-guidelines.md#listener-exposure-internalconfigconfiggo-since-11-26-server-expose) §Listener exposure — non-loopback without a token must fail in `Load()`
 
 ## Quality Check
 
@@ -16,6 +17,7 @@
 - [ ] Daemon API changes keep terminal reports idempotent (200 on already-terminal rows)
 - [ ] Any new retry path checks `cancel_requested_at IS NULL`
 - [ ] New task/runtime/agent mutation broadcasts the matching `ui:*` frame **after** commit; sweeper paths go through `NotifyTasksChanged` / `NotifyRuntimesChanged`
+- [ ] A new `BIND_ADDR` spelling? Add a row to `TestIsLoopbackBind` / `TestLoad_BindAddrRequiresToken` (`internal/config/config_test.go`) — hostnames and brackets are non-loopback by design
 
 ## Guidelines Index
 
@@ -24,6 +26,6 @@
 | [Directory Structure](./directory-structure.md) | Module organization — see the layout table in Quality Guidelines for now | Partial |
 | [Database Guidelines](./database-guidelines.md) | sqlc conventions, migrations, task CAS pattern, orphan recovery, sqlc gotchas | Filled |
 | [Error Handling](./error-handling.md) | Daemon API status-code matrix lives in Quality §Errors | Partial |
-| [Quality Guidelines](./quality-guidelines.md) | Toolchain, layout, attribution, cancellation/process/goroutine/logging rules, review-derived rules | Filled |
+| [Quality Guidelines](./quality-guidelines.md) | Toolchain, layout, attribution, cancellation/process/goroutine/logging rules, review-derived rules, §Listener exposure (`IsLoopbackBind` + sweeper knobs) | Filled |
 | [Logging Guidelines](./logging-guidelines.md) | Keys and levels live in Quality §Logging | Partial |
 | [Human-side WebSocket](./quality-guidelines.md#human-side-websocket-get-apiws-internaluiws) | `internal/uiws` hub, `ui:*` frames, hook rule (commit → notify), snapshot ordering, auth + origin | Filled |

@@ -1,0 +1,6 @@
+{"file": ".trellis/spec/backend/index.md", "reason": "后端质量检查项逐条过"}
+{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "核对测试覆盖与工具链结果"}
+{"file": ".trellis/spec/frontend/index.md", "reason": "核对 tsc 0 错误、vitest 全绿、build 通过"}
+{"file": ".trellis/spec/frontend/type-safety.md", "reason": "核对 DesktopConfig 三处类型同步、无 any"}
+{"file": ".trellis/tasks/11-26-server-expose/prd.md", "reason": "逐条核对 AC1–AC8"}
+{"file": ".trellis/tasks/11-26-server-expose/design.md", "reason": "核对行为矩阵 8 行与实现一致；sweeper 只改 :107"}

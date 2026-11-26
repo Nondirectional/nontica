@@ -48,9 +48,9 @@ webPreferences: { preload, contextIsolation: true, nodeIntegration: false, sandb
 ```
 
 - **main** owns processes and files; it never imports business logic and never imports renderer code.
-- **renderer** owns business state; it reaches main only through `window.nontica` and reaches the server only over loopback HTTP/WS.
+- **renderer** owns business state; it reaches main only through `window.nontica` and reaches the server only over HTTP/WS at the URL main hands it in `SupervisorStatus` (`httpUrl` / `wsUrl`). The server is normally loopback; a specific `bind_addr` (ZeroTier / LAN IP) makes that URL non-loopback — see §Server address below.
 - **preload** is the single bridge. `contextBridge.exposeInMainWorld('nontica', bridge)` where `bridge: NonticaBridge` is a typed whitelist (`getStatus`, `onStatus`, `restart`, `quit`, `selectDirectory`, `getConfig`, `saveConfig`, `readLog`). To add a capability: extend `NonticaBridge` + `shared/types.ts`, add an `ipcMain.handle` in `ipc.ts`, then the preload method — in that order.
-- CSP in `renderer/index.html`: `default-src 'self'; connect-src 'self' ws://127.0.0.1:* ws://localhost:* http://127.0.0.1:* http://localhost:*`. Any new remote origin must be added there explicitly.
+- CSP in `renderer/index.html`: `default-src 'self'; connect-src 'self' ws://127.0.0.1:* ws://localhost:* http://127.0.0.1:* http://localhost:*`. Any new remote origin must be added there explicitly. **As of 11-26-server-expose this still lists loopback only** — a `bind_addr` of a specific IP yields a non-loopback `wsUrl` that the CSP blocks; the remote-client task (11-26-desktop-remote-client, R6) owns making `connect-src` follow the configured origin. Do not widen it ad hoc.
 
 ## IPC channel naming
 
@@ -76,3 +76,21 @@ webPreferences: { preload, contextIsolation: true, nodeIntegration: false, sandb
 | Binaries (packaged) | `process.resourcesPath/bin/<name>` | `electron-builder.yml` `extraResources` |
 
 `REQUIRED_BINARIES = ['nontica-server', 'nontica', 'nontica-migrate']`; any missing → supervisor `unavailable` (the UI tells the user to run `make build-desktop`), never a crash.
+
+## Server address: `bind_addr` and `connectableHost` (since 11-26-server-expose)
+
+`desktop.json` gained `bind_addr` (default `'127.0.0.1'`). It is passed to the server as `BIND_ADDR`, and the Go side refuses non-loopback without `HUMAN_TOKEN` (backend spec §Listener exposure), so the desktop config pairs it with `human_token`.
+
+```ts
+// supervisor-logic.ts
+export function connectableHost(bindAddr: string): string
+//   '' | '0.0.0.0' | '::' | '[::]' → '127.0.0.1'      (wildcard: local clients use loopback)
+//   bare IPv6 (contains ':', not starting '[') → `[addr]`  (URL / connect() spelling)
+//   anything else (IPv4, hostname, '[fd00::1]') → unchanged
+export function buildHttpUrl(bindAddr: string, port: number): string   // http://<connectableHost>:<port>
+export function buildWsUrl(bindAddr: string, port: number, humanToken: string): string // …/api/ws[?token=]
+```
+
+**Rule: every dial the desktop itself makes goes through `connectableHost(cfg.bind_addr)`** — `probeHealth(port, host)`, `portListening(port, host, timeout?)`, `waitHealth(port, host)`, and the `server_url` written into `desktop-daemon.yaml`. The first implementation left these four on `127.0.0.1` and a server bound to a ZeroTier IP was unreachable from its own supervisor (`refused` → spawn → `health-timeout` → `degraded`). Kernel-local routing means a specific IP still never leaves the machine.
+
+`parseConfigPatch` validation for `bind_addr` (`isListenAddress`): non-empty, no whitespace, no scheme, **no port / path / CIDR** — `host:80`, `example.com/path`, `0.0.0.0/0`, `[::1]:8080` are rejected because `connectableHost` would otherwise build `http://host:80:8080`. `applyConfigDefaults` trims a hand-edited value. Tests: `config-merge.test.ts` (IPv6 bare/bracketed accepted, six rejected shapes), `supervisor-logic.test.ts` (`connectableHost` table + URL builders), real-binary check of the full `bind_addr=<ZT IP>` path recorded in the task's `implement.md`.

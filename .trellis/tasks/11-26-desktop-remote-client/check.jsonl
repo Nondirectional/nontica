@@ -1,0 +1,6 @@
+{"file": ".trellis/spec/frontend/index.md", "reason": "质量检查项逐条过（tsc 0 错误、vitest 全绿、build 产物 .cjs、无新 ipcRenderer、中文文案）"}
+{"file": ".trellis/spec/frontend/directory-structure.md", "reason": "核对安全基线未被放宽（sandbox/contextIsolation）、IPC 新能力按 whitelist→ipcMain→preload 顺序、CSP 变更有记录"}
+{"file": ".trellis/spec/frontend/state-management.md", "reason": "核对 remote 态的 transitions 完整、WS 仍为唯一数据源"}
+{"file": ".trellis/spec/frontend/type-safety.md", "reason": "核对 shared/types.ts 变更与 main/preload/renderer 三处同步"}
+{"file": ".trellis/tasks/11-26-desktop-remote-client/prd.md", "reason": "逐条核对 AC1–AC9 与 Q1 结论"}
+{"file": ".trellis/tasks/11-26-desktop-remote-client/design.md", "reason": "核对实现与设计一致：remote 分叉位置、retarget 单连接、CSP 只一处生效"}

@@ -1,0 +1,5 @@
+{"file": ".trellis/spec/backend/index.md", "reason": "后端开发前检查清单与质量检查项"}
+{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "Go 工具链/质量门、attribution 头（移植 multica autostart 需加版权头）、日志规则"}
+{"file": ".trellis/spec/backend/directory-structure.md", "reason": "cmd/ 下新文件的放置约定（按 GOOS 分文件）"}
+{"file": ".trellis/tasks/11-26-remote-control/prd.md", "reason": "父任务 D1–D5 与拓扑约束"}
+{"file": ".trellis/tasks/11-26-daemon-autostart/design.md", "reason": "spec/state 结构、平台 seam、systemd unit 内容与标记检查的唯一技术依据"}
