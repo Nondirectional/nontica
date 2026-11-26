@@ -65,7 +65,7 @@ EOF
 
 ## API
 
-人类 API（无认证）：
+人类 API（`HUMAN_TOKEN` 非空时需要 `Authorization: Bearer`；默认为空 = 不鉴权，仅监听回环）：
 
 | 方法/路径 | 说明 |
 |---|---|
@@ -76,6 +76,9 @@ EOF
 | `GET /api/tasks/{id}/messages?after_seq=` | 事件流（text / thinking / tool_use / tool_result / status / error） |
 | `POST /api/tasks/{id}/cancel` | 取消 |
 | `POST /api/tasks/{id}/steer` `{message}` | 插话（任务须 running） |
+| `GET /api/ws` | 人类侧实时推送（WebSocket）：连接后先收 `ui:snapshot`，之后收 `ui:task` / `ui:messages` / `ui:runtime` / `ui:agent` 增量；上行仅 `ui:subscribe {task_id, after_seq}` 与 `ui:pong` |
+
+`/api/ws` 的鉴权同上，但浏览器 `WebSocket` 不能带 header，所以也接受 `?token=`（与 header 等价）。握手前校验 Origin：只放行回环地址、`file://`（打包后的桌面应用）与无 Origin 的非浏览器客户端。桌面应用的全部实时数据都来自这条通道，**不做 HTTP 轮询**。
 
 daemon API（`Authorization: Bearer <DAEMON_TOKEN>`）与 WS 协议见 `internal/protocol/messages.go`。
 
@@ -107,6 +110,65 @@ daemon（`~/.nontica/config.yaml`，CLI 可用 `NONTICA_SERVER_URL` / `NONTICA_D
 | `agent_timeout` | `0` | 单任务上限，0 = 不限 |
 | `pi_executable` | `pi` | pi 可执行文件路径 |
 
+## 桌面应用
+
+`desktop/` 是一个 Electron 应用（React 19 + [`@non/ui`](https://github.com/Nondirectional/non-ui-kit) + Tailwind v4），
+把 server 与 daemon 作为子进程托管起来：关窗口只是隐藏到托盘，托盘「退出」才停服务。
+所有任务 / 消息 / runtime 状态都经 `GET /api/ws` 推送，界面不做轮询。
+
+### 前置
+
+- Postgres（不内嵌）。本地没有的话一行起一个：
+
+  ```bash
+  docker run -d --name nontica-postgres -p 5433:5432 -e POSTGRES_USER=nontica -e POSTGRES_PASSWORD=nontica -e POSTGRES_DB=nontica postgres:17
+  ```
+
+- Node 22 + pnpm；开发模式还需要 Go（打包用的二进制由 Go 构建）。
+- 本机已安装 `pi` 并配好模型（daemon 用真实 HOME 调用 pi，凭据读取方式与 CLI 一致）。
+
+### 构建与运行
+
+```bash
+make build-desktop        # desktop/bin/{nontica-server,nontica,nontica-migrate}
+pnpm -C desktop install    # 首次
+pnpm -C desktop dev         # 开发模式（热更新），二进制从 desktop/bin/ 读取
+pnpm -C desktop build       # tsc 之外的产物构建：out/{main,preload,renderer}
+pnpm -C desktop dist        # 打包 → desktop/release/nontica-<version>.AppImage（Linux）
+```
+
+`pnpm -C desktop typecheck` 与 `pnpm -C desktop test`（vitest）是提交前的质量门。
+打包态的三个二进制位于 `resources/bin/`（electron-builder `extraResources`）；应用自身不触发 Go 构建。
+
+### 首次启动
+
+1. 应用在 `~/.nontica/desktop.json` 生成默认配置（权限 0600）：
+
+   | 键 | 默认值 | 说明 |
+   |---|---|---|
+   | `database_url` | `""` | 空 → 回退环境变量 `DATABASE_URL` |
+   | `port` | `8080` | server 端口 |
+   | `daemon_token` | 随机生成 | 应用与 server/daemon 之间的 Bearer token |
+   | `human_token` | `""` | 空 = `/api/*` 不鉴权 |
+   | `max_concurrent` | `4` | daemon 并发槽位 |
+   | `pi_executable` | `pi` | pi 可执行文件路径 |
+
+2. 依次执行：`nontica-migrate`（迁移）→ 探测 `127.0.0.1:<port>/api/health` →
+   - 已有 nontica server 在跑：**直接复用**，不再拉起第二个；
+   - 端口被别的程序占用：状态「异常（端口被占用）」；
+   - 否则自己拉起 `nontica-server`，等 health 通过（≤ 15s）。
+3. 拉起 `nontica daemon start --foreground`（配置写在 `~/.nontica/desktop-daemon.yaml`）。
+
+连不上数据库时界面显示「数据库不可达」并给出上面的 Docker 命令；改好 `database_url` 后点「重启服务」。
+server / daemon 的 stdout+stderr 逐行追加到 `~/.nontica/desktop.log`，界面右上「日志」可看尾部。
+
+### 已知限制
+
+- 复用已有 server 时不校验其 `DAEMON_TOKEN` 是否与本机一致；不一致时 daemon 注册 401，状态「异常」，看日志即可定位。
+- 消息流只渲染最近 500 条（向上可继续加载），超长任务可能有卡顿；没有虚拟列表。
+- 只保证 Linux AppImage；mac / win 的 electron-builder 目标为空。
+- 界面无设置页：改配置请直接编辑 `~/.nontica/desktop.json`。
+
 ## 开发
 
 ```bash
@@ -116,6 +178,8 @@ make lint         # golangci-lint
 make sqlc         # 由 pkg/db/queries 生成 pkg/db/generated
 make migrate / migrate-down
 make dev-up / dev-down
+make build-desktop / desktop-dev / desktop-dist   # 桌面应用
+pnpm -C desktop typecheck && pnpm -C desktop test  # 桌面应用质量门
 ```
 
 ## 目录

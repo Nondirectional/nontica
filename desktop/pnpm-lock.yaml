@@ -9,8 +9,8 @@ importers:
   .:
     dependencies:
       '@non/ui':
-        specifier: file:../../non-ui-kit
-        version: file:../../non-ui-kit(@types/react-dom@19.3.0(@types/react@19.3.2))(@types/react@19.3.2)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+        specifier: github:Nondirectional/non-ui-kit#46274efda9a015c5d024691b57e707a3e6120b80
+        version: https://codeload.github.com/Nondirectional/non-ui-kit/tar.gz/46274efda9a015c5d024691b57e707a3e6120b80(@types/react-dom@19.3.0(@types/react@19.3.2))(@types/react@19.3.2)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       '@shikijs/engine-javascript':
         specifier: 4.6.0
         version: 4.6.0
@@ -345,8 +345,9 @@ packages:
     resolution: {integrity: sha512-jCs9ldd7NwzpgXDIf6P3+NrHh9/sD6CQdxHyjQI+h/6rDNo88ypBxxz45UDuZHz9r3tNz7N/VInSVoVdtXEI4A==}
     engines: {node: ^14.21.3 || >=16}
 
-  '@non/ui@file:../../non-ui-kit':
-    resolution: {directory: ../../non-ui-kit, type: directory}
+  '@non/ui@https://codeload.github.com/Nondirectional/non-ui-kit/tar.gz/46274efda9a015c5d024691b57e707a3e6120b80':
+    resolution: {gitHosted: true, integrity: sha512-FlHJDvgmIYETCxZyEKv16sRl2U8DdNchRO9540R5+5cqpEUg4K0TpMQXLGF0fq5DxljsRsejhK4CfqGM1yHcog==, tarball: https://codeload.github.com/Nondirectional/non-ui-kit/tar.gz/46274efda9a015c5d024691b57e707a3e6120b80}
+    version: 0.5.0
     peerDependencies:
       react: ^19
       react-dom: ^19
@@ -3327,7 +3328,7 @@ snapshots:
 
   '@noble/hashes@1.8.0': {}
 
-  '@non/ui@file:../../non-ui-kit(@types/react-dom@19.3.0(@types/react@19.3.2))(@types/react@19.3.2)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)':
+  '@non/ui@https://codeload.github.com/Nondirectional/non-ui-kit/tar.gz/46274efda9a015c5d024691b57e707a3e6120b80(@types/react-dom@19.3.0(@types/react@19.3.2))(@types/react@19.3.2)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)':
     dependencies:
       '@radix-ui/react-checkbox': 1.4.1(@types/react-dom@19.3.0(@types/react@19.3.2))(@types/react@19.3.2)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       '@radix-ui/react-dialog': 1.3.1(@types/react-dom@19.3.0(@types/react@19.3.2))(@types/react@19.3.2)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)

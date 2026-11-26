@@ -5,6 +5,7 @@
   "description": "nontica 桌面客户端（Electron + React + @non/ui）",
   "type": "module",
   "main": "out/main/index.cjs",
+  "desktopName": "dev.nontica.desktop.desktop",
   "scripts": {
     "dev": "electron-vite dev",
     "build": "electron-vite build",
@@ -15,7 +16,7 @@
     "test:watch": "vitest"
   },
   "dependencies": {
-    "@non/ui": "file:../../non-ui-kit",
+    "@non/ui": "github:Nondirectional/non-ui-kit#46274efda9a015c5d024691b57e707a3e6120b80",
     "@shikijs/engine-javascript": "4.6.0",
     "@shikijs/langs": "4.6.0",
     "@shikijs/themes": "4.6.0",

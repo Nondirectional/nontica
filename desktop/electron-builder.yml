@@ -15,11 +15,22 @@ extraResources:
       - nontica-server
       - nontica
       - nontica-migrate
+electronDownload:
+  # 固定官方校验和（v45.5.0 的 SHASUMS256.txt，已用 npmmirror + github 双源核对）。
+  # 作用：@electron/get 的 validateArtifact 即使 zip 已缓存，也会以 cacheMode=Bypass
+  # 联网取 SHASUMS256.txt；内联 checksums 让这一步改写临时文件，使缓存命中时完全离线。
+  # 注意：它**不能**解决「缓存未命中 → 重新下载 zip」——那取决于缓存目录名是否为
+  # sha256(URL 目录部分)，与校验和无关。
+  checksums:
+    electron-v45.5.0-linux-x64.zip: 36b44cd0c3d355ee74557bea2353e4539f96e1a09733a52a052bd093134a6142
 linux:
   target:
     - AppImage
   category: Development
   maintainer: nontica
+  # 把 package.json 的 desktopName 同步进 .desktop，桌面环境才能把运行中的窗口
+  # 关联到本应用（关窗口只隐藏、靠托盘恢复所依赖的机制）。
+  syncDesktopName: true
 mac:
   target: []
 win:
