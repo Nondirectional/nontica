@@ -1,0 +1,552 @@
+// Process supervisor: owns the nontica server and daemon child processes.
+//
+// State machine (design §4.3):
+//   unavailable → stopped → migrating → starting-server → waiting-health
+//   → starting-daemon → running; failure branches degraded / db-unreachable.
+// stop() walks backwards; restart() = stop + start (daemon only when the
+// server is borrowed).
+//
+// Hard rules:
+// - Every child is killed on stop, on error paths, and on app quit. No leaks.
+// - migrate timeout kills the child before db-unreachable is declared.
+// - A child 'exit' while running → degraded with exit code/signal logged.
+
+import { spawn, type ChildProcess } from 'node:child_process'
+import { access, constants, writeFile, mkdir } from 'node:fs/promises'
+import { dirname } from 'node:path'
+import net from 'node:net'
+
+import type { SupervisorState, SupervisorReason, SupervisorStatus } from '../shared/types'
+import {
+  classifyHealthProbe,
+  resolveBinDir,
+  resolveBin,
+  REQUIRED_BINARIES,
+  canTransition,
+  statusMessage,
+  buildWsUrl,
+  buildHttpUrl,
+  HEALTH_WAIT_BUDGET_MS,
+  HEALTH_POLL_INTERVAL_MS,
+  DAEMON_KILL_GRACE_MS,
+  SERVER_KILL_GRACE_MS,
+  MIGRATE_TIMEOUT_MS,
+  clampPort,
+} from './supervisor-logic'
+import { loadDesktopConfig, saveDesktopConfig, patchDesktopConfig, publicConfig, renderDaemonYaml, desktopDaemonConfigPath } from './config'
+import type { PublicDesktopConfig, DesktopConfigPatch } from '../shared/types'
+import type { AppLog } from './log'
+import type { DesktopConfig } from './config-merge'
+
+/** Callbacks the supervisor uses to reach the app (window, tray, ipc). */
+export interface SupervisorHooks {
+  onStatus(status: SupervisorStatus): void
+  log: AppLog
+}
+
+interface RunningProcs {
+  server: ChildProcess | null
+  daemon: ChildProcess | null
+}
+
+export class Supervisor {
+  private state: SupervisorState = 'stopped'
+  private reason: SupervisorReason = null
+  private cfg: DesktopConfig = {
+    database_url: '',
+    port: 8080,
+    daemon_token: '',
+    human_token: '',
+    max_concurrent: 4,
+    pi_executable: 'pi',
+  }
+  private binDir = ''
+  private serverOwned = false
+  private procs: RunningProcs = { server: null, daemon: null }
+  private starting = false
+  private stopping = false
+  private seq = 0
+
+  constructor(private readonly hooks: SupervisorHooks) {}
+
+  // --- status plumbing ---------------------------------------------------------
+
+  private emit(): void {
+    this.seq += 1
+    this.hooks.onStatus({
+      state: this.state,
+      reason: this.reason,
+      port: clampPort(this.cfg.port),
+      wsUrl: buildWsUrl(clampPort(this.cfg.port), this.cfg.human_token),
+      httpUrl: buildHttpUrl(clampPort(this.cfg.port)),
+      serverOwned: this.serverOwned,
+      message: statusMessage(this.state, this.reason),
+    })
+  }
+
+  private setState(next: SupervisorState, reason: SupervisorReason = null): void {
+    if (this.state === next && this.reason === reason) return
+    if (!canTransition(this.state, next)) {
+      // Force-stop transitions are always legal; everything else follows the
+      // table. Log instead of throwing so a missed branch cannot take the app
+      // down.
+      if (next !== 'stopping') {
+        this.hooks.log.app(`非法状态转移 ${this.state} → ${next}（已忽略）`)
+        return
+      }
+    }
+    this.state = next
+    this.reason = reason
+    this.hooks.log.app(`状态: ${next}${reason ? ` (${reason})` : ''}`)
+    this.emit()
+  }
+
+  getStatus(): SupervisorStatus {
+    return {
+      state: this.state,
+      reason: this.reason,
+      port: clampPort(this.cfg.port),
+      wsUrl: buildWsUrl(clampPort(this.cfg.port), this.cfg.human_token),
+      httpUrl: buildHttpUrl(clampPort(this.cfg.port)),
+      serverOwned: this.serverOwned,
+      message: statusMessage(this.state, this.reason),
+    }
+  }
+
+  // --- binaries ----------------------------------------------------------------
+
+  /** Resolve the binary dir; sets state=unavailable when files are missing. */
+  private async resolveBinaries(packaged: boolean, resourcesPath: string, appPath: string): Promise<boolean> {
+    this.binDir = resolveBinDir({
+      packaged,
+      resourcesPath,
+      appPath,
+      envRepo: process.env.NONTICA_REPO,
+    })
+    for (const name of REQUIRED_BINARIES) {
+      const p = resolveBin(this.binDir, name)
+      try {
+        await access(p, constants.X_OK)
+      } catch {
+        this.reason = 'binaries-missing'
+        this.setState('unavailable')
+        this.hooks.log.app(`缺少二进制: ${p}`)
+        return false
+      }
+    }
+    return true
+  }
+
+  // --- lifecycle ---------------------------------------------------------------
+
+  async start(packaged: boolean, resourcesPath: string, appPath: string): Promise<void> {
+    if (this.starting) return
+    this.starting = true
+    try {
+      await this.startInner(packaged, resourcesPath, appPath)
+    } finally {
+      this.starting = false
+    }
+  }
+
+  private async startInner(packaged: boolean, resourcesPath: string, appPath: string): Promise<void> {
+    this.emit()
+    if (!(await this.resolveBinaries(packaged, resourcesPath, appPath))) return
+
+    const cfg = await loadDesktopConfig()
+    this.cfg = cfg
+    this.emit()
+
+    const dsn = cfg.database_url || process.env.DATABASE_URL || ''
+    if (!dsn) {
+      this.setState('db-unreachable', 'no-dsn')
+      return
+    }
+
+    this.setState('migrating')
+    const migrated = await this.runMigrate(dsn)
+    if (!migrated) {
+      this.setState('db-unreachable', 'migrate-failed')
+      return
+    }
+
+    const port = clampPort(cfg.port)
+    const probe = await probeHealth(port)
+    const verdict = classifyHealthProbe(probe.status, probe.body)
+    if (verdict === 'nontica') {
+      this.serverOwned = false
+      this.hooks.log.app(`复用 ${port} 端口上已有的 nontica server`)
+    } else if (verdict === 'foreign') {
+      this.serverOwned = false
+      this.setState('degraded', 'port-in-use')
+      this.hooks.log.app(`端口 ${port} 被非 nontica 程序占用`)
+      return
+    } else if (await portListening(port)) {
+      // Health request failed but something holds the TCP port: treat as
+      // occupied (design §4.3: non-ECONNREFUSED errors → port-in-use).
+      this.serverOwned = false
+      this.setState('degraded', 'port-in-use')
+      this.hooks.log.app(`端口 ${port} 被占用且 /api/health 无响应`)
+      return
+    } else {
+      this.serverOwned = true
+      this.setState('starting-server')
+      const ok = await this.spawnServer(dsn, port)
+      if (!ok) return // spawnServer already moved the state machine
+      this.setState('waiting-health')
+      const healthy = await this.waitHealth(port)
+      if (!healthy) {
+        await this.killServer()
+        this.setState('degraded', 'health-timeout')
+        return
+      }
+    }
+
+    this.setState('starting-daemon')
+    const daemonOk = await this.spawnDaemon(port)
+    if (!daemonOk) return
+    this.setState('running')
+  }
+
+  /** Stop children in reverse order; borrowed servers are left alone. */
+  async stop(): Promise<void> {
+    if (this.stopping) return
+    this.stopping = true
+    try {
+      this.setState('stopping')
+      await this.killDaemon()
+      if (this.serverOwned) await this.killServer()
+      this.serverOwned = false
+      this.setState('stopped')
+    } finally {
+      this.stopping = false
+    }
+  }
+
+  /** Restart: full cycle when we own the server, daemon-only otherwise. */
+  async restart(packaged: boolean, resourcesPath: string, appPath: string): Promise<void> {
+    if (this.stopping) return
+    const borrowed = !this.serverOwned && this.state === 'running'
+    if (borrowed) {
+      // Only bounce the daemon; the server is not ours.
+      await this.killDaemon()
+      this.setState('stopped')
+      await this.start(packaged, resourcesPath, appPath)
+      return
+    }
+    await this.stop()
+    await this.start(packaged, resourcesPath, appPath)
+  }
+
+  /** Force-kill everything (app quit path). */
+  async killAll(): Promise<void> {
+    await this.killDaemon()
+    await this.killServer()
+  }
+
+  // --- config access for IPC -----------------------------------------------------
+
+  getConfig(): PublicDesktopConfig {
+    return publicConfig(this.cfg)
+  }
+
+  async saveConfig(patch: DesktopConfigPatch): Promise<PublicDesktopConfig | null> {
+    const next = patchDesktopConfig(this.cfg, patch)
+    if (!next) return null
+    this.cfg = next
+    await saveDesktopConfig(this.cfg)
+    this.emit()
+    return publicConfig(this.cfg)
+  }
+
+  // --- children ------------------------------------------------------------------
+
+  private runMigrate(dsn: string): Promise<boolean> {
+    const bin = resolveBin(this.binDir, 'nontica-migrate')
+    this.hooks.log.app(`执行迁移: ${bin}`)
+    return new Promise((resolve) => {
+      let child: ChildProcess
+      try {
+        child = spawn(bin, ['-dsn', dsn], this.spawnEnv())
+      } catch (err) {
+        this.hooks.log.app(`迁移启动失败: ${String(err)}`)
+        resolve(false)
+        return
+      }
+      let done = false
+      const timer = setTimeout(() => {
+        if (done) return
+        done = true
+        this.hooks.log.app('迁移超时，强制结束进程')
+        try {
+          child.kill('SIGKILL')
+        } catch {
+          /* already gone */
+        }
+        resolve(false)
+      }, MIGRATE_TIMEOUT_MS)
+
+      const wire = (stream: NodeJS.ReadableStream | null, isErr: boolean) => {
+        if (!stream) return
+        stream.on('data', (chunk: Buffer) => {
+          this.hooks.log.child('migrate', chunk.toString('utf8'))
+          void isErr
+        })
+      }
+      wire(child.stdout, false)
+      wire(child.stderr, true)
+
+      child.on('error', (err) => {
+        if (done) return
+        done = true
+        clearTimeout(timer)
+        this.hooks.log.app(`迁移进程错误: ${String(err)}`)
+        resolve(false)
+      })
+      child.on('exit', (code, signal) => {
+        this.hooks.log.endChild('migrate')
+        if (done) return
+        done = true
+        clearTimeout(timer)
+        if (code === 0) {
+          resolve(true)
+        } else {
+          this.hooks.log.app(`迁移失败: code=${code} signal=${signal ?? '-'}`)
+          resolve(false)
+        }
+      })
+    })
+  }
+
+  private spawnServer(dsn: string, port: number): Promise<boolean> {
+    const bin = resolveBin(this.binDir, 'nontica-server')
+    const env: Record<string, string> = {
+      ...baseEnv(),
+      DATABASE_URL: dsn,
+      PORT: String(port),
+      BIND_ADDR: '127.0.0.1',
+    }
+    if (this.cfg.daemon_token) env.DAEMON_TOKEN = this.cfg.daemon_token
+    if (this.cfg.human_token) env.HUMAN_TOKEN = this.cfg.human_token
+
+    return new Promise((resolve) => {
+      let child: ChildProcess
+      try {
+        child = spawn(bin, [], { env, stdio: ['ignore', 'pipe', 'pipe'], detached: false })
+      } catch (err) {
+        this.hooks.log.app(`server 启动失败: ${String(err)}`)
+        this.setState('degraded', 'server-exited')
+        resolve(false)
+        return
+      }
+      this.procs.server = child
+      this.wireChild(child, 'server', () => {
+        // Any exit of a server we own is a degraded state (unless we killed it
+        // during stop — killServer clears the slot first).
+        if (this.procs.server === child) {
+          this.procs.server = null
+          if (this.state === 'running' || this.state === 'waiting-health' || this.state === 'starting-server') {
+            this.setState('degraded', 'server-exited')
+          }
+        }
+      })
+      resolve(true)
+    })
+  }
+
+  private spawnDaemon(port: number): Promise<boolean> {
+    const bin = resolveBin(this.binDir, 'nontica')
+    const serverUrl = `http://127.0.0.1:${port}`
+    const yamlPath = desktopDaemonConfigPath()
+    const yaml = renderDaemonYaml(this.cfg, serverUrl)
+
+    return new Promise((resolve) => {
+      void mkdir(dirname(yamlPath), { recursive: true })
+        .then(() => writeFile(yamlPath, yaml, { encoding: 'utf8', mode: 0o600 }))
+        .then(() => {
+          let child: ChildProcess
+          try {
+            child = spawn(bin, ['daemon', 'start', '--foreground', '--config', yamlPath], {
+              env: baseEnv(),
+              stdio: ['ignore', 'pipe', 'pipe'],
+              detached: false,
+            })
+          } catch (err) {
+            this.hooks.log.app(`daemon 启动失败: ${String(err)}`)
+            this.setState('degraded', 'daemon-exited')
+            resolve(false)
+            return
+          }
+          this.procs.daemon = child
+          this.wireChild(child, 'daemon', () => {
+            if (this.procs.daemon === child) {
+              this.procs.daemon = null
+              if (this.state === 'running' || this.state === 'starting-daemon') {
+                this.setState('degraded', 'daemon-exited')
+              }
+            }
+          })
+          resolve(true)
+        })
+        .catch((err: unknown) => {
+          this.hooks.log.app(`daemon 配置写入失败: ${String(err)}`)
+          this.setState('degraded', 'daemon-exited')
+          resolve(false)
+        })
+    })
+  }
+
+  /** Pipe stdout/stderr through the log and install the exit handler. */
+  private wireChild(child: ChildProcess, source: 'server' | 'daemon', onExit: () => void): void {
+    const tag = source === 'server' ? 'server' : 'daemon'
+    if (child.stdout) {
+      child.stdout.on('data', (chunk: Buffer) => this.hooks.log.child(tag, chunk.toString('utf8')))
+    }
+    if (child.stderr) {
+      child.stderr.on('data', (chunk: Buffer) => this.hooks.log.child(tag, chunk.toString('utf8')))
+    }
+    child.on('exit', (code, signal) => {
+      this.hooks.log.endChild(tag)
+      this.hooks.log.app(`${tag} 进程退出: code=${code ?? '-'} signal=${signal ?? '-'}`)
+      onExit()
+      this.emit()
+    })
+    child.on('error', (err) => {
+      this.hooks.log.app(`${tag} 进程错误: ${String(err)}`)
+    })
+  }
+
+  private spawnEnv(): { env: Record<string, string>; stdio: ('ignore' | 'pipe')[]; detached: boolean } {
+    return { env: baseEnv(), stdio: ['ignore', 'pipe', 'pipe'], detached: false }
+  }
+
+  // --- health ----------------------------------------------------------------------
+
+  private waitHealth(port: number): Promise<boolean> {
+    const deadline = Date.now() + HEALTH_WAIT_BUDGET_MS
+    return new Promise((resolve) => {
+      const tick = async (): Promise<void> => {
+        const probe = await probeHealth(port)
+        if (classifyHealthProbe(probe.status, probe.body) === 'nontica') {
+          resolve(true)
+          return
+        }
+        if (Date.now() >= deadline) {
+          resolve(false)
+          return
+        }
+        setTimeout(tick, HEALTH_POLL_INTERVAL_MS)
+      }
+      void tick()
+    })
+  }
+
+  // --- kill helpers ------------------------------------------------------------------
+
+  private async killDaemon(): Promise<void> {
+    await terminate(this.procs.daemon, DAEMON_KILL_GRACE_MS)
+    this.procs.daemon = null
+  }
+
+  private async killServer(): Promise<void> {
+    // Clear the slot first so the exit handler does not flip us to degraded
+    // for an intentional stop.
+    const child = this.procs.server
+    this.procs.server = null
+    await terminate(child, SERVER_KILL_GRACE_MS)
+  }
+}
+
+/** Env for every child: keep HOME etc., force pnpm-free PATH passthrough. */
+function baseEnv(): Record<string, string> {
+  const env: Record<string, string> = {}
+  for (const [k, v] of Object.entries(process.env)) {
+    if (typeof v === 'string') env[k] = v
+  }
+  return env
+}
+
+/** SIGTERM → wait → SIGKILL. Resolves when the process is (almost) gone. */
+async function terminate(child: ChildProcess | null, graceMs: number): Promise<void> {
+  if (!child || child.exitCode !== null || child.signalCode !== null) return
+  await new Promise<void>((resolve) => {
+    let done = false
+    const finish = (): void => {
+      if (done) return
+      done = true
+      clearTimeout(timer)
+      resolve()
+    }
+    const timer = setTimeout(() => {
+      try {
+        child.kill('SIGKILL')
+      } catch {
+        /* already gone */
+      }
+      // Give SIGKILL a moment; do not wait indefinitely.
+      setTimeout(finish, 1000)
+    }, graceMs)
+    child.once('exit', finish)
+    try {
+      child.kill('SIGTERM')
+    } catch {
+      finish()
+    }
+  })
+}
+
+export interface HealthProbeResult {
+  status: number | null
+  body: unknown
+}
+
+/**
+ * TCP-level port check: distinguishes "nothing listening" (ECONNREFUSED)
+ * from "something holds the port but /api/health fails" (design §4.3).
+ */
+export function portListening(port: number, timeoutMs = 1000): Promise<boolean> {
+  return new Promise((resolve) => {
+    const socket = new net.Socket()
+    let settled = false
+    const done = (listening: boolean): void => {
+      if (settled) return
+      settled = true
+      socket.destroy()
+      resolve(listening)
+    }
+    socket.setTimeout(timeoutMs)
+    socket.once('connect', () => done(true))
+    socket.once('timeout', () => done(true))
+    socket.once('error', () => done(false))
+    socket.connect(port, '127.0.0.1')
+  })
+}
+
+/**
+ * GET http://127.0.0.1:<port>/api/health with a 1s timeout. Network errors →
+ * status null (refused). Non-JSON bodies → body null (foreign).
+ */
+export async function probeHealth(port: number, timeoutMs = 1000): Promise<HealthProbeResult> {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), timeoutMs)
+  try {
+    const res = await fetch(`http://127.0.0.1:${port}/api/health`, {
+      signal: controller.signal,
+      headers: { accept: 'application/json' },
+    })
+    let body: unknown = null
+    try {
+      body = (await res.json()) as unknown
+    } catch {
+      body = null
+    }
+    return { status: res.status, body }
+  } catch {
+    return { status: null, body: null }
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+/** Re-export for ipc.ts without widening visibility. */
+export type { DesktopConfigPatch, PublicDesktopConfig }

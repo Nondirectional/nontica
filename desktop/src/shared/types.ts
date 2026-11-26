@@ -1,0 +1,72 @@
+// Shared types between the Electron main process and the renderer.
+//
+// The renderer has no Node access (sandbox: true, contextIsolation: true):
+// everything it learns about process management comes through the
+// window.nontica bridge, so these shapes are the IPC contract. Keep them in
+// sync with src/main/* — both sides import this file.
+
+/** Supervisor process states, mirroring src/main/supervisor-logic.ts. */
+export type SupervisorState =
+  | 'unavailable'
+  | 'stopped'
+  | 'migrating'
+  | 'starting-server'
+  | 'waiting-health'
+  | 'starting-daemon'
+  | 'running'
+  | 'degraded'
+  | 'db-unreachable'
+  | 'stopping'
+
+/** Reason attached to a degraded/db-unreachable/unavailable status. */
+export type SupervisorReason =
+  | 'no-dsn'
+  | 'migrate-failed'
+  | 'port-in-use'
+  | 'binaries-missing'
+  | 'server-exited'
+  | 'daemon-exited'
+  | 'health-timeout'
+  | null
+
+/** Everything the renderer needs to know about process hosting. */
+export interface SupervisorStatus {
+  state: SupervisorState
+  reason: SupervisorReason
+  /** Server port (config value), present once config has loaded. */
+  port: number
+  /** Fully qualified ws:// URL for GET /api/ws (token already appended). */
+  wsUrl: string
+  /** HTTP base for the human API, e.g. http://127.0.0.1:8080. */
+  httpUrl: string
+  /** True when the supervisor spawned the server itself (vs. reusing one). */
+  serverOwned: boolean
+  /** Human-readable Chinese message for the current state, may be ''. */
+  message: string
+}
+
+/** Sanitized desktop config: tokens are never sent in the clear. */
+export interface PublicDesktopConfig {
+  database_url: string
+  port: number
+  has_daemon_token: boolean
+  has_human_token: boolean
+  max_concurrent: number
+  pi_executable: string
+}
+
+/** Fields the renderer may change through saveConfig(). daemon_token is fixed. */
+export interface DesktopConfigPatch {
+  database_url?: string
+  port?: number
+  human_token?: string
+  max_concurrent?: number
+  pi_executable?: string
+}
+
+/** One tail line of ~/.nontica/desktop.log. */
+export interface LogLine {
+  /** Line prefix, one of [app] / [server] / [daemon] / [migrate]. */
+  prefix: string
+  text: string
+}

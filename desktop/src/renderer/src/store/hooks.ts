@@ -1,0 +1,40 @@
+// React bindings for RealtimeStore via useSyncExternalStore.
+
+import { useSyncExternalStore } from 'react'
+import { realtimeStore } from './realtime'
+import type { Agent, Message, Runtime, Task } from '../../../shared/protocol'
+import type { WsState } from './realtime'
+
+export function useTasks(): Task[] {
+  return useSyncExternalStore(realtimeStore.subscribe, realtimeStore.getTasks)
+}
+
+export function useTask(id: string | null): Task | null {
+  const get = (): Task | null => realtimeStore.getTask(id)
+  return useSyncExternalStore(realtimeStore.subscribe, get)
+}
+
+export function useMessages(taskId: string | null): Message[] {
+  const get = (): Message[] => realtimeStore.getMessages(taskId)
+  return useSyncExternalStore(realtimeStore.subscribe, get)
+}
+
+export function useRuntimes(): Runtime[] {
+  return useSyncExternalStore(realtimeStore.subscribe, realtimeStore.getRuntimes)
+}
+
+export function useAgents(): Agent[] {
+  return useSyncExternalStore(realtimeStore.subscribe, realtimeStore.getAgents)
+}
+
+export function useWsState(): WsState {
+  return useSyncExternalStore(realtimeStore.subscribe, realtimeStore.getWsState)
+}
+
+export function useOnline(): boolean {
+  return useSyncExternalStore(realtimeStore.subscribe, realtimeStore.runtimeOnline)
+}
+
+export function useLogOpen(): boolean {
+  return useSyncExternalStore(realtimeStore.subscribe, realtimeStore.getLogOpen)
+}

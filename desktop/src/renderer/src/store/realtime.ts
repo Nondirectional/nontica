@@ -1,0 +1,229 @@
+// RealtimeStore: single source of truth for tasks / messages / runtimes /
+// agents, fed by the WS client. Built for useSyncExternalStore: snapshots are
+// cached per-key and only recomputed when the underlying revision changes, so
+// selectors return stable references across unrelated updates (design §3.1).
+
+import type { Agent, Message, Runtime, Task } from '../../../shared/protocol'
+
+export type WsState = 'connecting' | 'open' | 'reconnecting'
+
+const ACTIVE_STATUSES = new Set(['dispatched', 'running'])
+
+/** True when a task should float to the top of the list. */
+export function isTaskActive(t: Task): boolean {
+  if (ACTIVE_STATUSES.has(t.status)) return true
+  // cancel-requested rows are still active until the daemon acks.
+  return t.status === 'queued' && typeof t.cancel_requested_at === 'string' && t.cancel_requested_at !== ''
+}
+
+/**
+ * Deterministic list order (design R3): active tasks first, then newest
+ * created_at wins. Pure + stable so tests can assert exact orderings.
+ */
+export function sortTasks(tasks: Task[]): Task[] {
+  return [...tasks].sort((a, b) => {
+    const aa = isTaskActive(a) ? 0 : 1
+    const bb = isTaskActive(b) ? 0 : 1
+    if (aa !== bb) return aa - bb
+    // Newest first; string compare works for RFC3339 timestamps.
+    const t = b.created_at.localeCompare(a.created_at)
+    return t !== 0 ? t : a.id.localeCompare(b.id)
+  })
+}
+
+/**
+ * Merge one batch of messages into an existing seq-sorted list. Same seq →
+ * the NEW row wins (idempotent overwrite, design §3.1). Result is strictly
+ * ascending by seq with no duplicates.
+ */
+export function mergeMessages(existing: Message[], incoming: Message[]): Message[] {
+  if (incoming.length === 0) return existing
+  const bySeq = new Map<number, Message>()
+  for (const m of existing) bySeq.set(m.seq, m)
+  for (const m of incoming) bySeq.set(m.seq, m)
+  const merged = [...bySeq.values()]
+  merged.sort((a, b) => a.seq - b.seq)
+  return merged
+}
+
+/** Max seq in a message list, or null when empty. */
+export function maxSeq(messages: Message[]): number | null {
+  if (messages.length === 0) return null
+  return messages[messages.length - 1]?.seq ?? null
+}
+
+interface StoreShape {
+  tasks: Map<string, Task>
+  messagesByTask: Map<string, Message[]>
+  runtimes: Map<string, Runtime>
+  agents: Map<string, Agent>
+  wsState: WsState
+  selectedTaskId: string | null
+  logOpen: boolean
+}
+
+const initialState: StoreShape = {
+  tasks: new Map(),
+  messagesByTask: new Map(),
+  runtimes: new Map(),
+  agents: new Map(),
+  wsState: 'connecting',
+  selectedTaskId: null,
+  logOpen: false,
+}
+
+export class RealtimeStore {
+  private state: StoreShape = initialState
+  private listeners = new Set<() => void>()
+  /**
+   * Cached selector results keyed by selector name. Each key records the
+   * sub-revision of the collection it reads, so an update to one collection
+   * (e.g. runtimes) does not invalidate another's cached array (design §3.1:
+   * stable references for unrelated updates).
+   */
+  private cache = new Map<string, { rev: number; value: unknown }>()
+  private revs = { tasks: 0, task: 0, messages: 0, runtimes: 0, agents: 0, online: 0 }
+
+  private revisionBump(): void {
+    for (const fn of this.listeners) fn()
+  }
+
+  private bump(...kinds: (keyof typeof this.revs)[]): void {
+    for (const kind of kinds) this.revs[kind] += 1
+    // One listener notification per mutation even when several collections
+    // changed, so React renders once.
+    this.revisionBump()
+  }
+
+  subscribe = (fn: () => void): (() => void) => {
+    this.listeners.add(fn)
+    return () => {
+      this.listeners.delete(fn)
+    }
+  }
+
+  private getSnapshot<T>(key: string, kind: keyof typeof this.revs, compute: () => T): T {
+    const hit = this.cache.get(key)
+    if (hit && hit.rev === this.revs[kind]) return hit.value as T
+    const value = compute()
+    this.cache.set(key, { rev: this.revs[kind], value })
+    return value
+  }
+
+  // --- state accessors (stable references via cache) ---------------------------
+
+  getTasks = (): Task[] => this.getSnapshot('tasks', 'tasks', () => sortTasks([...this.state.tasks.values()]))
+
+  getTask = (id: string | null): Task | null => {
+    if (!id) return null
+    return this.getSnapshot(`task:${id}`, 'task', () => this.state.tasks.get(id) ?? null)
+  }
+
+  getMessages = (taskId: string | null): Message[] => {
+    if (!taskId) return EMPTY_MESSAGES
+    return this.getSnapshot(`messages:${taskId}`, 'messages', () => this.state.messagesByTask.get(taskId) ?? EMPTY_MESSAGES)
+  }
+
+  getRuntimes = (): Runtime[] => this.getSnapshot('runtimes', 'runtimes', () => [...this.state.runtimes.values()])
+
+  getAgents = (): Agent[] => this.getSnapshot('agents', 'agents', () => [...this.state.agents.values()])
+
+  /** Online = at least one runtime in status 'online'. */
+  runtimeOnline = (): boolean => this.getSnapshot('online', 'online', () => [...this.state.runtimes.values()].some((r) => r.status === 'online'))
+
+  getWsState = (): WsState => this.state.wsState
+
+  getSelectedTaskId = (): string | null => this.state.selectedTaskId
+
+  getLogOpen = (): boolean => this.state.logOpen
+
+  // --- mutations ----------------------------------------------------------------
+
+  selectTask(taskId: string | null): void {
+    if (this.state.selectedTaskId === taskId) return
+    this.state = { ...this.state, selectedTaskId: taskId }
+    this.bump('task')
+  }
+
+  setLogOpen(open: boolean): void {
+    if (this.state.logOpen === open) return
+    this.state = { ...this.state, logOpen: open }
+    this.revisionBump()
+  }
+
+  setWsState(ws: WsState): void {
+    if (this.state.wsState === ws) return
+    this.state = { ...this.state, wsState: ws }
+    this.revisionBump()
+  }
+
+  /** ui:snapshot replaces every map wholesale (对账，design §3.1). */
+  applySnapshot(payload: { tasks: Task[]; runtimes: Runtime[]; agents: Agent[] }): void {
+    const tasks = new Map<string, Task>()
+    for (const t of payload.tasks) tasks.set(t.id, t)
+    const runtimes = new Map<string, Runtime>()
+    for (const r of payload.runtimes) runtimes.set(r.id, r)
+    const agents = new Map<string, Agent>()
+    for (const a of payload.agents) agents.set(a.id, a)
+    // Messages survive snapshots: the server does not include transcripts,
+    // and replayed history for the open task arrives via subscribe.
+    this.state = {
+      ...this.state,
+      tasks,
+      runtimes,
+      agents,
+    }
+    this.bump('tasks', 'task', 'runtimes', 'agents', 'online')
+  }
+
+  upsertTask(task: Task): void {
+    const tasks = new Map(this.state.tasks)
+    tasks.set(task.id, task)
+    this.state = { ...this.state, tasks }
+    this.bump('tasks', 'task')
+  }
+
+  upsertRuntime(rt: Runtime): void {
+    const runtimes = new Map(this.state.runtimes)
+    runtimes.set(rt.id, rt)
+    this.state = { ...this.state, runtimes }
+    this.bump('runtimes', 'online')
+  }
+
+  upsertAgent(agent: Agent): void {
+    const agents = new Map(this.state.agents)
+    agents.set(agent.id, agent)
+    this.state = { ...this.state, agents }
+    this.bump('agents')
+  }
+
+  /** ui:messages: append + seq dedupe for one task. */
+  appendMessages(taskId: string, messages: Message[]): void {
+    if (messages.length === 0) return
+    const existing = this.state.messagesByTask.get(taskId) ?? EMPTY_MESSAGES
+    const merged = mergeMessages(existing, messages)
+    const messagesByTask = new Map(this.state.messagesByTask)
+    messagesByTask.set(taskId, merged)
+    this.state = { ...this.state, messagesByTask }
+    this.bump('messages')
+  }
+
+  /** Highest seq we hold for a task — used for the subscribe after_seq. */
+  lastSeq(taskId: string): number {
+    const msgs = this.state.messagesByTask.get(taskId)
+    return maxSeq(msgs ?? []) ?? 0
+  }
+
+  /** Test helper: replace everything. */
+  reset(): void {
+    this.state = initialState
+    this.revs = { tasks: 0, task: 0, messages: 0, runtimes: 0, agents: 0, online: 0 }
+    this.cache.clear()
+    this.revisionBump()
+  }
+}
+
+const EMPTY_MESSAGES: Message[] = []
+
+/** App-wide singleton; providers wire the ws client into it. */
+export const realtimeStore = new RealtimeStore()

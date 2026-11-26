@@ -9,7 +9,7 @@ export DATABASE_URL
 export DAEMON_TOKEN
 export PORT
 
-.PHONY: build build-cli test lint sqlc migrate migrate-down dev-up dev-down run-server fmt vet
+.PHONY: build build-cli build-server build-migrate build-desktop desktop-dev desktop-dist test lint sqlc migrate migrate-down dev-up dev-down run-server fmt vet
 
 ## build: compile every package
 build:
@@ -19,6 +19,31 @@ build:
 build-cli:
 	mkdir -p bin
 	$(GO) build -o bin/nontica ./cmd/nontica
+
+## build-server: build the HTTP/WS server binary
+build-server:
+	mkdir -p bin
+	$(GO) build -o bin/nontica-server ./cmd/server
+
+## build-migrate: build the migration runner binary
+build-migrate:
+	mkdir -p bin
+	$(GO) build -o bin/nontica-migrate ./cmd/migrate
+
+## build-desktop: build the three binaries the desktop app needs
+build-desktop:
+	mkdir -p desktop/bin
+	$(GO) build -o desktop/bin/nontica-server ./cmd/server
+	$(GO) build -o desktop/bin/nontica ./cmd/nontica
+	$(GO) build -o desktop/bin/nontica-migrate ./cmd/migrate
+
+## desktop-dev: run the desktop app in dev mode
+desktop-dev:
+	pnpm -C desktop dev
+
+## desktop-dist: package the desktop app
+desktop-dist:
+	pnpm -C desktop dist
 
 ## test: run the test suite
 test:

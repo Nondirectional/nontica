@@ -1,0 +1,26 @@
+# electron-builder 配置：Linux AppImage 优先（本机）；mac/win 留壳。
+appId: dev.nontica.desktop
+productName: nontica
+directories:
+  output: release
+  buildResources: build
+files:
+  - out/**
+  - package.json
+extraResources:
+  # Go 二进制随安装包分发（make build-desktop 先产出 desktop/bin/）
+  - from: bin
+    to: bin
+    filter:
+      - nontica-server
+      - nontica
+      - nontica-migrate
+linux:
+  target:
+    - AppImage
+  category: Development
+  maintainer: nontica
+mac:
+  target: []
+win:
+  target: []
