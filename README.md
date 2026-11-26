@@ -65,7 +65,7 @@ EOF
 
 ## API
 
-人类 API（`HUMAN_TOKEN` 非空时需要 `Authorization: Bearer`；默认为空 = 不鉴权，仅监听回环）：
+人类 API（`HUMAN_TOKEN` 非空时需要 `Authorization: Bearer`；默认为空 = 不鉴权，此时 server 只允许监听回环地址）：
 
 | 方法/路径 | 说明 |
 |---|---|
@@ -89,12 +89,13 @@ server（环境变量）：
 | 变量 | 默认值 | 说明 |
 |---|---|---|
 | `DATABASE_URL` | – | Postgres DSN，`make` 中默认指向本地 compose |
-| `BIND_ADDR` | `127.0.0.1` | HTTP 监听地址（默认仅回环） |
+| `BIND_ADDR` | `127.0.0.1` | HTTP 监听地址。**非回环地址（含 `0.0.0.0`、`::`、`localhost`）时必须设置 `HUMAN_TOKEN`，否则拒绝启动**；要监听回环请填 `127.0.0.1` / `::1`，不要填 `localhost` |
 | `PORT` | `8080` | HTTP 端口 |
 | `DAEMON_TOKEN` | – | daemon Bearer token（必填，否则 daemon API 一律 401） |
-| `HUMAN_TOKEN` | – | 人类 API 的 Bearer token（空 = 不鉴权，仅建议回环监听时使用） |
-| `RUNTIME_STALE_SECONDS` | `150` | 心跳超过该值判定 runtime 离线 |
-| `RUNTIME_RECONNECT_GRACE_SECONDS` | `150` | 离线超过该值回收在跑任务（`failed(runtime_offline)` + 重试） |
+| `HUMAN_TOKEN` | – | 人类 API 的 Bearer token（空 = 不鉴权，仅回环监听时允许） |
+| `RUNTIME_STALE_SECONDS` | `150` | 心跳超过该值判定 runtime 离线；运行中任务的僵尸回收也以此为「runtime 已失效」的阈值（与 `RUNNING_STALE_SECONDS` 取较大者） |
+| `RUNTIME_RECONNECT_GRACE_SECONDS` | `900` | runtime 离线超过该值才回收其在跑任务（`failed(runtime_offline)` + 重试）；网络抖动（ZeroTier / 广域网）场景保持默认即可 |
+| `RUNNING_STALE_SECONDS` | `150` | 运行中任务超过该值没有心跳视为僵尸并回收（daemon 真正挂掉时的回收时延） |
 
 daemon（`~/.nontica/config.yaml`，CLI 可用 `NONTICA_SERVER_URL` / `NONTICA_DAEMON_TOKEN` 覆盖）：
 
@@ -147,13 +148,14 @@ pnpm -C desktop dist        # 打包 → desktop/release/nontica-<version>.AppIm
    | 键 | 默认值 | 说明 |
    |---|---|---|
    | `database_url` | `""` | 空 → 回退环境变量 `DATABASE_URL` |
+   | `bind_addr` | `127.0.0.1` | server 监听地址；填 ZeroTier / 局域网 IP 并设置 `human_token` 后，其它设备即可远程访问（`0.0.0.0` 时本机仍连 `127.0.0.1`）。注意：填具体 IP 后本机 renderer 的 WS 地址也变为该 IP，而界面 CSP 目前只放行回环——在「连接设置页」任务落地前，本机自用时请保持 `127.0.0.1` 或 `0.0.0.0` |
    | `port` | `8080` | server 端口 |
    | `daemon_token` | 随机生成 | 应用与 server/daemon 之间的 Bearer token |
-   | `human_token` | `""` | 空 = `/api/*` 不鉴权 |
+   | `human_token` | `""` | 空 = `/api/*` 不鉴权（仅 `bind_addr` 为回环时允许） |
    | `max_concurrent` | `4` | daemon 并发槽位 |
    | `pi_executable` | `pi` | pi 可执行文件路径 |
 
-2. 依次执行：`nontica-migrate`（迁移）→ 探测 `127.0.0.1:<port>/api/health` →
+2. 依次执行：`nontica-migrate`（迁移）→ 探测 `<bind_addr>:<port>/api/health`（通配地址时探测 `127.0.0.1`；具体 IP 时直接探测该 IP）→
    - 已有 nontica server 在跑：**直接复用**，不再拉起第二个；
    - 端口被别的程序占用：状态「异常（端口被占用）」；
    - 否则自己拉起 `nontica-server`，等 health 通过（≤ 15s）。
@@ -167,7 +169,8 @@ server / daemon 的 stdout+stderr 逐行追加到 `~/.nontica/desktop.log`，界
 - 复用已有 server 时不校验其 `DAEMON_TOKEN` 是否与本机一致；不一致时 daemon 注册 401，状态「异常」，看日志即可定位。
 - 消息流只渲染最近 500 条（向上可继续加载），超长任务可能有卡顿；没有虚拟列表。
 - 只保证 Linux AppImage；mac / win 的 electron-builder 目标为空。
-- 界面无设置页：改配置请直接编辑 `~/.nontica/desktop.json`。
+- 界面无设置页：改配置请直接编辑 `~/.nontica/desktop.json`（连接设置页见后续任务）。
+- `bind_addr` 为非回环地址而 `human_token` 为空时，托管的 server 会按上文规则拒绝启动，界面显示「异常（server 退出）」，看日志可见 `set HUMAN_TOKEN` 提示。
 
 ## 开发
 
