@@ -20,9 +20,50 @@ const (
 	EventHeartbeatAck            = "daemon:heartbeat_ack"
 )
 
+// Human-facing event types (server → UI). The "ui:" prefix keeps the
+// namespace separate from "daemon:" frames: the two channels never share a
+// connection, but the envelope type is one string field.
+const (
+	EventUISnapshot  = "ui:snapshot"
+	EventUITask      = "ui:task"
+	EventUIMessages  = "ui:messages"
+	EventUIRuntime   = "ui:runtime"
+	EventUIAgent     = "ui:agent"
+	EventUIPing      = "ui:ping"
+	EventUIPong      = "ui:pong"
+	EventUISubscribe = "ui:subscribe"
+)
+
 // ServerCapabilityRPCV1 marks a server that understands the RPC-style daemon
 // heartbeat ack (cancel_task_ids piggy-backing on the heartbeat response).
 const ServerCapabilityRPCV1 = "rpc-v1"
+
+// UISnapshotPayload is the first frame every UI connection receives. Each
+// slice is the server's full current view; the client replaces its local state
+// with it and then applies incremental ui:* frames.
+//
+// Payloads reuse the human-API DTO shapes: task rows arrive as the same JSON
+// the /api/tasks endpoint returns, so the client needs one parser per shape,
+// not per channel.
+type UISnapshotPayload struct {
+	Tasks    []json.RawMessage `json:"tasks"`
+	Runtimes []json.RawMessage `json:"runtimes"`
+	Agents   []json.RawMessage `json:"agents"`
+}
+
+// UIMessagesPayload carries newly persisted transcript rows for one task, in
+// ascending seq order. The subscribe backfill reuses the same frame type.
+type UIMessagesPayload struct {
+	TaskID   string            `json:"task_id"`
+	Messages []json.RawMessage `json:"messages"`
+}
+
+// UISubscribePayload asks the server to replay transcript rows with
+// seq > AfterSeq for one task before continuing live delivery.
+type UISubscribePayload struct {
+	TaskID   string `json:"task_id"`
+	AfterSeq int32  `json:"after_seq"`
+}
 
 // TaskAvailablePayload wakes a daemon so it claims work. It is content-free:
 // the task body is never pushed, only the claim hint.

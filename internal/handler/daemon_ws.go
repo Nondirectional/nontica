@@ -80,7 +80,8 @@ func (h *Handler) handleWSHeartbeat(ctx context.Context, identity daemonws.Clien
 		return nil, err
 	}
 
-	if _, touchErr := h.DB.TouchRuntimeHeartbeat(ctx, id); touchErr != nil {
+	rt, touchErr := h.DB.TouchRuntimeHeartbeat(ctx, id)
+	if touchErr != nil {
 		if errors.Is(touchErr, pgx.ErrNoRows) {
 			slog.Info("ws heartbeat for deleted runtime",
 				"daemon_id", identity.DaemonID,
@@ -94,6 +95,7 @@ func (h *Handler) handleWSHeartbeat(ctx context.Context, identity daemonws.Clien
 		}
 		return nil, touchErr
 	}
+	h.notifyRuntimeHeartbeat(rt)
 
 	cancelTaskIDs := make([]string, 0)
 	ids, err := h.DB.ListCancelRequestedTaskIDsByRuntime(ctx, id)

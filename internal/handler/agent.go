@@ -69,6 +69,7 @@ func (h *Handler) CreateAgent(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to create agent")
 		return
 	}
+	h.Notifier.NotifyAgentUpserted(newAgentResponse(agent))
 	writeJSON(w, http.StatusCreated, newAgentResponse(agent))
 }
 

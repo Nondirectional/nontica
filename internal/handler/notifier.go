@@ -2,26 +2,44 @@ package handler
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
+
+	"nontica/internal/daemonws"
+	"nontica/internal/protocol"
+	"nontica/internal/uiws"
+	db "nontica/pkg/db/generated"
 )
 
-// Notifier decouples HTTP handlers from the WebSocket hub. Step 4 swaps the
-// no-op implementation for the real hub.
+// Notifier decouples HTTP handlers from the WebSocket hubs. The daemon-side
+// methods wake pollers; the UI-side methods push committed state to human
+// clients. UI notifications are best-effort: a failure is logged and never
+// changes the HTTP response.
 type Notifier interface {
 	NotifyTaskAvailable(runtimeID, taskID string)
 	NotifyTaskCancelled(taskID, runtimeID string)
 	NotifyTaskSupplement(taskID, runtimeID string)
+
+	NotifyTaskUpserted(task taskResponse)
+	NotifyTaskMessages(taskID string, msgs []messageResponse)
+	NotifyRuntimeUpserted(rt runtimeResponse)
+	NotifyAgentUpserted(a agentResponse)
 }
 
 type noopNotifier struct{}
 
-func (noopNotifier) NotifyTaskAvailable(string, string)  {}
-func (noopNotifier) NotifyTaskCancelled(string, string)  {}
-func (noopNotifier) NotifyTaskSupplement(string, string) {}
+func (noopNotifier) NotifyTaskAvailable(string, string)           {}
+func (noopNotifier) NotifyTaskCancelled(string, string)           {}
+func (noopNotifier) NotifyTaskSupplement(string, string)          {}
+func (noopNotifier) NotifyTaskUpserted(taskResponse)              {}
+func (noopNotifier) NotifyTaskMessages(string, []messageResponse) {}
+func (noopNotifier) NotifyRuntimeUpserted(runtimeResponse)        {}
+func (noopNotifier) NotifyAgentUpserted(agentResponse)            {}
 
 func orNoop(n Notifier) Notifier {
 	if n == nil {
@@ -75,4 +93,195 @@ func (h *Handler) notifyTaskQueued(ctx context.Context, agentRuntimeID, taskID s
 			h.notifyRuntime(uuidString(rt.ID), taskID)
 		}
 	}
+}
+
+// --- UI-side pushes (best-effort, after commit) ------------------------------
+
+// notifyTaskUpserted broadcasts a task row change to every UI client.
+func (h *Handler) notifyTaskUpserted(task taskResponse) {
+	h.Notifier.NotifyTaskUpserted(task)
+}
+
+// notifyTaskUpsertedByID reloads one task and broadcasts it. DB errors are
+// logged and swallowed: the push is best-effort and must never break the
+// request that just committed the change.
+func (h *Handler) notifyTaskUpsertedByID(ctx context.Context, id pgtype.UUID) {
+	task, err := h.DB.GetTask(ctx, id)
+	if err != nil {
+		if !errors.Is(err, pgx.ErrNoRows) {
+			slog.Warn("reload task for ui push", "err", err, "task_id", uuidString(id))
+		}
+		return
+	}
+	h.notifyTaskUpserted(newTaskResponse(task))
+}
+
+// runtimeHeartbeatPushInterval bounds how often an unchanged runtime is
+// re-pushed on heartbeat. Status flips are pushed immediately; a steady
+// online row otherwise refreshes last_seen_at in the UI at this cadence
+// instead of once per heartbeat (every few seconds for every client).
+//
+// This interval must stay well below the runtime stale threshold
+// (RUNTIME_STALE_SECONDS, default 150s): a runtime that comes back online
+// is pushed at once by the status flip, but a client that connected while it
+// was stale sees the refreshed row only on the next throttled push.
+const runtimeHeartbeatPushInterval = 30 * time.Second
+
+// notifyRuntimeHeartbeat pushes a runtime touched by a heartbeat (HTTP or
+// WS). The row is pushed at once when its status changed since the last push
+// (offline → online is the case the UI cares about) and otherwise at most
+// every runtimeHeartbeatPushInterval, so heartbeats do not become a steady
+// broadcast stream. The throttle lives on the Handler so both heartbeat
+// paths share it; a zero-value Handler initialises it lazily.
+func (h *Handler) notifyRuntimeHeartbeat(rt db.AgentRuntime) {
+	h.runtimePushMu.Lock()
+	if h.runtimePush == nil {
+		h.runtimePush = make(map[pgtype.UUID]runtimePushState)
+	}
+	prev, seen := h.runtimePush[rt.ID]
+	due := !seen || prev.status != rt.Status || time.Since(prev.at) >= runtimeHeartbeatPushInterval
+	if due {
+		h.runtimePush[rt.ID] = runtimePushState{status: rt.Status, at: time.Now()}
+	}
+	h.runtimePushMu.Unlock()
+
+	if due {
+		h.Notifier.NotifyRuntimeUpserted(newRuntimeResponse(rt))
+	}
+}
+
+// notifyRuntimeUpsertedByID reloads one runtime and broadcasts it.
+func (h *Handler) notifyRuntimeUpsertedByID(ctx context.Context, id pgtype.UUID) {
+	rt, err := h.DB.GetAgentRuntime(ctx, id)
+	if err != nil {
+		if !errors.Is(err, pgx.ErrNoRows) {
+			slog.Warn("reload runtime for ui push", "err", err, "runtime_id", uuidString(id))
+		}
+		return
+	}
+	h.Notifier.NotifyRuntimeUpserted(newRuntimeResponse(rt))
+}
+
+// NotifyTasksChanged broadcasts the named task rows (reloaded fresh) to every
+// UI client. Missing ids are skipped. Called by the runtime sweeper, which
+// only knows ids; callers already holding a fresh row use notifyTaskUpserted.
+func (h *Handler) NotifyTasksChanged(ctx context.Context, ids ...pgtype.UUID) {
+	if h.UIHub == nil || len(ids) == 0 {
+		return
+	}
+	for _, id := range ids {
+		if !id.Valid {
+			continue
+		}
+		h.notifyTaskUpsertedByID(ctx, id)
+	}
+}
+
+// NotifyRuntimesChanged broadcasts the named runtime rows (reloaded fresh) to
+// every UI client. Missing ids are skipped.
+func (h *Handler) NotifyRuntimesChanged(ctx context.Context, ids ...pgtype.UUID) {
+	if h.UIHub == nil || len(ids) == 0 {
+		return
+	}
+	for _, id := range ids {
+		if !id.Valid {
+			continue
+		}
+		h.notifyRuntimeUpsertedByID(ctx, id)
+	}
+}
+
+// HubNotifier fans notifications out to both WebSocket hubs: daemon wake-ups
+// go to the daemon hub, committed-state frames go to the UI hub. The hubs
+// never reference each other (design §2.6); this adapter is the only place
+// that knows about both. Either hub may be nil, then that side stays silent.
+type HubNotifier struct {
+	daemon *daemonws.Hub
+	ui     *uiws.Hub
+}
+
+// NewHubNotifier wires the two hubs into one Notifier.
+func NewHubNotifier(daemon *daemonws.Hub, ui *uiws.Hub) *HubNotifier {
+	return &HubNotifier{daemon: daemon, ui: ui}
+}
+
+func (n *HubNotifier) NotifyTaskAvailable(runtimeID, taskID string) {
+	if n.daemon != nil {
+		n.daemon.NotifyTaskAvailable(runtimeID, taskID)
+	}
+}
+
+func (n *HubNotifier) NotifyTaskCancelled(taskID, runtimeID string) {
+	if n.daemon != nil {
+		n.daemon.NotifyTaskCancelled(taskID, runtimeID)
+	}
+}
+
+func (n *HubNotifier) NotifyTaskSupplement(taskID, runtimeID string) {
+	if n.daemon != nil {
+		n.daemon.NotifyTaskSupplement(taskID, runtimeID)
+	}
+}
+
+func (n *HubNotifier) NotifyTaskUpserted(task taskResponse) {
+	if n.ui == nil {
+		return
+	}
+	if frame, ok := uiFrame(protocol.EventUITask, task); ok {
+		n.ui.Broadcast(frame)
+	}
+}
+
+func (n *HubNotifier) NotifyTaskMessages(taskID string, msgs []messageResponse) {
+	if n.ui == nil || len(msgs) == 0 {
+		return
+	}
+	if frame, ok := uiFrame(protocol.EventUIMessages, protocol.UIMessagesPayload{
+		TaskID:   taskID,
+		Messages: rawMessages(msgs),
+	}); ok {
+		n.ui.Broadcast(frame)
+	}
+}
+
+func (n *HubNotifier) NotifyRuntimeUpserted(rt runtimeResponse) {
+	if n.ui == nil {
+		return
+	}
+	if frame, ok := uiFrame(protocol.EventUIRuntime, rt); ok {
+		n.ui.Broadcast(frame)
+	}
+}
+
+func (n *HubNotifier) NotifyAgentUpserted(a agentResponse) {
+	if n.ui == nil {
+		return
+	}
+	if frame, ok := uiFrame(protocol.EventUIAgent, a); ok {
+		n.ui.Broadcast(frame)
+	}
+}
+
+// rawMessages pre-encodes DTOs so a broadcast frame carries them as
+// json.RawMessage, matching the snapshot payload shape.
+func rawMessages(msgs []messageResponse) []json.RawMessage {
+	out := make([]json.RawMessage, 0, len(msgs))
+	for _, m := range msgs {
+		raw, err := json.Marshal(m)
+		if err != nil {
+			continue
+		}
+		out = append(out, raw)
+	}
+	return out
+}
+
+// uiFrame marshals a typed payload into the ui:* envelope for the hub.
+func uiFrame(msgType string, payload any) (protocol.Message, bool) {
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		slog.Debug("marshal ui payload", "err", err, "type", msgType)
+		return protocol.Message{}, false
+	}
+	return protocol.Message{Type: msgType, Payload: raw}, true
 }

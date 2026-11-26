@@ -58,6 +58,9 @@ func sweepStaleRuntimes(ctx context.Context, h *handler.Handler, cfg config.Conf
 		slog.Warn("runtime sweeper: mark stale runtimes offline", "err", err)
 		return
 	}
+	if len(stale) > 0 {
+		h.NotifyRuntimesChanged(ctx, runtimeIDs(stale)...)
+	}
 	for _, rt := range stale {
 		slog.Warn("runtime sweeper: runtime went offline",
 			"runtime_id", uuidText(rt.ID),
@@ -85,6 +88,9 @@ func sweepOfflineRuntimeTasks(ctx context.Context, h *handler.Handler, cfg confi
 		slog.Warn("runtime sweeper: fail tasks for offline runtimes", "err", err)
 		return
 	}
+	if len(failed) > 0 {
+		h.NotifyTasksChanged(ctx, taskIDs(failed)...)
+	}
 
 	requeueFailedTasks(ctx, h, failed)
 }
@@ -105,6 +111,9 @@ func sweepStaleActiveTasks(ctx context.Context, h *handler.Handler, cfg config.C
 	if err != nil {
 		slog.Warn("runtime sweeper: reclaim stale active tasks", "err", err)
 		return
+	}
+	if len(failed) > 0 {
+		h.NotifyTasksChanged(ctx, taskIDs(failed)...)
 	}
 	for _, task := range failed {
 		slog.Warn("runtime sweeper: reclaimed orphaned task",
@@ -138,7 +147,26 @@ func requeueFailedTasks(ctx context.Context, h *handler.Handler, failed []db.Tas
 			"attempt", retry.Attempt,
 		)
 		h.NotifyRetryQueued(ctx, retry.AgentID, uuidText(retry.ID))
+		h.NotifyTasksChanged(ctx, retry.ID)
 	}
+}
+
+// taskIDs extracts the id column for a ui push.
+func taskIDs(tasks []db.Task) []pgtype.UUID {
+	ids := make([]pgtype.UUID, 0, len(tasks))
+	for _, task := range tasks {
+		ids = append(ids, task.ID)
+	}
+	return ids
+}
+
+// runtimeIDs extracts the id column for a ui push.
+func runtimeIDs(runtimes []db.AgentRuntime) []pgtype.UUID {
+	ids := make([]pgtype.UUID, 0, len(runtimes))
+	for _, rt := range runtimes {
+		ids = append(ids, rt.ID)
+	}
+	return ids
 }
 
 // uuidText renders a UUID column for logs. cmd/server has no handler helpers.

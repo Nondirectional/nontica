@@ -1,0 +1,496 @@
+package handler
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"nontica/internal/config"
+	"nontica/internal/protocol"
+	"nontica/internal/service"
+	db "nontica/pkg/db/generated"
+)
+
+// fakeNotifier records every Notifier call so assertions can inspect what the
+// handlers pushed.
+type fakeNotifier struct {
+	mu           sync.Mutex
+	tasks        []taskResponse
+	messageCalls []struct {
+		taskID string
+		msgs   []messageResponse
+	}
+	runtimes []runtimeResponse
+	agents   []agentResponse
+}
+
+func (f *fakeNotifier) NotifyTaskAvailable(string, string)  {}
+func (f *fakeNotifier) NotifyTaskCancelled(string, string)  {}
+func (f *fakeNotifier) NotifyTaskSupplement(string, string) {}
+func (f *fakeNotifier) NotifyTaskUpserted(task taskResponse) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.tasks = append(f.tasks, task)
+}
+func (f *fakeNotifier) NotifyTaskMessages(taskID string, msgs []messageResponse) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.messageCalls = append(f.messageCalls, struct {
+		taskID string
+		msgs   []messageResponse
+	}{taskID, msgs})
+}
+func (f *fakeNotifier) NotifyRuntimeUpserted(rt runtimeResponse) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.runtimes = append(f.runtimes, rt)
+}
+func (f *fakeNotifier) NotifyAgentUpserted(a agentResponse) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.agents = append(f.agents, a)
+}
+
+func (f *fakeNotifier) taskCalls() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.tasks)
+}
+
+func (f *fakeNotifier) messageCallCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.messageCalls)
+}
+
+// newTestPool connects to DATABASE_URL or skips the test. The schema must
+// already be migrated (make migrate).
+func newTestPool(t *testing.T) *pgxpool.Pool {
+	t.Helper()
+	dsn := testDSN()
+	if dsn == "" {
+		t.Skip("DATABASE_URL not set; set it to a migrated Postgres to run handler tests")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	pool, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(pool.Close)
+	if err := pool.Ping(ctx); err != nil {
+		t.Skipf("cannot ping database: %v", err)
+	}
+	return pool
+}
+
+// testDSN reads the test database URL. TEST_DATABASE_URL wins so a developer
+// can point the suite at a scratch database without touching DATABASE_URL.
+func testDSN() string {
+	if v := os.Getenv("TEST_DATABASE_URL"); v != "" {
+		return v
+	}
+	return os.Getenv("DATABASE_URL")
+}
+
+// seedAgentRuntime creates one agent bound to one online runtime, namespaced
+// by a unique daemon id so parallel runs never share rows.
+func seedAgentRuntime(t *testing.T, q *db.Queries, agentCap, runtimeCap int32) (agentID, runtimeID pgtype.UUID) {
+	t.Helper()
+	ctx := context.Background()
+	daemonID := "test-" + t.Name() + "-" + time.Now().Format("150405.000000000")
+	runtime, err := q.UpsertAgentRuntime(ctx, db.UpsertAgentRuntimeParams{
+		DaemonID:           daemonID,
+		Provider:           "pi",
+		DeviceName:         pgtype.Text{String: "test", Valid: true},
+		CliVersion:         pgtype.Text{String: "test", Valid: true},
+		MaxConcurrentTasks: runtimeCap,
+	})
+	if err != nil {
+		t.Fatalf("upsert runtime: %v", err)
+	}
+	agent, err := q.CreateAgent(ctx, db.CreateAgentParams{
+		Name:               "test-agent-" + daemonID,
+		Provider:           "pi",
+		RuntimeID:          runtime.ID,
+		MaxConcurrentTasks: agentCap,
+	})
+	if err != nil {
+		t.Fatalf("create agent: %v", err)
+	}
+	return agent.ID, runtime.ID
+}
+
+// newUIHandler builds a Handler around the pool with the fake notifier
+// injected through the exported field (New wires a noop, which would hide the
+// calls under test), plus a chi router mounting only the endpoints the tests
+// exercise — the same paths cmd/server registers.
+func newUIHandler(t *testing.T, pool *pgxpool.Pool, notifier *fakeNotifier) (*Handler, *db.Queries, http.Handler) {
+	t.Helper()
+	cfg := config.Config{RuntimeStaleSeconds: 150, RuntimeReconnectGraceSeconds: 150}
+	h := &Handler{
+		DB:       db.New(pool),
+		Svc:      service.New(pool),
+		Cfg:      cfg,
+		Notifier: notifier,
+	}
+	r := chi.NewRouter()
+	r.Post("/api/agents", h.CreateAgent)
+	r.Post("/api/tasks", h.CreateTask)
+	r.Post("/api/tasks/{id}/cancel", h.CancelTask)
+	r.Post("/api/daemon/tasks/{id}/messages", h.ReportTaskMessages)
+	r.Post("/api/daemon/tasks/{id}/fail", h.FailTask)
+	return h, db.New(pool), r
+}
+
+// postJSON issues a JSON POST against the test router so chi URL params
+// resolve exactly like they do behind cmd/server.
+func postJSON(t *testing.T, router http.Handler, path string, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	return rec
+}
+
+func decodeBody[T any](t *testing.T, rec *httptest.ResponseRecorder) T {
+	t.Helper()
+	var out T
+	if err := json.NewDecoder(rec.Body).Decode(&out); err != nil {
+		t.Fatalf("decode response (%d): %v — body: %s", rec.Code, err, rec.Body.String())
+	}
+	return out
+}
+
+func requireStatus(t *testing.T, rec *httptest.ResponseRecorder, want int) {
+	t.Helper()
+	if rec.Code != want {
+		t.Fatalf("status = %d, want %d — body: %s", rec.Code, want, rec.Body.String())
+	}
+}
+
+// waitFor polls until cond turns true or the deadline passes.
+func waitFor(cond func() bool) {
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && !cond() {
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func TestCreateTaskNotifiesTaskUpserted(t *testing.T) {
+	pool := newTestPool(t)
+	notifier := &fakeNotifier{}
+	_, q, router := newUIHandler(t, pool, notifier)
+	agentID, _ := seedAgentRuntime(t, q, 4, 4)
+
+	rec := postJSON(t, router, "/api/tasks", fmt.Sprintf(
+		`{"prompt":"ui push test","cwd":"/tmp","agent_id":%q}`, uuidString(agentID)))
+	requireStatus(t, rec, http.StatusCreated)
+
+	var created taskResponse
+	if err := json.NewDecoder(rec.Body).Decode(&created); err != nil {
+		t.Fatalf("decode created task: %v", err)
+	}
+
+	waitFor(func() bool { return notifier.taskCalls() > 0 })
+	if got := notifier.taskCalls(); got != 1 {
+		t.Fatalf("NotifyTaskUpserted calls = %d, want 1", got)
+	}
+	notifier.mu.Lock()
+	pushed := notifier.tasks[0]
+	notifier.mu.Unlock()
+	if pushed.ID != created.ID {
+		t.Fatalf("pushed task id = %q, want %q", pushed.ID, created.ID)
+	}
+	if pushed.Status != "queued" {
+		t.Fatalf("pushed task status = %q, want queued", pushed.Status)
+	}
+}
+
+// TestReportTaskMessagesIdempotentBroadcast: the same batch replayed with the
+// same idempotency keys inserts nothing the second time, so the UI notifier
+// fires exactly once and the response reports created=0 on the replay.
+func TestReportTaskMessagesIdempotentBroadcast(t *testing.T) {
+	pool := newTestPool(t)
+	notifier := &fakeNotifier{}
+	_, q, router := newUIHandler(t, pool, notifier)
+	agentID, _ := seedAgentRuntime(t, q, 4, 4)
+
+	ctx := context.Background()
+	task, err := q.CreateTask(ctx, db.CreateTaskParams{
+		AgentID: agentID,
+		Source:  "api",
+		Prompt:  "msg idempotency test",
+		Cwd:     "/tmp",
+	})
+	if err != nil {
+		t.Fatalf("create task: %v", err)
+	}
+
+	path := "/api/daemon/tasks/" + uuidString(task.ID) + "/messages"
+	batch := `{"messages":[
+		{"idempotency_key":"k1","seq":1,"type":"text","content":"hello"},
+		{"idempotency_key":"k2","seq":2,"type":"tool_use","tool":"bash","call_id":"c1","input":{"cmd":"ls"}}
+	]}`
+
+	rec := postJSON(t, router, path, batch)
+	requireStatus(t, rec, http.StatusOK)
+	first := decodeBody[protocol.ReportTaskMessagesResponse](t, rec)
+	if first.Created != 2 {
+		t.Fatalf("first created = %d, want 2", first.Created)
+	}
+
+	// The push happens before writeJSON, but poll briefly anyway so a
+	// scheduling hiccup cannot flake the count assertion.
+	waitFor(func() bool { return notifier.messageCallCount() > 0 })
+	if got := notifier.messageCallCount(); got != 1 {
+		t.Fatalf("NotifyTaskMessages calls after first report = %d, want 1", got)
+	}
+
+	rec = postJSON(t, router, path, batch)
+	requireStatus(t, rec, http.StatusOK)
+	replay := decodeBody[protocol.ReportTaskMessagesResponse](t, rec)
+	if replay.Created != 0 {
+		t.Fatalf("replay created = %d, want 0", replay.Created)
+	}
+	if got := notifier.messageCallCount(); got != 1 {
+		t.Fatalf("NotifyTaskMessages calls after replay = %d, want 1 (replay must not re-broadcast)", got)
+	}
+	notifier.mu.Lock()
+	pushed := notifier.messageCalls[0]
+	notifier.mu.Unlock()
+	if pushed.taskID != uuidString(task.ID) {
+		t.Fatalf("pushed task_id = %q, want %q", pushed.taskID, uuidString(task.ID))
+	}
+	if len(pushed.msgs) != 2 {
+		t.Fatalf("pushed message count = %d, want 2", len(pushed.msgs))
+	}
+}
+
+// TestFailTaskNotifiesParentAndRetry: a retryable failure with attempts left
+// notifies twice — the failed parent and the queued retry child. The task is
+// created through the HTTP handler (max_attempts defaults to 2 > attempt 1),
+// claimed, started, then failed with a whitelist reason.
+func TestFailTaskNotifiesParentAndRetry(t *testing.T) {
+	pool := newTestPool(t)
+	notifier := &fakeNotifier{}
+	_, q, router := newUIHandler(t, pool, notifier)
+	agentID, runtimeID := seedAgentRuntime(t, q, 4, 4)
+
+	ctx := context.Background()
+	task, err := q.CreateTask(ctx, db.CreateTaskParams{
+		AgentID: agentID,
+		Source:  "api",
+		Prompt:  "fail retry push test",
+		Cwd:     "/tmp",
+	})
+	if err != nil {
+		t.Fatalf("create task: %v", err)
+	}
+	// Move the task to dispatched with a claim generation, then start it —
+	// StartTaskForClaim only transitions dispatched → running.
+	if _, execErr := pool.Exec(ctx,
+		`UPDATE task SET status = 'dispatched', runtime_id = $1, dispatched_at = now() WHERE id = $2`,
+		runtimeID, task.ID); execErr != nil {
+		t.Fatalf("dispatch task: %v", execErr)
+	}
+	task, err = q.GetTask(ctx, task.ID)
+	if err != nil {
+		t.Fatalf("reload task: %v", err)
+	}
+	if _, err := q.StartTaskForClaim(ctx, db.StartTaskForClaimParams{
+		ID:           task.ID,
+		RuntimeID:    runtimeID,
+		DispatchedAt: task.DispatchedAt,
+	}); err != nil {
+		t.Fatalf("start task: %v", err)
+	}
+
+	rec := postJSON(t, router,
+		"/api/daemon/tasks/"+uuidString(task.ID)+"/fail",
+		`{"error":"boom","failure_reason":"timeout"}`)
+	requireStatus(t, rec, http.StatusOK)
+
+	waitFor(func() bool { return notifier.taskCalls() >= 2 })
+	if got := notifier.taskCalls(); got != 2 {
+		t.Fatalf("NotifyTaskUpserted calls = %d, want 2 (failed parent + queued retry)", got)
+	}
+	notifier.mu.Lock()
+	parent, child := notifier.tasks[0], notifier.tasks[1]
+	notifier.mu.Unlock()
+	if parent.ID != uuidString(task.ID) || parent.Status != "failed" {
+		t.Fatalf("first push = %s/%s, want %s/failed", parent.ID, parent.Status, uuidString(task.ID))
+	}
+	if child.ParentTaskID == nil || *child.ParentTaskID != uuidString(task.ID) {
+		t.Fatalf("second push parent_task_id = %v, want %q", child.ParentTaskID, uuidString(task.ID))
+	}
+	if child.Status != "queued" {
+		t.Fatalf("retry child status = %q, want queued", child.Status)
+	}
+}
+
+func TestCancelQueuedTaskNotifiesCancelled(t *testing.T) {
+	pool := newTestPool(t)
+	notifier := &fakeNotifier{}
+	_, q, router := newUIHandler(t, pool, notifier)
+	agentID, _ := seedAgentRuntime(t, q, 4, 4)
+
+	ctx := context.Background()
+	task, err := q.CreateTask(ctx, db.CreateTaskParams{
+		AgentID: agentID,
+		Source:  "api",
+		Prompt:  "cancel push test",
+		Cwd:     "/tmp",
+	})
+	if err != nil {
+		t.Fatalf("create task: %v", err)
+	}
+
+	rec := postJSON(t, router, "/api/tasks/"+uuidString(task.ID)+"/cancel", "")
+	requireStatus(t, rec, http.StatusOK)
+	var cancelled taskResponse
+	if err := json.NewDecoder(rec.Body).Decode(&cancelled); err != nil {
+		t.Fatalf("decode cancel response: %v", err)
+	}
+	if cancelled.Status != "cancelled" {
+		t.Fatalf("cancel response status = %q, want cancelled", cancelled.Status)
+	}
+
+	waitFor(func() bool { return notifier.taskCalls() > 0 })
+	if got := notifier.taskCalls(); got != 1 {
+		t.Fatalf("NotifyTaskUpserted calls = %d, want 1", got)
+	}
+	notifier.mu.Lock()
+	pushed := notifier.tasks[0]
+	notifier.mu.Unlock()
+	if pushed.ID != uuidString(task.ID) || pushed.Status != "cancelled" {
+		t.Fatalf("pushed task = %s/%s, want %s/cancelled", pushed.ID, pushed.Status, uuidString(task.ID))
+	}
+}
+
+func TestCreateAgentNotifiesAgentUpserted(t *testing.T) {
+	pool := newTestPool(t)
+	notifier := &fakeNotifier{}
+	_, _, router := newUIHandler(t, pool, notifier)
+
+	rec := postJSON(t, router, "/api/agents",
+		`{"name":"ui-push-agent","max_concurrent_tasks":1}`)
+	requireStatus(t, rec, http.StatusCreated)
+
+	waitFor(func() bool { return len(notifier.agents) > 0 })
+	if len(notifier.agents) != 1 {
+		t.Fatalf("NotifyAgentUpserted calls = %d, want 1", len(notifier.agents))
+	}
+	if notifier.agents[0].Name != "ui-push-agent" {
+		t.Fatalf("pushed agent name = %q, want ui-push-agent", notifier.agents[0].Name)
+	}
+}
+
+// TestBuildSnapshotShape pins the first frame every UI connection receives:
+// a ui:snapshot envelope whose payload carries tasks, runtimes, and agents.
+func TestBuildSnapshotShape(t *testing.T) {
+	pool := newTestPool(t)
+	notifier := &fakeNotifier{}
+	h, q, _ := newUIHandler(t, pool, notifier)
+	agentID, _ := seedAgentRuntime(t, q, 4, 4)
+	if _, err := q.CreateTask(context.Background(), db.CreateTaskParams{
+		AgentID: agentID,
+		Source:  "api",
+		Prompt:  "snapshot test",
+		Cwd:     "/tmp",
+	}); err != nil {
+		t.Fatalf("create task: %v", err)
+	}
+
+	frame, err := h.buildSnapshot(context.Background())
+	if err != nil {
+		t.Fatalf("buildSnapshot: %v", err)
+	}
+	var msg protocol.Message
+	if err := json.Unmarshal(frame, &msg); err != nil {
+		t.Fatalf("unmarshal snapshot frame: %v", err)
+	}
+	if msg.Type != protocol.EventUISnapshot {
+		t.Fatalf("snapshot type = %q, want %q", msg.Type, protocol.EventUISnapshot)
+	}
+	var payload protocol.UISnapshotPayload
+	if err := json.Unmarshal(msg.Payload, &payload); err != nil {
+		t.Fatalf("unmarshal snapshot payload: %v", err)
+	}
+	if len(payload.Tasks) < 1 {
+		t.Fatal("snapshot payload tasks is empty, want at least the seeded task")
+	}
+	if payload.Runtimes == nil || payload.Agents == nil {
+		t.Fatal("snapshot payload runtimes/agents must be non-nil arrays")
+	}
+}
+
+func TestHandleUISubscribeValidation(t *testing.T) {
+	pool := newTestPool(t)
+	notifier := &fakeNotifier{}
+	h, q, router := newUIHandler(t, pool, notifier)
+	agentID, _ := seedAgentRuntime(t, q, 4, 4)
+
+	ctx := context.Background()
+	task, err := q.CreateTask(ctx, db.CreateTaskParams{
+		AgentID: agentID,
+		Source:  "api",
+		Prompt:  "subscribe test",
+		Cwd:     "/tmp",
+	})
+	if err != nil {
+		t.Fatalf("create task: %v", err)
+	}
+	for seq := 1; seq <= 3; seq++ {
+		content := fmt.Sprintf(
+			`{"messages":[{"idempotency_key":"s%d","seq":%d,"type":"text","content":"m%d"}]}`,
+			seq, seq, seq)
+		rec := postJSON(t, router,
+			"/api/daemon/tasks/"+uuidString(task.ID)+"/messages", content)
+		requireStatus(t, rec, http.StatusOK)
+		seeded := decodeBody[protocol.ReportTaskMessagesResponse](t, rec)
+		if seeded.Created != 1 {
+			t.Fatalf("seed seq=%d created = %d, want 1 — body: %s", seq, seeded.Created, rec.Body.String())
+		}
+	}
+
+	if _, subErr := h.handleUISubscribe(ctx, "not-a-uuid", 1); subErr == nil {
+		t.Fatal("expected an error for a non-UUID task id")
+	}
+	if _, subErr := h.handleUISubscribe(ctx, uuidString(task.ID), -1); !errors.Is(subErr, ErrInvalidAfterSeq) {
+		t.Fatalf("after_seq=-1 err = %v, want ErrInvalidAfterSeq", subErr)
+	}
+
+	rows, err := h.handleUISubscribe(ctx, uuidString(task.ID), 1)
+	if err != nil {
+		t.Fatalf("handleUISubscribe: %v", err)
+	}
+	if len(rows) != 2 {
+		t.Fatalf("rows after after_seq=1: len = %d, want 2", len(rows))
+	}
+	prev := int32(1)
+	for i, raw := range rows {
+		var row struct {
+			Seq int32 `json:"seq"`
+		}
+		if err := json.Unmarshal(raw, &row); err != nil {
+			t.Fatalf("unmarshal row %d: %v", i, err)
+		}
+		if row.Seq <= prev {
+			t.Fatalf("rows not ascending by seq: %d then %d", prev, row.Seq)
+		}
+		prev = row.Seq
+	}
+}

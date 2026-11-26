@@ -11,7 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-const createTaskMessages = `-- name: CreateTaskMessages :execrows
+const createTaskMessages = `-- name: CreateTaskMessages :many
 
 WITH incoming AS (
     SELECT
@@ -41,6 +41,7 @@ SELECT
     NULLIF(m.output_truncated, '')::boolean
 FROM incoming AS m
 ON CONFLICT (id) DO NOTHING
+RETURNING id, task_id, seq, type, tool, call_id, content, input, output, output_truncated, created_at
 `
 
 type CreateTaskMessagesParams struct {
@@ -71,8 +72,12 @@ type CreateTaskMessagesParams struct {
 // The caller must strip NUL bytes first: one NUL anywhere fails the whole
 // statement. Message ids are derived from a task-scoped idempotency key, so
 // ON CONFLICT (id) DO NOTHING makes retries harmless.
-func (q *Queries) CreateTaskMessages(ctx context.Context, arg CreateTaskMessagesParams) (int64, error) {
-	result, err := q.db.Exec(ctx, createTaskMessages,
+//
+// RETURNING * feeds the human-side ui:messages push: only the rows this
+// statement actually inserted come back, so a replayed batch (conflicting ids)
+// inserts nothing and is never broadcast twice.
+func (q *Queries) CreateTaskMessages(ctx context.Context, arg CreateTaskMessagesParams) ([]TaskMessage, error) {
+	rows, err := q.db.Query(ctx, createTaskMessages,
 		arg.TaskID,
 		arg.Ids,
 		arg.Seqs,
@@ -85,9 +90,33 @@ func (q *Queries) CreateTaskMessages(ctx context.Context, arg CreateTaskMessages
 		arg.OutputTruncations,
 	)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	return result.RowsAffected(), nil
+	defer rows.Close()
+	items := []TaskMessage{}
+	for rows.Next() {
+		var i TaskMessage
+		if err := rows.Scan(
+			&i.ID,
+			&i.TaskID,
+			&i.Seq,
+			&i.Type,
+			&i.Tool,
+			&i.CallID,
+			&i.Content,
+			&i.Input,
+			&i.Output,
+			&i.OutputTruncated,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listTaskMessages = `-- name: ListTaskMessages :many

@@ -20,6 +20,7 @@ import (
 	"nontica/internal/daemonws"
 	"nontica/internal/handler"
 	appmw "nontica/internal/middleware"
+	"nontica/internal/uiws"
 )
 
 func main() {
@@ -58,8 +59,10 @@ func run() error {
 	}
 
 	hub := daemonws.NewHub(slog.Default())
-	h := handler.New(pool, cfg, hub)
+	uiHub := uiws.NewHub(slog.Default())
+	h := handler.New(pool, cfg, handler.NewHubNotifier(hub, uiHub))
 	h.BindHub(hub)
+	h.BindUIHub(uiHub)
 
 	srv := &http.Server{
 		Addr:              net.JoinHostPort(cfg.BindAddr, cfg.Port),
@@ -86,8 +89,10 @@ func run() error {
 		slog.Info("shutting down")
 		// Close daemon sockets first: http.Server.Shutdown does not track
 		// hijacked connections, so daemons would otherwise hang on a socket
-		// this process is dropping instead of reconnecting.
+		// this process is dropping instead of reconnecting. The UI hub is
+		// closed on the same grounds right behind it.
 		hub.Close()
+		uiHub.Close()
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		return srv.Shutdown(shutdownCtx)
@@ -99,6 +104,12 @@ func router(h *handler.Handler, cfg config.Config) http.Handler {
 	r.Use(chimw.RequestID, chimw.Recoverer)
 
 	r.Get("/api/health", h.Health)
+
+	// Human-side WebSocket. HumanAuthWS instead of HumanAuth: browser
+	// WebSocket clients cannot set the Authorization header, so a configured
+	// token may arrive as ?token=. Lives outside the human group because chi
+	// middleware is per-group.
+	r.With(appmw.HumanAuthWS(cfg.HumanToken)).Get("/api/ws", h.UIWebSocket)
 
 	// Human API. HUMAN_TOKEN is optional (empty disables the check) and the
 	// listener defaults to loopback, so the MVP stays usable on one machine

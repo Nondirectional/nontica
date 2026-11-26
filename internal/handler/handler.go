@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -20,6 +21,7 @@ import (
 	"nontica/internal/config"
 	"nontica/internal/daemonws"
 	"nontica/internal/service"
+	"nontica/internal/uiws"
 	db "nontica/pkg/db/generated"
 )
 
@@ -33,6 +35,20 @@ type Handler struct {
 	// which case the WebSocket endpoint is unavailable and notifications are
 	// no-ops.
 	Hub *daemonws.Hub
+	// UIHub is the human-side push channel (GET /api/ws). Nil means the
+	// endpoint is unavailable; notifications stay no-ops.
+	UIHub *uiws.Hub
+
+	// runtimePush throttles heartbeat-driven ui:runtime pushes (see
+	// notifyRuntimeHeartbeat). Zero value is ready; lazily initialised.
+	runtimePushMu sync.Mutex
+	runtimePush   map[pgtype.UUID]runtimePushState
+}
+
+// runtimePushState remembers what the UI was last told about one runtime.
+type runtimePushState struct {
+	status string
+	at     time.Time
 }
 
 // New wires a Handler. A nil notifier becomes a no-op until the WebSocket hub

@@ -98,6 +98,7 @@ func (h *Handler) CreateTask(w http.ResponseWriter, r *http.Request) {
 	}
 
 	h.notifyTaskQueued(r.Context(), uuidString(agent.RuntimeID), uuidString(task.ID))
+	h.notifyTaskUpserted(newTaskResponse(task))
 	writeJSON(w, http.StatusCreated, newTaskResponse(task))
 }
 
@@ -276,6 +277,7 @@ func (h *Handler) CancelTask(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusInternalServerError, "failed to cancel task")
 			return
 		}
+		h.notifyTaskUpserted(newTaskResponse(updated))
 		writeJSON(w, http.StatusOK, newTaskResponse(updated))
 
 	case "dispatched", "running":
@@ -291,6 +293,7 @@ func (h *Handler) CancelTask(w http.ResponseWriter, r *http.Request) {
 		// Wake the daemon so it interrupts immediately instead of waiting for
 		// its next status poll.
 		h.Notifier.NotifyTaskCancelled(uuidString(updated.ID), uuidString(updated.RuntimeID))
+		h.notifyTaskUpserted(newTaskResponse(updated))
 		writeJSON(w, http.StatusOK, newTaskResponse(updated))
 
 	default:

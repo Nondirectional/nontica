@@ -72,6 +72,7 @@ func (h *Handler) DaemonRegister(w http.ResponseWriter, r *http.Request) {
 			DeviceName:         row.DeviceName.String,
 			MaxConcurrentTasks: row.MaxConcurrentTasks,
 		})
+		h.notifyRuntimeUpsertedByID(r.Context(), row.ID)
 	}
 
 	writeJSON(w, http.StatusOK, protocol.DaemonRegisterResponse{Runtimes: out})
@@ -93,7 +94,8 @@ func (h *Handler) DaemonHeartbeat(w http.ResponseWriter, r *http.Request) {
 	capabilities := []string{protocol.ServerCapabilityRPCV1}
 	ctx := r.Context()
 
-	if _, touchErr := h.DB.TouchRuntimeHeartbeat(ctx, runtimeID); touchErr != nil {
+	row, touchErr := h.DB.TouchRuntimeHeartbeat(ctx, runtimeID)
+	if touchErr != nil {
 		if errors.Is(touchErr, pgx.ErrNoRows) {
 			writeJSON(w, http.StatusOK, protocol.DaemonHeartbeatAckPayload{
 				RuntimeID:          req.RuntimeID,
@@ -106,6 +108,7 @@ func (h *Handler) DaemonHeartbeat(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to record heartbeat")
 		return
 	}
+	h.notifyRuntimeHeartbeat(row)
 
 	cancelTaskIDs := make([]string, 0)
 	ids, err := h.DB.ListCancelRequestedTaskIDsByRuntime(ctx, runtimeID)
@@ -277,8 +280,11 @@ func (h *Handler) ClaimTasks(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to build claim response")
 		return
 	}
-	for _, task := range claimed {
+	for i, task := range claimed {
 		slog.Info("task transitioned", "task_id", task.ID, "runtime_id", task.RuntimeID, "status", task.Status)
+		if i < len(tasks) {
+			h.notifyTaskUpserted(newTaskResponse(tasks[i]))
+		}
 	}
 	writeJSON(w, http.StatusOK, protocol.ClaimTasksResponse{Tasks: claimed})
 }
@@ -370,6 +376,7 @@ func (h *Handler) StartTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	slog.Info("task transitioned", "task_id", uuidString(task.ID), "status", task.Status)
+	h.notifyTaskUpserted(newTaskResponse(task))
 	writeJSON(w, http.StatusOK, newTaskResponse(task))
 }
 
@@ -427,12 +434,21 @@ func (h *Handler) ReportTaskMessages(w http.ResponseWriter, r *http.Request) {
 		params.OutputTruncations = append(params.OutputTruncations, truncationFlag(msg.OutputTruncated))
 	}
 
-	created, err := h.DB.CreateTaskMessages(r.Context(), params)
+	rows, err := h.DB.CreateTaskMessages(r.Context(), params)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to store task messages")
 		return
 	}
-	writeJSON(w, http.StatusOK, protocol.ReportTaskMessagesResponse{Created: created})
+	// ON CONFLICT DO NOTHING: a replayed batch inserts nothing, so only
+	// genuinely new rows are broadcast and counted.
+	if len(rows) > 0 {
+		msgs := make([]messageResponse, 0, len(rows))
+		for _, row := range rows {
+			msgs = append(msgs, newMessageResponse(row))
+		}
+		h.Notifier.NotifyTaskMessages(uuidString(taskID), msgs)
+	}
+	writeJSON(w, http.StatusOK, protocol.ReportTaskMessagesResponse{Created: int64(len(rows))})
 }
 
 // CompleteTask records a successful run. A report for an already-terminal task
@@ -474,6 +490,7 @@ func (h *Handler) CompleteTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	slog.Info("task transitioned", "task_id", uuidString(task.ID), "status", task.Status)
+	h.notifyTaskUpserted(newTaskResponse(task))
 	writeJSON(w, http.StatusOK, newTaskResponse(task))
 }
 
@@ -511,7 +528,9 @@ func (h *Handler) FailTask(w http.ResponseWriter, r *http.Request) {
 	}
 
 	slog.Info("task transitioned", "task_id", uuidString(task.ID), "status", task.Status, "failure_reason", task.FailureReason.String)
+	h.notifyTaskUpserted(newTaskResponse(task))
 	if retry != nil {
+		h.notifyTaskUpserted(newTaskResponse(*retry))
 		agentRuntimeID := ""
 		if agent, agentErr := h.DB.GetAgent(ctx, retry.AgentID); agentErr == nil {
 			agentRuntimeID = uuidString(agent.RuntimeID)
@@ -572,6 +591,7 @@ func (h *Handler) AckTaskCancelled(w http.ResponseWriter, r *http.Request) {
 		slog.Warn("reject pending supplements", "err", err, "task_id", uuidString(taskID))
 	}
 
+	h.notifyTaskUpserted(newTaskResponse(task))
 	writeJSON(w, http.StatusOK, newTaskResponse(task))
 }
 

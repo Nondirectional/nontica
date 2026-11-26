@@ -2,7 +2,7 @@
 -- Derived from Multica (https://github.com/multica-ai/multica),
 -- pkg/db/queries/task_message.sql.
 
--- name: CreateTaskMessages :execrows
+-- name: CreateTaskMessages :many
 -- Batch insert in one statement: one commit per daemon flush instead of one
 -- per message. Rows arrive as parallel arrays (same shape as Multica) because
 -- content/output are routinely large and text[] elements are length-prefixed
@@ -15,6 +15,10 @@
 -- The caller must strip NUL bytes first: one NUL anywhere fails the whole
 -- statement. Message ids are derived from a task-scoped idempotency key, so
 -- ON CONFLICT (id) DO NOTHING makes retries harmless.
+--
+-- RETURNING * feeds the human-side ui:messages push: only the rows this
+-- statement actually inserted come back, so a replayed batch (conflicting ids)
+-- inserts nothing and is never broadcast twice.
 WITH incoming AS (
     SELECT
         unnest(@ids::uuid[]) AS id,
@@ -42,7 +46,8 @@ SELECT
     NULLIF(m.output, ''),
     NULLIF(m.output_truncated, '')::boolean
 FROM incoming AS m
-ON CONFLICT (id) DO NOTHING;
+ON CONFLICT (id) DO NOTHING
+RETURNING *;
 
 -- name: ListTaskMessages :many
 SELECT * FROM task_message
