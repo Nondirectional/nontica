@@ -1,0 +1,7 @@
+{"file": ".trellis/tasks/11-26-pi-scheduler-mvp/research/multica-daemon-protocol-1.md", "reason": "multica daemon↔server 协议 §1-4（file:line）：daemon WS 客户端与重连退避、claim WS-first 决策与 errWSRPCUncertain、server Hub 路由与心跳 ack、ClaimTasksByRuntime 事务与锁顺序"}
+{"file": ".trellis/tasks/11-26-pi-scheduler-mvp/research/multica-daemon-protocol-2.md", "reason": "multica 协议 §5-9：StartTask/CompleteTask/FailTask 的 CAS 条件、ReportTaskMessages 幂等与截断、终态 outbox、取消轮询与进程组 kill 链路、心跳/离线阈值、DaemonRegister 请求响应体"}
+{"file": ".trellis/tasks/11-26-pi-scheduler-mvp/research/multica-porting-checklist.md", "reason": "最小移植清单：必须移植的 14 个文件/函数及可省略项；三个最易踩的坑（双 claim、断连脱钩顺序、部分成功不回滚）"}
+{"file": ".trellis/tasks/11-26-pi-scheduler-mvp/research/pi-rpc.md", "reason": "pi 1.6.0 RPC 模式协议：启动参数、JSONL 分帧、prompt/steer/abort 命令、agent_settled 终态、关停语义"}
+{"file": ".trellis/tasks/11-26-pi-scheduler-mvp/research/pi-rpc-commands.md", "reason": "pi RPC 命令与响应体定义（prompt disposition、get_state、get_session_stats、extension_ui_request 处理）"}
+{"file": ".trellis/tasks/11-26-pi-scheduler-mvp/research/pi-json-events.md", "reason": "pi 事件流定义：agent_start/turn_start/message_update/tool_execution_*/turn_end/agent_end/agent_settled、usage 字段、auto_retry 事件"}
+{"file": ".trellis/workspace/non/research/multica/daemon-runtime.md", "reason": "multica daemon 运行时机制调研：execenv 目录布局、环境变量注入、子进程参数差异、失败分类与重试、必踩坑清单"}
