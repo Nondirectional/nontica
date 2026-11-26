@@ -1,21 +1,27 @@
 import { useEffect, useState } from 'react'
-import { StatusDot, Badge, Button, Banner } from '@non/ui'
-import { useWsState, useOnline, useLogOpen } from './store/hooks'
+import { StatusDot, Badge, Button, Banner, EmptyState, SplitPane } from '@non/ui'
+import { useWsState, useOnline, useLogOpen, useTask } from './store/hooks'
 import type { WsState } from './store/realtime'
 import { supervisorStateLabel } from './store/status-labels'
 import type { SupervisorStatus } from '../../shared/types'
 import { LogDrawer } from './components/LogDrawer'
 import { realtimeStore } from './store/realtime'
+import { TaskList } from './features/tasks/TaskList'
+import { TaskDetail } from './features/tasks/TaskDetail'
+import { NewTaskDialog } from './features/tasks/NewTaskDialog'
 
 /**
  * App shell: header (runtime status, supervisor state, ws state, log drawer)
- * + main area placeholder until M3 lands the task list/detail views.
+ * + main SplitPane: task list (left) / task detail (right).
  */
 export default function App() {
   const [status, setStatus] = useState<SupervisorStatus | null>(null)
   const wsState = useWsState()
   const online = useOnline()
   const logOpen = useLogOpen()
+  const [newTaskOpen, setNewTaskOpen] = useState(false)
+  const selectedTaskId = realtimeStore.getSelectedTaskId()
+  const selectedTask = useTask(selectedTaskId)
 
   useEffect(() => {
     let unsubscribe: (() => void) | undefined
@@ -65,11 +71,34 @@ export default function App() {
         </div>
       )}
 
-      <main className="flex-1 px-6 py-4">
-        <div className="rounded-lg border border-border p-10 text-center text-fg-muted">
-          任务列表（M3 实现中）：实时通道已就绪。
-        </div>
+      <main className="flex min-h-0 flex-1 flex-col px-6 py-4">
+        <SplitPane
+          left={
+            <TaskList
+              selectedTaskId={selectedTaskId}
+              onSelect={(id) => realtimeStore.selectTask(id)}
+              onNewTask={() => setNewTaskOpen(true)}
+            />
+          }
+          right={
+            selectedTask !== null ? (
+              <TaskDetail task={selectedTask} />
+            ) : (
+              <div className="flex min-h-0 flex-1 items-center justify-center">
+                <EmptyState
+                  title="选择一个任务查看详情"
+                  description="在左侧列表中选择任务，或新建一个任务"
+                />
+              </div>
+            )
+          }
+          defaultRatio={0.42}
+          minRatio={0.28}
+          maxRatio={0.7}
+        />
       </main>
+
+      <NewTaskDialog open={newTaskOpen} onOpenChange={setNewTaskOpen} />
 
       <LogDrawer open={logOpen} onClose={() => realtimeStore.setLogOpen(false)} />
     </div>

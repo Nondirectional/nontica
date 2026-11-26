@@ -34,6 +34,7 @@ async function main(): Promise<void> {
     // would quit; override explicitly).
   })
 
+  await app.whenReady()
   installAppMenu()
 
   function broadcastStatus(): void {
@@ -76,7 +77,7 @@ async function main(): Promise<void> {
 
   // Renderer URL for dev (electron-vite sets ELECTRON_RENDERER_URL).
   const rendererUrl = process.env.ELECTRON_RENDERER_URL ?? null
-  createWindow(join(__dirname, '../preload/index.js'), rendererUrl, rendererIndexPath())
+  createWindow(join(__dirname, '../preload/index.cjs'), rendererUrl, rendererIndexPath())
 
   await supervisor.start(app.isPackaged, process.resourcesPath, app.getAppPath())
 

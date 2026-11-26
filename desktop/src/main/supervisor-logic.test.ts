@@ -99,6 +99,7 @@ describe('state machine', () => {
     expect(canTransition('degraded', 'migrating')).toBe(true)
     expect(canTransition('db-unreachable', 'migrating')).toBe(true)
     expect(canTransition('stopped', 'running')).toBe(false)
+    expect(canTransition('stopped', 'db-unreachable')).toBe(true) // no DSN: short-circuit before migrate
     expect(canTransition('running', 'stopped')).toBe(false) // must go through stopping
     expect(canTransition('unavailable', 'running')).toBe(false)
   })

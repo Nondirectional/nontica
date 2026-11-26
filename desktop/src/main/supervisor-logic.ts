@@ -132,7 +132,7 @@ export function isStartingState(state: SupervisorState): boolean {
  */
 export const STATE_TRANSITIONS: Readonly<Record<SupervisorState, readonly SupervisorState[]>> = {
   unavailable: ['stopped', 'stopping'],
-  stopped: ['migrating', 'stopping', 'unavailable'],
+  stopped: ['migrating', 'db-unreachable', 'stopping', 'unavailable'],
   // migrating → starting-daemon is the "reuse an existing server" path
   // (design §4.3: health already answers → skip spawning the server).
   migrating: ['starting-server', 'starting-daemon', 'db-unreachable', 'degraded', 'stopping'],

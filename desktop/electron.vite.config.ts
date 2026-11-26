@@ -7,13 +7,13 @@ export default defineConfig({
   main: {
     build: {
       externalizeDeps: true,
-      // Pin CJS + .js names: electron-vite would emit .mjs for ESM packages;
-      // package.json main must exist from the first dev/build run.
+      // Pin CJS: package.json has "type": "module" but the main process entry
+      // must load as CJS ("type" also affects the bundled out/main/index.js).
       rolldownOptions: {
         output: {
           format: 'cjs',
-          entryFileNames: '[name].js',
-          chunkFileNames: '[name]-[hash].js',
+          entryFileNames: '[name].cjs',
+          chunkFileNames: '[name]-[hash].cjs',
         },
       },
     },
@@ -24,8 +24,8 @@ export default defineConfig({
       rolldownOptions: {
         output: {
           format: 'cjs',
-          entryFileNames: '[name].js',
-          chunkFileNames: '[name]-[hash].js',
+          entryFileNames: '[name].cjs',
+          chunkFileNames: '[name]-[hash].cjs',
         },
       },
     },

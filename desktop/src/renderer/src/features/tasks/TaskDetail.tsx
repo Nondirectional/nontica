@@ -1,0 +1,258 @@
+// Task detail panel (3.2): metadata, timeline, message stream, actions
+// (cancel / steer). Selection lives in the store; the parent wires
+// selectedTaskId → this panel.
+
+import { useEffect, useState } from 'react'
+import type { ReactNode } from 'react'
+import {
+  Badge,
+  Banner,
+  Button,
+  Disclosure,
+  IconAlertTriangle,
+  IconButton,
+  IconX,
+  Input,
+  JsonView,
+  StatusDot,
+} from '@non/ui'
+import { useConfirm, useToast } from '@non/ui'
+import type { Task } from '../../../../shared/protocol'
+import { getApi } from '../../api/client'
+import { useAgents } from '../../store/hooks'
+import { agentDisplayName } from './prompt-summary'
+import { taskStatusView, isTerminalStatus, isCancelRequested } from './task-status'
+import { formatAbsoluteTime } from './relative-time'
+import { MessageStream } from './MessageStream'
+import { Markdown } from './Markdown'
+
+interface TaskDetailProps {
+  task: Task | null
+  onClose?: () => void
+}
+
+/** One definition list row of the metadata card. */
+function MetaRow({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <div className="flex items-start gap-3 py-1.5">
+      <dt className="w-24 shrink-0 text-xs text-fg-subtle">{label}</dt>
+      <dd className="min-w-0 flex-1 break-words text-sm text-fg">{children}</dd>
+    </div>
+  )
+}
+
+interface TimelineEntry {
+  label: string
+  at: string | null
+}
+
+function timelineEntries(task: Task): TimelineEntry[] {
+  return [
+    { label: '创建', at: task.created_at },
+    { label: '派发', at: task.dispatched_at ?? null },
+    { label: '开始', at: task.started_at ?? null },
+    { label: '完成 / 失败 / 取消', at: task.completed_at ?? null },
+  ]
+}
+
+function TaskDetailView({ task, onClose }: { task: Task; onClose?: () => void }) {
+  const toast = useToast()
+  const { confirm } = useConfirm()
+  const agents = useAgents()
+  const status = taskStatusView(task)
+  const cancelPending = isCancelRequested(task)
+  const terminal = isTerminalStatus(task.status)
+
+  const [steerText, setSteerText] = useState('')
+  const [cancelling, setCancelling] = useState(false)
+  const [sending, setSending] = useState(false)
+
+  // Reset steer input when switching tasks.
+  useEffect(() => {
+    setSteerText('')
+  }, [task.id])
+
+  const agentsById = new Map(agents.map((a) => [a.id, { name: a.name }]))
+
+  const handleCancel = (): void => {
+    void confirm({
+      title: '取消任务？',
+      description: summarize(task.prompt),
+      confirmText: '取消任务',
+      danger: true,
+    }).then((ok: boolean) => {
+      if (!ok) return
+      setCancelling(true)
+      getApi()
+        .cancelTask(task.id)
+        .then(() => {
+          // No optimistic update — wait for the WS push of cancel_requested_at / terminal state.
+        })
+        .catch((err: unknown) => {
+          toast.error(err instanceof Error ? err.message : '取消失败')
+        })
+        .finally(() => setCancelling(false))
+    })
+  }
+
+  const handleSteer = (): void => {
+    const text = steerText.trim()
+    if (text === '' || sending) return
+    setSending(true)
+    getApi()
+      .steerTask(task.id, text)
+      .then(() => {
+        toast.success('已发送')
+        setSteerText('')
+      })
+      .catch((err: unknown) => {
+        toast.error(err instanceof Error ? err.message : '发送失败')
+      })
+      .finally(() => setSending(false))
+  }
+
+  const resultValue = task.result
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col">
+      {/* Header */}
+      <div className="flex items-start justify-between gap-3 border-b border-border px-5 py-3">
+        <div className="min-w-0">
+          <div className="flex items-center gap-2">
+            <StatusDot state={status.dot} label={status.label} />
+            <span className="text-sm font-medium text-fg">{status.label}</span>
+            <Badge variant={status.badge}>{task.id.slice(0, 8)}</Badge>
+            {cancelPending ? <Badge variant="warning">取消中</Badge> : null}
+          </div>
+          <p className="mt-1 truncate text-xs text-fg-subtle" title={task.prompt}>
+            {summarize(task.prompt)}
+          </p>
+        </div>
+        {onClose ? (
+          <IconButton aria-label="关闭详情" onClick={onClose}>
+            <IconX size={14} />
+          </IconButton>
+        ) : null}
+      </div>
+
+      {/* Scrollable body */}
+      <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
+        {task.error ? (
+          <Banner tone="danger">
+            <span className="flex items-start gap-2">
+              <IconAlertTriangle size={16} className="mt-0.5 shrink-0" />
+              <span className="break-words whitespace-pre-wrap">{task.error}</span>
+            </span>
+          </Banner>
+        ) : null}
+
+        <dl className="divide-y divide-border">
+          <MetaRow label="Prompt">
+            <Markdown content={task.prompt} />
+          </MetaRow>
+          <MetaRow label="Agent">
+            {agentDisplayName(task, agentsById)}
+            <span className="ml-2 font-mono text-xs text-fg-subtle">{task.agent_id}</span>
+          </MetaRow>
+          <MetaRow label="模型">
+            {task.model ? (
+              <span className="font-mono text-xs">{task.model}</span>
+            ) : (
+              <span className="text-fg-muted">agent 默认</span>
+            )}
+            {task.thinking_level ? (
+              <span className="ml-2 font-mono text-xs text-fg-muted">thinking: {task.thinking_level}</span>
+            ) : null}
+          </MetaRow>
+          <MetaRow label="cwd">
+            <span className="font-mono text-xs">{task.cwd}</span>
+          </MetaRow>
+          <MetaRow label="work_dir">
+            {task.work_dir ? <span className="font-mono text-xs">{task.work_dir}</span> : <span className="text-fg-muted">—</span>}
+          </MetaRow>
+          <MetaRow label="尝试">
+            {task.attempt} / {task.max_attempts}
+          </MetaRow>
+          {resultValue !== null && resultValue !== undefined ? (
+            <MetaRow label="结果">
+              <Disclosure summary="查看结果 JSON" variant="plain">
+                <JsonView value={resultValue} maxHeight="16rem" />
+              </Disclosure>
+            </MetaRow>
+          ) : null}
+        </dl>
+
+        {/* Timeline */}
+        <div className="mt-4">
+          <h3 className="mb-2 text-xs font-medium text-fg-subtle">时间线</h3>
+          <div className="space-y-1.5 border-l border-border pl-4">
+            {timelineEntries(task).map((entry) => (
+              <div key={entry.label} className="relative flex items-baseline gap-3 text-xs">
+                <span className="absolute -left-[21px] top-1 h-1.5 w-1.5 rounded-full bg-border-strong" />
+                <span className="w-28 shrink-0 text-fg-subtle">{entry.label}</span>
+                {entry.at ? (
+                  <span className="font-mono text-fg-muted">{formatAbsoluteTime(entry.at)}</span>
+                ) : (
+                  <span className="text-fg-subtle">—</span>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+
+        {/* Message stream */}
+        <div className="mt-6">
+          <h3 className="mb-2 text-xs font-medium text-fg-subtle">消息流</h3>
+          <MessageStream taskId={task.id} />
+        </div>
+      </div>
+
+      {/* Action bar */}
+      {!terminal ? (
+        <div className="flex items-center gap-2 border-t border-border px-5 py-3">
+          <Button
+            variant="danger-text"
+            size="sm"
+            loading={cancelling || cancelPending}
+            disabled={cancelPending}
+            onClick={handleCancel}
+          >
+            {cancelPending ? '取消中…' : '取消任务'}
+          </Button>
+          {task.status === 'running' ? (
+            <div className="ml-auto flex min-w-0 flex-1 items-center gap-2">
+              <Input
+                value={steerText}
+                onChange={(e) => setSteerText(e.target.value)}
+                placeholder="向运行中的任务发送补充指令…"
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') handleSteer()
+                }}
+                aria-label="补充指令"
+              />
+              <Button variant="secondary" size="sm" loading={sending} onClick={handleSteer}>
+                发送
+              </Button>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
+  )
+}
+
+function summarize(text: string): string {
+  const line = text.split('\n', 1)[0] ?? ''
+  return line.length > 60 ? line.slice(0, 60) + '…' : line
+}
+
+export function TaskDetail({ task, onClose }: TaskDetailProps) {
+  if (task === null) {
+    return (
+      <div className="flex min-h-0 flex-1 items-center justify-center p-6">
+        <span className="text-sm text-fg-subtle">选择一个任务查看详情</span>
+      </div>
+    )
+  }
+  return <TaskDetailView task={task} onClose={onClose} />
+}

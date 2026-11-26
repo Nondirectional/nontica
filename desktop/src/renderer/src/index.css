@@ -24,3 +24,29 @@
     -webkit-font-smoothing: antialiased;
   }
 }
+
+/*
+ * 任务列表选中行高亮：DataTable 不提供行点击/选中 API（M3 约束：不改
+ * @non/ui），选中态由单元格内 button[data-task-selected] 表达，用 :has()
+ * 提升到行（Electron Chromium ≥ 105 支持）。
+ */
+@layer components {
+  tr:has(button[data-task-selected]) {
+    background-color: var(--accent-soft);
+  }
+  tr:has(button[data-task-selected]):hover {
+    background-color: var(--accent-soft);
+  }
+  tr:has(button[data-task-selected]) td {
+    color: var(--fg);
+  }
+}
+
+/*
+ * 消息流性能：长列表每条消息延迟渲染 + 跳过不在视口内的绘制。
+ * contain-intrinsic-size 给出估算高度，避免滚动条跳动。
+ */
+.message-item {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 64px;
+}
