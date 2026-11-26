@@ -5,6 +5,7 @@ import { applyConfigDefaults, sanitizeConfig, parseConfigPatch, type DesktopConf
 
 const base: DesktopConfig = {
   database_url: '',
+  bind_addr: '127.0.0.1',
   port: 8080,
   daemon_token: 'tok',
   human_token: '',
@@ -16,6 +17,7 @@ describe('applyConfigDefaults', () => {
   it('fills missing fields with defaults', () => {
     expect(applyConfigDefaults({})).toEqual({
       database_url: '',
+      bind_addr: '127.0.0.1',
       port: 8080,
       daemon_token: '',
       human_token: '',
@@ -27,6 +29,7 @@ describe('applyConfigDefaults', () => {
   it('keeps valid provided values and repairs wrong-typed ones', () => {
     const cfg = applyConfigDefaults({
       database_url: 'postgres://x',
+      bind_addr: '10.147.17.10',
       port: 9100,
       max_concurrent: 8,
       pi_executable: '/usr/local/bin/pi',
@@ -35,6 +38,7 @@ describe('applyConfigDefaults', () => {
       port_bad: 'ignored',
     })
     expect(cfg.database_url).toBe('postgres://x')
+    expect(cfg.bind_addr).toBe('10.147.17.10')
     expect(cfg.port).toBe(9100)
     expect(cfg.max_concurrent).toBe(8)
     expect(cfg.pi_executable).toBe('/usr/local/bin/pi')
@@ -45,10 +49,12 @@ describe('applyConfigDefaults', () => {
   it('falls back per-field on corrupt values', () => {
     const cfg = applyConfigDefaults({
       port: 'not-a-number',
+      bind_addr: '',
       max_concurrent: -3,
       pi_executable: 42,
     })
     expect(cfg.port).toBe(8080)
+    expect(cfg.bind_addr).toBe('127.0.0.1')
     expect(cfg.max_concurrent).toBe(4)
     expect(cfg.pi_executable).toBe('pi')
   })
@@ -93,6 +99,18 @@ describe('parseConfigPatch', () => {
   })
 
   it('rejects wrong types and out-of-range values', () => {
+    expect(parseConfigPatch(base, { bind_addr: '' })).toBeNull()
+    expect(parseConfigPatch(base, { bind_addr: '  ' })).toBeNull()
+    expect(parseConfigPatch(base, { bind_addr: 'http://10.0.0.1' })).toBeNull()
+    expect(parseConfigPatch(base, { bind_addr: '10.0 .0.1' })).toBeNull()
+    expect(parseConfigPatch(base, { bind_addr: 42 })).toBeNull()
+    // A listen address carries no port / CIDR / path (review N2).
+    expect(parseConfigPatch(base, { bind_addr: '127.0.0.1:8080' })).toBeNull()
+    expect(parseConfigPatch(base, { bind_addr: 'example.com/path' })).toBeNull()
+    expect(parseConfigPatch(base, { bind_addr: '0.0.0.0/0' })).toBeNull()
+    expect(parseConfigPatch(base, { bind_addr: 'host:80' })).toBeNull()
+    expect(parseConfigPatch(base, { bind_addr: 'fd00::1/64' })).toBeNull()
+    expect(parseConfigPatch(base, { bind_addr: '[::1]:8080' })).toBeNull()
     expect(parseConfigPatch(base, { port: 0 })).toBeNull()
     expect(parseConfigPatch(base, { port: 99999 })).toBeNull()
     expect(parseConfigPatch(base, { max_concurrent: 0 })).toBeNull()
@@ -103,8 +121,22 @@ describe('parseConfigPatch', () => {
   })
 
   it('trims string values', () => {
-    const next = parseConfigPatch(base, { database_url: '  postgres://z  ', pi_executable: ' pi ' })
+    const next = parseConfigPatch(base, { database_url: '  postgres://z  ', pi_executable: ' pi ', bind_addr: ' 10.147.17.10 ' })
     expect(next?.database_url).toBe('postgres://z')
+    expect(next?.bind_addr).toBe('10.147.17.10')
     expect(next?.pi_executable).toBe('pi')
+  })
+
+  it('accepts IPv6 listen addresses, bare and bracketed', () => {
+    expect(parseConfigPatch(base, { bind_addr: '::' })?.bind_addr).toBe('::')
+    expect(parseConfigPatch(base, { bind_addr: '::1' })?.bind_addr).toBe('::1')
+    expect(parseConfigPatch(base, { bind_addr: '[::]' })?.bind_addr).toBe('[::]')
+    expect(parseConfigPatch(base, { bind_addr: '[fd00::1]' })?.bind_addr).toBe('[fd00::1]')
+    expect(parseConfigPatch(base, { bind_addr: 'fd00::1' })?.bind_addr).toBe('fd00::1')
+  })
+
+  it('applyConfigDefaults trims bind_addr read from a hand-edited file', () => {
+    expect(applyConfigDefaults({ bind_addr: ' 10.147.17.10 ' }).bind_addr).toBe('10.147.17.10')
+    expect(applyConfigDefaults({ bind_addr: '   ' }).bind_addr).toBe('127.0.0.1')
   })
 })

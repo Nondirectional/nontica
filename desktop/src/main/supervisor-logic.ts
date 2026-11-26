@@ -182,18 +182,33 @@ export function statusMessage(state: SupervisorState, reason: SupervisorReason):
 }
 
 /**
+ * Host a client on this machine can connect to for the given bind address.
+ * Wildcards and the empty string are not connectable, so they fall back to
+ * loopback; a bare IPv6 literal is bracketed so it can go into a URL.
+ */
+export function connectableHost(bindAddr: string): string {
+  if (bindAddr === '' || bindAddr === '0.0.0.0' || bindAddr === '::' || bindAddr === '[::]') {
+    return '127.0.0.1'
+  }
+  if (bindAddr.includes(':') && !bindAddr.startsWith('[')) {
+    return `[${bindAddr}]`
+  }
+  return bindAddr
+}
+
+/**
  * Build the ws:// URL for the push channel. A non-empty human token is
  * appended as ?token= (browser WebSocket cannot send headers).
  */
-export function buildWsUrl(port: number, humanToken: string): string {
-  const base = `ws://127.0.0.1:${port}/api/ws`
+export function buildWsUrl(bindAddr: string, port: number, humanToken: string): string {
+  const base = `ws://${connectableHost(bindAddr)}:${port}/api/ws`
   if (!humanToken) return base
   return `${base}?token=${encodeURIComponent(humanToken)}`
 }
 
 /** Build the human API base URL. */
-export function buildHttpUrl(port: number): string {
-  return `http://127.0.0.1:${port}`
+export function buildHttpUrl(bindAddr: string, port: number): string {
+  return `http://${connectableHost(bindAddr)}:${port}`
 }
 
 // --- log line buffering ---------------------------------------------------------

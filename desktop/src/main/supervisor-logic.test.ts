@@ -13,6 +13,7 @@ import {
   statusMessage,
   buildWsUrl,
   buildHttpUrl,
+  connectableHost,
   LineBuffer,
   RingLog,
   clampPort,
@@ -123,10 +124,26 @@ describe('status messages', () => {
 
 describe('url builders', () => {
   it('builds ws/http urls and appends ?token= only when set', () => {
-    expect(buildWsUrl(8080, '')).toBe('ws://127.0.0.1:8080/api/ws')
-    expect(buildWsUrl(9100, 'sekrit')).toBe('ws://127.0.0.1:9100/api/ws?token=sekrit')
-    expect(buildWsUrl(8080, 'a b&c')).toBe('ws://127.0.0.1:8080/api/ws?token=a%20b%26c')
-    expect(buildHttpUrl(9100)).toBe('http://127.0.0.1:9100')
+    expect(buildWsUrl('127.0.0.1', 8080, '')).toBe('ws://127.0.0.1:8080/api/ws')
+    expect(buildWsUrl('127.0.0.1', 9100, 'sekrit')).toBe('ws://127.0.0.1:9100/api/ws?token=sekrit')
+    expect(buildWsUrl('127.0.0.1', 8080, 'a b&c')).toBe('ws://127.0.0.1:8080/api/ws?token=a%20b%26c')
+    expect(buildHttpUrl('127.0.0.1', 9100)).toBe('http://127.0.0.1:9100')
+  })
+
+  it('uses the configured bind address when it is connectable', () => {
+    expect(buildHttpUrl('10.147.17.10', 8080)).toBe('http://10.147.17.10:8080')
+    expect(buildWsUrl('10.147.17.10', 8080, 't')).toBe('ws://10.147.17.10:8080/api/ws?token=t')
+    expect(buildHttpUrl('myhost', 8080)).toBe('http://myhost:8080')
+  })
+
+  it('falls back to loopback for wildcard binds and brackets bare IPv6', () => {
+    for (const wildcard of ['', '0.0.0.0', '::', '[::]']) {
+      expect(buildHttpUrl(wildcard, 8080)).toBe('http://127.0.0.1:8080')
+      expect(buildWsUrl(wildcard, 8080, '')).toBe('ws://127.0.0.1:8080/api/ws')
+    }
+    expect(connectableHost('::1')).toBe('[::1]')
+    expect(connectableHost('[::1]')).toBe('[::1]')
+    expect(connectableHost('fd00::1')).toBe('[fd00::1]')
   })
 })
 

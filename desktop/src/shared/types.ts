@@ -39,6 +39,8 @@ export interface SupervisorStatus {
   wsUrl: string
   /** HTTP base for the human API, e.g. http://127.0.0.1:8080. */
   httpUrl: string
+  /** Address the hosted server listens on (config value), e.g. 127.0.0.1 or a ZeroTier IP. */
+  bindAddr: string
   /** True when the supervisor spawned the server itself (vs. reusing one). */
   serverOwned: boolean
   /** Human-readable Chinese message for the current state, may be ''. */
@@ -48,6 +50,7 @@ export interface SupervisorStatus {
 /** Sanitized desktop config: tokens are never sent in the clear. */
 export interface PublicDesktopConfig {
   database_url: string
+  bind_addr: string
   port: number
   has_daemon_token: boolean
   has_human_token: boolean
@@ -58,6 +61,7 @@ export interface PublicDesktopConfig {
 /** Fields the renderer may change through saveConfig(). daemon_token is fixed. */
 export interface DesktopConfigPatch {
   database_url?: string
+  bind_addr?: string
   port?: number
   human_token?: string
   max_concurrent?: number

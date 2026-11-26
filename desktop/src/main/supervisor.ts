@@ -18,14 +18,15 @@ import net from 'node:net'
 
 import type { SupervisorState, SupervisorReason, SupervisorStatus } from '../shared/types'
 import {
+  buildWsUrl,
+  buildHttpUrl,
+  connectableHost,
   classifyHealthProbe,
   resolveBinDir,
   resolveBin,
   REQUIRED_BINARIES,
   canTransition,
   statusMessage,
-  buildWsUrl,
-  buildHttpUrl,
   HEALTH_WAIT_BUDGET_MS,
   HEALTH_POLL_INTERVAL_MS,
   DAEMON_KILL_GRACE_MS,
@@ -54,6 +55,7 @@ export class Supervisor {
   private reason: SupervisorReason = null
   private cfg: DesktopConfig = {
     database_url: '',
+    bind_addr: '127.0.0.1',
     port: 8080,
     daemon_token: '',
     human_token: '',
@@ -77,8 +79,9 @@ export class Supervisor {
       state: this.state,
       reason: this.reason,
       port: clampPort(this.cfg.port),
-      wsUrl: buildWsUrl(clampPort(this.cfg.port), this.cfg.human_token),
-      httpUrl: buildHttpUrl(clampPort(this.cfg.port)),
+      bindAddr: this.cfg.bind_addr,
+      wsUrl: buildWsUrl(this.cfg.bind_addr, clampPort(this.cfg.port), this.cfg.human_token),
+      httpUrl: buildHttpUrl(this.cfg.bind_addr, clampPort(this.cfg.port)),
       serverOwned: this.serverOwned,
       message: statusMessage(this.state, this.reason),
     })
@@ -106,8 +109,9 @@ export class Supervisor {
       state: this.state,
       reason: this.reason,
       port: clampPort(this.cfg.port),
-      wsUrl: buildWsUrl(clampPort(this.cfg.port), this.cfg.human_token),
-      httpUrl: buildHttpUrl(clampPort(this.cfg.port)),
+      bindAddr: this.cfg.bind_addr,
+      wsUrl: buildWsUrl(this.cfg.bind_addr, clampPort(this.cfg.port), this.cfg.human_token),
+      httpUrl: buildHttpUrl(this.cfg.bind_addr, clampPort(this.cfg.port)),
       serverOwned: this.serverOwned,
       message: statusMessage(this.state, this.reason),
     }
@@ -171,17 +175,22 @@ export class Supervisor {
     }
 
     const port = clampPort(cfg.port)
-    const probe = await probeHealth(port)
+    // Everything on this machine talks to the server through the address a
+    // client would use: a specific bind_addr (e.g. a ZeroTier IP) is dialed
+    // directly, wildcards fall back to loopback. Probing 127.0.0.1 while the
+    // server listens only on 10.x.y.z would never see it (review B1).
+    const host = connectableHost(cfg.bind_addr)
+    const probe = await probeHealth(port, host)
     const verdict = classifyHealthProbe(probe.status, probe.body)
     if (verdict === 'nontica') {
       this.serverOwned = false
-      this.hooks.log.app(`复用 ${port} 端口上已有的 nontica server`)
+      this.hooks.log.app(`复用 ${host}:${port} 上已有的 nontica server`)
     } else if (verdict === 'foreign') {
       this.serverOwned = false
       this.setState('degraded', 'port-in-use')
       this.hooks.log.app(`端口 ${port} 被非 nontica 程序占用`)
       return
-    } else if (await portListening(port)) {
+    } else if (await portListening(port, host)) {
       // Health request failed but something holds the TCP port: treat as
       // occupied (design §4.3: non-ECONNREFUSED errors → port-in-use).
       this.serverOwned = false
@@ -194,7 +203,7 @@ export class Supervisor {
       const ok = await this.spawnServer(dsn, port)
       if (!ok) return // spawnServer already moved the state machine
       this.setState('waiting-health')
-      const healthy = await this.waitHealth(port)
+      const healthy = await this.waitHealth(port, host)
       if (!healthy) {
         await this.killServer()
         this.setState('degraded', 'health-timeout')
@@ -203,7 +212,7 @@ export class Supervisor {
     }
 
     this.setState('starting-daemon')
-    const daemonOk = await this.spawnDaemon(port)
+    const daemonOk = await this.spawnDaemon(port, host)
     if (!daemonOk) return
     this.setState('running')
   }
@@ -324,7 +333,7 @@ export class Supervisor {
       ...baseEnv(),
       DATABASE_URL: dsn,
       PORT: String(port),
-      BIND_ADDR: '127.0.0.1',
+      BIND_ADDR: this.cfg.bind_addr,
     }
     if (this.cfg.daemon_token) env.DAEMON_TOKEN = this.cfg.daemon_token
     if (this.cfg.human_token) env.HUMAN_TOKEN = this.cfg.human_token
@@ -354,9 +363,11 @@ export class Supervisor {
     })
   }
 
-  private spawnDaemon(port: number): Promise<boolean> {
+  private spawnDaemon(port: number, host: string): Promise<boolean> {
     const bin = resolveBin(this.binDir, 'nontica')
-    const serverUrl = `http://127.0.0.1:${port}`
+    // Same host the desktop itself dials; with a specific bind_addr this is
+    // still local kernel routing (never leaves the machine).
+    const serverUrl = `http://${host}:${port}`
     const yamlPath = desktopDaemonConfigPath()
     const yaml = renderDaemonYaml(this.cfg, serverUrl)
 
@@ -422,11 +433,11 @@ export class Supervisor {
 
   // --- health ----------------------------------------------------------------------
 
-  private waitHealth(port: number): Promise<boolean> {
+  private waitHealth(port: number, host: string): Promise<boolean> {
     const deadline = Date.now() + HEALTH_WAIT_BUDGET_MS
     return new Promise((resolve) => {
       const tick = async (): Promise<void> => {
-        const probe = await probeHealth(port)
+        const probe = await probeHealth(port, host)
         if (classifyHealthProbe(probe.status, probe.body) === 'nontica') {
           resolve(true)
           return
@@ -504,7 +515,7 @@ export interface HealthProbeResult {
  * TCP-level port check: distinguishes "nothing listening" (ECONNREFUSED)
  * from "something holds the port but /api/health fails" (design §4.3).
  */
-export function portListening(port: number, timeoutMs = 1000): Promise<boolean> {
+export function portListening(port: number, host = '127.0.0.1', timeoutMs = 1000): Promise<boolean> {
   return new Promise((resolve) => {
     const socket = new net.Socket()
     let settled = false
@@ -518,19 +529,20 @@ export function portListening(port: number, timeoutMs = 1000): Promise<boolean> 
     socket.once('connect', () => done(true))
     socket.once('timeout', () => done(true))
     socket.once('error', () => done(false))
-    socket.connect(port, '127.0.0.1')
+    socket.connect(port, host)
   })
 }
 
 /**
- * GET http://127.0.0.1:<port>/api/health with a 1s timeout. Network errors →
- * status null (refused). Non-JSON bodies → body null (foreign).
+ * GET http://<host>:<port>/api/health with a 1s timeout (host defaults to
+ * loopback). Network errors → status null (refused). Non-JSON bodies → body
+ * null (foreign).
  */
-export async function probeHealth(port: number, timeoutMs = 1000): Promise<HealthProbeResult> {
+export async function probeHealth(port: number, host = '127.0.0.1', timeoutMs = 1000): Promise<HealthProbeResult> {
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), timeoutMs)
   try {
-    const res = await fetch(`http://127.0.0.1:${port}/api/health`, {
+    const res = await fetch(`http://${host}:${port}/api/health`, {
       signal: controller.signal,
       headers: { accept: 'application/json' },
     })
