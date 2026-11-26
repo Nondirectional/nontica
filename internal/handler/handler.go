@@ -1,0 +1,331 @@
+// Package handler exposes the HTTP API: human endpoints under /api and
+// daemon endpoints under /api/daemon.
+//
+// Derived from Multica (https://github.com/multica-ai/multica),
+// internal/handler.
+package handler
+
+import (
+	"context"
+	"encoding/json"
+	"log/slog"
+	"net/http"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"nontica/internal/config"
+	"nontica/internal/daemonws"
+	"nontica/internal/service"
+	db "nontica/pkg/db/generated"
+)
+
+// Handler carries the dependencies every endpoint needs.
+type Handler struct {
+	DB       *db.Queries
+	Svc      *service.Service
+	Cfg      config.Config
+	Notifier Notifier
+	// Hub is the daemon wake-up channel. It may be nil (not wired yet), in
+	// which case the WebSocket endpoint is unavailable and notifications are
+	// no-ops.
+	Hub *daemonws.Hub
+}
+
+// New wires a Handler. A nil notifier becomes a no-op until the WebSocket hub
+// lands (Step 4).
+func New(pool *pgxpool.Pool, cfg config.Config, notifier Notifier) *Handler {
+	return &Handler{
+		DB:       db.New(pool),
+		Svc:      service.New(pool),
+		Cfg:      cfg,
+		Notifier: orNoop(notifier),
+	}
+}
+
+// Health reports liveness and database reachability.
+func (h *Handler) Health(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+	defer cancel()
+
+	if err := h.Svc.Pool.Ping(ctx); err != nil {
+		writeError(w, http.StatusServiceUnavailable, "database unavailable")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+func writeJSON(w http.ResponseWriter, status int, value any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	if value == nil {
+		return
+	}
+	if err := json.NewEncoder(w).Encode(value); err != nil {
+		slog.Error("write json response", "err", err)
+	}
+}
+
+func writeError(w http.ResponseWriter, status int, message string) {
+	writeJSON(w, status, map[string]string{"error": message})
+}
+
+// maxRequestBodyBytes bounds every JSON request. Transcript batches are the one
+// exception and re-wrap the body with a larger limit inside their handler.
+const maxRequestBodyBytes = 1 << 20
+
+func decodeJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
+	return decodeJSONLimit(w, r, dst, maxRequestBodyBytes)
+}
+
+func decodeJSONLimit(w http.ResponseWriter, r *http.Request, dst any, limit int64) bool {
+	r.Body = http.MaxBytesReader(w, r.Body, limit)
+	if err := json.NewDecoder(r.Body).Decode(dst); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON body")
+		return false
+	}
+	return true
+}
+
+// pathUUID parses a chi path parameter as a UUID, writing a 400 on failure.
+func pathUUID(w http.ResponseWriter, r *http.Request, name string) (pgtype.UUID, bool) {
+	raw := chi.URLParam(r, name)
+	id, err := uuid.Parse(raw)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, name+" must be a UUID")
+		return pgtype.UUID{}, false
+	}
+	return pgtype.UUID{Bytes: id, Valid: true}, true
+}
+
+func parseUUID(raw string) (pgtype.UUID, error) {
+	id, err := uuid.Parse(raw)
+	if err != nil {
+		return pgtype.UUID{}, err
+	}
+	return pgtype.UUID{Bytes: id, Valid: true}, nil
+}
+
+func uuidString(id pgtype.UUID) string {
+	if !id.Valid {
+		return ""
+	}
+	return uuid.UUID(id.Bytes).String()
+}
+
+func uuidPtr(id pgtype.UUID) *string {
+	if !id.Valid {
+		return nil
+	}
+	s := uuidString(id)
+	return &s
+}
+
+func textPtr(t pgtype.Text) *string {
+	if !t.Valid {
+		return nil
+	}
+	return &t.String
+}
+
+func timestamp(t pgtype.Timestamptz) string {
+	if !t.Valid {
+		return ""
+	}
+	return t.Time.UTC().Format(time.RFC3339Nano)
+}
+
+func timestampPtr(t pgtype.Timestamptz) *string {
+	if !t.Valid {
+		return nil
+	}
+	s := timestamp(t)
+	return &s
+}
+
+func boolPtr(b pgtype.Bool) *bool {
+	if !b.Valid {
+		return nil
+	}
+	return &b.Bool
+}
+
+// --- response DTOs -----------------------------------------------------------
+//
+// sqlc models carry no JSON tags (emit_json_tags: false), so every endpoint maps
+// rows into these snake_case shapes explicitly.
+
+type agentResponse struct {
+	ID                 string  `json:"id"`
+	Name               string  `json:"name"`
+	Provider           string  `json:"provider"`
+	Model              *string `json:"model,omitempty"`
+	ThinkingLevel      *string `json:"thinking_level,omitempty"`
+	RuntimeID          *string `json:"runtime_id,omitempty"`
+	MaxConcurrentTasks int32   `json:"max_concurrent_tasks"`
+	CreatedAt          string  `json:"created_at"`
+	UpdatedAt          string  `json:"updated_at"`
+}
+
+func newAgentResponse(a db.Agent) agentResponse {
+	return agentResponse{
+		ID:                 uuidString(a.ID),
+		Name:               a.Name,
+		Provider:           a.Provider,
+		Model:              textPtr(a.Model),
+		ThinkingLevel:      textPtr(a.ThinkingLevel),
+		RuntimeID:          uuidPtr(a.RuntimeID),
+		MaxConcurrentTasks: a.MaxConcurrentTasks,
+		CreatedAt:          timestamp(a.CreatedAt),
+		UpdatedAt:          timestamp(a.UpdatedAt),
+	}
+}
+
+type runtimeResponse struct {
+	ID                 string  `json:"id"`
+	DaemonID           string  `json:"daemon_id"`
+	Provider           string  `json:"provider"`
+	DeviceName         *string `json:"device_name,omitempty"`
+	CliVersion         *string `json:"cli_version,omitempty"`
+	Status             string  `json:"status"`
+	LastSeenAt         *string `json:"last_seen_at,omitempty"`
+	MaxConcurrentTasks int32   `json:"max_concurrent_tasks"`
+	CreatedAt          string  `json:"created_at"`
+}
+
+func newRuntimeResponse(rt db.AgentRuntime) runtimeResponse {
+	return runtimeResponse{
+		ID:                 uuidString(rt.ID),
+		DaemonID:           rt.DaemonID,
+		Provider:           rt.Provider,
+		DeviceName:         textPtr(rt.DeviceName),
+		CliVersion:         textPtr(rt.CliVersion),
+		Status:             rt.Status,
+		LastSeenAt:         timestampPtr(rt.LastSeenAt),
+		MaxConcurrentTasks: rt.MaxConcurrentTasks,
+		CreatedAt:          timestamp(rt.CreatedAt),
+	}
+}
+
+type taskResponse struct {
+	ID                string          `json:"id"`
+	AgentID           string          `json:"agent_id"`
+	RuntimeID         *string         `json:"runtime_id,omitempty"`
+	Source            string          `json:"source"`
+	Status            string          `json:"status"`
+	Priority          int32           `json:"priority"`
+	Prompt            string          `json:"prompt"`
+	Cwd               string          `json:"cwd"`
+	Model             *string         `json:"model,omitempty"`
+	ThinkingLevel     *string         `json:"thinking_level,omitempty"`
+	SessionID         *string         `json:"session_id,omitempty"`
+	WorkDir           *string         `json:"work_dir,omitempty"`
+	Attempt           int32           `json:"attempt"`
+	MaxAttempts       int32           `json:"max_attempts"`
+	ParentTaskID      *string         `json:"parent_task_id,omitempty"`
+	FailureReason     *string         `json:"failure_reason,omitempty"`
+	Result            json.RawMessage `json:"result,omitempty"`
+	Error             *string         `json:"error,omitempty"`
+	CreatedAt         string          `json:"created_at"`
+	DispatchedAt      *string         `json:"dispatched_at,omitempty"`
+	StartedAt         *string         `json:"started_at,omitempty"`
+	CompletedAt       *string         `json:"completed_at,omitempty"`
+	CancelRequestedAt *string         `json:"cancel_requested_at,omitempty"`
+}
+
+func newTaskResponse(t db.Task) taskResponse {
+	resp := taskResponse{
+		ID:                uuidString(t.ID),
+		AgentID:           uuidString(t.AgentID),
+		RuntimeID:         uuidPtr(t.RuntimeID),
+		Source:            t.Source,
+		Status:            t.Status,
+		Priority:          t.Priority,
+		Prompt:            t.Prompt,
+		Cwd:               t.Cwd,
+		Model:             textPtr(t.Model),
+		ThinkingLevel:     textPtr(t.ThinkingLevel),
+		SessionID:         textPtr(t.SessionID),
+		WorkDir:           textPtr(t.WorkDir),
+		Attempt:           t.Attempt,
+		MaxAttempts:       t.MaxAttempts,
+		ParentTaskID:      uuidPtr(t.ParentTaskID),
+		FailureReason:     textPtr(t.FailureReason),
+		Error:             textPtr(t.Error),
+		CreatedAt:         timestamp(t.CreatedAt),
+		DispatchedAt:      timestampPtr(t.DispatchedAt),
+		StartedAt:         timestampPtr(t.StartedAt),
+		CompletedAt:       timestampPtr(t.CompletedAt),
+		CancelRequestedAt: timestampPtr(t.CancelRequestedAt),
+	}
+	if len(t.Result) > 0 {
+		resp.Result = json.RawMessage(t.Result)
+	}
+	return resp
+}
+
+type messageResponse struct {
+	ID              string          `json:"id"`
+	TaskID          string          `json:"task_id"`
+	Seq             int32           `json:"seq"`
+	Type            string          `json:"type"`
+	Tool            *string         `json:"tool,omitempty"`
+	CallID          *string         `json:"call_id,omitempty"`
+	Content         *string         `json:"content,omitempty"`
+	Input           json.RawMessage `json:"input,omitempty"`
+	Output          *string         `json:"output,omitempty"`
+	OutputTruncated *bool           `json:"output_truncated,omitempty"`
+	CreatedAt       string          `json:"created_at"`
+}
+
+func newMessageResponse(m db.TaskMessage) messageResponse {
+	resp := messageResponse{
+		ID:              uuidString(m.ID),
+		TaskID:          uuidString(m.TaskID),
+		Seq:             m.Seq,
+		Type:            m.Type,
+		Tool:            textPtr(m.Tool),
+		CallID:          textPtr(m.CallID),
+		Content:         textPtr(m.Content),
+		Output:          textPtr(m.Output),
+		OutputTruncated: boolPtr(m.OutputTruncated),
+		CreatedAt:       timestamp(m.CreatedAt),
+	}
+	if len(m.Input) > 0 {
+		resp.Input = json.RawMessage(m.Input)
+	}
+	return resp
+}
+
+type supplementResponse struct {
+	ID          string  `json:"id"`
+	TaskID      string  `json:"task_id"`
+	Message     string  `json:"message"`
+	Status      string  `json:"status"`
+	CreatedAt   string  `json:"created_at"`
+	DeliveredAt *string `json:"delivered_at,omitempty"`
+}
+
+func newSupplementResponse(s db.TaskSupplement) supplementResponse {
+	return supplementResponse{
+		ID:          uuidString(s.ID),
+		TaskID:      uuidString(s.TaskID),
+		Message:     s.Message,
+		Status:      s.Status,
+		CreatedAt:   timestamp(s.CreatedAt),
+		DeliveredAt: timestampPtr(s.DeliveredAt),
+	}
+}
+
+// isTerminalStatus reports whether a task can no longer transition on its own.
+func isTerminalStatus(status string) bool {
+	switch status {
+	case "completed", "failed", "cancelled":
+		return true
+	default:
+		return false
+	}
+}
