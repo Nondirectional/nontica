@@ -109,3 +109,59 @@
 ### Status
 
 [OK] **Completed**
+
+
+## Session 2: 服务端安全暴露（任务 11-26-server-expose）
+<!-- trellis-session: v=2 fp=363b3d5c5accee86 -->
+
+**Date**: 2026-11-27
+**Task**: 服务端安全暴露（任务 11-26-server-expose）
+**Branch**: `main`
+
+### Summary
+
+让 nontica-server 安全监听 ZeroTier 地址：BIND_ADDR 非回环且 HUMAN_TOKEN 为空时 config.Load() 拒绝启动（主机名与带括号写法一律算非回环）；RUNNING_STALE_SECONDS 与 RUNTIME_RECONNECT_GRACE_SECONDS(150→900) 解耦；desktop.json 新增 bind_addr，probe/health/daemon server_url 统一走 connectableHost（审查抓到初版写死回环的 blocker）。质量门全绿，真机 AC1/AC2/AC5 通过，AC3/AC4 代码+SQL 核对。
+
+### Main Changes
+
+### 决策
+- D1 `BIND_ADDR` 非回环且 `HUMAN_TOKEN` 为空 → `config.Load()` 拒绝启动；主机名（含 `localhost`）与任何带方括号的写法一律算非回环（`net.Listen` 对 `localhost` 的解析取决于 `/etc/hosts`；带括号的值会拼成 `[[::1]]:port`）。
+- D3 断线宽限解耦：`RUNNING_STALE_SECONDS`(150) 单独喂僵尸回收，`RUNTIME_RECONNECT_GRACE_SECONDS` 150 → 900 只管「runtime 掉线后在跑任务等多久」；此前两处同取一个值，语义相反。
+- D4 desktop `bind_addr`（默认 `127.0.0.1`）与 `human_token` 配对；设置页 UI 交给 B。
+- A 的 prd AC5「本机 renderer 可连 WS」在具体 IP 下目前不成立（CSP 只放行回环）——如实标注交给 B 的 R6，不偷偷放宽 CSP。
+
+### 交付（4 次提交）
+- `5a5c212` feat(server)：`config.IsLoopbackBind` + `Load()` 校验 + `RunningStaleSeconds` + sweeper `:107` 改取 + 日志 `(loopback only)`；`config_test.go`（IsLoopbackBind 17 行表、Load 矩阵 7 子用例、RUNNING_STALE 解析）。
+- `1f14a1f` feat(desktop)：`connectableHost` / `buildHttpUrl` / `buildWsUrl` 新签名；`probeHealth` / `portListening` / `waitHealth` / `spawnDaemon` 全部走 `connectableHost(cfg.bind_addr)`；`isListenAddress` 校验；`SupervisorStatus.bindAddr`。
+- `05ba899` docs：README 配置表 / desktop.json 字段 / 已知限制。
+- `ba49fd7` chore(trellis)：remote-control 父任务 + A/A'/B 三子任务规划产物 + spec 同步。
+
+### 验收
+- 质量门全绿：`gofmt`/`go vet`/`golangci-lint` 0 issues；`go test -race ./...`；`tsc` 0 错；vitest 127 passed；`NONTICA_ACCEPT=1` 集成 7/7。
+- 真机（本机 ZeroTier `10.89.149.31`）：AC1 三种无 token 写法均报 `BIND_ADDR "…" is not loopback; set HUMAN_TOKEN to expose the server` 退出；AC2 经 ZT IP health 200 / runtimes 无 token 401 / Bearer 200 / WS 握手错 token 401 对 token 101；AC5 真实二进制 + `bind_addr=10.89.149.31` 跑到 `running` 278ms，`portListening(…,'127.0.0.1')=false` 证明 server 确实只听 ZT IP。
+- AC3/AC4（断 5 分钟不误判 / kill -9 约 150s 回收）只做代码 + SQL 核对，未实机等待 5 分钟。
+
+### 踩坑 / 教训
+1. **trellis-check 抓到 blocker**：初版只让 `spawnServer` 的 `BIND_ADDR` 和状态里的 URL 跟随 `bind_addr`，`probeHealth` / `portListening` / `waitHealth` / daemon `server_url` 仍写死 `127.0.0.1`——server 绑到具体 IP 时回环探测永远 refused → `health-timeout` → `degraded`。规则已写进 frontend spec：**desktop 自己发的每一个拨号都走 `connectableHost`**。
+2. `strings.Trim(addr, "[]")` 看着稳妥，实际让 `[[::1]]`、`]::1[` 也判回环；改成只认 `net.ParseIP` 成功的裸字面量。
+3. `connectableHost('host:80')` 会拼出 `http://host:80:8080`——patch 校验必须拒绝端口 / 路径 / CIDR，单测钉死 6 种形状。
+4. desktop 里没有 `tsx`，无法直接跑脚本；用一次性 vitest 文件驱动真实 `Supervisor` 做端到端验证，验完即删。
+
+### 下一步
+- A' `11-26-daemon-autostart`：`nontica daemon autostart enable|disable|status`（systemd user unit / LaunchAgent）。
+- B `11-26-desktop-remote-client`：先核实 Q1（`connectRealtime` 在 HEAD 无调用方，renderer WS 可能从未真正连过），再做远程客户端模式 + CSP 跟随配置。
+- 父任务端到端 AC（两台 ZeroTier 设备、断线 5 分钟恢复）待 A' 与 B 完成后一起验收。
+
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `5a5c212` | feat(server): 非回环 BIND_ADDR 强制 HUMAN_TOKEN，断线宽限与僵尸回收解耦 |
+| `1f14a1f` | feat(desktop): bind_addr 可配，本机拨号统一走 connectableHost |
+| `05ba899` | docs: README 配置表、desktop.json 字段与已知限制反映新规则 |
+| `ba49fd7` | chore(trellis): remote-control 父任务与三个子任务的规划产物，spec 同步 |
+
+### Status
+
+[OK] **Completed**
