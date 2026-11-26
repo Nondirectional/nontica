@@ -1,0 +1,366 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/spf13/cobra"
+)
+
+type taskView struct {
+	ID            string          `json:"id"`
+	AgentID       string          `json:"agent_id"`
+	RuntimeID     *string         `json:"runtime_id"`
+	Source        string          `json:"source"`
+	Status        string          `json:"status"`
+	Priority      int32           `json:"priority"`
+	Prompt        string          `json:"prompt"`
+	Cwd           string          `json:"cwd"`
+	Model         *string         `json:"model"`
+	ThinkingLevel *string         `json:"thinking_level"`
+	SessionID     *string         `json:"session_id"`
+	WorkDir       *string         `json:"work_dir"`
+	FailureReason *string         `json:"failure_reason"`
+	Error         *string         `json:"error"`
+	Result        json.RawMessage `json:"result"`
+	CreatedAt     string          `json:"created_at"`
+	StartedAt     *string         `json:"started_at"`
+	CompletedAt   *string         `json:"completed_at"`
+}
+
+type messageView struct {
+	Seq       int32   `json:"seq"`
+	Type      string  `json:"type"`
+	Tool      *string `json:"tool"`
+	CallID    *string `json:"call_id"`
+	Content   *string `json:"content"`
+	Output    *string `json:"output"`
+	CreatedAt string  `json:"created_at"`
+}
+
+func newTaskCmd() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "task",
+		Short: "Create and inspect tasks",
+	}
+	cmd.AddCommand(
+		newTaskCreateCmd(),
+		newTaskListCmd(),
+		newTaskGetCmd(),
+		newTaskLogsCmd(),
+		newTaskCancelCmd(),
+		newTaskSteerCmd(),
+	)
+	return cmd
+}
+
+func newTaskCreateCmd() *cobra.Command {
+	var cwd string
+	var agentName string
+	var model string
+	var thinking string
+	var priority int32
+
+	cmd := &cobra.Command{
+		Use:   "create <prompt>",
+		Short: "Enqueue a task",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			client := newAPIClient(cmd)
+			if cwd == "" {
+				dir, err := os.Getwd()
+				if err != nil {
+					return err
+				}
+				cwd = dir
+			}
+			agentID := ""
+			if agentName != "" {
+				resolved, err := resolveAgentID(cmd.Context(), client, agentName)
+				if err != nil {
+					return err
+				}
+				agentID = resolved
+			}
+
+			body := map[string]any{
+				"prompt":         args[0],
+				"cwd":            cwd,
+				"source":         "cli",
+				"priority":       priority,
+				"model":          model,
+				"thinking_level": thinking,
+			}
+			if agentID != "" {
+				body["agent_id"] = agentID
+			}
+			var task taskView
+			if err := client.post(cmd.Context(), "/api/tasks", body, &task); err != nil {
+				return err
+			}
+			fmt.Printf("task %s created (%s)\n", task.ID, task.Status)
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&cwd, "cwd", "", "working directory (default: current directory)")
+	cmd.Flags().StringVar(&agentName, "agent", "", "agent name or id")
+	cmd.Flags().StringVar(&model, "model", "", "model override")
+	cmd.Flags().StringVar(&thinking, "thinking", "", "thinking level override")
+	cmd.Flags().Int32Var(&priority, "priority", 0, "task priority")
+	return cmd
+}
+
+func newTaskListCmd() *cobra.Command {
+	var status string
+	var agentName string
+
+	cmd := &cobra.Command{
+		Use:   "list",
+		Short: "List tasks",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			client := newAPIClient(cmd)
+			query := "?"
+			if status != "" {
+				query += "status=" + status + "&"
+			}
+			if agentName != "" {
+				agentID, err := resolveAgentID(cmd.Context(), client, agentName)
+				if err != nil {
+					return err
+				}
+				query += "agent_id=" + agentID + "&"
+			}
+			var out struct {
+				Tasks []taskView `json:"tasks"`
+			}
+			if err := client.get(cmd.Context(), "/api/tasks"+query, &out); err != nil {
+				return err
+			}
+			if len(out.Tasks) == 0 {
+				fmt.Println("no tasks")
+				return nil
+			}
+			fmt.Printf("%-36s %-10s %-8s %-12s %s\n", "ID", "STATUS", "PRIORITY", "CREATED", "PROMPT")
+			for _, task := range out.Tasks {
+				fmt.Printf("%-36s %-10s %-8d %-12s %s\n",
+					task.ID, task.Status, task.Priority, shortTime(task.CreatedAt), truncate(task.Prompt, 60))
+			}
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&status, "status", "", "filter by status")
+	cmd.Flags().StringVar(&agentName, "agent", "", "filter by agent name or id")
+	return cmd
+}
+
+func newTaskGetCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "get <id>",
+		Short: "Show one task",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			client := newAPIClient(cmd)
+			var task taskView
+			if err := client.get(cmd.Context(), "/api/tasks/"+args[0], &task); err != nil {
+				return err
+			}
+			fmt.Printf("id:       %s\n", task.ID)
+			fmt.Printf("status:   %s\n", task.Status)
+			fmt.Printf("agent:    %s\n", task.AgentID)
+			fmt.Printf("cwd:      %s\n", task.Cwd)
+			fmt.Printf("priority: %d\n", task.Priority)
+			if task.WorkDir != nil {
+				fmt.Printf("workdir:  %s\n", *task.WorkDir)
+			}
+			if task.FailureReason != nil {
+				fmt.Printf("reason:   %s\n", *task.FailureReason)
+			}
+			if task.Error != nil {
+				fmt.Printf("error:    %s\n", *task.Error)
+			}
+			fmt.Printf("created:  %s\n", task.CreatedAt)
+			if task.CompletedAt != nil {
+				fmt.Printf("finished: %s\n", *task.CompletedAt)
+			}
+			fmt.Printf("prompt:   %s\n", task.Prompt)
+			if len(task.Result) > 0 && string(task.Result) != "null" {
+				var pretty any
+				if json.Unmarshal(task.Result, &pretty) == nil {
+					if encoded, err := json.MarshalIndent(pretty, "", "  "); err == nil {
+						fmt.Printf("result:\n%s\n", encoded)
+					}
+				}
+			}
+			return nil
+		},
+	}
+}
+
+func newTaskLogsCmd() *cobra.Command {
+	var follow bool
+	cmd := &cobra.Command{
+		Use:   "logs <id>",
+		Short: "Print the task transcript",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			client := newAPIClient(cmd)
+			taskID := args[0]
+			var afterSeq int32
+
+			printBatch := func() error {
+				path := fmt.Sprintf("/api/tasks/%s/messages?after_seq=%d", taskID, afterSeq)
+				var out struct {
+					Messages []messageView `json:"messages"`
+				}
+				if err := client.get(cmd.Context(), path, &out); err != nil {
+					return err
+				}
+				for _, message := range out.Messages {
+					printMessage(message)
+					if message.Seq > afterSeq {
+						afterSeq = message.Seq
+					}
+				}
+				return nil
+			}
+
+			if err := printBatch(); err != nil {
+				return err
+			}
+			if !follow {
+				return nil
+			}
+
+			ticker := time.NewTicker(time.Second)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-cmd.Context().Done():
+					return nil
+				case <-ticker.C:
+					if err := printBatch(); err != nil {
+						_, _ = fmt.Fprintln(cmd.ErrOrStderr(), "poll failed:", err)
+					}
+				}
+			}
+		},
+	}
+	cmd.Flags().BoolVarP(&follow, "follow", "f", false, "poll for new messages")
+	return cmd
+}
+
+func printMessage(message messageView) {
+	header := fmt.Sprintf("[%d] %s", message.Seq, message.Type)
+	if message.Tool != nil && *message.Tool != "" {
+		header += " " + *message.Tool
+	}
+	text := ""
+	if message.Content != nil {
+		text = *message.Content
+	}
+	if text == "" && message.Output != nil {
+		text = *message.Output
+	}
+	if text == "" {
+		fmt.Println(header)
+		return
+	}
+	fmt.Println(header)
+	for _, line := range strings.Split(strings.TrimRight(text, "\n"), "\n") {
+		fmt.Println("  " + line)
+	}
+}
+
+func newTaskCancelCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "cancel <id>",
+		Short: "Cancel a queued or running task",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			client := newAPIClient(cmd)
+			var task taskView
+			if err := client.post(cmd.Context(), "/api/tasks/"+args[0]+"/cancel", nil, &task); err != nil {
+				return err
+			}
+			fmt.Printf("task %s: %s\n", task.ID, task.Status)
+			return nil
+		},
+	}
+}
+
+func newTaskSteerCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "steer <id> <message>",
+		Short: "Send a steering message to a running task",
+		Args:  cobra.ExactArgs(2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			client := newAPIClient(cmd)
+			var supplement struct {
+				ID     string `json:"id"`
+				Status string `json:"status"`
+			}
+			body := map[string]string{"message": args[1]}
+			if err := client.post(cmd.Context(), "/api/tasks/"+args[0]+"/steer", body, &supplement); err != nil {
+				return err
+			}
+			fmt.Printf("steering message %s queued (%s)\n", supplement.ID, supplement.Status)
+			return nil
+		},
+	}
+}
+
+type agentView struct {
+	ID                 string  `json:"id"`
+	Name               string  `json:"name"`
+	Provider           string  `json:"provider"`
+	Model              *string `json:"model"`
+	ThinkingLevel      *string `json:"thinking_level"`
+	RuntimeID          *string `json:"runtime_id"`
+	MaxConcurrentTasks int32   `json:"max_concurrent_tasks"`
+}
+
+// resolveAgentID accepts a UUID or an agent name.
+func resolveAgentID(ctx context.Context, client *apiClient, nameOrID string) (string, error) {
+	if _, err := uuid.Parse(nameOrID); err == nil {
+		return nameOrID, nil
+	}
+	var out struct {
+		Agents []agentView `json:"agents"`
+	}
+	if err := client.get(ctx, "/api/agents", &out); err != nil {
+		return "", err
+	}
+	available := make([]string, 0, len(out.Agents))
+	for _, agent := range out.Agents {
+		if agent.Name == nameOrID {
+			return agent.ID, nil
+		}
+		available = append(available, agent.Name)
+	}
+	if len(available) == 0 {
+		return "", fmt.Errorf("agent %q not found (no agents registered)", nameOrID)
+	}
+	return "", fmt.Errorf("agent %q not found (available: %s)", nameOrID, strings.Join(available, ", "))
+}
+
+func truncate(s string, limit int) string {
+	runes := []rune(strings.ReplaceAll(s, "\n", " "))
+	if len(runes) <= limit {
+		return string(runes)
+	}
+	return string(runes[:limit-1]) + "…"
+}
+
+func shortTime(raw string) string {
+	t, err := time.Parse(time.RFC3339Nano, raw)
+	if err != nil {
+		return raw
+	}
+	return t.Local().Format("01-02 15:04")
+}

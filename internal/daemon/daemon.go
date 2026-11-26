@@ -1,0 +1,1234 @@
+// Package daemon implements the machine agent that claims and runs tasks.
+//
+// Adapted from multica server/internal/daemon/daemon.go
+// (https://github.com/multica-ai/multica), Copyright Index Labs (Hong Kong)
+// Limited: pollLoop / runBatchPoller (slot-before-claim), watchTaskCancellation,
+// heartbeatLoop and the terminal-report delivery path. Licensed under the
+// Multica License; see LICENSE in the repository root.
+package daemon
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"math/rand"
+	"net/http"
+	"os/exec"
+	"path/filepath"
+	"runtime/debug"
+	"sort"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+	"unicode/utf8"
+
+	"nontica/internal/agent"
+	"nontica/internal/execenv"
+	"nontica/internal/protocol"
+)
+
+const (
+	daemonClaimWakeupBuffer = 256
+	taskSlotWaitTimeout     = 5 * time.Second
+	taskMessageFlushEvery   = 150 * time.Millisecond
+	taskMessageFlushSize    = 64
+	toolOutputPreviewLimit  = 8192
+	toolInputPreviewLimit   = 8192
+	shutdownTaskWait        = 30 * time.Second
+	// reregisterThrottle bounds how often a RuntimeGone heartbeat can trigger
+	// the recovery re-registration, so a server-side outage cannot turn into a
+	// registration storm from every runtime at once.
+	reregisterThrottle = time.Minute
+)
+
+// Runtime is one provider runtime registered by this daemon.
+type Runtime struct {
+	ID            string
+	Provider      string
+	MaxConcurrent int32
+}
+
+// Daemon claims tasks and runs them through the agent backend.
+type Daemon struct {
+	cfg     Config
+	logger  *slog.Logger
+	client  *Client
+	backend agent.Backend
+
+	daemonID string
+
+	mu       sync.RWMutex
+	runtimes map[string]Runtime
+
+	reports      *terminalReportStore
+	cancelSignal *cancelBroadcaster
+
+	taskWG      sync.WaitGroup
+	activeTasks atomic.Int32
+
+	// rootCtx is the daemon lifetime context, stored so re-registration can
+	// run outside the call that noticed the dead runtime.
+	rootCtx   context.Context
+	piVersion string
+
+	// heartbeatStarted tracks runtimes whose heartbeat loop is running. A
+	// re-registration can produce runtime ids that have none yet.
+	heartbeatMu      sync.Mutex
+	heartbeatStarted map[string]struct{}
+
+	// processPIDs maps a running task to the pid of its agent process group so
+	// a shutdown timeout can force-kill what the agent left behind.
+	processMu   sync.Mutex
+	processPIDs map[string]int
+
+	reregisterMu   sync.Mutex
+	lastReregister time.Time
+
+	// runtimeSetCh is a coalescing nudge for the poller when the runtime set
+	// changes (re-registration is not implemented in the MVP but the hook
+	// keeps the shape of the loop honest).
+	runtimeSetCh chan struct{}
+}
+
+// New wires a daemon. The config is normalized so callers can pass a partial
+// Config in tests.
+func New(cfg Config, logger *slog.Logger, backend agent.Backend) *Daemon {
+	if logger == nil {
+		logger = slog.Default()
+	}
+	if backend == nil {
+		backend = agent.NewPiBackend()
+	}
+	d := &Daemon{
+		cfg:              cfg,
+		logger:           logger,
+		backend:          backend,
+		runtimes:         make(map[string]Runtime),
+		cancelSignal:     newCancelBroadcaster(),
+		runtimeSetCh:     make(chan struct{}, 1),
+		heartbeatStarted: make(map[string]struct{}),
+		processPIDs:      make(map[string]int),
+	}
+	d.cfg = d.normalizedConfig()
+	return d
+}
+
+func (d *Daemon) normalizedConfig() Config {
+	cfg := d.cfg
+	if cfg.MaxConcurrent <= 0 {
+		cfg.MaxConcurrent = DefaultMaxConcurrent
+	}
+	if cfg.PollInterval <= 0 {
+		cfg.PollInterval = DefaultPollInterval
+	}
+	if cfg.HeartbeatInterval <= 0 {
+		cfg.HeartbeatInterval = DefaultHeartbeatInterval
+	}
+	if cfg.CancelPollInterval <= 0 {
+		cfg.CancelPollInterval = DefaultCancelPollInterval
+	}
+	if cfg.PiExecutable == "" {
+		cfg.PiExecutable = DefaultPiExecutable
+	}
+	if cfg.WorkspacesRoot == "" {
+		if root, err := DefaultWorkspacesRoot(); err == nil {
+			cfg.WorkspacesRoot = root
+		}
+	}
+	return cfg
+}
+
+// Run starts the daemon and blocks until ctx is cancelled.
+func (d *Daemon) Run(ctx context.Context) error {
+	if err := d.cfg.Validate(); err != nil {
+		return err
+	}
+
+	daemonID, err := LoadOrCreateDaemonID()
+	if err != nil {
+		return err
+	}
+	d.rootCtx = ctx
+	d.daemonID = daemonID
+	d.client = NewClient(d.cfg, daemonID, nil)
+	d.reports = newTerminalReportStore(d.cfg, daemonID, d.logger)
+
+	version, err := d.probeBackend(ctx)
+	if err != nil {
+		return err
+	}
+	d.piVersion = version
+	if err := d.registerWithRetry(ctx, version); err != nil {
+		return err
+	}
+	// Tasks still dispatched/running on this daemon's runtimes were claimed by
+	// a previous process that died before reporting. No one else can be running
+	// them, so fail them now and let the retry path take over instead of
+	// waiting for the sweeper to notice the stale heartbeat.
+	d.recoverOrphans(ctx)
+
+	taskWakeups := make(chan taskWakeup, daemonClaimWakeupBuffer)
+	go d.heartbeatLoop(ctx)
+	go d.taskWakeupLoop(ctx, taskWakeups)
+	go d.reports.replayLoop(ctx, d.reports.wakeup, d.deliverTerminalReport)
+
+	pollErr := d.pollLoop(ctx, taskWakeups)
+
+	// Flush terminal reports with the daemon root context: a cancelled
+	// shutdown ctx must not abort the final outbox pass.
+	d.reports.flush(context.Background(), d.deliverTerminalReport, 5*time.Second)
+
+	if ctx.Err() != nil {
+		return nil
+	}
+	return pollErr
+}
+
+// probeBackend waits until the pi executable answers --version. The daemon
+// does not register a runtime it cannot actually run.
+func (d *Daemon) probeBackend(ctx context.Context) (string, error) {
+	for {
+		version, err := probePi(ctx, d.cfg.PiExecutable)
+		if err == nil {
+			return version, nil
+		}
+		d.logger.Error("pi backend unavailable; retrying", "executable", d.cfg.PiExecutable, "error", err)
+		if err := sleepWithContext(ctx, 30*time.Second); err != nil {
+			return "", err
+		}
+	}
+}
+
+func probePi(ctx context.Context, executable string) (string, error) {
+	path, err := exec.LookPath(executable)
+	if err != nil {
+		return "", fmt.Errorf("pi executable not found: %w", err)
+	}
+	versionCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	output, err := exec.CommandContext(versionCtx, path, "--version").CombinedOutput()
+	if err != nil {
+		return "", fmt.Errorf("pi --version failed: %w: %s", err, strings.TrimSpace(string(output)))
+	}
+	version := strings.TrimSpace(string(output))
+	if idx := strings.IndexByte(version, '\n'); idx >= 0 {
+		version = strings.TrimSpace(version[:idx])
+	}
+	if version == "" {
+		version = "unknown"
+	}
+	return version, nil
+}
+
+// registerRequest is the registration body for this daemon and its one pi
+// runtime. It is rebuilt on every attempt so a re-registration reuses the
+// probed version.
+func (d *Daemon) registerRequest() protocol.DaemonRegisterRequest {
+	return protocol.DaemonRegisterRequest{
+		DaemonID:   d.daemonID,
+		DeviceName: d.cfg.DeviceName,
+		CLIVersion: d.piVersion,
+		Runtimes: []protocol.DaemonRegisterRuntime{{
+			Provider:           "pi",
+			CLIVersion:         d.piVersion,
+			MaxConcurrentTasks: d.cfg.MaxConcurrent,
+		}},
+	}
+}
+
+func (d *Daemon) registerWithRetry(ctx context.Context, version string) error {
+	if d.piVersion == "" {
+		d.piVersion = version
+	}
+	for {
+		resp, err := d.client.Register(ctx, d.registerRequest())
+		if err == nil {
+			d.setRuntimes(resp.Runtimes)
+			d.logger.Info("daemon registered", "daemon_id", d.daemonID, "runtimes", len(resp.Runtimes), "pi_version", version)
+			return nil
+		}
+		d.logger.Error("register daemon failed; retrying", "error", err)
+		if err := sleepWithContext(ctx, d.cfg.PollInterval); err != nil {
+			return err
+		}
+	}
+}
+
+func (d *Daemon) setRuntimes(registered []protocol.RegisteredRuntime) {
+	d.mu.Lock()
+	runtimes := make(map[string]Runtime, len(registered))
+	for _, rt := range registered {
+		runtimes[rt.ID] = Runtime{ID: rt.ID, Provider: rt.Provider, MaxConcurrent: rt.MaxConcurrentTasks}
+	}
+	d.runtimes = runtimes
+	d.mu.Unlock()
+	d.startRuntimeHeartbeats()
+	select {
+	case d.runtimeSetCh <- struct{}{}:
+	default:
+	}
+}
+
+// startRuntimeHeartbeats launches a heartbeat loop for every runtime that does
+// not have one yet. Re-registration can hand out new runtime ids, and those
+// must keep the fresh row online.
+func (d *Daemon) startRuntimeHeartbeats() {
+	ctx := d.rootCtx
+	if ctx == nil {
+		return
+	}
+	for _, rt := range d.runtimeSnapshot() {
+		if d.markHeartbeatStarted(rt.ID) {
+			go d.runRuntimeHeartbeat(ctx, rt.ID)
+		}
+	}
+}
+
+func (d *Daemon) markHeartbeatStarted(runtimeID string) bool {
+	d.heartbeatMu.Lock()
+	defer d.heartbeatMu.Unlock()
+	if _, ok := d.heartbeatStarted[runtimeID]; ok {
+		return false
+	}
+	d.heartbeatStarted[runtimeID] = struct{}{}
+	return true
+}
+
+func (d *Daemon) runtimeIDs() []string {
+	d.mu.RLock()
+	ids := make([]string, 0, len(d.runtimes))
+	for id := range d.runtimes {
+		ids = append(ids, id)
+	}
+	d.mu.RUnlock()
+	sort.Strings(ids)
+	return ids
+}
+
+func (d *Daemon) hasRuntime(runtimeID string) bool {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	_, ok := d.runtimes[runtimeID]
+	return ok
+}
+
+func (d *Daemon) runtimeSnapshot() []Runtime {
+	d.mu.RLock()
+	out := make([]Runtime, 0, len(d.runtimes))
+	for _, rt := range d.runtimes {
+		out = append(out, rt)
+	}
+	d.mu.RUnlock()
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out
+}
+
+// heartbeatLoop sends an HTTP heartbeat per runtime. The WS heartbeat runs in
+// parallel; the MVP deliberately does not suppress the HTTP tick.
+func (d *Daemon) heartbeatLoop(ctx context.Context) {
+	d.startRuntimeHeartbeats()
+	<-ctx.Done()
+}
+
+// recoverOrphans asks the server to fail any task still bound to this daemon's
+// runtimes. Failures are logged only: the regular sweeper is the safety net.
+func (d *Daemon) recoverOrphans(ctx context.Context) {
+	for _, runtimeID := range d.runtimeIDs() {
+		recoverCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		recovered, err := d.client.RecoverOrphans(recoverCtx, runtimeID)
+		cancel()
+		if err != nil {
+			if ctx.Err() == nil {
+				d.logger.Warn("recover orphaned tasks failed", "runtime_id", runtimeID, "error", err)
+			}
+			continue
+		}
+		if recovered > 0 {
+			d.logger.Warn("recovered orphaned tasks left by a previous daemon run",
+				"runtime_id", runtimeID, "tasks", recovered)
+		}
+	}
+}
+
+// requestReregister re-registers after the server reported the runtime row
+// gone. A one-minute throttle keeps a server-side purge from turning every
+// heartbeat into a registration storm.
+func (d *Daemon) requestReregister(runtimeID string) {
+	if !d.hasRuntime(runtimeID) {
+		// A leftover heartbeat loop for an id that re-registration already
+		// replaced must not trigger another registration.
+		return
+	}
+	d.reregisterMu.Lock()
+	if time.Since(d.lastReregister) < reregisterThrottle {
+		d.reregisterMu.Unlock()
+		return
+	}
+	d.lastReregister = time.Now()
+	d.reregisterMu.Unlock()
+
+	d.logger.Warn("runtime is gone server-side; re-registering", "runtime_id", runtimeID)
+	go d.reregister()
+}
+
+func (d *Daemon) reregister() {
+	ctx := d.rootCtx
+	if ctx == nil || d.client == nil {
+		return
+	}
+	regCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	resp, err := d.client.Register(regCtx, d.registerRequest())
+	if err != nil {
+		if ctx.Err() == nil {
+			d.logger.Warn("re-register daemon failed", "error", err)
+		}
+		return
+	}
+	d.setRuntimes(resp.Runtimes)
+	d.logger.Info("daemon re-registered", "daemon_id", d.daemonID, "runtimes", len(resp.Runtimes))
+}
+
+func (d *Daemon) runRuntimeHeartbeat(ctx context.Context, runtimeID string) {
+	interval := d.cfg.HeartbeatInterval
+	// Jitter the first tick so many runtimes do not pile onto the server.
+	if jitter := time.Duration(rand.Int63n(int64(interval))); jitter > 0 {
+		if err := sleepWithContext(ctx, jitter); err != nil {
+			return
+		}
+	}
+
+	tick := func() {
+		ack, err := d.client.Heartbeat(ctx, runtimeID)
+		if err != nil {
+			if ctx.Err() == nil {
+				d.logger.Warn("heartbeat failed", "runtime_id", runtimeID, "error", err)
+			}
+			return
+		}
+		if ack != nil {
+			d.handleHeartbeatAck(*ack)
+		}
+	}
+
+	tick()
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			tick()
+		}
+	}
+}
+
+// pollLoop supervises the batch poller and owns graceful shutdown of the
+// in-flight task set.
+func (d *Daemon) pollLoop(ctx context.Context, taskWakeups <-chan taskWakeup) error {
+	maxConcurrent := d.cfg.MaxConcurrent
+	sem := newTaskSlotSemaphore(maxConcurrent)
+	wakeup := make(chan struct{}, 1)
+
+	pollerCtx, pollerCancel := context.WithCancel(ctx)
+	pollerDone := make(chan struct{})
+	go func() {
+		defer close(pollerDone)
+		d.runBatchPoller(pollerCtx, ctx, sem, wakeup)
+	}()
+
+	for {
+		select {
+		case <-ctx.Done():
+			d.logger.Info("poll loop stopping, waiting for in-flight tasks", "max_wait", shutdownTaskWait.String())
+			pollerCancel()
+			<-pollerDone
+			d.waitForTaskCleanup(shutdownTaskWait)
+			return ctx.Err()
+		case <-d.runtimeSetCh:
+			signalPollerWakeup(wakeup)
+		case <-taskWakeups:
+			signalPollerWakeup(wakeup)
+		}
+	}
+}
+
+// runBatchPoller claims work for free slots and dispatches one goroutine per
+// task. Slot-before-claim ensures a claimed task has execution capacity.
+func (d *Daemon) runBatchPoller(pollerCtx, taskCtx context.Context, sem chan int, wakeup chan struct{}) {
+	releaseSlots := func(slots []int) {
+		for _, slot := range slots {
+			sem <- slot
+		}
+	}
+
+	for {
+		if pollerCtx.Err() != nil {
+			return
+		}
+
+		runtimeIDs := d.runtimeIDs()
+		if len(runtimeIDs) == 0 {
+			if err := sleepWithContextOrWakeup(pollerCtx, d.cfg.PollInterval, wakeup); err != nil {
+				return
+			}
+			continue
+		}
+
+		slot, acquired, woke, err := waitForTaskSlot(pollerCtx, sem, wakeup, taskSlotWaitTimeout)
+		if err != nil {
+			return
+		}
+		if !acquired {
+			if woke {
+				continue
+			}
+			if err = sleepWithContextOrWakeup(pollerCtx, d.cfg.PollInterval, wakeup); err != nil {
+				return
+			}
+			continue
+		}
+		slots := append([]int{slot}, drainAvailableSlots(sem, cap(sem)-1)...)
+
+		claim, err := d.client.ClaimTasks(pollerCtx, runtimeIDs, len(slots))
+		if err != nil {
+			releaseSlots(slots)
+			if pollerCtx.Err() == nil {
+				d.logger.Warn("claim tasks failed", "error", err)
+			}
+			if err := sleepWithContextOrWakeup(pollerCtx, d.cfg.PollInterval, wakeup); err != nil {
+				return
+			}
+			continue
+		}
+
+		dispatched := 0
+		for i := range claim.Tasks {
+			if i >= len(slots) {
+				break
+			}
+			task := claim.Tasks[i]
+			taskSlot := slots[i]
+			d.logger.Info("task received", "task_id", task.ID, "runtime_id", task.RuntimeID, "priority", task.Priority)
+			d.taskWG.Add(1)
+			d.activeTasks.Add(1)
+			go func(task protocol.ClaimedTask, taskSlot int) {
+				defer d.taskWG.Done()
+				defer d.activeTasks.Add(-1)
+				defer func() {
+					sem <- taskSlot
+					signalPollerWakeup(wakeup)
+				}()
+				// A panic in one task must not take the daemon down: recover,
+				// report it as a failed run, and let the slot release defers
+				// above run as usual.
+				defer func() {
+					if r := recover(); r != nil {
+						d.logger.Error("task panicked",
+							"task_id", task.ID,
+							"runtime_id", task.RuntimeID,
+							"panic", r,
+							"stack", string(debug.Stack()),
+						)
+						failCtx, cancel := context.WithTimeout(context.WithoutCancel(taskCtx), 10*time.Second)
+						defer cancel()
+						_ = d.client.FailTask(failCtx, task.ID, protocol.TaskFailRequest{
+							Error:         fmt.Sprintf("daemon panic: %v", r),
+							FailureReason: "agent_error",
+						})
+					}
+				}()
+				d.handleTask(taskCtx, task)
+			}(task, taskSlot)
+			dispatched++
+		}
+		if dispatched < len(slots) {
+			releaseSlots(slots[dispatched:])
+		}
+
+		// A full batch likely means more work is queued; claim again right
+		// away. Otherwise wait for a hint or the fallback poll interval.
+		if dispatched > 0 && dispatched == len(slots) {
+			continue
+		}
+		if err := sleepWithContextOrWakeup(pollerCtx, d.cfg.PollInterval, wakeup); err != nil {
+			return
+		}
+	}
+}
+
+// handleTask runs one claimed task from environment setup to terminal report.
+func (d *Daemon) handleTask(ctx context.Context, task protocol.ClaimedTask) {
+	taskLog := d.logger.With("task_id", task.ID, "runtime_id", task.RuntimeID)
+
+	env, err := execenv.Prepare(ctx, d.cfg.WorkspacesRoot, task)
+	if err != nil {
+		taskLog.Error("prepare task environment failed", "error", err)
+		d.reportTerminal(ctx, terminalReportKindFail, task.ID, d.interruptedFailure(
+			ctx, task.ID, taskLog,
+			"prepare task environment: "+err.Error(),
+			"agent_error",
+			task.Cwd,
+			"",
+		))
+		return
+	}
+	defer execenv.Cleanup(env)
+
+	if err = d.client.StartTask(ctx, task.ID, task.RuntimeID, task.DispatchedAt); err != nil {
+		switch {
+		case errors.Is(err, ErrStaleClaim):
+			taskLog.Info("task claim is stale; dropping the task")
+			return
+		case errors.Is(err, ErrCancelRequested):
+			// The server asked for cancellation before the claim started: ack
+			// it instead of launching pi at all.
+			taskLog.Info("task cancel requested before start; acknowledging cancellation")
+			d.reportTerminal(ctx, terminalReportKindCancelAck, task.ID, protocol.TaskCancelAckRequest{
+				WorkDir: env.WorkDir,
+			})
+			return
+		}
+		taskLog.Error("start task failed", "error", err)
+		d.reportTerminal(ctx, terminalReportKindFail, task.ID, d.interruptedFailure(
+			ctx, task.ID, taskLog,
+			"start task: "+err.Error(),
+			"agent_error",
+			env.WorkDir,
+			"",
+		))
+		return
+	}
+
+	runCtx, cancelRun := context.WithCancel(ctx)
+	defer cancelRun()
+	go d.watchTaskCancellation(runCtx, task.ID, cancelRun, taskLog)
+
+	sessionPath := ""
+	if home, homeErr := homeDir(); homeErr == nil {
+		sessionPath = filepath.Join(home, ".nontica", "pi-sessions", task.ID+".jsonl")
+	}
+
+	session, err := d.backend.Execute(runCtx, task.Prompt, agent.ExecOptions{
+		Cwd:            env.WorkDir,
+		Model:          task.Model,
+		ThinkingLevel:  task.ThinkingLevel,
+		SessionPath:    sessionPath,
+		Timeout:        d.cfg.AgentTimeout,
+		ExecutablePath: d.cfg.PiExecutable,
+		Logger:         taskLog,
+	})
+	if err != nil {
+		taskLog.Error("agent execute failed", "error", err)
+		d.reportTerminal(ctx, terminalReportKindFail, task.ID, d.interruptedFailure(
+			ctx, task.ID, taskLog,
+			err.Error(),
+			classifyExecuteFailure(err),
+			env.WorkDir,
+			sessionPath,
+		))
+		return
+	}
+	d.trackTaskProcess(task.ID, session.Pid)
+	defer d.untrackTaskProcess(task.ID)
+
+	supplementCtx, stopSupplements := context.WithCancel(runCtx)
+	supplementDone := make(chan struct{})
+	go func() {
+		defer close(supplementDone)
+		d.supplementLoop(supplementCtx, task.ID, session, taskLog)
+	}()
+
+	result := d.consumeSession(runCtx, task.ID, session, taskLog)
+	stopSupplements()
+	<-supplementDone
+
+	taskLog.Info("agent finished", "status", result.Status, "duration_ms", result.DurationMs)
+	d.finishTask(ctx, task.ID, env.WorkDir, result, ctx.Err() != nil, taskLog)
+}
+
+// interruptedFailure adjusts a failure report for a run cut short by the
+// daemon's own shutdown. The task did not fail; the process hosting it did, so
+// the failure is retryable instead of charging it to the agent.
+func (d *Daemon) interruptedFailure(
+	ctx context.Context,
+	taskID string,
+	taskLog *slog.Logger,
+	errorText, failureReason, workDir, sessionID string,
+) protocol.TaskFailRequest {
+	if ctx.Err() != nil && !d.serverCancelRequested(ctx, taskID) {
+		taskLog.Warn("daemon shutting down mid-task; reporting a retryable failure")
+		return protocol.TaskFailRequest{
+			Error:         "execution cancelled: daemon shutdown",
+			FailureReason: "runtime_recovery",
+			SessionID:     sessionID,
+			WorkDir:       workDir,
+		}
+	}
+	return protocol.TaskFailRequest{
+		Error:         errorText,
+		FailureReason: failureReason,
+		SessionID:     sessionID,
+		WorkDir:       workDir,
+	}
+}
+
+// serverCancelRequested asks the server whether this task is being cancelled.
+// It deliberately ignores the daemon context so shutdown paths can still read
+// the authoritative state.
+func (d *Daemon) serverCancelRequested(ctx context.Context, taskID string) bool {
+	statusCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	status, err := d.client.GetTaskStatus(statusCtx, taskID)
+	return err == nil && status != nil && status.CancelRequested
+}
+
+// trackTaskProcess remembers the agent process group of a running task.
+func (d *Daemon) trackTaskProcess(taskID string, pid int) {
+	if pid <= 0 {
+		return
+	}
+	d.processMu.Lock()
+	d.processPIDs[taskID] = pid
+	d.processMu.Unlock()
+}
+
+func (d *Daemon) untrackTaskProcess(taskID string) {
+	d.processMu.Lock()
+	delete(d.processPIDs, taskID)
+	d.processMu.Unlock()
+}
+
+// killTrackedProcesses force-kills the agent process groups still registered.
+// Used only when the shutdown grace expired with tasks still running.
+func (d *Daemon) killTrackedProcesses() {
+	d.processMu.Lock()
+	pids := make(map[string]int, len(d.processPIDs))
+	for id, pid := range d.processPIDs {
+		pids[id] = pid
+	}
+	d.processMu.Unlock()
+	if len(pids) == 0 {
+		return
+	}
+	slog.Error("killing task process groups after shutdown timeout", "tasks", len(pids))
+	for taskID, pid := range pids {
+		if err := agent.KillProcessGroup(pid); err != nil {
+			slog.Warn("kill task process group failed", "task_id", taskID, "pid", pid, "err", err)
+			continue
+		}
+		slog.Warn("killed task process group", "task_id", taskID, "pid", pid)
+	}
+}
+
+// consumeSession forwards the transcript and returns the terminal result.
+func (d *Daemon) consumeSession(runCtx context.Context, taskID string, session *agent.Session, taskLog *slog.Logger) agent.Result {
+	var batch []protocol.TaskMessage
+	var seq int32
+
+	flush := func() {
+		if len(batch) == 0 {
+			return
+		}
+		// Reporting must survive a cancelled run context: the transcript of a
+		// cancelled task is still useful. Bound each batch with its own timeout.
+		flushCtx, cancel := context.WithTimeout(context.WithoutCancel(runCtx), 6*time.Second)
+		err := d.client.ReportTaskMessages(flushCtx, taskID, batch)
+		cancel()
+		if err != nil {
+			taskLog.Warn("report task messages failed", "error", err, "count", len(batch))
+		}
+		batch = nil
+	}
+
+	ticker := time.NewTicker(taskMessageFlushEvery)
+	defer ticker.Stop()
+
+	messages := session.Messages
+
+	for {
+		select {
+		case msg, ok := <-messages:
+			if !ok {
+				flush()
+				result, resultOK := <-session.Result
+				if !resultOK {
+					return agent.Result{Status: agent.StatusFailed, Error: "agent produced no result"}
+				}
+				return result
+			}
+			seq++
+			batch = append(batch, taskMessageFromAgent(taskID, seq, msg))
+			if len(batch) >= taskMessageFlushSize {
+				flush()
+			}
+		case <-ticker.C:
+			flush()
+		case <-runCtx.Done():
+			flush()
+			// Do not return immediately: the backend publishes the authoritative
+			// result (final output, usage, failure reason) shortly after the
+			// process group is signalled. Lose it only after a bounded wait.
+			finalizedAfterCancel := time.After(10 * time.Second)
+			for {
+				select {
+				case msg, ok := <-messages:
+					if !ok {
+						messages = nil
+						continue
+					}
+					seq++
+					batch = append(batch, taskMessageFromAgent(taskID, seq, msg))
+					if len(batch) >= taskMessageFlushSize {
+						flush()
+					}
+				case result, resultOK := <-session.Result:
+					flush()
+					if !resultOK {
+						return agent.Result{Status: agent.StatusFailed, Error: "agent produced no result"}
+					}
+					return result
+				case <-finalizedAfterCancel:
+					flush()
+					taskLog.Error("backend did not finalize after run cancellation; abandoning the result")
+					return agent.Result{Status: agent.StatusAborted, Error: "backend did not finalize after cancellation"}
+				}
+			}
+		}
+	}
+}
+
+func taskMessageFromAgent(taskID string, seq int32, msg agent.Message) protocol.TaskMessage {
+	out := protocol.TaskMessage{
+		IdempotencyKey: fmt.Sprintf("%s:%d", taskID, seq),
+		Seq:            seq,
+		Type:           string(msg.Type),
+		Tool:           msg.Tool,
+		CallID:         msg.CallID,
+		Content:        msg.Content,
+		Output:         msg.Output,
+	}
+	if msg.Input != nil {
+		if encoded, err := json.Marshal(msg.Input); err == nil {
+			preview, truncated := truncateRunes(string(encoded), toolInputPreviewLimit)
+			if truncated {
+				// The column is jsonb, so a sliced JSON document would be
+				// rejected; wrap the preview in a valid envelope instead.
+				wrapped, wrapErr := json.Marshal(map[string]any{
+					"truncated": true,
+					"preview":   preview,
+				})
+				if wrapErr == nil {
+					out.Input = wrapped
+				}
+			} else {
+				out.Input = encoded
+			}
+		}
+	}
+	if msg.Type == agent.MessageToolResult {
+		preview, truncated := truncateRunes(msg.Output, toolOutputPreviewLimit)
+		out.Output = preview
+		out.OutputTruncated = &truncated
+	}
+	return out
+}
+
+func truncateRunes(s string, limit int) (string, bool) {
+	if limit <= 0 || utf8.RuneCountInString(s) <= limit {
+		return s, false
+	}
+	runes := []rune(s)
+	return string(runes[:limit]), true
+}
+
+// supplementLoop polls for steering messages while the agent is live.
+func (d *Daemon) supplementLoop(ctx context.Context, taskID string, session *agent.Session, taskLog *slog.Logger) {
+	d.pollSupplements(ctx, taskID, session, taskLog)
+
+	ticker := time.NewTicker(5 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			d.pollSupplements(ctx, taskID, session, taskLog)
+		}
+	}
+}
+
+func (d *Daemon) pollSupplements(ctx context.Context, taskID string, session *agent.Session, taskLog *slog.Logger) {
+	supplements, err := d.client.ClaimSupplements(ctx, taskID)
+	if err != nil {
+		if ctx.Err() == nil {
+			taskLog.Debug("claim supplements failed", "error", err)
+		}
+		return
+	}
+	for _, supplement := range supplements {
+		status := "rejected"
+		ready := session.SupplementReady == nil || session.SupplementReady()
+		if ready && session.Supplement != nil {
+			if err := session.Supplement(ctx, supplement.Message); err == nil {
+				status = "delivered"
+			} else {
+				taskLog.Warn("deliver supplement failed", "supplement", supplement.ID, "error", err)
+			}
+		}
+		if err := d.client.AckSupplement(ctx, taskID, supplement.ID, status); err != nil {
+			taskLog.Warn("ack supplement failed", "supplement", supplement.ID, "error", err)
+		}
+	}
+}
+
+// watchTaskCancellation polls the server and cancels the run when the task
+// reaches a terminal state or asks for cancellation. cancelSignal wakes it
+// immediately when the server pushes a hint.
+func (d *Daemon) watchTaskCancellation(ctx context.Context, taskID string, cancel context.CancelFunc, taskLog *slog.Logger) {
+	ticker := time.NewTicker(d.cfg.CancelPollInterval)
+	defer ticker.Stop()
+
+	for {
+		wake, unsubscribe := d.cancelSignal.subscribe(taskID)
+		interrupted := d.checkTaskCancellation(ctx, taskID, taskLog)
+		unsubscribe()
+		if interrupted {
+			cancel()
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-wake:
+		case <-ticker.C:
+		}
+	}
+}
+
+func (d *Daemon) checkTaskCancellation(ctx context.Context, taskID string, taskLog *slog.Logger) bool {
+	status, err := d.client.GetTaskStatus(ctx, taskID)
+	if !shouldInterruptTask(status, err) {
+		return false
+	}
+	if err != nil {
+		taskLog.Info("task gone server-side, interrupting agent", "error", err)
+	} else {
+		taskLog.Info("task reached terminal state server-side, interrupting agent", "status", status.Status)
+	}
+	return true
+}
+
+// shouldInterruptTask decides whether a status poll means the agent must stop.
+// Transient network/5xx errors deliberately do not kill a healthy run.
+func shouldInterruptTask(status *protocol.TaskStatusResponse, err error) bool {
+	if err != nil {
+		return isTaskNotFoundError(err)
+	}
+	if status == nil {
+		return false
+	}
+	if status.CancelRequested {
+		return true
+	}
+	switch status.Status {
+	case "completed", "failed", "cancelled":
+		return true
+	default:
+		return false
+	}
+}
+
+// finishTask converts an agent result into the matching terminal report.
+//
+// daemonShutdown reports whether the daemon's own context was cancelled while
+// the run was in flight. Such a run is not the agent's failure: unless the
+// server explicitly asked for cancellation, it is reported as a retryable
+// runtime_recovery failure so the task is not lost to a SIGTERM.
+func (d *Daemon) finishTask(ctx context.Context, taskID, workDir string, result agent.Result, daemonShutdown bool, taskLog *slog.Logger) {
+	usage := usageEntries(result.Usage)
+
+	cancelRequested := false
+	if daemonShutdown || result.Status == agent.StatusAborted || result.Status == agent.StatusFailed {
+		cancelRequested = d.serverCancelRequested(ctx, taskID)
+	}
+	if daemonShutdown && !cancelRequested && result.Status != agent.StatusCompleted {
+		taskLog.Warn("daemon shutting down mid-task; reporting a retryable failure")
+		d.reportTerminal(ctx, terminalReportKindFail, taskID, protocol.TaskFailRequest{
+			Error:         "execution cancelled: daemon shutdown",
+			FailureReason: "runtime_recovery",
+			SessionID:     result.SessionID,
+			WorkDir:       workDir,
+			Usage:         usage,
+		})
+		return
+	}
+
+	switch result.Status {
+	case agent.StatusCompleted:
+		d.reportTerminal(ctx, terminalReportKindComplete, taskID, protocol.TaskCompleteRequest{
+			Output:    result.Output,
+			SessionID: result.SessionID,
+			WorkDir:   workDir,
+			Usage:     usage,
+		})
+
+	case agent.StatusAborted:
+		if cancelRequested {
+			d.reportTerminal(ctx, terminalReportKindCancelAck, taskID, protocol.TaskCancelAckRequest{
+				Output:    result.Output,
+				SessionID: result.SessionID,
+				WorkDir:   workDir,
+			})
+			return
+		}
+		taskLog.Info("agent aborted without a server cancellation request")
+		d.reportTerminal(ctx, terminalReportKindFail, taskID, protocol.TaskFailRequest{
+			Error:         "execution cancelled",
+			FailureReason: "agent_error",
+			SessionID:     result.SessionID,
+			WorkDir:       workDir,
+			Usage:         usage,
+		})
+
+	default:
+		// A failed run for a task the user cancelled is a cancellation, not a
+		// failure. Reporting it as one would queue a retry for a task nobody
+		// wants anymore.
+		if result.Status == agent.StatusFailed && cancelRequested {
+			d.reportTerminal(ctx, terminalReportKindCancelAck, taskID, protocol.TaskCancelAckRequest{
+				Output:    result.Output,
+				SessionID: result.SessionID,
+				WorkDir:   workDir,
+			})
+			return
+		}
+		failureReason := result.FailureReason
+		if failureReason == "" {
+			switch result.Status {
+			case agent.StatusTimeout:
+				failureReason = "timeout"
+			case agent.StatusCleanupUnconfirmed:
+				failureReason = "cleanup_unconfirmed"
+			default:
+				failureReason = "agent_error"
+			}
+		}
+		errorText := result.Error
+		if errorText == "" {
+			errorText = string(result.Status)
+		}
+		d.reportTerminal(ctx, terminalReportKindFail, taskID, protocol.TaskFailRequest{
+			Error:         errorText,
+			FailureReason: failureReason,
+			SessionID:     result.SessionID,
+			WorkDir:       workDir,
+			Usage:         usage,
+		})
+	}
+}
+
+// reportTerminal persists a terminal report, tries once immediately, and
+// leaves it for the replay loop on failure.
+func (d *Daemon) reportTerminal(ctx context.Context, kind, taskID string, payload any) {
+	if d.reports == nil {
+		return
+	}
+	record, err := d.reports.enqueue(kind, taskID, payload)
+	if err != nil {
+		d.logger.Error("enqueue terminal report failed", "task_id", taskID, "kind", kind, "error", err)
+		return
+	}
+
+	deliverCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	if err := d.deliverTerminalReport(deliverCtx, record); err != nil {
+		d.logger.Warn("terminal report delivery failed; queued for replay",
+			"task_id", taskID, "kind", kind, "error", err)
+		d.reports.signalReplay()
+		return
+	}
+	if err := d.reports.acknowledge(record, record.Payload); err != nil {
+		d.logger.Warn("remove delivered terminal report failed", "task_id", taskID, "error", err)
+	}
+}
+
+// deliverTerminalReport sends one queued record. It is also the replay loop's
+// delivery function.
+func (d *Daemon) deliverTerminalReport(ctx context.Context, record terminalReportRecord) error {
+	switch record.Kind {
+	case terminalReportKindComplete:
+		var req protocol.TaskCompleteRequest
+		if err := json.Unmarshal(record.Payload, &req); err != nil {
+			return permanentPayloadError(record, err)
+		}
+		return d.client.CompleteTask(ctx, record.TaskID, req)
+
+	case terminalReportKindFail:
+		var req protocol.TaskFailRequest
+		if err := json.Unmarshal(record.Payload, &req); err != nil {
+			return permanentPayloadError(record, err)
+		}
+		return d.client.FailTask(ctx, record.TaskID, req)
+
+	case terminalReportKindCancelAck:
+		var req protocol.TaskCancelAckRequest
+		if err := json.Unmarshal(record.Payload, &req); err != nil {
+			return permanentPayloadError(record, err)
+		}
+		return d.client.AckCancelled(ctx, record.TaskID, req)
+
+	default:
+		return fmt.Errorf("unsupported terminal report kind %q", record.Kind)
+	}
+}
+
+// permanentPayloadError marks an undecodable local payload as permanently
+// rejected so the outbox can quarantine it instead of replaying forever.
+func permanentPayloadError(record terminalReportRecord, err error) error {
+	return &requestError{
+		Method:     "local",
+		Path:       record.Kind + "/" + record.TaskID,
+		StatusCode: http.StatusBadRequest,
+		Body:       "invalid queued payload: " + err.Error(),
+	}
+}
+
+func usageEntries(usage map[string]agent.TokenUsage) []protocol.TaskUsageEntry {
+	if len(usage) == 0 {
+		return nil
+	}
+	models := make([]string, 0, len(usage))
+	for model := range usage {
+		models = append(models, model)
+	}
+	sort.Strings(models)
+	out := make([]protocol.TaskUsageEntry, 0, len(models))
+	for _, model := range models {
+		u := usage[model]
+		out = append(out, protocol.TaskUsageEntry{
+			Model:      model,
+			Input:      u.Input,
+			Output:     u.Output,
+			CacheRead:  u.CacheRead,
+			CacheWrite: u.CacheWrite,
+		})
+	}
+	return out
+}
+
+func classifyExecuteFailure(err error) string {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return "timeout"
+	}
+	text := strings.ToLower(err.Error())
+	switch {
+	case strings.Contains(text, "network"), strings.Contains(text, "connection"),
+		strings.Contains(text, "econnreset"), strings.Contains(text, "timed out"):
+		return "provider_network"
+	case strings.Contains(text, "401"), strings.Contains(text, "403"),
+		strings.Contains(text, "api key"), strings.Contains(text, "authentication"):
+		return "provider_auth"
+	case strings.Contains(text, "429"), strings.Contains(text, "rate limit"), strings.Contains(text, "quota"):
+		return "provider_quota"
+	default:
+		return "agent_error"
+	}
+}
+
+// waitForTaskCleanup waits for the in-flight task set and, when the grace
+// expires, force-kills the process groups those tasks registered. Without this
+// a wedged pi leaves the daemon stuck and the tasks undispatched after restart.
+func (d *Daemon) waitForTaskCleanup(timeout time.Duration) {
+	done := make(chan struct{})
+	go func() {
+		d.taskWG.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(timeout):
+		slog.Error("in-flight tasks did not finish before shutdown timeout; killing their process groups",
+			"timeout", timeout.String())
+		d.killTrackedProcesses()
+	}
+}
+
+func signalPollerWakeup(wakeup chan<- struct{}) {
+	select {
+	case wakeup <- struct{}{}:
+	default:
+	}
+}
+
+func drainAvailableSlots(sem chan int, max int) []int {
+	if max <= 0 {
+		return nil
+	}
+	slots := make([]int, 0, max)
+	for len(slots) < max {
+		select {
+		case slot := <-sem:
+			slots = append(slots, slot)
+		default:
+			return slots
+		}
+	}
+	return slots
+}
+
+func waitForTaskSlot(ctx context.Context, sem chan int, wakeup <-chan struct{}, wait time.Duration) (slot int, acquired, woke bool, err error) {
+	select {
+	case slot = <-sem:
+		return slot, true, false, nil
+	case <-ctx.Done():
+		return 0, false, false, ctx.Err()
+	default:
+	}
+	if wait <= 0 {
+		return 0, false, false, nil
+	}
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case slot = <-sem:
+		return slot, true, false, nil
+	case <-wakeup:
+		return 0, false, true, nil
+	case <-ctx.Done():
+		return 0, false, false, ctx.Err()
+	case <-timer.C:
+		return 0, false, false, nil
+	}
+}
+
+func newTaskSlotSemaphore(maxConcurrent int) chan int {
+	if maxConcurrent <= 0 {
+		maxConcurrent = 1
+	}
+	sem := make(chan int, maxConcurrent)
+	for i := 0; i < maxConcurrent; i++ {
+		sem <- i
+	}
+	return sem
+}
+
+func sleepWithContextOrWakeup(ctx context.Context, d time.Duration, wakeups <-chan struct{}) error {
+	if wakeups == nil {
+		return sleepWithContext(ctx, d)
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-wakeups:
+		return nil
+	case <-timer.C:
+		return nil
+	}
+}
