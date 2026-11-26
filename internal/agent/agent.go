@@ -1,0 +1,161 @@
+// Package agent runs agent CLIs as child processes and streams their events.
+//
+// This MVP ships a single backend: Pi in RPC mode. The interfaces mirror
+// multica's server/pkg/agent package, narrowed to what the scheduler needs.
+//
+// Adapted from multica server/pkg/agent/agent.go
+// (https://github.com/multica-ai/multica), Copyright Index Labs (Hong Kong) Limited.
+package agent
+
+import (
+	"context"
+	"log/slog"
+	"strings"
+	"time"
+)
+
+// MessageType identifies the kind of Message.
+type MessageType string
+
+const (
+	MessageText       MessageType = "text"
+	MessageThinking   MessageType = "thinking"
+	MessageToolUse    MessageType = "tool_use"
+	MessageToolResult MessageType = "tool_result"
+	MessageStatus     MessageType = "status"
+	MessageError      MessageType = "error"
+)
+
+// Message is one event emitted while an agent runs.
+type Message struct {
+	Type    MessageType
+	Content string         // text, error text, or status string
+	Tool    string         // tool name (ToolUse)
+	CallID  string         // tool call id (ToolUse, ToolResult)
+	Input   map[string]any // tool input (ToolUse)
+	Output  string         // tool output (ToolResult)
+	IsError bool           // tool reported an error (ToolResult)
+}
+
+// Status is the terminal state of an execution.
+type Status string
+
+const (
+	StatusCompleted          Status = "completed"
+	StatusFailed             Status = "failed"
+	StatusAborted            Status = "aborted"
+	StatusTimeout            Status = "timeout"
+	StatusCleanupUnconfirmed Status = "cleanup_unconfirmed"
+)
+
+// TokenUsage tracks token consumption for one model. The four counters are
+// mutually exclusive: Input excludes cache reads/writes, and Output includes
+// reasoning tokens.
+type TokenUsage struct {
+	Input      int64
+	Output     int64
+	CacheRead  int64
+	CacheWrite int64
+}
+
+// Result is the final outcome of one execution.
+type Result struct {
+	Status     Status
+	Output     string                // accumulated assistant text
+	Error      string                // error message when not completed
+	DurationMs int64                 // wall-clock duration of the run
+	SessionID  string                // session file path ("" for --no-session)
+	Usage      map[string]TokenUsage // keyed by model name
+	// FailureReason is the server-facing coarse bucket for a failed run:
+	// timeout / cleanup_unconfirmed / provider_network / provider_auth /
+	// provider_quota / context_overflow / process_failure / agent_error.
+	// Empty means the run did not fail.
+	FailureReason string
+}
+
+// ExecOptions configures a single execution.
+type ExecOptions struct {
+	Cwd           string
+	Model         string
+	ThinkingLevel string
+	// SessionPath is the Pi session JSONL path. Empty selects --no-session.
+	SessionPath string
+	// Timeout bounds the whole run. Zero means no deadline.
+	Timeout time.Duration
+	// IdleWatchdogTimeout force-stops a run that emits no message for this
+	// long. Zero keeps the two-hour default.
+	IdleWatchdogTimeout time.Duration
+	// EnableTaskSupplement is kept for interface parity. The MVP always runs
+	// Pi in RPC mode, so supplements are always available.
+	EnableTaskSupplement bool
+	// ExtraArgs is appended verbatim to the argv (after daemon-owned flags).
+	ExtraArgs []string
+	// ExecutablePath overrides the pi binary. Empty means "pi" from PATH.
+	ExecutablePath string
+	Logger         *slog.Logger
+}
+
+// Session represents a running agent execution.
+type Session struct {
+	// Pid is the process group leader of the agent process. Zero when the
+	// backend does not expose one. The daemon uses it to force-kill a task the
+	// shutdown grace could not stop.
+	Pid int
+	// Messages streams events and is closed when the agent finishes, before
+	// Result is published.
+	Messages <-chan Message
+	// Result receives exactly one final outcome, then closes.
+	Result <-chan Result
+	// Supplement delivers a steering message to the active turn.
+	Supplement func(ctx context.Context, text string) error
+	// SupplementReady reports whether Supplement currently targets a live,
+	// provider-confirmed turn.
+	SupplementReady func() bool
+	// TerminalObserved reports whether the backend has already decided the
+	// final status. Liveness policies must not reclassify a decided run.
+	TerminalObserved func() bool
+}
+
+// Backend runs a prompt and returns a Session for streaming results.
+type Backend interface {
+	Execute(ctx context.Context, prompt string, opts ExecOptions) (*Session, error)
+}
+
+// NewPiBackend returns the Pi RPC backend.
+func NewPiBackend() Backend {
+	return &piBackend{}
+}
+
+// classifyFailure maps a free-form backend error string to the coarse reason
+// persisted for retries and observability. It is a deliberately small version
+// of multica's pkg/taskfailure classifier: substring matching in a fixed
+// precedence order, because every provider surfaces its own wording.
+func classifyFailure(errText string) string {
+	lower := strings.ToLower(strings.TrimSpace(errText))
+	if lower == "" {
+		return ""
+	}
+	switch {
+	case containsAny(lower, "connection error", "network", "econnreset", "timed out", "fetch failed"):
+		return "provider_network"
+	case containsAny(lower, "401", "403", "api key", "authentication"):
+		return "provider_auth"
+	case containsAny(lower, "429", "rate limit", "quota"):
+		return "provider_quota"
+	case containsAny(lower, "context window", "too many tokens", "context_overflow"):
+		return "context_overflow"
+	case containsAny(lower, "exited with error", "signal: killed", "exit status"):
+		return "process_failure"
+	default:
+		return "agent_error"
+	}
+}
+
+func containsAny(s string, substrings ...string) bool {
+	for _, sub := range substrings {
+		if strings.Contains(s, sub) {
+			return true
+		}
+	}
+	return false
+}

@@ -1,0 +1,295 @@
+package agent
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"io"
+	"os"
+	"os/exec"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestStripPiToolCallMarkup(t *testing.T) {
+	tests := map[string]string{
+		`before <|tool_call|>call:bash{command:<|"|>cd repo/path && ls -F<|"|>}<tool_call|> after`: "before  after",
+		`before call:read{path:<|"|>repo/path/roles/example/verify.yml<|"|>} after`:                "before  after",
+		`before response:bash{command:<|"|>printf '{"key":"value"}'<|"|>} after`:                   "before  after",
+		`before <|turn>model after`: "before  after",
+		// An unterminated tool-call block is preserved: only complete markup is
+		// safe to remove.
+		`plain call:bash{command:<|"|>unterminated`: `plain call:bash{command:<|"|>unterminated`,
+	}
+	for in, want := range tests {
+		if got := stripPiToolCallMarkup(in); got != want {
+			t.Fatalf("stripPiToolCallMarkup(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestDrainPiTextBufferHoldsPartialPrefix(t *testing.T) {
+	// The first chunk ends in the middle of "call:" and must not be emitted.
+	var buf strings.Builder
+	first := drainPiTextBuffer(&buf, "before ca")
+	if first != "before " {
+		t.Fatalf("first chunk emitted %q, want %q", first, "before ")
+	}
+	if got := buf.String(); got != "ca" {
+		t.Fatalf("held prefix = %q, want %q", got, "ca")
+	}
+
+	var got strings.Builder
+	got.WriteString(first)
+	for _, chunk := range []string{
+		`ll:bash{command:<|"|>ls -R repo/path`,
+		`/roles/example<|"|>}`,
+		" after",
+	} {
+		got.WriteString(drainPiTextBuffer(&buf, chunk))
+	}
+	got.WriteString(flushPiTextBuffer(&buf))
+	if got.String() != "before  after" {
+		t.Fatalf("streamed text = %q, want %q", got.String(), "before  after")
+	}
+}
+
+func TestDrainPiTextBufferSplitControlToken(t *testing.T) {
+	var buf strings.Builder
+	var got strings.Builder
+	for _, chunk := range []string{"before <|tu", "rn>model after"} {
+		got.WriteString(drainPiTextBuffer(&buf, chunk))
+	}
+	got.WriteString(flushPiTextBuffer(&buf))
+	if got.String() != "before  after" {
+		t.Fatalf("streamed text = %q, want %q", got.String(), "before  after")
+	}
+}
+
+func TestClassifyFailure(t *testing.T) {
+	tests := map[string]string{
+		"connection error: dial tcp: i/o timeout": "provider_network",
+		"read: ECONNRESET":                        "provider_network",
+		"request timed out":                       "provider_network",
+		"401 Unauthorized":                        "provider_auth",
+		"invalid API key":                         "provider_auth",
+		"authentication failed":                   "provider_auth",
+		"429 Too Many Requests":                   "provider_quota",
+		"rate limit exceeded":                     "provider_quota",
+		"monthly quota exhausted":                 "provider_quota",
+		"maximum context window exceeded":         "context_overflow",
+		"too many tokens":                         "context_overflow",
+		"provider context_overflow":               "context_overflow",
+		"pi exited with error: exit status 1":     "process_failure",
+		"signal: killed":                          "process_failure",
+		"something unexpected happened":           "agent_error",
+		"   ":                                     "",
+	}
+	for in, want := range tests {
+		if got := classifyFailure(in); got != want {
+			t.Fatalf("classifyFailure(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestPiTurnErrorGuard(t *testing.T) {
+	const grace = 80 * time.Millisecond
+	expired := make(chan struct{}, 1)
+	g := newPiTurnErrorGuard(grace, func() {
+		select {
+		case expired <- struct{}{}:
+		default:
+		}
+	})
+
+	// A recovered turn cancels the pending expiry.
+	g.record("provider exploded")
+	g.observeEvent("turn_start")
+	select {
+	case <-expired:
+		t.Fatal("guard expired after turn_start recovery")
+	case <-time.After(4 * grace):
+	}
+	if last, wasExpired := g.finish(); last != "" || wasExpired {
+		t.Fatalf("after recovery lastError=%q expired=%v", last, wasExpired)
+	}
+
+	// A new error with no recovery must expire.
+	g = newPiTurnErrorGuard(grace, func() {
+		select {
+		case expired <- struct{}{}:
+		default:
+		}
+	})
+	g.record("provider exploded")
+	select {
+	case <-expired:
+	case <-time.After(4 * grace):
+		t.Fatal("guard did not expire after the grace window")
+	}
+	last, wasExpired := g.finish()
+	if last != "provider exploded" || !wasExpired {
+		t.Fatalf("finish() = (%q, %v), want (%q, true)", last, wasExpired, "provider exploded")
+	}
+}
+
+func TestPiSupplementObserve(t *testing.T) {
+	r, w := io.Pipe()
+	defer r.Close() //nolint:errcheck
+	defer w.Close() //nolint:errcheck
+	s := newPiSupplementSession(w)
+	_ = s.observe([]byte(`{"type":"agent_start"}`))
+	if !s.ready() {
+		t.Fatal("not ready after agent_start")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	result := make(chan error, 1)
+	go func() { result <- s.send(ctx, "original request") }()
+
+	line, err := bufio.NewReader(r).ReadBytes('\n')
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cmd map[string]string
+	if err := json.Unmarshal(line, &cmd); err != nil {
+		t.Fatal(err)
+	}
+	if cmd["type"] != "steer" || cmd["message"] != "original request" || cmd["id"] != "steer-1" {
+		t.Fatalf("unexpected steer command: %s", line)
+	}
+
+	// Pi rewrites the message through an input handler, announces the queued
+	// text, queues it, then consumes it with an exact-match user message.
+	_ = s.observe([]byte(`{"type":"queue_update","steering":["rewritten request"]}`))
+	_ = s.observe([]byte(`{"type":"response","id":"steer-1","command":"steer","success":true,"data":{"disposition":"queued"}}`))
+	_ = s.observe([]byte(`{"type":"message_start","message":{"role":"user","content":[{"type":"text","text":"rewritten request"}]}}`))
+
+	select {
+	case err := <-result:
+		if err != nil {
+			t.Fatalf("steer delivery failed: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("steer delivery blocked")
+	}
+
+	_ = s.observe([]byte(`{"type":"agent_end","messages":[]}`))
+	if err := s.send(context.Background(), "late"); err == nil {
+		t.Fatal("steer accepted after agent_end")
+	}
+}
+
+func TestPiStreamEventParse(t *testing.T) {
+	turnRaw := []byte(`{"type":"turn_end","message":{"role":"assistant","model":"anthropic/claude","stopReason":"error","errorMessage":"provider exploded","usage":{"input":10,"output":5,"cacheRead":3,"cacheWrite":2,"totalTokens":20}}}`)
+	var turn piStreamEvent
+	if err := json.Unmarshal(turnRaw, &turn); err != nil {
+		t.Fatal(err)
+	}
+	msg := decodePiMessage(turn.Message)
+	if msg == nil {
+		t.Fatal("turn_end message did not decode")
+	}
+	if msg.Model != "anthropic/claude" || msg.StopReason != "error" || msg.ErrorMessage != "provider exploded" {
+		t.Fatalf("unexpected message: %+v", msg)
+	}
+	if msg.Usage == nil || msg.Usage.Input != 10 || msg.Usage.Output != 5 || msg.Usage.CacheRead != 3 || msg.Usage.CacheWrite != 2 {
+		t.Fatalf("unexpected usage: %+v", msg.Usage)
+	}
+
+	endRaw := []byte(`{"type":"agent_end","messages":[{"role":"user"},{"role":"assistant","stopReason":"stop"},{"role":"assistant","stopReason":"error","errorMessage":"run exploded"}]}`)
+	var end piStreamEvent
+	if err := json.Unmarshal(endRaw, &end); err != nil {
+		t.Fatal(err)
+	}
+	last := lastPiAssistantMessage(end.Messages)
+	if last == nil {
+		t.Fatal("agent_end last assistant message missing")
+	}
+	if last.StopReason != "error" || last.ErrorMessage != "run exploded" {
+		t.Fatalf("unexpected terminal message: %+v", last)
+	}
+}
+
+func TestPiArgs(t *testing.T) {
+	tests := []struct {
+		name string
+		opts ExecOptions
+		want []string
+	}{
+		{
+			name: "no session",
+			opts: ExecOptions{},
+			want: []string{"--mode", "rpc", "--no-session", "--no-extensions"},
+		},
+		{
+			name: "session model thinking and extra args",
+			opts: ExecOptions{
+				SessionPath:   "/tmp/nontica/pi-sessions/t1.jsonl",
+				Model:         " anthropic/claude-sonnet ",
+				ThinkingLevel: "high",
+				ExtraArgs:     []string{"--verbose"},
+			},
+			want: []string{
+				"--mode", "rpc",
+				"--session", "/tmp/nontica/pi-sessions/t1.jsonl",
+				"--no-extensions",
+				"--model", "anthropic/claude-sonnet",
+				"--thinking", "high",
+				"--verbose",
+			},
+		},
+		{
+			name: "empty model and thinking are omitted",
+			opts: ExecOptions{SessionPath: "/tmp/s.jsonl", Model: "   ", ThinkingLevel: ""},
+			want: []string{"--mode", "rpc", "--session", "/tmp/s.jsonl", "--no-extensions"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := buildPiArgs(tt.opts); !reflect.DeepEqual(got, tt.want) {
+				t.Fatalf("buildPiArgs() = %#v, want %#v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestPiExecuteRejectsEmptyPrompt(t *testing.T) {
+	backend := NewPiBackend()
+	if _, err := backend.Execute(context.Background(), "  \n\t", ExecOptions{}); err == nil {
+		t.Fatal("empty prompt was accepted")
+	}
+}
+
+func TestPiExecuteIntegration(t *testing.T) {
+	if os.Getenv("NONTICA_PI_INTEGRATION") == "" {
+		t.Skip("set NONTICA_PI_INTEGRATION=1 to run against a real pi binary")
+	}
+	if _, err := exec.LookPath("pi"); err != nil {
+		t.Skip("pi is not installed")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	session, err := NewPiBackend().Execute(ctx, "Reply with exactly: pong", ExecOptions{Timeout: 60 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var text strings.Builder
+	for msg := range session.Messages {
+		if msg.Type == MessageText {
+			text.WriteString(msg.Content)
+		}
+	}
+	result := <-session.Result
+	if result.Status != StatusCompleted {
+		t.Fatalf("status = %s, error = %s", result.Status, result.Error)
+	}
+	if !strings.Contains(strings.ToLower(text.String()), "pong") {
+		t.Fatalf("assistant text = %q, want a pong reply", text.String())
+	}
+}

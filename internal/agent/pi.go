@@ -1,0 +1,799 @@
+// Adapted from multica server/pkg/agent/pi.go
+// (https://github.com/multica-ai/multica), Copyright Index Labs (Hong Kong) Limited.
+
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+// piBackend implements Backend by spawning the Pi CLI in RPC mode and parsing
+// its JSONL event stream on stdout.
+//
+// The MVP fixes RPC mode: task steering and abort need the bidirectional
+// protocol, and agent_settled gives an unambiguous terminal boundary.
+type piBackend struct{}
+
+const (
+	// piExitPipeDrainGrace lets buffered protocol events drain after the
+	// runtime itself exits, before a descendant-held pipe is released.
+	piExitPipeDrainGrace = 250 * time.Millisecond
+	// piTerminateGrace is the SIGTERM-to-SIGKILL window during cancellation.
+	piTerminateGrace = 2 * time.Second
+	// defaultPiIdleWatchdog is the no-message safety net. It matches multica's
+	// daemon default and is far below any reasonable task runtime.
+	defaultPiIdleWatchdog = 2 * time.Hour
+	// idleWatchdogTickInterval is how often the watchdog compares the last
+	// protocol activity against its window.
+	idleWatchdogTickInterval = 30 * time.Second
+)
+
+// awakeOrigin anchors the awake clock used by the idle watchdog.
+//
+// Liveness budgets must measure awake time, not wall time: nothing can run
+// while the host is suspended, so slept time says nothing about whether Pi is
+// hung. multica measures this through server/pkg/awakeclock, whose Linux
+// implementation is Go's monotonic clock — it stops during suspend there and
+// on macOS. On Windows the runtime monotonic clock keeps counting through
+// sleep, and multica corrects it with GetTickCount64 minus
+// QueryUnbiasedInterruptTime; this MVP targets Linux and omits that
+// correction. awakeNow is a variable so tests can inject a fake clock.
+var awakeOrigin = time.Now()
+
+var awakeNow = func() time.Duration { return time.Since(awakeOrigin) }
+
+// closePiReadPipe interrupts a scanner/copy blocked in Read before releasing
+// the adapter's descriptor. The deadline matters on Unix, where Close from a
+// different goroutine need not interrupt a syscall already in the kernel.
+func closePiReadPipe(pipe io.ReadCloser) {
+	if deadlinePipe, ok := pipe.(interface{ SetReadDeadline(time.Time) error }); ok {
+		_ = deadlinePipe.SetReadDeadline(time.Now())
+	}
+	_ = pipe.Close()
+}
+
+// trySend never blocks the stream reader on a slow consumer.
+func trySend(ch chan<- Message, msg Message) bool {
+	select {
+	case ch <- msg:
+		return true
+	default:
+		// Channel full — drop the live event. Result.Output is accumulated
+		// independently, so only live transcript consumers are affected.
+		return false
+	}
+}
+
+// logWriter adapts a *slog.Logger to an io.Writer for capturing stderr.
+type logWriter struct {
+	logger *slog.Logger
+	prefix string
+}
+
+func newLogWriter(logger *slog.Logger, prefix string) *logWriter {
+	return &logWriter{logger: logger, prefix: prefix}
+}
+
+func (w *logWriter) Write(p []byte) (int, error) {
+	text := strings.TrimSpace(string(p))
+	if text != "" {
+		w.logger.Debug(w.prefix + text)
+	}
+	return len(p), nil
+}
+
+// runContext applies the configured execution deadline. A zero timeout leaves
+// liveness entirely to the idle watchdog.
+func runContext(ctx context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
+	if timeout > 0 {
+		return context.WithTimeout(ctx, timeout)
+	}
+	return context.WithCancel(ctx)
+}
+
+// buildPiArgs assembles the argv for a Pi RPC invocation.
+//
+//	--mode rpc          bidirectional JSONL protocol
+//	--session <path>    session log file (created upfront) or --no-session
+//	--no-extensions     no user extensions: no extension dialogs, no surprise
+//	                    tool registration in the first release
+//	--model <selector>  model selector, passed through verbatim
+//	--thinking <level>  per-agent reasoning level override
+//
+// The prompt is deliberately absent from argv; it arrives on stdin as a
+// "prompt" command. ExtraArgs are appended last so callers can add provider
+// flags without disturbing the daemon-owned protocol flags.
+func buildPiArgs(opts ExecOptions) []string {
+	args := []string{"--mode", "rpc"}
+	if opts.SessionPath != "" {
+		args = append(args, "--session", opts.SessionPath)
+	} else {
+		args = append(args, "--no-session")
+	}
+	args = append(args, "--no-extensions")
+	if model := strings.TrimSpace(opts.Model); model != "" {
+		args = append(args, "--model", model)
+	}
+	if opts.ThinkingLevel != "" {
+		args = append(args, "--thinking", opts.ThinkingLevel)
+	}
+	args = append(args, opts.ExtraArgs...)
+	return args
+}
+
+// ensurePiSessionFile creates an empty session file if one does not yet
+// exist at path. Pi refuses to start when --session points at a missing file;
+// paths that already exist (a resumed session) are left untouched.
+func ensurePiSessionFile(path string) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE, 0o644)
+	if err != nil {
+		return err
+	}
+	return f.Close()
+}
+
+func (b *piBackend) Execute(ctx context.Context, prompt string, opts ExecOptions) (*Session, error) {
+	// Pi trims piped stdin before building its initial message. Reject an empty
+	// task here so whitespace-only input cannot turn into a successful process
+	// with no turn and no output.
+	if strings.TrimSpace(prompt) == "" {
+		return nil, fmt.Errorf("pi prompt must not be empty")
+	}
+
+	execName := opts.ExecutablePath
+	if execName == "" {
+		execName = "pi"
+	}
+	lookedUp, err := exec.LookPath(execName)
+	if err != nil {
+		return nil, fmt.Errorf("pi executable not found at %q: %w", execName, err)
+	}
+	if cleanupErr := checkPiCleanupSupport(); cleanupErr != nil {
+		return nil, fmt.Errorf("pi process cleanup unavailable before start: %w", cleanupErr)
+	}
+	logger := opts.Logger
+	if logger == nil {
+		logger = slog.Default()
+	}
+
+	sessionPath := opts.SessionPath
+	var sessionLock *os.File
+	if sessionPath != "" {
+		if sessionErr := ensurePiSessionFile(sessionPath); sessionErr != nil {
+			return nil, fmt.Errorf("pi session file: %w", sessionErr)
+		}
+		var locked bool
+		sessionLock, locked, err = tryLockPiSessionFile(sessionPath)
+		if err != nil {
+			return nil, fmt.Errorf("pi session lock: %w", err)
+		}
+		if !locked {
+			return nil, fmt.Errorf("pi session file %q is already in use by another execution", sessionPath)
+		}
+	}
+
+	runCtx, cancel := runContext(ctx, opts.Timeout)
+	processCtx, cancelProcess := context.WithCancel(runCtx)
+
+	args := buildPiArgs(opts)
+	cmd := exec.CommandContext(processCtx, lookedUp, args...)
+	// The joined cleanup below owns SIGTERM, escalation and pipe release.
+	cmd.Cancel = func() error { return nil }
+	cmd.WaitDelay = 10 * time.Second
+	if opts.Cwd != "" {
+		cmd.Dir = opts.Cwd
+	}
+	cmd.Env = os.Environ()
+	configureProcessGroup(cmd)
+
+	releaseOnError := func() {
+		releasePiSessionFileLock(sessionLock)
+		cancelProcess()
+		cancel()
+	}
+
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		releaseOnError()
+		return nil, fmt.Errorf("pi stdout pipe: %w", err)
+	}
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		closePiReadPipe(stdout)
+		releaseOnError()
+		return nil, fmt.Errorf("pi stdin pipe: %w", err)
+	}
+	var closeStdinOnce sync.Once
+	closeStdin := func() { closeStdinOnce.Do(func() { _ = stdin.Close() }) }
+	// Own stderr directly instead of letting os/exec hide it behind a copy
+	// goroutine: an escaped descendant can inherit stderr too, and cleanup must
+	// be able to release every read that could hold Result finalization open.
+	stderrRead, err := cmd.StderrPipe()
+	if err != nil {
+		closeStdin()
+		closePiReadPipe(stdout)
+		releaseOnError()
+		return nil, fmt.Errorf("pi stderr pipe: %w", err)
+	}
+	stderrWatch := newLogWriter(logger, "[pi:stderr] ")
+
+	if err := cmd.Start(); err != nil {
+		closeStdin()
+		closePiReadPipe(stdout)
+		closePiReadPipe(stderrRead)
+		releaseOnError()
+		return nil, fmt.Errorf("start pi: %w", err)
+	}
+	stderrDone := make(chan struct{})
+	go func() {
+		_, _ = io.Copy(stderrWatch, stderrRead)
+		close(stderrDone)
+	}()
+	cleanup := newPiRunCleanup(cmd)
+	closePipes := func() {
+		closePiReadPipe(stdout)
+		closePiReadPipe(stderrRead)
+	}
+	finishCleanup := func() error {
+		return cleanup.finish(cmd, closeStdin, closePipes, piTerminateGrace)
+	}
+
+	logger.Info("pi started", "pid", cmd.Process.Pid, "cwd", opts.Cwd, "model", opts.Model)
+
+	supplements := newPiSupplementSession(stdin)
+	msgCh := make(chan Message, 256)
+	resCh := make(chan Result, 1)
+	turnErrors := newPiTurnErrorGuard(defaultPiTurnErrorGrace, func() {
+		logger.Info("pi turn error recovery grace expired; stopping runtime")
+		cancelProcess()
+	})
+
+	lastActivity := new(atomic.Int64)
+	lastActivity.Store(int64(awakeNow()))
+	idleWindow := opts.IdleWatchdogTimeout
+	if idleWindow <= 0 {
+		idleWindow = defaultPiIdleWatchdog
+	}
+	go runPiIdleWatchdog(processCtx, idleWindow, lastActivity, turnErrors.terminalObserved, cancelProcess, logger)
+
+	// Write concurrently with stdout consumption. A large prompt can fill the
+	// stdin pipe while the child fills stdout; serialising those operations can
+	// deadlock both processes. RPC keeps stdin open until agent_settled.
+	writeErrCh := make(chan error, 1)
+	go func() {
+		err := supplements.write(processCtx, map[string]string{"id": "initial-prompt", "type": "prompt", "message": prompt})
+		if err != nil {
+			cancelProcess()
+		}
+		writeErrCh <- err
+	}()
+
+	go func() {
+		select {
+		case <-processCtx.Done():
+			_ = finishCleanup()
+		case <-cleanup.exited:
+			// Descendants can inherit stdout after a successful parent exit.
+			// Allow buffered protocol events to drain before ending that read.
+			// In-flight tool accounting below decides whether termination is
+			// required.
+			if pipe, ok := stdout.(interface{ SetReadDeadline(time.Time) error }); ok {
+				_ = pipe.SetReadDeadline(time.Now().Add(piExitPipeDrainGrace))
+			}
+			select {
+			case <-processCtx.Done():
+				_ = finishCleanup()
+			case <-cleanup.done:
+			}
+		case <-cleanup.done:
+		}
+	}()
+
+	go func() {
+		defer supplements.stop()
+		defer func() { releasePiSessionFileLock(sessionLock) }()
+		defer cancelProcess()
+		defer cancel()
+		defer close(msgCh)
+		defer close(resCh)
+
+		startTime := time.Now()
+		var output strings.Builder
+		finalStatus := StatusCompleted
+		var finalError string
+		usage := make(map[string]TokenUsage)
+
+		scanner := newAgentStreamScanner(stdout)
+		var textBuffer strings.Builder
+
+		for scanner.Scan() {
+			line := strings.TrimSpace(scanner.Text())
+			if line == "" {
+				continue
+			}
+			var evt piStreamEvent
+			if err := json.Unmarshal([]byte(line), &evt); err != nil {
+				continue
+			}
+			// Every parseable protocol record counts as activity. The daemon's
+			// watchdog sees the Messages this backend forwards; refreshing here
+			// also covers records that only advance protocol state.
+			lastActivity.Store(int64(awakeNow()))
+
+			if response := piExtensionDialogResponse([]byte(line)); response != nil {
+				// A dialog can arrive while the initial prompt is still being
+				// written. Keep stdout draining independently of stdin writes.
+				go func() {
+					if err := supplements.write(processCtx, response); err != nil {
+						cancelProcess()
+					}
+				}()
+			}
+			if err := supplements.observe([]byte(line)); err != nil {
+				finalStatus = StatusFailed
+				finalError = err.Error()
+				supplements.stop()
+				closeStdin()
+			}
+			if supplements.isSettled() {
+				supplements.stop()
+				closeStdin()
+			}
+			turnErrors.observeEvent(evt.Type)
+			cleanup.observe(evt.Type)
+
+			switch evt.Type {
+			case "agent_settled":
+				if evt.Aborted && finalStatus == StatusCompleted {
+					finalStatus = StatusAborted
+					finalError = "pi execution aborted"
+				}
+
+			case "agent_start":
+				trySend(msgCh, Message{Type: MessageStatus, Content: "running"})
+
+			case "turn_start":
+				// Retain only the final turn's text: the last assistant turn is
+				// the task's answer, earlier turns are intermediate work.
+				output.Reset()
+				textBuffer.Reset()
+
+			case "message_update":
+				if evt.AssistantMessageEvent == nil {
+					break
+				}
+				switch evt.AssistantMessageEvent.Type {
+				case "text_delta":
+					if d := drainPiTextBuffer(&textBuffer, evt.AssistantMessageEvent.Delta); d != "" {
+						output.WriteString(d)
+						trySend(msgCh, Message{Type: MessageText, Content: d})
+					}
+				case "thinking_delta":
+					if d := evt.AssistantMessageEvent.Delta; d != "" {
+						trySend(msgCh, Message{Type: MessageThinking, Content: d})
+					}
+				}
+
+			case "tool_execution_start":
+				var params map[string]any
+				if len(evt.Args) > 0 {
+					_ = json.Unmarshal(evt.Args, &params)
+				}
+				trySend(msgCh, Message{
+					Type:   MessageToolUse,
+					Tool:   evt.ToolName,
+					CallID: evt.ToolCallID,
+					Input:  params,
+				})
+
+			case "tool_execution_end":
+				trySend(msgCh, Message{
+					Type:    MessageToolResult,
+					Tool:    evt.ToolName,
+					CallID:  evt.ToolCallID,
+					Output:  decodePiResult(evt.Result),
+					IsError: evt.IsError,
+				})
+
+			case "turn_end":
+				msg := decodePiMessage(evt.Message)
+				if msg == nil {
+					break
+				}
+				if msg.Usage != nil {
+					model := msg.Model
+					if model == "" {
+						model = opts.Model
+					}
+					if model == "" {
+						model = "unknown"
+					}
+					u := usage[model]
+					u.Input += msg.Usage.Input
+					u.Output += msg.Usage.Output
+					u.CacheRead += msg.Usage.CacheRead
+					u.CacheWrite += msg.Usage.CacheWrite
+					usage[model] = u
+				}
+				// A turn Pi ends on an error is only terminal when nothing
+				// follows it. Pi emits the same stopReason before an automatic
+				// retry, and turn_start clears this, so a later successful turn
+				// leaves nothing behind.
+				if msg.StopReason == "error" {
+					turnError := msg.ErrorMessage
+					if turnError == "" {
+						turnError = "pi ended the turn with an error"
+					}
+					turnErrors.record(turnError)
+				} else {
+					// A successful terminal turn is positive recovery evidence
+					// even if a future Pi version omits the expected turn_start.
+					turnErrors.clear()
+				}
+
+			case "agent_end":
+				// agent_end closes the run, and its last assistant message holds
+				// the run's terminal state. Pi can report a failure raised
+				// outside a model stream only here: no turn_end, no error event.
+				// Record it like a turn_end error, so automatic retry or a later
+				// successful turn still clears it.
+				msg := lastPiAssistantMessage(evt.Messages)
+				if msg == nil || msg.StopReason != "error" {
+					break
+				}
+				runError := msg.ErrorMessage
+				if runError == "" {
+					runError = "pi ended the run with an error"
+				}
+				turnErrors.record(runError)
+
+			case "error":
+				errText := decodePiString(evt.Message)
+				trySend(msgCh, Message{Type: MessageError, Content: errText})
+				if finalStatus == StatusCompleted {
+					finalStatus = StatusFailed
+					finalError = errText
+				}
+
+			case "auto_retry_end":
+				if evt.Success {
+					turnErrors.clear()
+				} else if finalStatus == StatusCompleted {
+					finalStatus = StatusFailed
+					if evt.FinalError != "" {
+						finalError = evt.FinalError
+					} else {
+						finalError = "pi exhausted automatic retries"
+					}
+				}
+			}
+		}
+
+		scanErr := scanner.Err()
+		if scanErr == nil && !supplements.isSettled() && processCtx.Err() == nil && finalStatus == StatusCompleted {
+			// A clean stdout EOF before agent_settled is not a successful run:
+			// Pi exited while it still had automatic work to report.
+			finalStatus = StatusFailed
+			finalError = "pi RPC exited before agent_settled"
+		}
+		if errors.Is(scanErr, os.ErrDeadlineExceeded) {
+			select {
+			case <-cleanup.exited:
+				// This deadline only releases an inherited pipe after the
+				// runtime's own exit; all available events were consumed.
+				scanErr = nil
+			default:
+			}
+		}
+		if scanErr != nil {
+			// Scanner stopped consuming stdout. Close the pipe before Wait so Pi,
+			// still writing an oversized event, cannot deadlock on the full OS
+			// pipe; the scanner error remains the primary failure.
+			closePiReadPipe(stdout)
+		}
+		if d := flushPiTextBuffer(&textBuffer); d != "" {
+			output.WriteString(d)
+			trySend(msgCh, Message{Type: MessageText, Content: d})
+		}
+
+		// Do not reap the root before the cancellation owner releases its numeric
+		// process group: an unreaped root prevents PGID reuse during cleanup.
+		if scanErr == nil && cleanup.tools.Load() == 0 && processCtx.Err() == nil {
+			if piCanObserveRuntimeExit && !piRuntimeExited(cmd) {
+				select {
+				case <-cleanup.exited:
+				case <-processCtx.Done():
+				}
+			}
+			// Read any final stderr before complete closes the pipe. A descendant
+			// may still hold the write end.
+			drain := time.NewTimer(piExitPipeDrainGrace)
+			select {
+			case <-stderrDone:
+			case <-processCtx.Done():
+			case <-drain.C:
+			}
+			drain.Stop()
+		}
+		var cleanupErr error
+		if scanErr != nil || cleanup.tools.Load() > 0 || processCtx.Err() != nil {
+			cleanupErr = finishCleanup()
+		} else {
+			cleanupErr = cleanup.complete(closeStdin, closePipes)
+		}
+		<-stderrDone
+
+		waitErr := cmd.Wait()
+		releaseProcessGroup(cmd)
+		duration := time.Since(startTime)
+		lastTurnError, turnErrorGraceExpired := turnErrors.finish()
+		if cleanupErr == nil {
+			cleanupErr = cleanup.toolOwnershipError()
+		}
+
+		// Wait closes the process pipes, so a prompt write still blocked when the
+		// child exited has returned by now. The writer sends exactly once.
+		writeErr := <-writeErrCh
+		authoritativeTerminal := false
+
+		if runCtx.Err() == context.DeadlineExceeded {
+			finalStatus = StatusTimeout
+			finalError = fmt.Sprintf("pi timed out after %s", opts.Timeout)
+		} else if runCtx.Err() == context.Canceled {
+			if lastTurnError != "" {
+				// A daemon watchdog or user cancellation must not replace a
+				// provider failure Pi had already reported with a generic
+				// local cancellation. The daemon can then persist and
+				// classify the original provider message.
+				finalStatus = StatusFailed
+				finalError = lastTurnError
+				authoritativeTerminal = true
+			} else {
+				finalStatus = StatusAborted
+				finalError = "execution cancelled"
+			}
+		} else if turnErrorGraceExpired {
+			finalStatus = StatusFailed
+			finalError = lastTurnError
+			authoritativeTerminal = true
+		} else if scanErr != nil && finalStatus == StatusCompleted {
+			// The unread rest of the stream may hold the run's terminal state
+			// (agent_end repeats every message of the run, so it is the line
+			// most likely to overflow), so the run cannot count as a success.
+			// Ranked above waitErr: closing stdout is what made Pi exit.
+			authoritativeTerminal = true
+			finalStatus = StatusFailed
+			finalError = fmt.Sprintf("pi stdout read error: %v", scanErr)
+			if lastTurnError != "" {
+				finalError = lastTurnError + "; " + finalError
+			}
+		} else if waitErr != nil && finalStatus == StatusCompleted {
+			authoritativeTerminal = true
+			finalStatus = StatusFailed
+			// Prefer the turn's provider message over the process exit code:
+			// Pi exits 1 after stopReason=error, and reporting only "exit
+			// status 1" would classify a transient provider failure as
+			// process_failure. Keep the exit status as a suffix so a genuine
+			// crash is still visible.
+			if lastTurnError != "" {
+				finalError = fmt.Sprintf("%s; pi exited with error: %v", lastTurnError, waitErr)
+			} else {
+				finalError = fmt.Sprintf("pi exited with error: %v", waitErr)
+			}
+		} else if writeErr != nil && finalStatus == StatusCompleted {
+			authoritativeTerminal = true
+			finalStatus = StatusFailed
+			finalError = fmt.Sprintf("pi prompt write failed: %v", writeErr)
+		} else if lastTurnError != "" && finalStatus == StatusCompleted {
+			authoritativeTerminal = true
+			// Pi exits 0 after a turn it could not complete and did not retry,
+			// and emits neither an error event nor auto_retry_end. Without this
+			// the run reports success with no output.
+			finalStatus = StatusFailed
+			finalError = lastTurnError
+		} else if runCtx.Err() == nil {
+			authoritativeTerminal = true
+		}
+
+		if cleanupErr != nil {
+			finalStatus = StatusCleanupUnconfirmed
+			finalError = fmt.Sprintf("pi process cleanup unconfirmed: %v; background processes may still be running. Check them before manually rerunning this task. %s", cleanupErr, finalError)
+			authoritativeTerminal = true
+		}
+
+		failureReason := ""
+		switch finalStatus {
+		case StatusTimeout:
+			failureReason = "timeout"
+		case StatusCleanupUnconfirmed:
+			failureReason = "cleanup_unconfirmed"
+		case StatusFailed:
+			failureReason = classifyFailure(finalError)
+			if failureReason == "" {
+				failureReason = "agent_error"
+			}
+		}
+
+		logger.Info("pi finished", "pid", cmd.Process.Pid, "status", finalStatus, "duration", duration.Round(time.Millisecond).String())
+		// Publish the authoritative terminal boundary before Result. The daemon
+		// uses this ordering to let an already-observed provider failure outrank
+		// a watchdog cancellation that raced with adapter finalization.
+		if authoritativeTerminal {
+			turnErrors.markTerminal()
+		}
+
+		// Publish the terminal result only after the transcript is available to
+		// a follow-up run. The result channel is buffered, so relying on a defer
+		// would let the receiver race ahead and spuriously treat the session as
+		// still busy after Pi had already exited.
+		releasePiSessionFileLock(sessionLock)
+		sessionLock = nil
+		resCh <- Result{
+			Status:        finalStatus,
+			Output:        output.String(),
+			Error:         finalError,
+			DurationMs:    duration.Milliseconds(),
+			SessionID:     sessionPath,
+			Usage:         usage,
+			FailureReason: failureReason,
+		}
+	}()
+
+	return &Session{
+		Pid:              cmd.Process.Pid,
+		Messages:         msgCh,
+		Result:           resCh,
+		Supplement:       supplements.send,
+		SupplementReady:  supplements.ready,
+		TerminalObserved: turnErrors.terminalObserved,
+	}, nil
+}
+
+// runPiIdleWatchdog force-stops a run whose event stream has been silent for
+// the whole window. It measures awake time, not wall time, and never fires
+// once the result goroutine has published a terminal boundary.
+func runPiIdleWatchdog(ctx context.Context, window time.Duration, lastActivity *atomic.Int64, terminalObserved func() bool, stop func(), logger *slog.Logger) {
+	ticker := time.NewTicker(idleWatchdogTickInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if terminalObserved != nil && terminalObserved() {
+				return
+			}
+			idleFor := awakeNow() - time.Duration(lastActivity.Load())
+			if idleFor < window {
+				continue
+			}
+			logger.Warn("pi idle watchdog firing: no agent activity, force-stopping run",
+				"idle_for", idleFor.Round(time.Second).String(),
+				"threshold", window.String(),
+			)
+			stop()
+			return
+		}
+	}
+}
+
+// ── Pi event types ──
+
+// piStreamEvent is the union of fields we consume from Pi's JSONL event
+// stream. Fields that can be either string or object across event types
+// (e.g. `message`, `result`) are held as json.RawMessage and decoded on
+// demand by the switch arms.
+type piStreamEvent struct {
+	Type    string `json:"type"`
+	Aborted bool   `json:"aborted,omitempty"`
+
+	// message_update
+	AssistantMessageEvent *piAssistantMessageEvent `json:"assistantMessageEvent,omitempty"`
+
+	// tool_execution_start / tool_execution_end
+	ToolCallID string          `json:"toolCallId,omitempty"`
+	ToolName   string          `json:"toolName,omitempty"`
+	Args       json.RawMessage `json:"args,omitempty"`
+	Result     json.RawMessage `json:"result,omitempty"`
+	IsError    bool            `json:"isError,omitempty"`
+
+	// error: Message is a string. turn_end: Message is an object.
+	Message json.RawMessage `json:"message,omitempty"`
+
+	// agent_end: the messages the agent run produced, oldest first.
+	Messages json.RawMessage `json:"messages,omitempty"`
+
+	// auto_retry_end
+	Success    bool   `json:"success,omitempty"`
+	FinalError string `json:"finalError,omitempty"`
+}
+
+type piAssistantMessageEvent struct {
+	Type  string `json:"type"`
+	Delta string `json:"delta,omitempty"`
+}
+
+type piMessage struct {
+	Role  string   `json:"role,omitempty"`
+	Model string   `json:"model,omitempty"`
+	Usage *piUsage `json:"usage,omitempty"`
+
+	// turn_end carries the terminal state of the turn, and agent_end's last
+	// assistant message that of the run. Pi sets StopReason to "error" for a
+	// provider call it could not complete, whether or not it goes on to retry,
+	// and puts the provider's message in ErrorMessage.
+	StopReason   string `json:"stopReason,omitempty"`
+	ErrorMessage string `json:"errorMessage,omitempty"`
+}
+
+type piUsage struct {
+	Input       int64 `json:"input"`
+	Output      int64 `json:"output"`
+	CacheRead   int64 `json:"cacheRead"`
+	CacheWrite  int64 `json:"cacheWrite"`
+	TotalTokens int64 `json:"totalTokens"`
+}
+
+func decodePiMessage(raw json.RawMessage) *piMessage {
+	if len(raw) == 0 {
+		return nil
+	}
+	var m piMessage
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return nil
+	}
+	return &m
+}
+
+// lastPiAssistantMessage returns the newest assistant message in agent_end's
+// messages, or nil when there is none. Messages are decoded one at a time so
+// an unexpected shape elsewhere in the run cannot hide the last one.
+func lastPiAssistantMessage(raw json.RawMessage) *piMessage {
+	var messages []json.RawMessage
+	if err := json.Unmarshal(raw, &messages); err != nil {
+		return nil
+	}
+	for i := len(messages) - 1; i >= 0; i-- {
+		if m := decodePiMessage(messages[i]); m != nil && m.Role == "assistant" {
+			return m
+		}
+	}
+	return nil
+}
+
+func decodePiString(raw json.RawMessage) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	var s string
+	if err := json.Unmarshal(raw, &s); err == nil {
+		return s
+	}
+	return strings.Trim(string(raw), `"`)
+}
+
+func decodePiResult(raw json.RawMessage) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	var s string
+	if err := json.Unmarshal(raw, &s); err == nil {
+		return s
+	}
+	return string(raw)
+}
