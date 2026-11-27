@@ -117,7 +117,18 @@ func router(h *handler.Handler, cfg config.Config) http.Handler {
 	// a token — so the MVP stays usable on one machine without pretending to be
 	// a multi-tenant service.
 	r.Group(func(r chi.Router) {
-		r.Use(appmw.HumanAuth(cfg.HumanToken))
+		// CORS for the dev-mode desktop renderer (http://localhost:5173 sends
+		// Origin + preflight); the packaged file:// renderer sends neither.
+		// Ordered before HumanAuth so an OPTIONS preflight is answered without
+		// a token — preflights carry no Authorization by browser rule.
+		// Order matters: CORS answers OPTIONS preflights itself (204) before
+		// HumanAuth can reject a token-less preflight. chi's own method
+		// matching would otherwise turn OPTIONS into 405 for routes that only
+		// register GET/POST, which is exactly what the browser sends first.
+		r.Use(appmw.HumanCORS(), appmw.HumanAuth(cfg.HumanToken))
+		r.Options("/*", func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusNoContent)
+		})
 
 		r.Post("/api/agents", h.CreateAgent)
 		r.Get("/api/agents", h.ListAgents)
