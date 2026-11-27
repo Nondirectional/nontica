@@ -8,11 +8,11 @@ import {
   Badge,
   Banner,
   Button,
+  ChatComposer,
   Disclosure,
   IconAlertTriangle,
   IconButton,
   IconX,
-  Input,
   JsonView,
   StatusDot,
 } from '@non/ui'
@@ -95,12 +95,15 @@ function TaskDetailView({ task, onClose }: { task: Task; onClose?: () => void })
     })
   }
 
-  const handleSteer = (): void => {
-    const text = steerText.trim()
-    if (text === '' || sending) return
+  // ChatComposer hands over the trimmed text; re-trim and re-guard against a
+  // double submit — ChatComposer's busy state swaps the button but does NOT
+  // block Enter, so rapid Enter presses could otherwise fire steerTask twice.
+  const handleSteer = (text: string): void => {
+    const trimmed = text.trim()
+    if (trimmed === '' || sending) return
     setSending(true)
     getApi()
-      .steerTask(task.id, text)
+      .steerTask(task.id, trimmed)
       .then(() => {
         toast.success('已发送')
         setSteerText('')
@@ -203,13 +206,13 @@ function TaskDetailView({ task, onClose }: { task: Task; onClose?: () => void })
         {/* Message stream */}
         <div className="mt-6">
           <h3 className="mb-2 text-xs font-medium text-fg-subtle">消息流</h3>
-          <MessageStream taskId={task.id} />
+          <MessageStream taskId={task.id} streaming={task.status === 'running'} />
         </div>
       </div>
 
       {/* Action bar */}
       {!terminal ? (
-        <div className="flex items-center gap-2 border-t border-border px-5 py-3">
+        <div className="flex items-start gap-2 border-t border-border px-5 py-3">
           <Button
             variant="danger-text"
             size="sm"
@@ -220,19 +223,16 @@ function TaskDetailView({ task, onClose }: { task: Task; onClose?: () => void })
             {cancelPending ? '取消中…' : '取消任务'}
           </Button>
           {task.status === 'running' ? (
-            <div className="ml-auto flex min-w-0 flex-1 items-center gap-2">
-              <Input
+            <div className="ml-auto flex min-w-0 flex-1 items-start">
+              <ChatComposer
                 value={steerText}
-                onChange={(e) => setSteerText(e.target.value)}
-                placeholder="向运行中的任务发送补充指令…"
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') handleSteer()
-                }}
-                aria-label="补充指令"
+                onValueChange={setSteerText}
+                onSubmit={handleSteer}
+                busy={sending}
+                placeholder="补充指示，Enter 发送"
+                hint="Enter 发送 · Shift+Enter 换行"
+                labels={{ send: '发送', stop: '发送中' }}
               />
-              <Button variant="secondary" size="sm" loading={sending} onClick={handleSteer}>
-                发送
-              </Button>
             </div>
           ) : null}
         </div>
