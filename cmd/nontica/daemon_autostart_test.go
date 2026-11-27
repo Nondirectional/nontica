@@ -7,7 +7,10 @@ import (
 	"testing"
 )
 
-// runCLI executes the cobra root with args and returns stdout.
+// runCLI executes the cobra root with args and returns stdout. It is only
+// exercised by the Linux autostart tests (daemon_autostart_linux_test.go);
+// keep it in a platform-neutral file so both builds share one helper.
+// golangci-lint `unused` flags it on darwin, so it is excluded in .golangci.yml.
 func runCLI(t *testing.T, args ...string) (string, error) {
 	t.Helper()
 	var out bytes.Buffer

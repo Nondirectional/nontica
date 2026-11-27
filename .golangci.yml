@@ -24,6 +24,12 @@ linters:
           - staticcheck
           - ineffassign
           - unused
+      # runCLI is shared by the Linux-only autostart tests; on darwin the only
+      # caller is behind a linux build tag, so `unused` fires without this.
+      - path: cmd/nontica/daemon_autostart_test.go
+        linters:
+          - unused
+        text: "func runCLI is unused"
 
 formatters:
   enable: []

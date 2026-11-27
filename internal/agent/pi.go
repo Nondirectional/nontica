@@ -107,12 +107,17 @@ func runContext(ctx context.Context, timeout time.Duration) (context.Context, co
 //
 //	--mode rpc          bidirectional JSONL protocol
 //	--session <path>    session log file (created upfront) or --no-session
-//	--no-extensions     no user extensions: no extension dialogs, no surprise
-//	                    tool registration in the first release
-//	--no-approve        non-interactive trust: never load protected project
-//	                    resources from the task directory
-//	--no-skills         don't auto-load user or project skills
-//	--no-mcp            don't connect user or project MCP servers
+//	--no-extensions     no extensions at all: neither the daemon user's nor the
+//	                    task directory's .pi/extensions load (they run JS
+//	                    inside the pi process; --approve does not override this)
+//	--approve           trust the task directory's project-local resources:
+//	                    user and project skills are auto-discovered, and the
+//	                    repo's .pi/settings.json, prompts, SYSTEM.md and
+//	                    APPEND_SYSTEM.md take effect. Deliberately not
+//	                    configurable: the operator owns every repo nontica
+//	                    runs against.
+//	--no-mcp            don't connect user or project MCP servers (--approve
+//	                    does not override this either)
 //	--model <selector>  model selector, passed through verbatim
 //	--thinking <level>  per-agent reasoning level override
 //	--append-system-prompt <file>  prompt files (task brief, agent
@@ -128,7 +133,7 @@ func buildPiArgs(opts ExecOptions) []string {
 	} else {
 		args = append(args, "--no-session")
 	}
-	args = append(args, "--no-extensions", "--no-approve", "--no-skills", "--no-mcp")
+	args = append(args, "--no-extensions", "--approve", "--no-mcp")
 	if model := strings.TrimSpace(opts.Model); model != "" {
 		args = append(args, "--model", model)
 	}

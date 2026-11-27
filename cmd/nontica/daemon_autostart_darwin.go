@@ -112,7 +112,8 @@ func platformStartAutostart(out io.Writer) error {
 		return errors.New("尚未启用：请先执行 nontica daemon autostart enable")
 	}
 	domain := "gui/" + strconv.Itoa(os.Getuid())
-	if out2, err := runCommand("launchctl", "kickstart", "-k", domain+"/"+launchAgentLabel); err != nil {
+	out2, err := runCommand("launchctl", "kickstart", "-k", domain+"/"+launchAgentLabel)
+	if err != nil {
 		return autostartCommandFailure("launchctl kickstart -k "+domain+"/"+launchAgentLabel, err, out2)
 	}
 	_, err = fmt.Fprintln(out, "已启动：launchctl print "+domain+"/"+launchAgentLabel)

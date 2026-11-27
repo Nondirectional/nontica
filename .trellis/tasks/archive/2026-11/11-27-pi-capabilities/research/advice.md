@@ -52,6 +52,8 @@
 
 ## E. 项目信任决策
 
+> **2026-11-27 修订**：本节结论已被推翻。用户决定「一律信任」：daemon 固定传 `--approve`，并去掉 `--no-skills`（用户级 + 仓库级 skills 都自动发现）；`--no-extensions --no-mcp` 保留（与信任独立）。B 节「`--skill <dir>` 必须配 `--no-skills`」的受控下发随之从 v1.5 移除。见 `.trellis/tasks/11-27-pi-auto-discover/prd.md`。以下为历史记录。
+
 **结论：daemon 固定传 `--no-approve`。**
 
 - 理由：`--approve` 会让仓库自带的 `.pi/mcp.json`、`.pi/extensions/`、`.pi/settings.json`、`.pi/SYSTEM.md`、`.agents/skills` 以 **daemon 用户权限**执行任意命令（PC F，`docs/security.md:57`："Project trust does not limit what tool calls can access"），而 worktree 内容来自任务 `cwd` 指向的仓库，可能是任何克隆；RPC 模式无审批 UI，操作者只能在工具已执行后 steer/取消。v1 单人无 RBAC 不构成放行理由——单人也会 `git clone` 陌生仓库。

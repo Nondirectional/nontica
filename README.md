@@ -30,7 +30,7 @@
 - **取消两阶段**：`cancel` 只写 `cancel_requested_at`，daemon 中断 pi 后 `cancel-ack` 才置 `cancelled`。
 - **终态 outbox**：daemon 把 complete/fail/cancel-ack 先写 `~/.nontica/workspaces/.pending-terminal-reports/`，再重试至 2xx；重启后重放。
 - **进程组**：`Setpgid` + `SIGTERM` → 2s 宽限 → `SIGKILL` 整组；pi 结束后校验进程组无残留，否则任务判 `cleanup_unconfirmed`。
-- **pi RPC**：`pi --mode rpc --session <path> --no-extensions --no-approve --no-skills --no-mcp`，任务简报与 agent 指令各经一个 `--append-system-prompt <tmpfile>` 注入（0600，任务结束即删）；prompt 走 stdin 的 `prompt` 命令；等 `agent_settled` 才算结束；`steer` 插话、`abort` 取消；stdout 必须持续读（否则 EPIPE 杀死 pi）。
+- **pi RPC**：`pi --mode rpc --session <path> --no-extensions --approve --no-mcp`，任务简报与 agent 指令各经一个 `--append-system-prompt <tmpfile>` 注入（0600，任务结束即删）；prompt 走 stdin 的 `prompt` 命令；等 `agent_settled` 才算结束；`steer` 插话、`abort` 取消；stdout 必须持续读（否则 EPIPE 杀死 pi）。`--approve` 让任务目录所在仓库被一律信任：用户级 `~/.pi/agent/skills/`、`~/.agents/skills/` 与仓库级 `.pi/skills`、`.agents/skills` 自动发现，仓库 `.pi/settings.json`、`.pi/prompts`、`SYSTEM.md` / `APPEND_SYSTEM.md` 随之生效；`--no-extensions --no-mcp` 与信任独立，仓库 `.pi/extensions` 与 `.pi/mcp.json` 仍不加载。
 
 ## 快速开始
 
@@ -236,7 +236,7 @@ deploy/docker-compose.yml
 - 仅支持 pi 作为执行后端；无 worktree GC。
 - agent 指令（system prompt 追加段）已支持：建 / 改 agent 时带 `instruction`（`POST /api/agents` / `PATCH /api/agents/{id}`，CLI 对应 `--instruction` / `--instruction-file`），daemon 每个任务以 `--append-system-prompt` 注入。
 - agent 配置变更（含指令）只对新领取的任务生效，运行中任务不受影响。
-- daemon 固定以 `--no-skills --no-mcp` 启动 pi：本机用户级 `~/.pi/agent/skills/` 与 `~/.pi/agent/mcp.json` 对 nontica 派发的任务不生效，skills / MCP 下发待后续版本。
+- daemon 以 `--approve --no-mcp` 启动 pi（不再传 `--no-skills --no-approve`）：任务目录所在仓库被**一律信任**，用户级与仓库级 skills 自动发现，仓库 `.pi/settings.json` 里若配了 `packages` 会在启动时触发 `npm install`；仓库 `.pi/extensions` 与 `.pi/mcp.json` 仍以 `--no-extensions --no-mcp` 关闭，MCP 下发留待后续版本。
 
 ## License
 
