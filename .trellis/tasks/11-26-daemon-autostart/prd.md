@@ -38,7 +38,7 @@
 ### R2 Linux 实现
 
 - unit 路径 `~/.config/systemd/user/nontica-daemon.service`，名称固定（无 profile 概念）。
-- unit 内容（对齐 multica）：`[Unit] Description=nontica daemon / After=network-online.target / StartLimitIntervalSec=0`；`[Service] ExecStart=<abs exe> daemon start --foreground [--config <abs>] / Restart=always / RestartSec=5 / Environment=PATH=<当前 PATH>`；`[Install] WantedBy=default.target`。
+- unit 内容（对齐 multica）：`[Unit] Description=nontica daemon / After=network-online.target / StartLimitIntervalSec=0`；`[Service] ExecStart=<abs exe> daemon start --foreground [--config <abs>] / Restart=on-failure / RestartSec=5 / Environment=PATH=<当前 PATH>`；`[Install] WantedBy=default.target`。
 - enable：`systemctl --user enable nontica-daemon`；`daemon-reload` best-effort；若存在旧 XDG 项则清掉。
 - 无 systemd：XDG autostart .desktop（`Type=Application`、`Exec=<abs exe> daemon start --foreground [...]`、`Terminal=false`、`X-GNOME-Autostart-enabled=true`）。
 
@@ -55,7 +55,7 @@
 
 ## Acceptance Criteria
 
-- [ ] AC1 Linux：`nontica daemon autostart enable` 后 `systemctl --user status nontica-daemon` 显示 unit 文件存在且 enabled；`cat ~/.config/systemd/user/nontica-daemon.service` 含标记行、绝对路径 ExecStart、`Restart=always`。
+- [ ] AC1 Linux：`nontica daemon autostart enable` 后 `systemctl --user status nontica-daemon` 显示 unit 文件存在且 enabled；`cat ~/.config/systemd/user/nontica-daemon.service` 含标记行、绝对路径 ExecStart、`Restart=on-failure`。
 - [ ] AC2 Linux：`nontica daemon autostart start` → daemon 进程存在、`~/.nontica/daemon.log` 出现 `daemon registered`、server `GET /api/runtimes` 该 runtime `online`。
 - [ ] AC3 `kill -9` daemon 进程 → ≤ 10s 内 systemd 重新拉起（`RestartSec=5`），runtime 在 stale 宽限内恢复 online。
 - [ ] AC4 `nontica daemon autostart status --json` 在「未注册 / 已注册并 enable / 文件存在但未 enable」三态输出正确。

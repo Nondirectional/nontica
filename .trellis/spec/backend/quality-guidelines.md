@@ -22,7 +22,7 @@ DATABASE_URL=postgres://nontica:nontica@localhost:5433/nontica?sslmode=disable g
 
 ```
 cmd/server          HTTP + WS server (chi), runtime sweeper
-cmd/nontica         CLI: daemon start | task … | agent … | runtime list
+cmd/nontica         CLI: daemon start | daemon autostart | task … | agent … | runtime list
 cmd/migrate         embedded SQL migrations runner
 internal/protocol   wire types shared by server and daemon (JSON tags are the contract)
 internal/handler    HTTP handlers (human API + daemon API); no business transactions here
@@ -161,3 +161,19 @@ Runtime sweeper knobs (`cmd/server/runtime_sweeper.go`) — two independent valu
 History: the two sweeper calls used to share `RuntimeReconnectGraceSeconds`; a single 150 s value meant "one parameter, opposite requirements" (grace should be wide, zombie detection tight).
 
 Tests that pin this: `internal/config/config_test.go` — `TestIsLoopbackBind` (table incl. bracketed and hostname rows), `TestLoad_BindAddrRequiresToken` (matrix rows via `t.Setenv`), `TestLoad_RunningStaleSeconds` (default / override / invalid). Add a row whenever you widen the matrix.
+
+## Daemon autostart (`cmd/nontica/daemon_autostart*.go`, since 11-26-daemon-autostart)
+
+Contract (see `directory-structure.md` §Platform seams for the code shape):
+
+- `nontica daemon autostart enable [--config]` writes the login service and **does not start** it; `start` starts/restarts it now; `disable` removes the registration and **does not stop** a running daemon; `status [--json]` returns `{present?, enabled, managed?, mechanism, location?, command?, note?}` (`omitempty` on the optional keys is part of the contract — the CLI test pins it).
+- Mechanism selection is at write time: Linux with `systemctl` on PATH → systemd user unit `~/.config/systemd/user/nontica-daemon.service` (`Type=simple`, `Restart=on-failure`, `RestartSec=5`, `StartLimitBurst=5` / `StartLimitIntervalSec=120`, `Environment="PATH=<frozen PATH>"`, `WantedBy=default.target`); Linux without `systemctl` → XDG `~/.config/autostart/nontica-daemon.desktop` and **no unit file is written** (nothing would load it); macOS → LaunchAgent `ai.nontica.daemon` with `KeepAlive=true`; anything else → `errAutostartUnsupported`.
+- `Enabled` on Linux means "linked in `default.target.wants`", checked with `Lstat` (a bare SSH session has no user bus, `is-enabled` would fail there). systemd commands that fail return `autostartCommandFailure(...)` with the combined output in the error. A wants link under another target (or none) reads as `Enabled=false`; `disable` therefore calls `systemctl --user disable` unconditionally whenever systemd is present (it clears every target) and only then removes the file. A desktop entry found on a systemd host is stale by definition: `status` reports it `Enabled=false` and the next `enable` deletes it. macOS `Enabled` means "the plist exists" — `launchctl print-disabled` is not consulted.
+- An empty `PATH` snapshot omits the `Environment=` line (and the XDG `PATH=` word) so the service manager applies its own default instead of hiding `pi`. XDG `Exec=` words all go through `xdgExecArg`, which quotes only when a reserved character is present (`Exec=env PATH=/usr/bin …`, `Exec=env "PATH=/a b" …`). `disable` is all-or-nothing: `removeManagedFileChecked` pre-flights both files (absent or marked) before anything is touched, and the order is `systemctl disable` → remove unit → remove desktop entry (systemctl refuses to disable a unit whose file is already gone). Write/remove refusals are wrapped by `autostartErrWithPath` so the error names the file while staying `errors.Is(errAutostartUnmanaged)`-compatible.
+- Escaping is not optional: `%` is a systemd specifier (`systemdExecArg`, `systemdEscapeEnvValue`) and a Desktop Entry field code (`xdgExecArg`); plist values go through `xml.EscapeText`. The unit content test pins `%%USER%%` and a quoted path with a space.
+- Why `Restart=on-failure` and not `always`: the daemon exits 0 on SIGTERM (`signal.NotifyContext` → `Run` returns nil), so a deliberate `systemctl --user stop` must leave it stopped. `kill -9` is a failure → restarted within `RestartSec`. Verified on a real user manager (`NRestarts=1` after 7 s).
+- The daemon never exits on network errors (`registerWithRetry` loops forever, `probeBackend` retries), so "server starts later than the daemon at boot" cannot consume `StartLimitBurst`. Only config / `daemon.id` failures exit non-zero — exactly the cases that *should* stop after the limit.
+- Only a *changed* PATH snapshot makes a repeated `enable` rewrite the unit; the `systemctl --user enable` call is still issued (idempotent). Don't "optimise" it away.
+- Linger is a hint, never automatic: `lingerNote()` runs `loginctl show-user --value -p Linger <user>`; `enable` prints `loginctl enable-linger $USER` when it is not `yes`.
+- An autostart daemon and the desktop app's managed daemon share `~/.nontica/daemon.id`; two processes with one id on one server race for claims. This is documented (README) and deliberately not locked — the desktop's remote-client mode (`11-26-desktop-remote-client`) spawns no local daemon and is the intended pairing.
+- macOS is verified by `CGO_ENABLED=0 GOOS=darwin go test -c ./cmd/nontica/` + host-runnable plist tests only; `launchctl kickstart -k` has not been exercised on a real Mac.

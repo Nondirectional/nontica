@@ -112,3 +112,17 @@ WantedBy=default.target
 - 不做 linger 自动开启：系统级变更（multica 同样只提示）。
 - 不做日志轮转：控制范围；记入 README 已知限制。
 - 标记检查用「首行注释」而非更复杂的解析：unit/desktop/plist 三种格式都能承载一行注释，且用户手写文件几乎不会碰巧含这行。
+
+## 10. 实现后的修正（2026-11-27）
+
+1. macOS 标记改为 plist 键 `ManagedBy = nontica-daemon-autostart`（§5 原写的 XML 注释方案弃用）：launchd 忽略未知键、`plutil` 重格式化不丢、`encoding/xml` 直读。plist 纯函数（内容 / 标记 / 命令解析）放在无 build tag 的 `daemon_autostart_plist.go`，单测可在 Linux 跑。
+2. macOS `enable` 不 `launchctl bootstrap`（会立即启动，违反 D5）；只做 best-effort `launchctl enable gui/<uid>/<label>`。`autostart start` 在 macOS 用 `launchctl kickstart -k`（替代 §5 原文的「仅 systemd」——四个平台 seam 都实现 start，other 返回不支持）。
+3. Linux：`systemdAvailable` 是 seam 变量（`exec.LookPath` 不经 `execCommand`）；**无 systemd 时完全不写 unit 文件**，只写 XDG；有 systemd 时清掉旧 XDG 项。`platformReadAutostart` 对无标记文件返回 `Managed=false` + `Note=errAutostartUnmanaged`。
+4. `platformStartAutostart` 先 `systemctl --user reset-failed` 再 `restart`（start-limit 后 restart 会被拒）。
+5. `enable` 输出「已写入」vs「已是最新，未改动」取决于 unit 内容是否变化；PATH 快照随注册 shell 变化时会被重写（设计行为，README 已说明 PATH 被冻结）。
+6. `autostartState.Mechanism` 不再有空串：Linux 永远先报 `systemd`（即使最终写的是 XDG，只有无 systemd 时报 `xdg-autostart`）。
+7. `disable` 在有 systemd 时无条件调 `systemctl --user disable`：只检查 `default.target.wants` 会漏掉链接在其它 target 下的情况（审查 S2）。systemd 主机上的 XDG 项一律视为 stale（`status` 不报 enabled，`enable` 删除）。
+8. XDG `Exec=` 的 PATH 词改用 `xdgExecArg`（原来手写 Replacer 只转义 `\` 与 `"`，与其它词口径不一致）；`systemdEscapeEnvValue` 补 `"` 转义（审查 B1/S1）。
+9. `PathEnv == ""` 时省略 `Environment=` 与 XDG 的 PATH 词，避免把 pi 藏起来（对齐 multica）。
+10. `enable` 提示按 `Mechanism` 分支；所有平台写 / 删失败经 `autostartErrWithPath` 带上文件路径。
+11. `disable` 是 all-or-nothing：预检 unit 与 XDG 两个文件都必须「缺失或带标记」，否则整体拒绝（真机复跑发现原来会先删 unit 再在 XDG 上报错，留下半完成状态）；执行顺序 `systemctl disable` → 删 unit → 删 XDG。
