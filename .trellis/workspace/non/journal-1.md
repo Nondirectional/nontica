@@ -165,3 +165,56 @@
 ### Status
 
 [OK] **Completed**
+
+
+## Session 3: daemon autostart：systemd user / LaunchAgent 注册命令
+<!-- trellis-session: v=2 fp=bf6acfb3a9c1a225 -->
+
+**Date**: 2026-11-27
+**Task**: daemon autostart：systemd user / LaunchAgent 注册命令
+**Branch**: `main`
+
+### Summary
+
+nontica daemon autostart enable|disable|status|start；Linux systemd user unit（无 systemctl 退 XDG）+ macOS LaunchAgent；所有权标记保护外来文件；真机验证 enable/start/kill -9 重启/disable。
+
+### Main Changes
+
+## 决策
+- 只做 Linux systemd user unit + macOS LaunchAgent；其它平台 `errAutostartUnsupported`。Linux 无 `systemctl` 退回 XDG autostart 且**不写 unit 文件**。
+- 注册命令 `<abs nontica> daemon start --foreground [--config <abs>]`，PATH 从注册 shell 快照冻结进 unit（与 desktop `baseEnv()` 口径一致）；空 PATH 省略 `Environment=`。
+- `Restart=on-failure` + `StartLimitBurst=5 / 120s`：daemon 对网络错误无限重试（`registerWithRetry`），不会吃限流；`systemctl stop` 退出 0 不会被撤销；`kill -9` 视为 failure 7s 内拉起。
+- 所有权标记：unit / `.desktop` 首行注释，plist 用 `ManagedBy` 键；无标记文件一律拒绝覆盖 / 删除。
+- `enable` 不 start（D5）：另给 `autostart start`；macOS 不做 `launchctl bootstrap`（会立即启动）。
+- linger 只提示不自动开。
+
+## 交付
+- `cmd/nontica/daemon_autostart{,_linux,_darwin,_other,_plist}.go` + 3 个测试文件（20 个测试）；`daemon start` 非 foreground 提示指向 autostart。
+- README 快速开始 / 已知限制 / 目录表更新。
+- spec：`backend/directory-structure.md` 填实（平台 seam 模式、所有权标记），`quality-guidelines.md` 新增 §Daemon autostart。
+
+## 验收
+- 真机 systemd user：enable → unit + wants 链接 + `systemd-analyze verify` 0；start → daemon 注册 online；`kill -9` → `NRestarts=1`；disable 清理干净；无标记 unit / XDG 均被拒绝且文件原样。
+- 未真机：macOS 整条路径（vet + 单测）、重启后自启（不重启开发机）。
+
+## 踩坑
+- `write` 工具一次生成 ~270 行 Go 文件输出崩坏成乱码 → 改 heredoc 分段写 + 每段 gofmt/vet。
+- fake systemctl 的 action 在 `args[1]`（`systemctl --user enable <unit>`），不是 `args[2]`。
+- `disable` 原来先删 unit 再检查 XDG，遇外来 XDG 文件时半完成（真机复跑抓到）→ 改 all-or-nothing 预检；顺序必须 `systemctl disable` → 删文件，反过来 systemctl 报 `Unit file … does not exist`。
+- govet `shadow` 会抓 `if _, err := …` 内层声明。
+
+## 下一步
+- B `11-26-desktop-remote-client`：先核实 Q1（`connectRealtime` 在 HEAD 无调用方），再做 remote 模式 / 连接设置页 / CSP。
+
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `2e4add3` | feat(cli): daemon autostart enable\|disable\|status\|start（systemd user / XDG / LaunchAgent） |
+| `e5c0af4` | docs: README 补 daemon autostart 快速开始与已知限制 |
+| `a25af90` | chore(trellis): daemon-autostart 任务产物与 backend spec |
+
+### Status
+
+[OK] **Completed**
