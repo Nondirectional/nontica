@@ -14,6 +14,7 @@ export interface Agent {
   provider: string
   model?: string | null
   thinking_level?: string | null
+  instruction?: string
   runtime_id?: string | null
   max_concurrent_tasks: number
   created_at: string

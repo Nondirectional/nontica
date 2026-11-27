@@ -30,7 +30,7 @@
 - **取消两阶段**：`cancel` 只写 `cancel_requested_at`，daemon 中断 pi 后 `cancel-ack` 才置 `cancelled`。
 - **终态 outbox**：daemon 把 complete/fail/cancel-ack 先写 `~/.nontica/workspaces/.pending-terminal-reports/`，再重试至 2xx；重启后重放。
 - **进程组**：`Setpgid` + `SIGTERM` → 2s 宽限 → `SIGKILL` 整组；pi 结束后校验进程组无残留，否则任务判 `cleanup_unconfirmed`。
-- **pi RPC**：`pi --mode rpc --session <path>`，prompt 走 stdin 的 `prompt` 命令；等 `agent_settled` 才算结束；`steer` 插话、`abort` 取消；stdout 必须持续读（否则 EPIPE 杀死 pi）。
+- **pi RPC**：`pi --mode rpc --session <path> --no-extensions --no-approve --no-skills --no-mcp`，任务简报与 agent 指令各经一个 `--append-system-prompt <tmpfile>` 注入（0600，任务结束即删）；prompt 走 stdin 的 `prompt` 命令；等 `agent_settled` 才算结束；`steer` 插话、`abort` 取消；stdout 必须持续读（否则 EPIPE 杀死 pi）。
 
 ## 快速开始
 
@@ -76,7 +76,8 @@ mkdir -p ~/.nontica && cp /tmp/nontica.yaml ~/.nontica/config.yaml
 
 | 方法/路径 | 说明 |
 |---|---|
-| `POST /api/agents` `{name, model?, thinking_level?, runtime_id?, max_concurrent_tasks?}` | 建 agent；`model`/`thinking_level` 留空用 pi 默认 |
+| `POST /api/agents` `{name, model?, thinking_level?, runtime_id?, max_concurrent_tasks?, instruction?}` | 建 agent；`model`/`thinking_level` 留空用 pi 默认；`instruction` 为 agent 指令（system prompt 追加段，随每个任务注入 pi） |
+| `PATCH /api/agents/{id}` `{name?, model?, thinking_level?, runtime_id?, max_concurrent_tasks?, instruction?}` | 部分更新 agent：字段全部可选，不出现 = 不改；`instruction: ""` 清空指令；`runtime_id: ""` 解绑 runtime；成功返回更新后的 agent 并广播 `ui:agent` |
 | `GET /api/agents` / `GET /api/runtimes` | 列表 |
 | `POST /api/tasks` `{prompt, cwd, agent_id?, model?, thinking_level?, priority?}` | 入队；`agent_id` 空时自动用/建 `default` agent |
 | `GET /api/tasks?status=&agent_id=` / `GET /api/tasks/{id}` | 查询 |
@@ -232,7 +233,10 @@ deploy/docker-compose.yml
 - daemon 自身 SIGTERM 导致的 abort 归为 `agent_error`，不自动重试。
 - 插话靠 5s 轮询，WS `task_supplement_available` 唤醒尚未接入。
 - 单 workspace、静态 token；无 JWT / 多租户。
-- 仅支持 pi；无 skills 下发、MCP broker、worktree GC。
+- 仅支持 pi 作为执行后端；无 worktree GC。
+- agent 指令（system prompt 追加段）已支持：建 / 改 agent 时带 `instruction`（`POST /api/agents` / `PATCH /api/agents/{id}`，CLI 对应 `--instruction` / `--instruction-file`），daemon 每个任务以 `--append-system-prompt` 注入。
+- agent 配置变更（含指令）只对新领取的任务生效，运行中任务不受影响。
+- daemon 固定以 `--no-skills --no-mcp` 启动 pi：本机用户级 `~/.pi/agent/skills/` 与 `~/.pi/agent/mcp.json` 对 nontica 派发的任务不生效，skills / MCP 下发待后续版本。
 
 ## License
 
