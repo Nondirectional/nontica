@@ -183,6 +183,58 @@ func TestPiSupplementObserve(t *testing.T) {
 	}
 }
 
+func TestPiUserMessageReported(t *testing.T) {
+	t.Run("plain string content", func(t *testing.T) {
+		var evt piStreamEvent
+		line := []byte(`{"type":"message_start","message":{"role":"user","content":"fix the login bug","timestamp":1730000000}}`)
+		if err := json.Unmarshal(line, &evt); err != nil {
+			t.Fatal(err)
+		}
+		msg, ok := userMessageFromStart(evt.Message)
+		if !ok {
+			t.Fatal("user message_start did not produce a message")
+		}
+		if msg.Type != MessageUser || msg.Content != "fix the login bug" {
+			t.Fatalf("unexpected message: type=%s content=%q", msg.Type, msg.Content)
+		}
+	})
+
+	t.Run("text part array content", func(t *testing.T) {
+		var evt piStreamEvent
+		line := []byte(`{"type":"message_start","message":{"role":"user","content":[{"type":"text","text":"part one"},{"type":"text","text":"part two"}]}}`)
+		if err := json.Unmarshal(line, &evt); err != nil {
+			t.Fatal(err)
+		}
+		msg, ok := userMessageFromStart(evt.Message)
+		if !ok {
+			t.Fatal("user message_start did not produce a message")
+		}
+		if msg.Type != MessageUser || msg.Content != "part onepart two" {
+			t.Fatalf("unexpected message: type=%s content=%q", msg.Type, msg.Content)
+		}
+	})
+
+	t.Run("assistant message_start produces nothing", func(t *testing.T) {
+		var evt piStreamEvent
+		line := []byte(`{"type":"message_start","message":{"role":"assistant","content":"should not surface"}}`)
+		if err := json.Unmarshal(line, &evt); err != nil {
+			t.Fatal(err)
+		}
+		if msg, ok := userMessageFromStart(evt.Message); ok {
+			t.Fatalf("assistant message_start produced %+v", msg)
+		}
+	})
+
+	t.Run("empty or malformed message produces nothing", func(t *testing.T) {
+		if msg, ok := userMessageFromStart(nil); ok {
+			t.Fatalf("nil payload produced %+v", msg)
+		}
+		if msg, ok := userMessageFromStart(json.RawMessage(`{`)); ok {
+			t.Fatalf("malformed payload produced %+v", msg)
+		}
+	})
+}
+
 func TestPiStreamEventParse(t *testing.T) {
 	turnRaw := []byte(`{"type":"turn_end","message":{"role":"assistant","model":"anthropic/claude","stopReason":"error","errorMessage":"provider exploded","usage":{"input":10,"output":5,"cacheRead":3,"cacheWrite":2,"totalTokens":20}}}`)
 	var turn piStreamEvent

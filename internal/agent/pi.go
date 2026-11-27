@@ -147,6 +147,16 @@ func ensurePiSessionFile(path string) error {
 	return f.Close()
 }
 
+// userMessageFromStart turns Pi's message_start event into a user transcript
+// row. ok is false for assistant messages and undecodable payloads.
+func userMessageFromStart(raw json.RawMessage) (Message, bool) {
+	msg := decodePiMessage(raw)
+	if msg == nil || msg.Role != "user" {
+		return Message{}, false
+	}
+	return Message{Type: MessageUser, Content: piUserMessageText(msg.Content)}, true
+}
+
 func (b *piBackend) Execute(ctx context.Context, prompt string, opts ExecOptions) (*Session, error) {
 	// Pi trims piped stdin before building its initial message. Reject an empty
 	// task here so whitespace-only input cannot turn into a successful process
@@ -366,6 +376,15 @@ func (b *piBackend) Execute(ctx context.Context, prompt string, opts ExecOptions
 
 			case "agent_start":
 				trySend(msgCh, Message{Type: MessageStatus, Content: "running"})
+
+			case "message_start":
+				// Report the text Pi actually started processing as a user row so
+				// the transcript shows what the user asked. Input handlers may
+				// rewrite a steer; handled (consumed) steers produce no user
+				// message at all.
+				if msg, ok := userMessageFromStart(evt.Message); ok {
+					trySend(msgCh, msg)
+				}
 
 			case "turn_start":
 				// Retain only the final turn's text: the last assistant turn is
@@ -729,9 +748,10 @@ type piAssistantMessageEvent struct {
 }
 
 type piMessage struct {
-	Role  string   `json:"role,omitempty"`
-	Model string   `json:"model,omitempty"`
-	Usage *piUsage `json:"usage,omitempty"`
+	Role    string          `json:"role,omitempty"`
+	Content json.RawMessage `json:"content,omitempty"` // only consumed for message_start role=user
+	Model   string          `json:"model,omitempty"`
+	Usage   *piUsage        `json:"usage,omitempty"`
 
 	// turn_end carries the terminal state of the turn, and agent_end's last
 	// assistant message that of the run. Pi sets StopReason to "error" for a

@@ -17,6 +17,10 @@ import (
 // MessageType identifies the kind of Message.
 type MessageType string
 
+// Message kinds. text/thinking/tool_use/tool_result are Pi's streamed
+// transcript chunks; status/error are run-level events. user is the user
+// message Pi actually started processing, taken from Pi's own message_start
+// with role=user (the initial prompt or a consumed steer).
 const (
 	MessageText       MessageType = "text"
 	MessageThinking   MessageType = "thinking"
@@ -24,6 +28,7 @@ const (
 	MessageToolResult MessageType = "tool_result"
 	MessageStatus     MessageType = "status"
 	MessageError      MessageType = "error"
+	MessageUser       MessageType = "user"
 )
 
 // Message is one event emitted while an agent runs.
