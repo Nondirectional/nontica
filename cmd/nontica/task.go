@@ -323,6 +323,7 @@ type agentView struct {
 	ThinkingLevel      *string `json:"thinking_level"`
 	RuntimeID          *string `json:"runtime_id"`
 	MaxConcurrentTasks int32   `json:"max_concurrent_tasks"`
+	Instruction        *string `json:"instruction"`
 }
 
 // resolveAgentID accepts a UUID or an agent name.

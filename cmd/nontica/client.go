@@ -38,6 +38,10 @@ func (c *apiClient) post(ctx context.Context, path string, body, out any) error 
 	return c.do(ctx, http.MethodPost, path, body, out)
 }
 
+func (c *apiClient) patch(ctx context.Context, path string, body, out any) error {
+	return c.do(ctx, http.MethodPatch, path, body, out)
+}
+
 func (c *apiClient) do(ctx context.Context, method, path string, body, out any) error {
 	var reader io.Reader
 	if body != nil {
