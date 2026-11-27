@@ -37,6 +37,9 @@ export default defineConfig({
       alias: {
         '@shared': resolve(__dirname, 'src/shared'),
       },
+      // kit 0.6 的 Markdown/ChatComposer 入口会拉 react-markdown（peer 是 React）；
+      // 不 dedupe 会从 kit 的 pnpm store 路径解析出第二份 React → 白屏（kit README）。
+      dedupe: ['react', 'react-dom'],
     },
     build: {
       rolldownOptions: {
@@ -63,6 +66,15 @@ export default defineConfig({
         '@radix-ui/react-tabs',
         '@radix-ui/react-tooltip',
         'react-remove-scroll',
+        // kit 的 ChatComposer 入口会拉 react-markdown；其 peer 是 React，不 dedupe 时 pnpm 会从
+        // kit 的 store 路径解析出第二份 React → 白屏（non-ui-kit README，见 resolve.dedupe）。
+        // rehype-highlight 必须一起预构建：本仓库不用 kit 的 Markdown，但 @non/ui 是 barrel +
+        // optimizeDeps.exclude，index.ts 顶层 `export { Markdown }` 仍会执行 rehype-highlight 的
+        // import 链；其 lowlight → highlight.js/lib/core 是 CJS，不经 esbuild 预构建会以 ESM 被
+        // 浏览器解析，报「does not provide an export named 'default'」让首屏白屏。
+        'react-markdown',
+        'remark-gfm',
+        'rehype-highlight',
       ],
     },
   },

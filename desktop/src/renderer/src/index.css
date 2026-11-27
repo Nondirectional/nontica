@@ -1,6 +1,8 @@
 @import 'tailwindcss';
 /* @non/ui 语义令牌 + @custom-variant dark + 组件配套全局 CSS（弹层动画/小屏 sheet） */
 @import '@non/ui/tokens.css';
+/* kit 0.6 的 .markdown-body 排版（表格/引用/任务列表）+ .streaming-cursor 光标 */
+@import '@non/ui/markdown.css';
 /* Tailwind v4 必须显式扫描包内源码类名，遗漏则组件样式丢失（路径相对本文件） */
 @source '../../../node_modules/@non/ui/src';
 
@@ -39,6 +41,16 @@
   }
   tr:has(button[data-task-selected]) td {
     color: var(--fg);
+  }
+
+  /*
+   * kit markdown.css 给 .markdown-body pre 套了 --code-bg（明暗都是 #0d1117）。
+   * shiki 高亮路径靠 inline style 压住；未高亮的 fallback <pre>（首帧、未知语言）
+   * 没有 inline 背景，特异性 0,1,1 会盖掉 Tailwind 单类——这里把底色还原为跟随主题的 surface-hover。
+   */
+  .markdown-body pre.markdown-code {
+    background-color: var(--surface-hover);
+    color: var(--fg-muted);
   }
 }
 

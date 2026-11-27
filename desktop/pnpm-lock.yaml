@@ -9,8 +9,8 @@ importers:
   .:
     dependencies:
       '@non/ui':
-        specifier: github:Nondirectional/non-ui-kit#46274efda9a015c5d024691b57e707a3e6120b80
-        version: https://codeload.github.com/Nondirectional/non-ui-kit/tar.gz/46274efda9a015c5d024691b57e707a3e6120b80(@types/react-dom@19.3.0(@types/react@19.3.2))(@types/react@19.3.2)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+        specifier: github:Nondirectional/non-ui-kit#29270c516c8504caa267f1dc22b792e482732395
+        version: https://codeload.github.com/Nondirectional/non-ui-kit/tar.gz/29270c516c8504caa267f1dc22b792e482732395(@types/react-dom@19.3.0(@types/react@19.3.2))(@types/react@19.3.2)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(supports-color@7.2.0)
       '@shikijs/engine-javascript':
         specifier: 4.6.0
         version: 4.6.0
@@ -29,6 +29,9 @@ importers:
       react-markdown:
         specifier: ^10.1.0
         version: 10.1.0(@types/react@19.3.2)(react@19.3.1)(supports-color@7.2.0)
+      rehype-highlight:
+        specifier: ^7.0.2
+        version: 7.0.2
       remark-gfm:
         specifier: ^4.0.1
         version: 4.0.1(supports-color@7.2.0)
@@ -345,9 +348,9 @@ packages:
     resolution: {integrity: sha512-jCs9ldd7NwzpgXDIf6P3+NrHh9/sD6CQdxHyjQI+h/6rDNo88ypBxxz45UDuZHz9r3tNz7N/VInSVoVdtXEI4A==}
     engines: {node: ^14.21.3 || >=16}
 
-  '@non/ui@https://codeload.github.com/Nondirectional/non-ui-kit/tar.gz/46274efda9a015c5d024691b57e707a3e6120b80':
-    resolution: {gitHosted: true, integrity: sha512-FlHJDvgmIYETCxZyEKv16sRl2U8DdNchRO9540R5+5cqpEUg4K0TpMQXLGF0fq5DxljsRsejhK4CfqGM1yHcog==, tarball: https://codeload.github.com/Nondirectional/non-ui-kit/tar.gz/46274efda9a015c5d024691b57e707a3e6120b80}
-    version: 0.5.0
+  '@non/ui@https://codeload.github.com/Nondirectional/non-ui-kit/tar.gz/29270c516c8504caa267f1dc22b792e482732395':
+    resolution: {gitHosted: true, integrity: sha512-9BFu/i/3cm2bMmfk43WA+JQ15DU282xYVDPH6R1trqmah+9A5PliY+rtOk45HLHzmtnoWHOQJJ+NuITWHl+uMQ==, tarball: https://codeload.github.com/Nondirectional/non-ui-kit/tar.gz/29270c516c8504caa267f1dc22b792e482732395}
+    version: 0.6.0
     peerDependencies:
       react: ^19
       react-dom: ^19
@@ -1831,8 +1834,15 @@ packages:
   hast-util-to-jsx-runtime@2.3.7:
     resolution: {integrity: sha512-F7DNV2NMcTxA4GqPVHnXzX+mpoPHAIY9rJAVH3CZ1FdBZOcBUEjUuvMkMpHVs/sicEtznh9tMGj5WUR9S4E2rg==}
 
+  hast-util-to-text@4.0.5:
+    resolution: {integrity: sha512-zQdBtSMatDIbQeO3FuKwl6O+FAol/HtTa8lT4HYd1+w+t+yYqcySxpj9k7+VBNnXBuHiD/ctVUJgyEgIZB2a9Q==}
+
   hast-util-whitespace@3.0.0:
     resolution: {integrity: sha512-88JUN06ipLwsnv+dVn+OIYOvAuvBMy/Qoi6O7mQHxdPXpjy+Cd6xRkWwux7DKO+4sYILtLBRIKgsdpS2gQc7qw==}
+
+  highlight.js@11.11.2:
+    resolution: {integrity: sha512-oaXMACAU0kzOMXBjWpNcX+vlwSBCIAiZ9BHa7gA15NOTtT2L/l8OSZDuqS2XppOhZBPJ7hm4o8ep2kyuip2uEQ==}
+    engines: {node: '>=12.0.0'}
 
   hosted-git-info@4.1.0:
     resolution: {integrity: sha512-kyCuEOWjJqZuDbRHzL8V93NzQhwIB71oFWSyzVo+KPZI+pnQPPxucdkrOZvkLRnrf5URsQM+IJ09Dw29cRALIA==}
@@ -2061,6 +2071,9 @@ packages:
   lowercase-keys@2.0.0:
     resolution: {integrity: sha512-tqNXrS78oMOE73NMxK4EMLQsQowWf8jKooH9g7xPavRT706R6bkQJ6DY2Te7QukaZsulxa30wQ7bk0pm4XiHmA==}
     engines: {node: '>=8'}
+
+  lowlight@3.3.0:
+    resolution: {integrity: sha512-0JNhgFoPvP6U6lE/UdVsSq99tn6DhjjpAj5MxG49ewd2mOBVtwWYIT8ClyABhq198aXXODMU6Ox8DrGy/CpTZQ==}
 
   lru-cache@11.5.3:
     resolution: {integrity: sha512-U4N8FgzmWxc8k1VH8Kr6lQg18U7Fjvby6wXHVRX/ZZ7IwWbRMgrRbP0Wrb5q5NVinryp4SQampHKdvtecItxUg==}
@@ -2498,6 +2511,9 @@ packages:
 
   regex@6.1.0:
     resolution: {integrity: sha512-6VwtthbV4o/7+OaAF9I5L5V3llLEsoPyq9P1JVXkedTP33c7MfCG0/5NOPcSJn0TzXcG9YUrR0gQSWioew3LDg==}
+
+  rehype-highlight@7.0.2:
+    resolution: {integrity: sha512-k158pK7wdC2qL3M5NcZROZ2tR/l7zOzjxXd5VGdcfIyoijjQqpHd3JKtYSBDpDZ38UI2WJWuFAtkMDxmx5kstA==}
 
   remark-gfm@4.0.1:
     resolution: {integrity: sha512-1quofZ2RQ9EWdeN34S79+KExV1764+wCUGop5CPL1WGdD0ocPpu91lzPGbwWMECpEpd42kJGQwzRfyov9j4yNg==}
@@ -3328,7 +3344,7 @@ snapshots:
 
   '@noble/hashes@1.8.0': {}
 
-  '@non/ui@https://codeload.github.com/Nondirectional/non-ui-kit/tar.gz/46274efda9a015c5d024691b57e707a3e6120b80(@types/react-dom@19.3.0(@types/react@19.3.2))(@types/react@19.3.2)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)':
+  '@non/ui@https://codeload.github.com/Nondirectional/non-ui-kit/tar.gz/29270c516c8504caa267f1dc22b792e482732395(@types/react-dom@19.3.0(@types/react@19.3.2))(@types/react@19.3.2)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(supports-color@7.2.0)':
     dependencies:
       '@radix-ui/react-checkbox': 1.4.1(@types/react-dom@19.3.0(@types/react@19.3.2))(@types/react@19.3.2)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       '@radix-ui/react-dialog': 1.3.1(@types/react-dom@19.3.0(@types/react@19.3.2))(@types/react@19.3.2)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
@@ -3343,10 +3359,14 @@ snapshots:
       decimal.js: 10.6.0
       react: 19.3.1
       react-dom: 19.3.1(react@19.3.1)
+      react-markdown: 10.1.0(@types/react@19.3.2)(react@19.3.1)(supports-color@7.2.0)
       react-remove-scroll: 2.7.2(@types/react@19.3.2)(react@19.3.1)
+      rehype-highlight: 7.0.2
+      remark-gfm: 4.0.1(supports-color@7.2.0)
     transitivePeerDependencies:
       - '@types/react'
       - '@types/react-dom'
+      - supports-color
 
   '@oxc-project/types@0.156.0': {}
 
@@ -4827,9 +4847,15 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
+  hast-util-to-text@4.0.5:
+    dependencies:
+      '@types/hast': 3.0.5
+
   hast-util-whitespace@3.0.0:
     dependencies:
       '@types/hast': 3.0.5
+
+  highlight.js@11.11.2: {}
 
   hosted-git-info@4.1.0:
     dependencies:
@@ -5027,6 +5053,12 @@ snapshots:
   longest-streak@3.1.0: {}
 
   lowercase-keys@2.0.0: {}
+
+  lowlight@3.3.0:
+    dependencies:
+      '@types/hast': 3.0.5
+      devlop: 1.1.0
+      highlight.js: 11.11.2
 
   lru-cache@11.5.3: {}
 
@@ -5705,6 +5737,14 @@ snapshots:
   regex@6.1.0:
     dependencies:
       regex-utilities: 2.3.0
+
+  rehype-highlight@7.0.2:
+    dependencies:
+      '@types/hast': 3.0.5
+      hast-util-to-text: 4.0.5
+      lowlight: 3.3.0
+      unist-util-visit: 5.2.0
+      vfile: 6.0.3
 
   remark-gfm@4.0.1(supports-color@7.2.0):
     dependencies:
