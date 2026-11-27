@@ -9,6 +9,7 @@
 - [ ] Porting code from Multica? Add the attribution header (see Quality §Attribution)
 - [ ] Run `sqlc generate` after editing `pkg/db/queries/*.sql`; commit `pkg/db/generated`
 - [ ] Adding a CLI command or OS-integrating code (service managers, files under `~/.config`, `~/Library`)? Read [Directory Structure](./directory-structure.md) §Platform seams + §Ownership marker — external commands go through `runCommand`, files carry the ownership marker, tests isolate `HOME`
+- [ ] Touching the human API's HTTP surface (routes, methods, headers)? Read [Quality Guidelines](./quality-guidelines.md#human-side-websocket-get-apiws-internaluiws) §Human-side WebSocket → CORS — a route without an OPTIONS answer breaks every dev-mode write
 - [ ] Touching listener / env config (`BIND_ADDR`, `HUMAN_TOKEN`, sweeper knobs)? Read [Quality Guidelines](./quality-guidelines.md#listener-exposure-internalconfigconfiggo-since-11-26-server-expose) §Listener exposure — non-loopback without a token must fail in `Load()`
 
 ## Quality Check

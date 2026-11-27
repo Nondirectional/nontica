@@ -13,6 +13,7 @@ desktop/
     shared/                    ---------- imported by BOTH main and renderer ----------
       protocol.ts              wire types mirroring Go DTOs (Task, Message, Runtime, Agent, UI frame types)
       types.ts                 IPC-facing types: SupervisorState/Reason/Status, DesktopConfig, LogLine, …
+      urls.ts                  tokenFromWsUrl / hostLabel — shared by main and renderer
     main/                      ---------- Node process (supervisor, tray, IPC) ----------
       index.ts                 app lifecycle, single-instance lock, createWindow
       tray.ts                  BrowserWindow (webPreferences), tray menu, hide-on-close
@@ -20,6 +21,8 @@ desktop/
       supervisor-logic.ts      PURE functions: resolveBin, classifyHealthProbe, STATE_TRANSITIONS, backoffDelayMs, RingLog
       config.ts                ~/.nontica/desktop.json read/write (0600), renderDaemonYaml
       config-merge.ts          config patch merge (pure, unit-tested)
+      remote.ts                remote-client URL builders (buildRemoteUrls, remoteCspOrigins) + re-export of shared/urls
+      csp.ts                   CSP_POLICY constant — the single source for index.html's meta (tested)
       log.ts                   desktop.log writer
       ipc.ts                   ipcMain.handle for every `nontica:*` channel; pushes `nontica:status`
     preload/index.ts           the ONLY file allowed to import electron's ipcRenderer; exposes window.nontica
@@ -50,7 +53,7 @@ webPreferences: { preload, contextIsolation: true, nodeIntegration: false, sandb
 - **main** owns processes and files; it never imports business logic and never imports renderer code.
 - **renderer** owns business state; it reaches main only through `window.nontica` and reaches the server only over HTTP/WS at the URL main hands it in `SupervisorStatus` (`httpUrl` / `wsUrl`). The server is normally loopback; a specific `bind_addr` (ZeroTier / LAN IP) makes that URL non-loopback — see §Server address below.
 - **preload** is the single bridge. `contextBridge.exposeInMainWorld('nontica', bridge)` where `bridge: NonticaBridge` is a typed whitelist (`getStatus`, `onStatus`, `restart`, `quit`, `selectDirectory`, `getConfig`, `saveConfig`, `readLog`). To add a capability: extend `NonticaBridge` + `shared/types.ts`, add an `ipcMain.handle` in `ipc.ts`, then the preload method — in that order.
-- CSP in `renderer/index.html`: `default-src 'self'; connect-src 'self' ws://127.0.0.1:* ws://localhost:* http://127.0.0.1:* http://localhost:*`. Any new remote origin must be added there explicitly. **As of 11-26-server-expose this still lists loopback only** — a `bind_addr` of a specific IP yields a non-loopback `wsUrl` that the CSP blocks; the remote-client task (11-26-desktop-remote-client, R6) owns making `connect-src` follow the configured origin. Do not widen it ad hoc.
+- CSP in `renderer/index.html` is **defined once** in `main/csp.ts` (`CSP_POLICY`; `csp.test.ts` asserts the meta equals it): `default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' ws://*:* http://*:* https://*:* wss://*:*`. `connect-src` is open **by scheme**, deliberately (11-26-desktop-remote-client): on Electron 45 the `file://` page does fire `onHeadersReceived`, but Chromium intersects a header policy with the meta policy, so a header can only narrow and the meta would still have to list every remote origin — unworkable for a client that dials whatever the user typed. Scripts stay `'self'`; the real boundary is the server's `HUMAN_TOKEN` (forced on non-loopback binds). Do not add `*` to any other directive. `remoteCspOrigins()` in `main/remote.ts` is the hook for a future narrowing header.
 
 ## IPC channel naming
 
@@ -90,6 +93,8 @@ export function connectableHost(bindAddr: string): string
 export function buildHttpUrl(bindAddr: string, port: number): string   // http://<connectableHost>:<port>
 export function buildWsUrl(bindAddr: string, port: number, humanToken: string): string // …/api/ws[?token=]
 ```
+
+**Remote-client mode** (`desktop.json` `mode: "remote"` + `remote_url`, since 11-26-desktop-remote-client): the supervisor spawns nothing and `SupervisorStatus` carries `mode: "remote"`, `state: "remote"`, and URLs from `buildRemoteUrls(remote_url, human_token)` (`main/remote.ts`: http→ws, https→wss, `/api/ws[?token=]`). `applyConfigDefaults` turns `mode: "remote"` with an empty `remote_url` back into local hosting — never let the UI say 远程 while dialling loopback. URL helpers shared by main and renderer live in `shared/urls.ts` (`tokenFromWsUrl`, `hostLabel`); the renderer must not import from `src/main`.
 
 **Rule: every dial the desktop itself makes goes through `connectableHost(cfg.bind_addr)`** — `probeHealth(port, host)`, `portListening(port, host, timeout?)`, `waitHealth(port, host)`, and the `server_url` written into `desktop-daemon.yaml`. The first implementation left these four on `127.0.0.1` and a server bound to a ZeroTier IP was unreachable from its own supervisor (`refused` → spawn → `health-timeout` → `degraded`). Kernel-local routing means a specific IP still never leaves the machine.
 

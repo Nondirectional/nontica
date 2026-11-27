@@ -18,7 +18,8 @@
 
 ## WS client lifecycle (`realtime/ws.ts`)
 
-- `connectRealtime(url, store)` is created once per app (module-level or in the shell component's effect); call `.close()` on teardown.
+- `connectRealtime(url, store, opts?)` is created once per app, in `App.tsx`'s mount effect **after the first `getStatus()` resolves** (the URL comes from the status; `index.ts` starts the supervisor before creating the window so that first status is already the real mode/URL); call `.close()` on teardown — it also unwinds the status subscription. Guard the async `getStatus()` with `cancelled`/`closed` flags so StrictMode's double invoke cannot leave a second client alive.
+- HTTP writes go through `getApi()`, whose `HumanApi` derives `Authorization: Bearer` from `tokenFromWsUrl(status.wsUrl)` (`shared/urls.ts`). There is deliberately no second token channel; the token reaches the renderer only inside `wsUrl`. Every failed request records its status in the module-level error store (`useLastApiErrorStatus`); `retarget` resets it.
 - The client is given the `RealtimeStore` directly and mutates it through `applySnapshot` / `upsert*` / `appendMessages` — components never talk to the socket.
 - Resubscription on reconnect reads `store.lastSeq(selectedTaskId)`; when the selected task changes, call `client.subscribe(taskId, lastSeq)` from the effect that tracks selection.
 - Do not swallow `onerror`: the reconnect path is driven by `onclose` (which always follows), and the attempt counter is the only backoff state. Never set `wsState` to `open` anywhere but `onopen`.

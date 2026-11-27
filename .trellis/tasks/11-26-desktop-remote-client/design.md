@@ -95,6 +95,9 @@ token 已随 `wsUrl` 下发（electron-ui 既有契约），这里不新增明�
 
 ## 6. CSP（`desktop/src/main/csp.ts`）
 
+> **实现后（2026-11-27）：采用下文「退回方案」。** Electron 45 实测：`onHeadersReceived` 对 `file://` 页面会触发，但 Chromium 把 meta 与 header 两条策略取**交集**（一个违规报两条 console），header 只能收窄、不能放宽 meta；meta 去掉 `connect-src` 则回退 `default-src 'self'`，远程仍被拦。所以 meta 写 `connect-src 'self' ws://*:* http://*:* https://*:* wss://*:*`，不注入 header；`csp.ts` 只持有策略常量并由测试锁定 meta === 常量（`script-src` 无 `*`）。`remoteCspOrigins` 留作将来「header 收窄到所配 origin」的入口。风险论证见 §9。
+
+
 首选：`session.defaultSession.webRequest.onHeadersReceived((details, cb) => { if (details.responseHeaders) { 设置 Content-Security-Policy 头 } })`，值 = `meta CSP 去掉 connect-src 后 + connect-src 'self' ${httpUrl} ${wsOrigin}`。验证点：`file://` 加载是否触发 `onHeadersReceived`——需实测；若不触发，退回方案（prd R6 第二条）：meta 里放开 `connect-src` 到任意 origin。两种方案都要在本文件 §9 记录最终选择与理由。
 
 ## 7. 模式切换的状态机
@@ -108,6 +111,8 @@ restart():  // 两种模式统一入口
 - local → remote：`restart()` → `stop()`（杀子进程，`running → stopping → stopped`）→ `start()` → mode=remote → `setState('remote')`（`stopped → remote` 已在出边表）。
 - `canTransition` 单测覆盖这两条路径（electron-ui 曾因漏边卡死，见其 prd AC 记录）。
 
+**实现修正**：`restart()` 不能只看 `cfg.mode`——切换瞬间 cfg 已是 remote 但 state 仍是 `running`（子进程还活着），所以 remote 分支按 `state` 再分：`state !== 'remote'` → `stop()+start()`（杀子进程，实际序列 `running→stopping→stopped→remote`）；`state === 'remote'` → 只 `emit()`。`stop()/killAll()` 不加 remote 早退（kill 对 null 进程是 no-op），这样「切回 local」时 `restart()` 的 `stop()` 能从 `remote` 经 `remote→stopping→stopped` 进入 `start()`。真实二进制往返（AC7）已验证。
+
 ## 8. 托盘（`tray.ts`）
 
 「重启服务」label 在 remote 下改「重新连接」，动作都是 `restartServices()`。
@@ -116,7 +121,8 @@ restart():  // 两种模式统一入口
 
 - 不把 token 放进新的 IPC 通道：token 已在 `wsUrl`，再开一条只会多一个明文出口。
 - 不用 `?token=` 给 HTTP：server 的 `HumanAuth`（非 WS）只认 header，改 server 不在本任务范围。
-- CSP 优先运行期注入：保留最小权限；退回方案的风险论证见 prd R6。（实现后在此记录最终选择。）
+- CSP：**最终选择 meta 按协议通配**（§6 实现后说明）。取舍：页面脚本仍只来自 `'self'`（打包态 `file://`，dev 态 Vite origin）+ 一段内联主题脚本（既有），`connect-src` 通配只在 XSS 已经发生时才有影响，而真正的边界是 server 的 `HUMAN_TOKEN`（非回环监听强制）+ Origin 检查；相比「每个远程 origin 都要改 meta 重新打包」，通配是单人工具的合理代价。将来若要多租户 / 公网暴露，再回到 header 收窄（`remoteCspOrigins`）。
+- 不把 token 放进新的 IPC 通道；不用 `?token=` 给 HTTP（server 的 HumanAuth 非 WS 只认 header）。
 
 ## 10. 兼容与回滚
 

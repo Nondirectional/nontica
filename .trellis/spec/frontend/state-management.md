@@ -30,7 +30,9 @@ Pure helpers (unit-tested in `store/realtime.test.ts`):
 
 - Backoff: `backoffDelayMs(attempt)` in `main/supervisor-logic.ts` — 1 s × 2 per attempt, capped at 30 s, ±20 % jitter; reset to 0 on `onopen`.
 - On every (re)connect the server sends `ui:snapshot` unprompted; the client then resubscribes **only the currently selected task**: `ui:subscribe {task_id, after_seq: store.lastSeq(taskId)}` (full history when nothing is cached locally).
-- The client closes and reconnects when main reports a server restart (via `onStatus`).
+- The client closes and reconnects when main reports a server restart (via `onStatus`). Since 11-26-desktop-remote-client the rule is: a `wsUrl` **different** from `client.url` → `retarget(url)` (close the old socket first — `closedByUs = true` — so no double dial, cancel any pending backoff timer, reset `wsEverOpened`, forget the last HTTP error); the same URL with `state` `running` / `degraded` / `remote` → `serverChanged()`. The `remote` case is what makes the tray's 「重新连接」 redial: the supervisor only re-emits the identical status there.
+- `connectRealtime(url, store, opts?)` is the only way to create the client; it registers the `nontica:status` listener through `client.attachStatusChannel()`, and `client.close()` unsubscribes it. Never `void window.nontica.onStatus(...)` for the realtime client — that leaked a listener per remount. It also calls `store.resetWsEverOpened()` first: "never reached" belongs to this client, not to the store's history.
+- `wsEverOpened` is sticky per target and is what separates "unreachable" (`reconnecting` and never opened) from "dropped" (`reconnecting` after an open); `connectionIssue()` in `features/connection/connection-issue.ts` turns that plus the last HTTP status into the banner. A 401 is only shown while the socket is **not** open — an open socket means the same token just authenticated.
 - Message dedup is mandatory because frames are at-most-once and a `ui:subscribe` replay can overlap with live `ui:messages`.
 
 ## Supervisor state machine (`main/supervisor-logic.ts`, mirrored in UI by `store/status-labels.ts`)

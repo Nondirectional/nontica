@@ -6,7 +6,7 @@
 
 - [ ] Read [Quality Guidelines](./quality-guidelines.md) §Toolchain before running anything (`pnpm -C desktop …`, the `@non/ui` source-direct quirk, the headless-GUI caveat)
 - [ ] Touching the main process (supervisor / IPC / tray)? Read [Directory Structure](./directory-structure.md) §Process boundary and §Security baseline — `sandbox: true` + `contextIsolation: true` are non-negotiable
-- [ ] Changing how the desktop reaches the server (`bind_addr`, URLs, probes)? Read [Directory Structure](./directory-structure.md) §Server address — every local dial goes through `connectableHost`
+- [ ] Changing how the desktop reaches the server (`bind_addr`, `mode`, `remote_url`, URLs, probes, CSP)? Read [Directory Structure](./directory-structure.md) §Server address + the CSP bullet — every local dial goes through `connectableHost`; `connect-src` is open by scheme and locked by `csp.test.ts`
 - [ ] Touching task/runtime data? Read [State Management](./state-management.md) — WS events are the only source of truth, HTTP polling is forbidden (D2)
 - [ ] Adding a UI control? Read [Component Guidelines](./component-guidelines.md) — `@non/ui` first, business widgets live under `features/`
 - [ ] Writing any hook or async effect? Read [Hook Guidelines](./hook-guidelines.md) — `useSyncExternalStore` selectors must be stable
