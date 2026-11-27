@@ -28,6 +28,20 @@
 - R4 desktop 支持「远程客户端模式」：填 server URL + human token，不托管任何本地进程；与本机托管模式可切换（B）。
 - R5 修 README 已过时描述（runtime_gone 重注册、后台模式）（A、A'）。
 
+## 验收记录（2026-11-27，归档时）
+
+三个子任务全部交付并归档：A `11-26-server-expose`（5a5c212 / 1f14a1f / 05ba899）、A' `11-26-daemon-autostart`（2e4add3 / e5c0af4）、B `11-26-desktop-remote-client`（13f183b / dfcc3a1 / 3acab9c）。用户决定在真机端到端验收前归档（m00785）。
+
+| AC | 结果 | 说明 |
+|---|---|---|
+| AC1 | ⚠️ 单机部分已验 | `autostart enable/start/status/disable` 在 systemd user 上真机通过（含 kill -9 重启）；**重启自启未执行**（不重启开发机）。控制端 desktop 远程模式连接 → runtime「在线」**未在真窗口点验**（dev 容器 Electron SUID sandbox 不可用）。 |
+| AC2 | ⚠️ 代码 + 单测 | 远程模式建任务/取消/插话带 Bearer（单测）；真实 `Supervisor` 的 remote ↔ local 往返（含 runtime online）真机通过；renderer 界面手点未做。 |
+| AC3 | ✅ | `BIND_ADDR=<ZT IP>` 无 token 拒启（真机）；错 token → HTTP 401 / WS 握手 401（真机，A 的 AC2）。 |
+| AC4 | ⚠️ 代码 + SQL 核对 | `RUNTIME_RECONNECT_GRACE_SECONDS=900` 与 `RUNNING_STALE_SECONDS=150` 解耦；未做 5 分钟断线实机等待。 |
+| AC5 | ✅ | README 架构 / 配置 / 桌面应用 / daemon autostart 章节反映新拓扑。 |
+
+**真机验收步骤**（两台 ZeroTier 设备）：目标机 `nontica daemon autostart enable && nontica daemon autostart start`，server 以 `BIND_ADDR=<ZT IP> HUMAN_TOKEN=<token>` 启动（或 desktop.json 填 `bind_addr` + `human_token`）；控制端 desktop 头部齿轮 → 远程客户端 → 填 `http://<ZT IP>:8080` + token → 测试连接 → 保存。
+
 ## Acceptance Criteria（父任务级：端到端）
 
 - [ ] AC1 两台 ZeroTier 设备：目标机 `nontica daemon autostart enable` 后重启，不打开 desktop，daemon 自动上线；控制端 desktop 以远程模式连接 → 头部 runtime「在线」。
