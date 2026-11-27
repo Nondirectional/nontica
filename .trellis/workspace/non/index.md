@@ -8,7 +8,7 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-1.md`
-- **Total Sessions**: 5
+- **Total Sessions**: 7
 - **Last Active**: 2026-11-27
 <!-- @@@/auto:current-status -->
 
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-1.md` | ~317 | Active |
+| `journal-1.md` | ~366 | Active |
 <!-- @@@/auto:active-documents -->
 
 ---
@@ -29,6 +29,7 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 7 | 2026-11-27 | pi-auto-discover：--approve + 去 --no-skills；v1.5 父任务 PRD | `b1a0bba` | `main` |
 | 5 | 2026-11-27 | chat-transcript：消息流按回合归并 + @non/ui 0.6.0 + daemon 上报 user 消息 | `9c63d64`, `5707205`, `591c7f8`, `3423e7c`, `ead429b` | `main` |
 | 4 | 2026-11-27 | desktop 远程客户端模式：零子进程、接上 WS、CSP 通配、human API CORS | `13f183b`, `dfcc3a1`, `3acab9c`, `ba14094` | `main` |
 | 3 | 2026-11-27 | daemon autostart：systemd user / LaunchAgent 注册命令 | `2e4add3`, `e5c0af4`, `a25af90` | `main` |

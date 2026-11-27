@@ -342,3 +342,25 @@ agent 从「裸 pi」变成可配置：迁移 002 加 instruction TEXT 与 skill
 ### Status
 
 [OK] **Completed**
+
+
+## Session 7: pi-auto-discover：--approve + 去 --no-skills；v1.5 父任务 PRD
+<!-- trellis-session: v=2 fp=627e8f0383efbb3b -->
+
+**Date**: 2026-11-27
+**Task**: pi-auto-discover：--approve + 去 --no-skills；v1.5 父任务 PRD
+**Branch**: `main`
+
+### Summary
+
+参考 multica 复盘后定 v1.5 方向；用户决定 pi 一律信任仓库：buildPiArgs 由 --no-approve --no-skills 改为固定 --approve（去掉 --no-skills），--no-extensions --no-mcp 保留（与信任独立，仓库 extensions/MCP 仍不加载），用户级与仓库级 skills 自动发现。同步 TestPiArgs、README 架构段与已知限制、backend spec buildPiArgs 条目、advice.md E 节修订注记。真机验证：一次性 git 仓库放 .agents/skills + .pi/mcp.json（不存在命令），隔离 agent 目录下 system prompt 列出两处 probe skill、无 MCP 报错；模型回复因隔离目录 API key 无效未取到（与 journal provider_auth 现象同源，测试环境限制）。踩坑：(1) golangci-lint 本机未安装，go install v2.15.0 到 GOPATH/bin；main 上既有 2 个 lint 问题——darwin 的 err shadow 已修，runCLI 只被 Linux 测试引用，在 .golangci.yml 按 path+text 精确豁免；(2) pi 会话无 session identity，task.py start 降级，手动 export TRELLIS_CONTEXT_ID 后指针正常；(3) edit 工具跨两个文件混合 edits 会整体失败，需按文件拆分。新建 Trellis 任务 11-27-pi-auto-discover（已实施并提交 b1a0bba）与 11-27-v15-agent-productivity（v1.5 父任务，PRD 含 A 任务附件 / B agent 配置页 / C 可观测性 / D worktree 保留 四个子任务映射，子任务目录尚未创建）。门禁：go build/vet、go test 10 包 ok、golangci-lint 0 issues、GOOS=linux build ok。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `b1a0bba` | feat(agent): pi 启动参数改为 --approve 自动发现 skills |
+
+### Status
+
+[OK] **Completed**
