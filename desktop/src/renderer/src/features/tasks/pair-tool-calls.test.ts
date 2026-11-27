@@ -85,6 +85,14 @@ describe('pairToolCalls', () => {
     expect(items).toHaveLength(2)
   })
 
+  it('recognizes user messages instead of falling back to status', () => {
+    const items = pairToolCalls([msg({ type: 'user', content: '帮我看看这个 bug' })])
+    expect(items).toHaveLength(1)
+    expect(items[0].kind).toBe('user')
+    if (items[0].kind !== 'user') throw new Error('expected user item')
+    expect(items[0].message.content).toBe('帮我看看这个 bug')
+  })
+
   it('passes through text / thinking / status / error in stream order', () => {
     const items = pairToolCalls([
       msg({ type: 'thinking', content: 'hmm' }),

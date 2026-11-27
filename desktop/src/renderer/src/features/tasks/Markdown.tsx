@@ -1,5 +1,7 @@
 // Markdown rendering for assistant text messages: react-markdown + remark-gfm
-// with lazy shiki highlighting.
+// with lazy shiki highlighting. `streaming` appends the kit's blinking cursor
+// span (styled by @non/ui markdown.css's .streaming-cursor) at the end of the
+// last line while the turn is still growing.
 //
 // Highlighting decision (design §3.3, verified against shiki@4.6.0 exports):
 // we use `shiki/core` + `createJavaScriptRegexEngine` (pure JS, no wasm) +
@@ -142,7 +144,10 @@ function CodeBlockImpl({ code, lang }: CodeBlockProps) {
         // shiki output: a <pre> with inline colors; trust the generator (no user HTML).
         <div className="markdown-code overflow-x-auto rounded-b-md border border-t-0 border-border" dangerouslySetInnerHTML={{ __html: html }} />
       ) : (
-        <pre className="overflow-x-auto rounded-b-md border border-t-0 border-border bg-surface-hover p-3 font-mono text-xs leading-relaxed text-fg-muted">
+        // `markdown-code` + the index.css override keeps the kit's `.markdown-body pre`
+        // --code-bg (#0d1117 in both themes) off this fallback: shiki's inline colors win
+        // on the highlighted path, this <pre> has no inline style and would flash dark.
+        <pre className="markdown-code overflow-x-auto rounded-b-md border border-t-0 border-border bg-surface-hover p-3 font-mono text-xs leading-relaxed text-fg-muted">
           <code>{code}</code>
         </pre>
       )}
@@ -187,16 +192,17 @@ const markdownComponents: Components = {
 }
 
 const MarkdownImpl = memo(
-  function Markdown({ content }: { content: string }) {
+  function Markdown({ content, streaming }: { content: string; streaming?: boolean }) {
     return (
       <div className="markdown-body text-sm leading-relaxed text-fg">
         <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>
           {content}
         </ReactMarkdown>
+        {streaming === true ? <span className="streaming-cursor" aria-hidden="true" /> : null}
       </div>
     )
   },
-  (prev, next) => prev.content === next.content,
+  (prev, next) => prev.content === next.content && prev.streaming === next.streaming,
 )
 
 export const Markdown = MarkdownImpl

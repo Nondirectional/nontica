@@ -11,6 +11,7 @@ export type StreamItem =
   | { kind: 'tool'; use: Message | null; result: Message | null }
   | { kind: 'status'; message: Message }
   | { kind: 'error'; message: Message }
+  | { kind: 'user'; message: Message }
 
 export function isToolMessage(m: Message): boolean {
   return m.type === 'tool_use' || m.type === 'tool_result'
@@ -26,7 +27,7 @@ export function isToolMessage(m: Message): boolean {
  *   arrival order (result-first is legal during streaming).
  * - Multiple pairs keep first-appearance order of each call_id.
  * - Unpaired uses / results render alone.
- * - text / thinking / status / error messages pass through in stream order.
+ * - text / thinking / status / error / user messages pass through in stream order.
  *
  * Input must already be seq-ascending (store guarantees this); the output
  * order follows first appearance of each seq.
@@ -74,6 +75,10 @@ function toPlainItem(m: Message): StreamItem {
       return { kind: 'status', message: m }
     case 'error':
       return { kind: 'error', message: m }
+    case 'user':
+      // Must be recognized before the status fallback or the transcript
+      // would render the user's own words as a grey system line.
+      return { kind: 'user', message: m }
     default:
       // Unknown types degrade to a status line rather than disappearing.
       return { kind: 'status', message: m }

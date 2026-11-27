@@ -12,7 +12,7 @@ import { cleanup, fireEvent, render, screen, within } from '@testing-library/rea
 import { ConfirmProvider, ToastProvider, TooltipProvider } from '@non/ui'
 import App from './App'
 import { realtimeStore } from './store/realtime'
-import type { Agent, Runtime, Task } from '../../shared/protocol'
+import type { Agent, Message, Runtime, Task } from '../../shared/protocol'
 
 // Hoisted mock surface: the preload bridge (window.nontica) and the WS
 // client. App must render without a real Electron main process.
@@ -143,5 +143,39 @@ describe('App list → detail wiring', () => {
     const detailAfter = screen.getByText('消息流').closest('div.flex-1') as HTMLElement
     expect(within(detailAfter).getByText('first prompt')).toBeInTheDocument()
     expect(within(detailAfter).queryByText('second prompt')).not.toBeInTheDocument()
+  })
+
+  it('shows the user bubble followed by the assistant turn in the message stream', () => {
+    const userMessage: Message = {
+      id: 'msg-u1',
+      task_id: 'task-cccc-3333',
+      seq: 1,
+      type: 'user',
+      content: '帮我检查登录流程',
+      created_at: '2026-11-26T10:01:00Z',
+    }
+    const textMessage: Message = {
+      id: 'msg-t1',
+      task_id: 'task-cccc-3333',
+      seq: 2,
+      type: 'text',
+      content: '好的，我来检查。',
+      created_at: '2026-11-26T10:01:05Z',
+    }
+    realtimeStore.applySnapshot({
+      tasks: [task('task-cccc-3333', 'check login')],
+      runtimes: [runtime],
+      agents: [agent],
+    })
+    realtimeStore.appendMessages('task-cccc-3333', [userMessage, textMessage])
+    renderApp()
+
+    fireEvent.click(screen.getByText('check login'))
+    const detail = screen.getByText('消息流').closest('div.flex-1') as HTMLElement
+    expect(within(detail).getByTestId('user-bubble')).toHaveTextContent('帮我检查登录流程')
+    const userRow = within(detail).getByTestId('user-bubble').closest('[data-turn="user"]')
+    expect(userRow).not.toBeNull()
+    const assistantTurns = within(detail).getAllByText('好的，我来检查。')
+    expect(assistantTurns.length).toBeGreaterThanOrEqual(1)
   })
 })

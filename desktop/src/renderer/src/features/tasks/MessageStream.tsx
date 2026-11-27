@@ -1,13 +1,17 @@
-// Message stream (3.3): paired tool rows, markdown text, thinking
-// disclosures, status/error lines; auto-scroll with bottom-detection pause
-// and a 500-row local window with 加载更多.
+// Message stream: chat-like transcript. Messages are grouped into turns by
+// groupTurns (a render-layer merge of the raw per-chunk rows): user bubbles,
+// merged assistant turns (thinking disclosure on top, one markdown body),
+// paired tool rows, status/error system lines. While the task is running the
+// LAST assistant turn shows a blinking cursor. Auto-scroll with
+// bottom-detection pause and a 500-row local window with 加载更多 preserved.
 
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Badge, Button, Disclosure, IconAlertTriangle, JsonView } from '@non/ui'
 import type { Message } from '../../../../shared/protocol'
 import { useMessages } from '../../store/hooks'
-import { pairToolCalls, toolCallSummary } from './pair-tool-calls'
-import type { StreamItem } from './pair-tool-calls'
+import { toolCallSummary } from './pair-tool-calls'
+import { groupTurns } from './transcript'
+import type { Turn, TurnRange } from './transcript'
 import { Markdown } from './Markdown'
 import { formatAbsoluteTime } from './relative-time'
 
@@ -15,66 +19,116 @@ const WINDOW_STEP = 500
 
 interface MessageStreamProps {
   taskId: string
+  /** True while the task is running: the last assistant turn gets a cursor. */
+  streaming?: boolean
 }
 
-/** Render one paired/standalone item, memoized by identity of its messages. */
-const StreamItemView = memo(
-  function StreamItemView({ item }: { item: StreamItem }) {
-    switch (item.kind) {
-      case 'text':
-        return (
-          <MessageRow message={item.message}>
-            <Markdown content={item.message.content ?? ''} />
-          </MessageRow>
-        )
-      case 'thinking':
-        return (
-          <MessageRow message={item.message}>
-            <Disclosure summary="思考过程" variant="plain">
-              <div className="whitespace-pre-wrap text-xs leading-relaxed text-fg-muted">
-                {item.message.content ?? ''}
-              </div>
-            </Disclosure>
-          </MessageRow>
-        )
+interface TurnViewProps {
+  turn: Turn
+  streaming: boolean
+}
+
+/** Render one transcript turn; memoized so streaming deltas only re-render the growing turn. */
+const TurnView = memo(
+  function TurnView({ turn, streaming }: TurnViewProps) {
+    switch (turn.kind) {
+      case 'user':
+        return <UserBubble turn={turn} />
+      case 'assistant':
+        return <AssistantTurnBody turn={turn} streaming={streaming} />
       case 'tool':
-        return <ToolRow use={item.use} result={item.result} />
-      case 'error':
         return (
-          <div className="flex items-start gap-2 text-sm text-danger">
-            <IconAlertTriangle size={16} className="mt-0.5 shrink-0" />
-            <span className="min-w-0 break-words whitespace-pre-wrap">{item.message.content ?? ''}</span>
+          <div data-turn="tool">
+            <ToolRow use={turn.item.use} result={turn.item.result} />
           </div>
         )
-      case 'status':
-        return <div className="text-xs text-fg-subtle">{item.message.content ?? ''}</div>
+      case 'system':
+        return <SystemLine turn={turn} />
     }
   },
-  areItemsEqual,
+  areTurnsEqual,
 )
 
-function areItemsEqual(prev: { item: StreamItem }, next: { item: StreamItem }): boolean {
-  if (prev.item.kind !== next.item.kind) return false
-  if (prev.item.kind === 'tool' && next.item.kind === 'tool') {
-    return prev.item.use === next.item.use && prev.item.result === next.item.result
+function areTurnsEqual(prev: TurnViewProps, next: TurnViewProps): boolean {
+  const a = prev.turn
+  const b = next.turn
+  if (a.kind !== b.kind) return false
+  if (a.kind === 'tool' && b.kind === 'tool') {
+    return a.item.use === b.item.use && a.item.result === b.item.result
   }
-  if (prev.item.kind === 'tool' || next.item.kind === 'tool') return false
-  return prev.item.message === next.item.message
+  if (a.kind === 'assistant' && b.kind === 'assistant') {
+    return (
+      a.content === b.content &&
+      a.reasoning === b.reasoning &&
+      prev.streaming === next.streaming
+    )
+  }
+  if (a.kind === 'user' && b.kind === 'user') return a.content === b.content
+  if (a.kind === 'system' && b.kind === 'system') return a.content === b.content
+  return false
 }
 
-interface MessageRowProps {
-  message: Message
-  children: React.ReactNode
+/** `seq 7` for a single message, `seq 7–12` for a merged turn (hover layer). */
+function seqLabel(range: TurnRange): string {
+  return range.firstSeq === range.lastSeq
+    ? `seq ${range.firstSeq}`
+    : `seq ${range.firstSeq}–${range.lastSeq}`
 }
 
-/** Shared row chrome: right-aligned timestamp, consistent vertical rhythm. */
-function MessageRow({ message, children }: MessageRowProps) {
+/** Hover stamp: `YYYY-MM-DD HH:mm · seq A–B`; time part omitted when unknown. */
+function hoverStamp(range: TurnRange): string {
+  const time = range.lastAt !== undefined ? `${formatAbsoluteTime(range.lastAt)} · ` : ''
+  return `${time}${seqLabel(range)}`
+}
+
+function UserBubble({ turn }: { turn: Extract<Turn, { kind: 'user' }> }) {
   return (
-    <div className="message-item group py-1.5">
-      <div className="mb-0.5 text-[10px] text-fg-subtle opacity-0 transition-opacity group-hover:opacity-100">
-        {formatAbsoluteTime(message.created_at)} · seq {message.seq}
+    <div className="message-item group flex justify-end py-1.5" data-turn="user">
+      <div className="flex max-w-[80%] flex-col items-end">
+        <div
+          data-testid="user-bubble"
+          className="rounded-lg bg-accent-soft px-3 py-2 text-sm whitespace-pre-wrap break-words text-fg"
+        >
+          {turn.content}
+        </div>
+        <div className="mt-0.5 text-[10px] text-fg-subtle opacity-0 transition-opacity group-hover:opacity-100">
+          {hoverStamp(turn.range)}
+        </div>
       </div>
-      {children}
+    </div>
+  )
+}
+
+function AssistantTurnBody({ turn, streaming }: { turn: Extract<Turn, { kind: 'assistant' }>; streaming: boolean }) {
+  return (
+    <div className="message-item group py-1.5" data-turn="assistant">
+      <div className="mb-0.5 text-[10px] text-fg-subtle opacity-0 transition-opacity group-hover:opacity-100">
+        {hoverStamp(turn.range)}
+      </div>
+      {turn.reasoning !== '' ? (
+        <Disclosure summary="思考过程" variant="plain">
+          <div className="whitespace-pre-wrap text-xs leading-relaxed text-fg-muted">{turn.reasoning}</div>
+        </Disclosure>
+      ) : null}
+      <Markdown content={turn.content} streaming={streaming} />
+    </div>
+  )
+}
+
+function SystemLine({ turn }: { turn: Extract<Turn, { kind: 'system' }> }) {
+  return (
+    <div className="message-item group py-1" data-turn="system">
+      <div className="mb-0.5 text-[10px] text-fg-subtle opacity-0 transition-opacity group-hover:opacity-100">
+        {hoverStamp(turn.range)}
+      </div>
+      {turn.level === 'error' ? (
+        <div className="flex items-start gap-2 text-sm text-danger">
+          <IconAlertTriangle size={16} className="mt-0.5 shrink-0" />
+          <span className="min-w-0 break-words whitespace-pre-wrap">{turn.content}</span>
+        </div>
+      ) : (
+        <div className="text-xs text-fg-subtle">{turn.content}</div>
+      )}
     </div>
   )
 }
@@ -148,7 +202,7 @@ const ToolRow = memo(function ToolRow({ use, result }: { use: Message | null; re
 
 const BOTTOM_THRESHOLD_PX = 80
 
-export function MessageStream({ taskId }: MessageStreamProps) {
+export function MessageStream({ taskId, streaming }: MessageStreamProps) {
   const messages = useMessages(taskId)
   const [visibleCount, setVisibleCount] = useState(WINDOW_STEP)
   const [autoScroll, setAutoScroll] = useState(true)
@@ -159,7 +213,8 @@ export function MessageStream({ taskId }: MessageStreamProps) {
     return messages.slice(start)
   }, [messages, visibleCount])
 
-  const items = useMemo(() => pairToolCalls(visible), [visible])
+  const turns = useMemo(() => groupTurns(visible), [visible])
+  const lastIndex = turns.length - 1
 
   // Keep the window generous enough when a huge backlog exists but a new
   // stream is selected (reset per task).
@@ -209,11 +264,15 @@ export function MessageStream({ taskId }: MessageStreamProps) {
         onScroll={handleScroll}
         className="min-h-0 flex-1 space-y-1 overflow-y-auto pr-1"
       >
-        {items.length === 0 ? (
+        {turns.length === 0 ? (
           <div className="py-6 text-center text-xs text-fg-subtle">暂无消息</div>
         ) : (
-          items.map((item, index) => (
-            <StreamItemView key={itemKey(item, index)} item={item} />
+          turns.map((turn, index) => (
+            <TurnView
+              key={turn.id !== '' ? turn.id : `turn-${index}`}
+              turn={turn}
+              streaming={streaming === true && index === lastIndex && turn.kind === 'assistant'}
+            />
           ))
         )}
       </div>
@@ -228,13 +287,4 @@ export function MessageStream({ taskId }: MessageStreamProps) {
       ) : null}
     </div>
   )
-}
-
-/** Stable React key: message ids for plain rows, call_id for tool pairs. */
-function itemKey(item: StreamItem, index: number): string {
-  if (item.kind === 'tool') {
-    const id = item.use?.id ?? item.result?.id ?? `tool-${index}`
-    return `tool:${id}`
-  }
-  return item.message.id
 }
