@@ -48,3 +48,8 @@ export function useOnline(): boolean {
 export function useLogOpen(): boolean {
   return useSyncExternalStore(realtimeStore.subscribe, realtimeStore.getLogOpen)
 }
+
+/** Currently selected task id (null = detail pane shows the empty state). */
+export function useSelectedTaskId(): string | null {
+  return useSyncExternalStore(realtimeStore.subscribe, realtimeStore.getSelectedTaskId)
+}

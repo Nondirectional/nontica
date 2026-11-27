@@ -273,3 +273,19 @@ desktop.json mode/remote_url；远程模式不启动本地进程；Q1 证实 ren
 ### Status
 
 [OK] **Completed**
+
+## 2026-11-27 — 修复：点击任务行右侧详情无反应（任务 11-26-electron-ui，M3 回修）
+
+### 根因
+- `desktop/src/renderer/src/App.tsx:35` 用 `realtimeStore.getSelectedTaskId()` **直接读 store**（一次性、非响应式）。`selectTask()` 正确更新了 store 并 `bump('task')`，但 `App` 没有订阅这个字段，不重渲染 → `useTask(null)` 永远是空态。`hooks.ts` 里 `useWsState/useLogOpen/useTask…` 齐全，唯独缺 `useSelectedTaskId`。
+
+### 修法
+- `store/hooks.ts` 新增 `useSelectedTaskId()`（`useSyncExternalStore`）；`App.tsx` 改用它。
+- 新增 `App.test.tsx`：首个 App 级集成测试（mock `window.nontica` + `connectRealtime`，真实 store / `@non/ui` / Provider 栈），覆盖「空态 → 点行 → 详情 → 切换行」。反向验证：回退修复后测试在 `App.test.tsx:133` 失败。
+
+### 教训
+- `useSyncExternalStore` 型 store 的字段**在组件里必须经 hook 读**；直接 getter 只能用于事件回调。203 个绿测试漏掉它，是因为没有一个测试跨越「列表 → 详情」这条链路——组件各自的单测再多也补不上接线层。
+- 写测试时踩了两个小坑：`IconButton tooltip` 需要 `TooltipProvider`（和 `main.tsx` 同栈）；vitest 不做类型检查，相对路径 `../shared` 写错照样绿，必须跑 `tsc --noEmit` 才暴露。
+
+### 质量门
+- `tsc --noEmit` 0 错误；vitest 19 files / **205 passed**（+2）/ 7 skipped。

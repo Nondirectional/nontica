@@ -61,6 +61,7 @@ pnpm -C desktop dev    # 冷启动：AC2；复用：AC3；错 DSN：AC4；kill -
 - ② M2 遗留：状态转移表缺 `stopped → db-unreachable`（无 DSN 时在 migrate 前短路）→ 已补边 + 单测。
 - ③ **shiki 包根入口不含语言/主题对象**（`@shikijs/langs` 只导出 `languageNames` / `languageAliasNames`，`@shikijs/themes` 只导出 `themeNames`）→ 原 `loadHighlighter` 运行时 `TypeError` 被 catch 吞掉，高亮永远降级为纯 `<pre>`。worker 的测试 mock 了 shiki 没抓到。修：按子路径具名导入（`@shikijs/langs/<name>` / `@shikijs/themes/<name>`），全部动态 → 独立懒加载 chunk（core 214KB / ts 191KB / js 185KB / py 77KB / go 52KB / bash 45KB，首屏零成本）；新增 `highlighter.test.ts` **用真实 shiki** 锁定 6 语言 + 明暗主题 + innerHTML 转义安全（只允许 `pre/code/span` 标签）。
 - ④ `index.js` 783KB → 1,564KB：增量是 react-markdown + remark-gfm 的 micromark/mdast 全家桶（shiki 不在其中）；本地 `file://` 加载无网络成本，接受。
+- ⑤ **（2026-11-27 真机发现）点击任务行右侧详情无反应**：`App.tsx` 用 `realtimeStore.getSelectedTaskId()` 直接读 store（一次性非响应式读取），`selectTask()` 更新了 store 但 `App` 未订阅、不重渲染 → `useTask(null)` 永远拿到空态。`hooks.ts` 有 `useWsState/useLogOpen/useTask…` 唯独缺 `useSelectedTaskId`，`selectTask()` 的 `bump('task')` 没有订阅者。修：新增 `useSelectedTaskId()`（`useSyncExternalStore`），`App` 改用它。**203 个绿测试没抓到的根因**：没有任何 App 级测试覆盖「列表 → 详情」链路 → 新增 `App.test.tsx`（mock `window.nontica` + `connectRealtime`，真实 store/`@non/ui`/Provider 栈），并做了反向验证（回退修复 → 测试在第 133 行失败）。**教训**：`useSyncExternalStore` store 的字段必须经 hook 读，直接 getter 只能用于事件回调里。
 
 验证（对照 AC5–AC10）：
 ```bash

@@ -6,6 +6,7 @@
 
 - Four `Map`s: `tasks`, `runtimes`, `agents`, plus `messagesByTask`; plus a `wsState: 'connecting' | 'open' | 'reconnecting'`.
 - Consumers use `useSyncExternalStore(store.subscribe, store.getSnapshot)` through the hooks in `store/hooks.ts` — never `useState` for server data.
+- **Never read a store field with a bare getter during render** (`realtimeStore.getSelectedTaskId()`, `getLogOpen()`, …). A direct getter is a one-time read: the component captures the first-render value and never re-renders when the field changes, even though the store notified its subscribers. Every field a component renders must come from a `use*` hook in `store/hooks.ts` (`useSelectedTaskId`, `useLogOpen`, `useWsState`, …); bare getters are fine only inside event handlers / effects, where a one-time read is what you want. This bug shipped as "clicking a task row does nothing" (2026-11-27) — `selectTask()` worked, nothing was listening.
 - **Selector results are cached by revision**: the store bumps an internal `rev` on every change and memoises selector output in a `Map<string, {rev, value}>`, so `getTasks()` returns the *same array reference* until the data actually changes. Consequences:
   - A new hook must select through the store's cached getters (`getTasks`, `getRuntimes`, …), not build a fresh array/`filter` inline, or every store change re-renders the consumer.
   - `Map`s are replaced (not mutated) on change so reference equality is meaningful.
@@ -64,4 +65,5 @@ Budgets: health wait 15 s (poll 250 ms), migrate 60 s, daemon kill grace 35 s (d
 
 - Any piece of server data rendered in the UI must arrive through the store. If you need something the WS does not carry, extend the protocol (backend + `shared/protocol.ts`) rather than adding a `setInterval` fetch.
 - Derive presentation from data with pure functions in `features/tasks/task-status.ts` (`taskStatusView`, `isCancelRequested`, `isTerminalStatus`); never store derived labels in the store.
+- Component-level unit tests do not cover wiring. `App.test.tsx` renders the real `<App />` (mocked `window.nontica` + `connectRealtime`, real store / `@non/ui` / the same `ConfirmProvider → ToastProvider → TooltipProvider` stack as `main.tsx`) and asserts the list → detail path. When you add a store-driven cross-component interaction, extend that file rather than only testing the leaf component — 203 green tests missed a dead `selectedTaskId` because none crossed the list → detail boundary.
 - Actions (create / cancel / steer) call `HumanApi` and let the resulting `ui:*` frame update the store — do not optimistic-write server data.

@@ -1,6 +1,14 @@
 import { useEffect, useRef, useState } from 'react'
 import { StatusDot, Badge, Banner, Button, EmptyState, IconButton, SplitPane, IconSliders } from '@non/ui'
-import { useWsState, useWsEverOpened, useOnline, useLogOpen, useTask, useLastApiErrorStatus } from './store/hooks'
+import {
+  useWsState,
+  useWsEverOpened,
+  useOnline,
+  useLogOpen,
+  useTask,
+  useLastApiErrorStatus,
+  useSelectedTaskId,
+} from './store/hooks'
 import type { WsState } from './store/realtime'
 import { supervisorStateLabel } from './store/status-labels'
 import type { SupervisorStatus } from '../../shared/types'
@@ -29,7 +37,10 @@ export default function App() {
   const logOpen = useLogOpen()
   const [newTaskOpen, setNewTaskOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
-  const selectedTaskId = realtimeStore.getSelectedTaskId()
+  // Must be the reactive hook: reading realtimeStore.getSelectedTaskId()
+  // directly captured the first-render value (null) forever, so clicking a
+  // row updated the store but never re-rendered the detail pane.
+  const selectedTaskId = useSelectedTaskId()
   const selectedTask = useTask(selectedTaskId)
   const clientRef = useRef<RealtimeClient | null>(null)
 
