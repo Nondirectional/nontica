@@ -38,7 +38,7 @@ func newDaemonCmd() *cobra.Command {
 			defer closeLog()
 
 			if !foreground {
-				_, _ = fmt.Fprintln(cmd.ErrOrStderr(), "后台模式暂未实现，正在前台运行 (press Ctrl-C to stop)")
+				_, _ = fmt.Fprintln(cmd.ErrOrStderr(), "提示：daemon 只能前台运行 (press Ctrl-C to stop)；要后台常驻请执行 nontica daemon autostart enable")
 			}
 
 			runner := daemon.New(cfg, logger, agent.NewPiBackend())
@@ -48,7 +48,7 @@ func newDaemonCmd() *cobra.Command {
 	start.Flags().StringVar(&configPath, "config", "", "config file (default ~/.nontica/config.yaml)")
 	start.Flags().BoolVar(&foreground, "foreground", false, "run in the foreground")
 
-	cmd.AddCommand(start)
+	cmd.AddCommand(start, newDaemonAutostartCmd())
 	return cmd
 }
 
