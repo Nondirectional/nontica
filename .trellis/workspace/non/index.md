@@ -8,7 +8,7 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-1.md`
-- **Total Sessions**: 4
+- **Total Sessions**: 5
 - **Last Active**: 2026-11-27
 <!-- @@@/auto:current-status -->
 
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-1.md` | ~275 | Active |
+| `journal-1.md` | ~317 | Active |
 <!-- @@@/auto:active-documents -->
 
 ---
@@ -29,6 +29,7 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 5 | 2026-11-27 | chat-transcript：消息流按回合归并 + @non/ui 0.6.0 + daemon 上报 user 消息 | `9c63d64`, `5707205`, `591c7f8`, `3423e7c`, `ead429b` | `main` |
 | 4 | 2026-11-27 | desktop 远程客户端模式：零子进程、接上 WS、CSP 通配、human API CORS | `13f183b`, `dfcc3a1`, `3acab9c`, `ba14094` | `main` |
 | 3 | 2026-11-27 | daemon autostart：systemd user / LaunchAgent 注册命令 | `2e4add3`, `e5c0af4`, `a25af90` | `main` |
 | 2 | 2026-11-27 | 服务端安全暴露（任务 11-26-server-expose） | `5a5c212`, `1f14a1f`, `05ba899`, `ba49fd7` | `main` |

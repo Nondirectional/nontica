@@ -289,3 +289,29 @@ desktop.json mode/remote_url；远程模式不启动本地进程；Q1 证实 ren
 
 ### 质量门
 - `tsc --noEmit` 0 错误；vitest 19 files / **205 passed**（+2）/ 7 skipped。
+
+
+## Session 5: chat-transcript：消息流按回合归并 + @non/ui 0.6.0 + daemon 上报 user 消息
+<!-- trellis-session: v=2 fp=9df9c18247f44b0b -->
+
+**Date**: 2026-11-27
+**Task**: chat-transcript：消息流按回合归并 + @non/ui 0.6.0 + daemon 上报 user 消息
+**Branch**: `main`
+
+### Summary
+
+任务详情消息流从逐 chunk 堆积改为按回合归并的对话视图。renderer 新增 transcript.ts groupTurns（pairToolCalls 全量后折叠：连续 text/thinking 为一个 assistant 段，tool/user/status/error 硬分隔），MessageStream 按 Turn 渲染 user 气泡 / assistant 段 / 工具行 / 系统行，running 时最后一段带 streaming 光标；steer 输入换 kit ChatComposer。Go 侧 pi.go 在 stdout message_start role=user 处上报 MessageUser（初始 prompt + 被 pi 消费的 steer，协议/DB 零改动）。@non/ui 升到 v0.6.0 并引入 markdown.css。踩坑：(1) kit barrel 顶层 import rehype-highlight → lowlight → highlight.js/lib/core（CJS），pnpm 严格布局下仅作传递依赖时 optimizeDeps.include 解析不到 → 白屏，修法是 pnpm add 成直接依赖；(2) kit .markdown-body pre 的 --code-bg 盖掉 fallback <pre> 的 surface-hover，加 .markdown-body pre.markdown-code 覆盖；(3) kit ChatComposer busy 不拦截 Enter，重复提交由 handleSteer 的 sending 守卫保证；(4) ~/.nontica/desktop.json 的 database_url 中途变空导致 supervisor no-dsn，按 deploy/docker-compose.yml 补回。教训已沉淀到 frontend/component-guidelines 与 backend/quality-guidelines。测试 230 passed / 7 skipped（基线 205），go test -race + golangci-lint 0 issues，真机 AC1–6 全部点验。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `9c63d64` | build(desktop): @non/ui 升级到 v0.6.0 |
+| `5707205` | feat(agent): 上报 pi user 消息 |
+| `591c7f8` | feat(desktop): 消息流按回合归并 |
+| `3423e7c` | feat(desktop): steer 输入换用 ChatComposer |
+| `ead429b` | chore(trellis): chat-transcript 消息类型与回合归并 spec |
+
+### Status
+
+[OK] **Completed**
