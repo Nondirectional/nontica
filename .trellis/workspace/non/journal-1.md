@@ -218,3 +218,58 @@ nontica daemon autostart enable|disable|status|start；Linux systemd user unit�
 ### Status
 
 [OK] **Completed**
+
+
+## Session 4: desktop 远程客户端模式：零子进程、接上 WS、CSP 通配、human API CORS
+<!-- trellis-session: v=2 fp=1a222ac2b05d4334 -->
+
+**Date**: 2026-11-27
+**Task**: desktop 远程客户端模式：零子进程、接上 WS、CSP 通配、human API CORS
+**Branch**: `main`
+
+### Summary
+
+desktop.json mode/remote_url；远程模式不启动本地进程；Q1 证实 renderer 从未连过 WS 并接上；CSP 按协议通配（header 只能收窄）；新增 human API CORS 修 dev 模式预检。
+
+### Main Changes
+
+## 决策
+- B（desktop-remote-client）：`desktop.json` 新增 `mode: local|remote` + `remote_url`；远程模式零子进程（`start()` 在 `resolveBinaries` 之前分叉），`SupervisorStatus` 加 `mode`、状态机加 `stopped→remote` / `remote→stopping`。
+- HTTP 写请求 `Authorization: Bearer`，token 从 `wsUrl` 的 `?token=` 取（`shared/urls.ts`），不新开明文通道。
+- CSP 用 prd R6 退回方案：Electron 45 实测 `onHeadersReceived` 对 `file://` 会触发，但 Chromium 把 meta 与 header 取**交集**，header 只能收窄不能放宽 → meta `connect-src` 按协议通配，策略常量放 `main/csp.ts` 并用测试锁定 meta === 常量。
+- 审查 B1（CORS）真机部分证伪：打包态 `file://` 页不发 Origin 不预检，带 Authorization 的请求直达 handler；dev 态（`localhost:5173`）确实预检且被 chi 回 405 → 新增 `internal/middleware/human_cors.go` + 显式 `r.Options("/*")`。
+
+## 交付
+- `13f183b` feat(server): human API CORS（dev 渲染层预检）
+- `dfcc3a1` feat(desktop): 远程客户端模式，接上此前未连的 WS，CSP 按协议通配
+- `3acab9c` docs: README 桌面应用两种模式与 ZeroTier 示例
+- `ba14094` chore(trellis): desktop-remote-client 任务产物与 spec
+
+## 验收
+- Q1 证实：HEAD 上 `connectRealtime` 没有调用方，renderer 从未建立过 WS——本任务是「修复 + 新功能」合一。
+- 真实二进制 + 隔离 HOME 驱动真实 `Supervisor`：AC1（remote 零子进程、无效 appPath 不被触碰）、AC7（local↔remote 往返：daemon 杀掉/拉起、runtime online、已 remote 时 `restart()` 只发一次）、R1 守卫（remote 无地址被拒 / 手编回退 local）全部通过。
+- 质量门：Go gofmt/vet/lint 0、`go test -race` 10 包 ok；desktop tsc 0、vitest 203 passed、build 成功、`NONTICA_ACCEPT=1` 集成 7/7。
+- 未真机：renderer 界面手点（dev 容器 Electron SUID sandbox 不可用）、两台 ZeroTier 设备端到端（留父任务 AC）。
+
+## 踩坑
+- 两个 `trellis-implement` 子代理并行交付 M1+M2 / M3+M4，各自实现了一份 `tokenFromWsUrl/hostLabel`——共享纯函数应先由主会话落到 `shared/` 再派发。
+- chi 对只注册 GET/POST 的路由在中间件链前就把 OPTIONS 回成 405，CORS 中间件必须配显式 `r.Options("/*")`。
+- 集成测试「no child process leaks」用 `ps` 匹配参数，与其它命令串在同一 bash 里会匹配到包裹它的 shell 而假失败——集成测试必须单独一条命令跑。
+- 真实二进制 harness：`pgrep -f` 匹配到测试进程自身（用 `pgrep -x` + `/proc/<pid>/exe` + `realpathSync`）；`pkill -f` 会 SIGTERM 自身 shell；`it()` 异步注册，顶层 `try/finally` 会在测试体前执行。
+
+## 下一步
+- 父任务 `11-26-remote-control` 端到端 AC（两台 ZeroTier 设备：autostart 重启自启、远程模式建任务/取消/插话、断线 5 分钟恢复）需真机验收后归档。
+
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `13f183b` | feat(server): human API CORS（dev 渲染层预检） |
+| `dfcc3a1` | feat(desktop): 远程客户端模式，接上此前未连的 WS，CSP 按协议通配 |
+| `3acab9c` | docs: README 桌面应用两种模式与 ZeroTier 示例 |
+| `ba14094` | chore(trellis): desktop-remote-client 任务产物与 spec |
+
+### Status
+
+[OK] **Completed**
