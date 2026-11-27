@@ -364,3 +364,25 @@ agent 从「裸 pi」变成可配置：迁移 002 加 instruction TEXT 与 skill
 ### Status
 
 [OK] **Completed**
+
+
+## Session 8: no-worktree：删除 execenv，任务一律在 cwd 原地执行
+<!-- trellis-session: v=2 fp=6a21da4442c5ab4e -->
+
+**Date**: 2026-11-28
+**Task**: no-worktree：删除 execenv，任务一律在 cwd 原地执行
+**Branch**: `main`
+
+### Summary
+
+用户反悔：worktree 交给用户和 agent 自己控制，应用不控制（方案 1）。删除 internal/execenv 整包（git cwd 自动 worktree + 结束时删 worktree/分支）；daemon.handleTask 直接以 task.Cwd 为执行目录，空 cwd 以 agent_error 失败。workspaces_root 只剩 outbox / 日志用途（键名不动）；task.work_dir 全链路保留、语义改为「实际执行目录」；桌面端详情页标签 work_dir → 执行目录。README 架构图 / 目录说明 / 配置表 / 已知限制、backend spec 新增 §Execution directory。Trellis：11-27-worktree-retention 用 task.py rename 改为 11-27-no-worktree（自动更新父任务 children 与会话指针），PRD 重写并记录决策反转；v1.5 父任务 PRD Task Map 跟随、AC5 勾选。真机验收：真实 server + daemon + 假 pi（bash 脚本，读 stdin 一行、吐合法 RPC 事件），cwd 为 git 仓库 → pi 的 cwd 即仓库、改动直接出现在主 checkout、无 nontica/* 分支与额外 worktree、任务 completed、work_dir = cwd。踩坑：(1) 假 pi 第一版用 cat > file 读 stdin 到 EOF，但 RPC 模式 stdin 保持打开 → pi 卡住、任务停在 running，被 kill 后判 cleanup_unconfirmed；改 head -n 1。(2) 写 fakepi heredoc 时顺手在仓库根留了 AGENT_WROTE_THIS.txt，提交前 git status 发现并删除。(3) 并发同仓库任务会互相干扰是接受的成本，README 已明示。门禁：gofmt、go build/vet、go test 9 包 ok、golangci-lint 0 issues、GOOS=linux build、CGO_ENABLED=0 darwin/windows vet ok；desktop tsc 0 错、vitest 230 passed。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `c4c5707` | chore(task): archive 11-27-no-worktree |
+
+### Status
+
+[OK] **Completed**
