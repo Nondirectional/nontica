@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"nontica/internal/protocol"
 )
@@ -31,7 +32,7 @@ func writePromptFiles(logger *slog.Logger, task protocol.ClaimedTask) ([]string,
 	}
 
 	files := []string{filepath.Join(dir, "brief.md")}
-	brief := taskBriefHeader + "\n\n## Task\n\n" + task.Prompt + "\n"
+	brief := taskBriefHeader + taskContextFilesSection(task) + "\n\n## Task\n\n" + task.Prompt + "\n"
 	if err := writeFile0600(files[0], brief); err != nil {
 		cleanupTempPromptDir(logger, dir)
 		return nil, err
@@ -46,6 +47,23 @@ func writePromptFiles(logger *slog.Logger, task protocol.ClaimedTask) ([]string,
 		files = append(files, path)
 	}
 	return files, nil
+}
+
+// taskContextFilesSection renders the brief section that lists the task's
+// context files by absolute path. The daemon materialised them under
+// <cwd>/.nontica/context before pi started; the brief only needs to tell the
+// agent where they are. Empty when the task carries no files.
+func taskContextFilesSection(task protocol.ClaimedTask) string {
+	if len(task.ContextFiles) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("\n\n## Context files\n\n")
+	b.WriteString("The following reference files were attached to this task and written under this directory. Read them when relevant; do not modify or delete them.\n")
+	for _, f := range task.ContextFiles {
+		b.WriteString("- " + filepath.Join(task.Cwd, contextDirName, f.Path) + "\n")
+	}
+	return b.String()
 }
 
 // cleanupTempPromptDir removes a half-written prompt temp dir. Cleanup is

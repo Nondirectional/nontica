@@ -3,8 +3,8 @@
 -- pkg/db/queries/agent.sql ClaimAgentTask.
 
 -- name: CreateTask :one
-INSERT INTO task (agent_id, source, priority, prompt, cwd, model, thinking_level)
-VALUES (@agent_id, @source, @priority, @prompt, @cwd, @model, @thinking_level)
+INSERT INTO task (agent_id, source, priority, prompt, cwd, model, thinking_level, context_files)
+VALUES (@agent_id, @source, @priority, @prompt, @cwd, @model, @thinking_level, sqlc.narg('context_files'))
 RETURNING *;
 
 -- name: GetTask :one
@@ -130,11 +130,12 @@ RETURNING *;
 -- name: CreateRetryTask :one
 INSERT INTO task (
     agent_id, runtime_id, source, status, priority, prompt, cwd,
-    model, thinking_level, attempt, max_attempts, parent_task_id
+    model, thinking_level, attempt, max_attempts, parent_task_id, context_files
 )
 SELECT
     parent.agent_id, NULL, parent.source, 'queued', parent.priority, parent.prompt, parent.cwd,
-    parent.model, parent.thinking_level, parent.attempt + 1, parent.max_attempts, parent.id
+    parent.model, parent.thinking_level, parent.attempt + 1, parent.max_attempts, parent.id,
+    parent.context_files
 FROM task AS parent
 WHERE parent.id = @parent_task_id
   AND parent.cancel_requested_at IS NULL

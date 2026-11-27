@@ -145,6 +145,14 @@ type ClaimTasksResponse struct {
 	Tasks []ClaimedTask `json:"tasks"`
 }
 
+// TaskContextFile is one reference file attached to a task. Path is relative
+// to the task's context directory (<cwd>/.nontica/context/); the daemon
+// materialises Content there before starting the agent.
+type TaskContextFile struct {
+	Path          string `json:"path"`
+	ContentBase64 string `json:"content_base64"`
+}
+
 // ClaimedTask is one task handed to a daemon. DispatchedAt is the claim
 // generation and must be echoed back on start.
 type ClaimedTask struct {
@@ -160,7 +168,10 @@ type ClaimedTask struct {
 	// AgentInstruction is the agent's instruction (system prompt appendage).
 	// Empty when the agent has none.
 	AgentInstruction string `json:"agent_instruction,omitempty"`
-	DispatchedAt     string `json:"dispatched_at"`
+	// ContextFiles are materialised under <cwd>/.nontica/context/ before the
+	// agent starts. Empty when the task carries none.
+	ContextFiles []TaskContextFile `json:"context_files,omitempty"`
+	DispatchedAt string            `json:"dispatched_at"`
 }
 
 // TaskStatusResponse is the daemon's authoritative cancellation view.

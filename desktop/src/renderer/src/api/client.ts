@@ -37,6 +37,12 @@ export function resetApiErrorStatus(): void {
   recordApiStatus(null)
 }
 
+export interface CreateTaskContextFile {
+  /** Relative path under <cwd>/.nontica/context/ */
+  path: string
+  content_base64: string
+}
+
 export interface CreateTaskInput {
   prompt: string
   cwd: string
@@ -44,6 +50,7 @@ export interface CreateTaskInput {
   model?: string
   thinking_level?: string
   priority?: number
+  context_files?: CreateTaskContextFile[]
 }
 
 export class ApiError extends Error {

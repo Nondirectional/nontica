@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
+	"nontica/internal/protocol"
 
 	db "nontica/pkg/db/generated"
 )
@@ -27,13 +28,14 @@ var validTaskStatuses = map[string]bool{
 }
 
 type createTaskRequest struct {
-	Prompt        string `json:"prompt"`
-	Cwd           string `json:"cwd"`
-	AgentID       string `json:"agent_id"`
-	Model         string `json:"model"`
-	ThinkingLevel string `json:"thinking_level"`
-	Priority      int32  `json:"priority"`
-	Source        string `json:"source"`
+	Prompt        string                     `json:"prompt"`
+	Cwd           string                     `json:"cwd"`
+	AgentID       string                     `json:"agent_id"`
+	Model         string                     `json:"model"`
+	ThinkingLevel string                     `json:"thinking_level"`
+	Priority      int32                      `json:"priority"`
+	Source        string                     `json:"source"`
+	ContextFiles  []protocol.TaskContextFile `json:"context_files"`
 }
 
 // CreateTask enqueues a task. The cwd must be an absolute, existing directory:
@@ -44,7 +46,7 @@ type createTaskRequest struct {
 // values apply at claim time.
 func (h *Handler) CreateTask(w http.ResponseWriter, r *http.Request) {
 	var req createTaskRequest
-	if !decodeJSON(w, r, &req) {
+	if !decodeJSONLimit(w, r, &req, maxCreateTaskBodyBytes) {
 		return
 	}
 
@@ -78,6 +80,12 @@ func (h *Handler) CreateTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	contextFiles, _, err := validateContextFiles(req.ContextFiles)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
 	agent, ok := h.resolveAgent(w, r, req.AgentID)
 	if !ok {
 		return
@@ -91,6 +99,7 @@ func (h *Handler) CreateTask(w http.ResponseWriter, r *http.Request) {
 		Cwd:           cwd,
 		Model:         pgtype.Text{String: req.Model, Valid: req.Model != ""},
 		ThinkingLevel: pgtype.Text{String: req.ThinkingLevel, Valid: req.ThinkingLevel != ""},
+		ContextFiles:  encodeContextFiles(contextFiles),
 	})
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to create task")

@@ -2,9 +2,11 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -13,24 +15,30 @@ import (
 )
 
 type taskView struct {
-	ID            string          `json:"id"`
-	AgentID       string          `json:"agent_id"`
-	RuntimeID     *string         `json:"runtime_id"`
-	Source        string          `json:"source"`
-	Status        string          `json:"status"`
-	Priority      int32           `json:"priority"`
-	Prompt        string          `json:"prompt"`
-	Cwd           string          `json:"cwd"`
-	Model         *string         `json:"model"`
-	ThinkingLevel *string         `json:"thinking_level"`
-	SessionID     *string         `json:"session_id"`
-	WorkDir       *string         `json:"work_dir"`
-	FailureReason *string         `json:"failure_reason"`
-	Error         *string         `json:"error"`
-	Result        json.RawMessage `json:"result"`
-	CreatedAt     string          `json:"created_at"`
-	StartedAt     *string         `json:"started_at"`
-	CompletedAt   *string         `json:"completed_at"`
+	ID            string                `json:"id"`
+	AgentID       string                `json:"agent_id"`
+	RuntimeID     *string               `json:"runtime_id"`
+	Source        string                `json:"source"`
+	Status        string                `json:"status"`
+	Priority      int32                 `json:"priority"`
+	Prompt        string                `json:"prompt"`
+	Cwd           string                `json:"cwd"`
+	Model         *string               `json:"model"`
+	ThinkingLevel *string               `json:"thinking_level"`
+	SessionID     *string               `json:"session_id"`
+	WorkDir       *string               `json:"work_dir"`
+	FailureReason *string               `json:"failure_reason"`
+	Error         *string               `json:"error"`
+	ContextFiles  []taskContextFileView `json:"context_files"`
+	Result        json.RawMessage       `json:"result"`
+	CreatedAt     string                `json:"created_at"`
+	StartedAt     *string               `json:"started_at"`
+	CompletedAt   *string               `json:"completed_at"`
+}
+
+type taskContextFileView struct {
+	Path string `json:"path"`
+	Size int    `json:"size"`
 }
 
 type messageView struct {
@@ -65,6 +73,7 @@ func newTaskCreateCmd() *cobra.Command {
 	var model string
 	var thinking string
 	var priority int32
+	var contextPaths []string
 
 	cmd := &cobra.Command{
 		Use:   "create <prompt>",
@@ -99,6 +108,13 @@ func newTaskCreateCmd() *cobra.Command {
 			if agentID != "" {
 				body["agent_id"] = agentID
 			}
+			if len(contextPaths) > 0 {
+				files, err := readContextFiles(cwd, contextPaths)
+				if err != nil {
+					return err
+				}
+				body["context_files"] = files
+			}
 			var task taskView
 			if err := client.post(cmd.Context(), "/api/tasks", body, &task); err != nil {
 				return err
@@ -112,7 +128,58 @@ func newTaskCreateCmd() *cobra.Command {
 	cmd.Flags().StringVar(&model, "model", "", "model override")
 	cmd.Flags().StringVar(&thinking, "thinking", "", "thinking level override")
 	cmd.Flags().Int32Var(&priority, "priority", 0, "task priority")
+	cmd.Flags().StringArrayVar(&contextPaths, "context", nil, "context file attached to the task, relative to --cwd (repeatable; written to <cwd>/.nontica/context/ before the agent starts)")
 	return cmd
+}
+
+// humanBytes renders a byte count for the CLI's task get output.
+func humanBytes(n int) string {
+	switch {
+	case n < 1024:
+		return fmt.Sprintf("%d B", n)
+	case n < 1024*1024:
+		return fmt.Sprintf("%.1f KiB", float64(n)/1024)
+	default:
+		return fmt.Sprintf("%.1f MiB", float64(n)/(1024*1024))
+	}
+}
+
+// readContextFiles loads each --context path (resolved against cwd) and
+// returns the wire shape for context_files. Paths are sent relative to cwd so
+// the daemon can place them under <cwd>/.nontica/context/ with the same
+// layout; a path outside cwd is sent with its base name only. Failures are
+// reported before any request is made so a bad path never creates a task.
+func readContextFiles(cwd string, paths []string) ([]map[string]string, error) {
+	files := make([]map[string]string, 0, len(paths))
+	for _, p := range paths {
+		if strings.TrimSpace(p) == "" {
+			return nil, fmt.Errorf("--context path is empty")
+		}
+		abs := p
+		if !filepath.IsAbs(p) {
+			abs = filepath.Join(cwd, p)
+		}
+		info, err := os.Stat(abs)
+		if err != nil {
+			return nil, fmt.Errorf("--context %s: %w", p, err)
+		}
+		if info.IsDir() {
+			return nil, fmt.Errorf("--context %s is a directory", p)
+		}
+		raw, err := os.ReadFile(abs)
+		if err != nil {
+			return nil, fmt.Errorf("--context %s: %w", p, err)
+		}
+		relPath, err := filepath.Rel(cwd, abs)
+		if err != nil || strings.HasPrefix(relPath, "..") {
+			relPath = filepath.Base(abs)
+		}
+		files = append(files, map[string]string{
+			"path":           filepath.ToSlash(filepath.Clean(relPath)),
+			"content_base64": base64.StdEncoding.EncodeToString(raw),
+		})
+	}
+	return files, nil
 }
 
 func newTaskListCmd() *cobra.Command {
@@ -183,6 +250,12 @@ func newTaskGetCmd() *cobra.Command {
 			}
 			if task.Error != nil {
 				fmt.Printf("error:    %s\n", *task.Error)
+			}
+			if len(task.ContextFiles) > 0 {
+				fmt.Printf("context:  %d file(s)\n", len(task.ContextFiles))
+				for _, f := range task.ContextFiles {
+					fmt.Printf("          %s (%s)\n", f.Path, humanBytes(f.Size))
+				}
 			}
 			fmt.Printf("created:  %s\n", task.CreatedAt)
 			if task.CompletedAt != nil {

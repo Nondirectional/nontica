@@ -151,7 +151,9 @@ func newUIHandler(t *testing.T, pool *pgxpool.Pool, notifier *fakeNotifier) (*Ha
 	r.Post("/api/agents", h.CreateAgent)
 	r.Patch("/api/agents/{id}", h.UpdateAgent)
 	r.Post("/api/tasks", h.CreateTask)
+	r.Get("/api/tasks/{id}", h.GetTask)
 	r.Post("/api/tasks/{id}/cancel", h.CancelTask)
+	r.Post("/api/daemon/tasks/claim", h.ClaimTasks)
 	r.Post("/api/daemon/tasks/{id}/messages", h.ReportTaskMessages)
 	r.Post("/api/daemon/tasks/{id}/fail", h.FailTask)
 	return h, db.New(pool), r

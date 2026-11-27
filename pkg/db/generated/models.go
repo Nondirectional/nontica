@@ -60,6 +60,7 @@ type Task struct {
 	StartedAt         pgtype.Timestamptz
 	CompletedAt       pgtype.Timestamptz
 	CancelRequestedAt pgtype.Timestamptz
+	ContextFiles      []byte
 }
 
 type TaskMessage struct {

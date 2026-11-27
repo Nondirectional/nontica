@@ -622,6 +622,18 @@ func (d *Daemon) handleTask(ctx context.Context, task protocol.ClaimedTask) {
 		return
 	}
 
+	if err = writeContextFiles(taskLog, workDir, task.ContextFiles); err != nil {
+		taskLog.Error("write context files failed", "error", err)
+		d.reportTerminal(ctx, terminalReportKindFail, task.ID, d.interruptedFailure(
+			ctx, task.ID, taskLog,
+			"write context files: "+err.Error(),
+			"agent_error",
+			workDir,
+			"",
+		))
+		return
+	}
+
 	runCtx, cancelRun := context.WithCancel(ctx)
 	defer cancelRun()
 	go d.watchTaskCancellation(runCtx, task.ID, cancelRun, taskLog)

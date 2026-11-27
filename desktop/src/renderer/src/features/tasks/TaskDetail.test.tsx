@@ -253,3 +253,28 @@ describe('TaskDetail failure & usage presentation (11-28-task-observability)', (
     expect(screen.queryByText('用量')).toBeNull()
   })
 })
+
+describe('TaskDetail context files (11-28-task-context-files)', () => {
+  it('lists path and size of attached context files', () => {
+    const task: Task = {
+      ...terminalTask(),
+      id: 'task-ctx-0000004',
+      context_files: [
+        { path: 'notes.md', size: 11 },
+        { path: 'sub/deep/b.txt', size: 1536 },
+      ],
+    }
+    renderDetail(task)
+    expect(screen.getByText('上下文文件')).toBeTruthy()
+    expect(screen.getByText('notes.md')).toBeTruthy()
+    expect(screen.getByText('sub/deep/b.txt')).toBeTruthy()
+    expect(screen.getByText('11 B')).toBeTruthy()
+    expect(screen.getByText('1.5 KiB')).toBeTruthy()
+    expect(screen.getByText(/\.nontica\/context\//)).toBeTruthy()
+  })
+
+  it('omits the row when the task has no context files', () => {
+    renderDetail(terminalTask())
+    expect(screen.queryByText('上下文文件')).toBeNull()
+  })
+})

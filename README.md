@@ -64,6 +64,7 @@ mkdir -p ~/.nontica && cp /tmp/nontica.yaml ~/.nontica/config.yaml
 # 终端 3：提交任务
 ./bin/nontica runtime list
 ./bin/nontica task create "在当前目录创建 hello.txt，然后只回复 DONE" --cwd /tmp/demo
+./bin/nontica task create "按 notes.md 的要求重构 parser" --context notes.md --context docs/style.md   # 附加上下文文件，agent 启动前落到 <cwd>/.nontica/context/
 ./bin/nontica task list
 ./bin/nontica task logs <task-id> --follow
 ./bin/nontica task steer <task-id> "改为创建 world.txt"
@@ -79,7 +80,7 @@ mkdir -p ~/.nontica && cp /tmp/nontica.yaml ~/.nontica/config.yaml
 | `POST /api/agents` `{name, model?, thinking_level?, runtime_id?, max_concurrent_tasks?, instruction?}` | 建 agent；`model`/`thinking_level` 留空用 pi 默认；`instruction` 为 agent 指令（system prompt 追加段，随每个任务注入 pi） |
 | `PATCH /api/agents/{id}` `{name?, model?, thinking_level?, runtime_id?, max_concurrent_tasks?, instruction?}` | 部分更新 agent：字段全部可选，不出现 = 不改；`instruction: ""` 清空指令；`runtime_id: ""` 解绑 runtime；成功返回更新后的 agent 并广播 `ui:agent` |
 | `GET /api/agents` / `GET /api/runtimes` | 列表 |
-| `POST /api/tasks` `{prompt, cwd, agent_id?, model?, thinking_level?, priority?}` | 入队；`agent_id` 空时自动用/建 `default` agent |
+| `POST /api/tasks` `{prompt, cwd, agent_id?, model?, thinking_level?, priority?, context_files?}` | 入队；`agent_id` 空时自动用/建 `default` agent；`context_files: [{path, content_base64}]` 为任务级上下文文件（≤ 20 个、单个 ≤ 1 MiB、合计 ≤ 8 MiB，`path` 相对），daemon 在 agent 启动前写到 `<cwd>/.nontica/context/`，响应只回 `[{path, size}]` |
 | `GET /api/tasks?status=&agent_id=` / `GET /api/tasks/{id}` | 查询 |
 | `GET /api/tasks/{id}/messages?after_seq=` | 事件流（text / thinking / tool_use / tool_result / status / error） |
 | `POST /api/tasks/{id}/cancel` | 取消 |
@@ -236,6 +237,7 @@ deploy/docker-compose.yml
 - 任务在 `cwd` 原地执行：应用不建、不删 git worktree 与分支（v1 的自动 worktree 已移除）。同一仓库并发任务会互相干扰；需要隔离请把 `cwd` 指向已建好的 worktree，或在 agent 指令里让 agent 自己开。
 - agent 指令（system prompt 追加段）已支持：建 / 改 agent 时带 `instruction`（`POST /api/agents` / `PATCH /api/agents/{id}`，CLI 对应 `--instruction` / `--instruction-file`），daemon 每个任务以 `--append-system-prompt` 注入。
 - agent 配置变更（含指令）只对新领取的任务生效，运行中任务不受影响。
+- 任务上下文文件写在 `<cwd>/.nontica/context/`，任务结束后不清理；应用不会改 `.gitignore`，请自行把 `.nontica/` 加入 `.gitignore` 或全局 excludes。
 - daemon 以 `--approve --no-mcp` 启动 pi（不再传 `--no-skills --no-approve`）：任务目录所在仓库被**一律信任**，用户级与仓库级 skills 自动发现，仓库 `.pi/settings.json` 里若配了 `packages` 会在启动时触发 `npm install`；仓库 `.pi/extensions` 与 `.pi/mcp.json` 仍以 `--no-extensions --no-mcp` 关闭，MCP 下发留待后续版本。
 
 ## License

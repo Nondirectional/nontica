@@ -71,3 +71,10 @@ export function formatTokens(n: number): string {
   }
   return `${(n / 1_000_000).toFixed(2)}M`
 }
+
+/** Byte count for a context file: B below 1024, then KiB / MiB with one decimal. */
+export function formatBytes(n: number): string {
+  if (n < 1024) return `${n} B`
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KiB`
+  return `${(n / (1024 * 1024)).toFixed(1)} MiB`
+}

@@ -29,7 +29,7 @@ import { useAgents } from '../../store/hooks'
 import { agentDisplayName } from './prompt-summary'
 import { taskStatusView, isTerminalStatus, isCancelRequested } from './task-status'
 import { failureReasonView } from './failure-reason'
-import { parseUsage, usageTotal, formatTokens, type UsageRow } from './usage-summary'
+import { parseUsage, usageTotal, formatTokens, formatBytes, type UsageRow } from './usage-summary'
 import { formatAbsoluteTime } from './relative-time'
 import { MessageStream } from './MessageStream'
 import { Markdown } from './Markdown'
@@ -258,6 +258,19 @@ function TaskDetailView({ task, onClose }: { task: Task; onClose?: () => void })
           <MetaRow label="尝试">
             {task.attempt} / {task.max_attempts}
           </MetaRow>
+          {task.context_files && task.context_files.length > 0 ? (
+            <MetaRow label="上下文文件">
+              <ul className="flex flex-col gap-1">
+                {task.context_files.map((f) => (
+                  <li key={f.path} className="font-mono text-xs">
+                    {f.path}
+                    <span className="ml-2 text-fg-subtle">{formatBytes(f.size)}</span>
+                  </li>
+                ))}
+              </ul>
+              <span className="text-xs text-fg-subtle">任务开始前写入 {task.cwd}/.nontica/context/，agent 按需读取。</span>
+            </MetaRow>
+          ) : null}
           {usageRows.length > 0 ? (
             <MetaRow label="用量">
               <div className="flex flex-col gap-2">

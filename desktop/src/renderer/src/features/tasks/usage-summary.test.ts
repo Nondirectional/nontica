@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { parseUsage, usageTotal, formatTokens } from './usage-summary'
+import { parseUsage, usageTotal, formatTokens, formatBytes } from './usage-summary'
 
 describe('parseUsage', () => {
   it('parses result.usage rows and computes totals', () => {
@@ -68,5 +68,15 @@ describe('formatTokens', () => {
     expect(formatTokens(1000)).toBe('1.0k')
     expect(formatTokens(12_345)).toBe('12.3k')
     expect(formatTokens(1_234_567)).toBe('1.23M')
+  })
+})
+
+describe('formatBytes', () => {
+  it('renders B, KiB and MiB', () => {
+    expect(formatBytes(0)).toBe('0 B')
+    expect(formatBytes(1023)).toBe('1023 B')
+    expect(formatBytes(1024)).toBe('1.0 KiB')
+    expect(formatBytes(1536)).toBe('1.5 KiB')
+    expect(formatBytes(1 << 20)).toBe('1.0 MiB')
   })
 })

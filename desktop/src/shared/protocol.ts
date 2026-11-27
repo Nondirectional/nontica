@@ -33,6 +33,12 @@ export interface Runtime {
   created_at: string
 }
 
+/** A task-level context file as echoed by the API: path under <cwd>/.nontica/context/ and decoded size. */
+export interface TaskContextFileView {
+  path: string
+  size: number
+}
+
 export interface Task {
   id: string
   agent_id: string
@@ -50,6 +56,7 @@ export interface Task {
   max_attempts: number
   parent_task_id?: string | null
   failure_reason?: string | null
+  context_files?: TaskContextFileView[]
   result?: unknown
   error?: string | null
   created_at: string

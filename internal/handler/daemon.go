@@ -326,6 +326,7 @@ func (h *Handler) buildClaimedTasks(ctx context.Context, tasks []db.Task) ([]pro
 			Model:            model,
 			ThinkingLevel:    thinking,
 			AgentInstruction: agent.Instruction.String,
+			ContextFiles:     decodeContextFiles(task.ContextFiles),
 			DispatchedAt:     timestamp(task.DispatchedAt),
 		})
 	}

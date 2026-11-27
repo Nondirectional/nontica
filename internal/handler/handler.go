@@ -7,6 +7,7 @@ package handler
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"log/slog"
 	"net/http"
@@ -20,6 +21,7 @@ import (
 
 	"nontica/internal/config"
 	"nontica/internal/daemonws"
+	"nontica/internal/protocol"
 	"nontica/internal/service"
 	"nontica/internal/uiws"
 	db "nontica/pkg/db/generated"
@@ -89,9 +91,14 @@ func writeError(w http.ResponseWriter, status int, message string) {
 	writeJSON(w, status, map[string]string{"error": message})
 }
 
-// maxRequestBodyBytes bounds every JSON request. Transcript batches are the one
-// exception and re-wrap the body with a larger limit inside their handler.
+// maxRequestBodyBytes bounds every JSON request. Transcript batches and task
+// creation are the exceptions and re-wrap the body with a larger limit inside
+// their handler.
 const maxRequestBodyBytes = 1 << 20
+
+// maxCreateTaskBodyBytes bounds POST /api/tasks: the prompt plus up to
+// maxContextFilesTotal of base64 context files (4/3 inflation) with headroom.
+const maxCreateTaskBodyBytes = maxContextFilesTotal*2 + (1 << 20)
 
 func decodeJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
 	return decodeJSONLimit(w, r, dst, maxRequestBodyBytes)
@@ -237,30 +244,38 @@ func newRuntimeResponse(rt db.AgentRuntime) runtimeResponse {
 	}
 }
 
+// taskContextFileView is the response shape of one attached context file:
+// path and decoded size only, never the content.
+type taskContextFileView struct {
+	Path string `json:"path"`
+	Size int    `json:"size"`
+}
+
 type taskResponse struct {
-	ID                string          `json:"id"`
-	AgentID           string          `json:"agent_id"`
-	RuntimeID         *string         `json:"runtime_id,omitempty"`
-	Source            string          `json:"source"`
-	Status            string          `json:"status"`
-	Priority          int32           `json:"priority"`
-	Prompt            string          `json:"prompt"`
-	Cwd               string          `json:"cwd"`
-	Model             *string         `json:"model,omitempty"`
-	ThinkingLevel     *string         `json:"thinking_level,omitempty"`
-	SessionID         *string         `json:"session_id,omitempty"`
-	WorkDir           *string         `json:"work_dir,omitempty"`
-	Attempt           int32           `json:"attempt"`
-	MaxAttempts       int32           `json:"max_attempts"`
-	ParentTaskID      *string         `json:"parent_task_id,omitempty"`
-	FailureReason     *string         `json:"failure_reason,omitempty"`
-	Result            json.RawMessage `json:"result,omitempty"`
-	Error             *string         `json:"error,omitempty"`
-	CreatedAt         string          `json:"created_at"`
-	DispatchedAt      *string         `json:"dispatched_at,omitempty"`
-	StartedAt         *string         `json:"started_at,omitempty"`
-	CompletedAt       *string         `json:"completed_at,omitempty"`
-	CancelRequestedAt *string         `json:"cancel_requested_at,omitempty"`
+	ID                string                `json:"id"`
+	AgentID           string                `json:"agent_id"`
+	RuntimeID         *string               `json:"runtime_id,omitempty"`
+	Source            string                `json:"source"`
+	Status            string                `json:"status"`
+	Priority          int32                 `json:"priority"`
+	Prompt            string                `json:"prompt"`
+	Cwd               string                `json:"cwd"`
+	Model             *string               `json:"model,omitempty"`
+	ThinkingLevel     *string               `json:"thinking_level,omitempty"`
+	SessionID         *string               `json:"session_id,omitempty"`
+	WorkDir           *string               `json:"work_dir,omitempty"`
+	Attempt           int32                 `json:"attempt"`
+	MaxAttempts       int32                 `json:"max_attempts"`
+	ParentTaskID      *string               `json:"parent_task_id,omitempty"`
+	FailureReason     *string               `json:"failure_reason,omitempty"`
+	ContextFiles      []taskContextFileView `json:"context_files,omitempty"`
+	Result            json.RawMessage       `json:"result,omitempty"`
+	Error             *string               `json:"error,omitempty"`
+	CreatedAt         string                `json:"created_at"`
+	DispatchedAt      *string               `json:"dispatched_at,omitempty"`
+	StartedAt         *string               `json:"started_at,omitempty"`
+	CompletedAt       *string               `json:"completed_at,omitempty"`
+	CancelRequestedAt *string               `json:"cancel_requested_at,omitempty"`
 }
 
 func newTaskResponse(t db.Task) taskResponse {
@@ -291,7 +306,25 @@ func newTaskResponse(t db.Task) taskResponse {
 	if len(t.Result) > 0 {
 		resp.Result = json.RawMessage(t.Result)
 	}
+	if files := decodeContextFiles(t.ContextFiles); len(files) > 0 {
+		resp.ContextFiles = contextFileViews(files)
+	}
 	return resp
+}
+
+// contextFileViews derives the path+size view of stored context files. A
+// malformed base64 body is reported with size 0 rather than dropped so the
+// list still shows the entry.
+func contextFileViews(files []protocol.TaskContextFile) []taskContextFileView {
+	out := make([]taskContextFileView, 0, len(files))
+	for _, f := range files {
+		size := 0
+		if raw, err := base64.StdEncoding.DecodeString(f.ContentBase64); err == nil {
+			size = len(raw)
+		}
+		out = append(out, taskContextFileView{Path: f.Path, Size: size})
+	}
+	return out
 }
 
 type messageResponse struct {
