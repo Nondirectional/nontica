@@ -121,8 +121,14 @@ daemon（`~/.nontica/config.yaml`，CLI 可用 `NONTICA_SERVER_URL` / `NONTICA_D
 ## 桌面应用
 
 `desktop/` 是一个 Electron 应用（React 19 + [`@non/ui`](https://github.com/Nondirectional/non-ui-kit) + Tailwind v4），
-把 server 与 daemon 作为子进程托管起来：关窗口只是隐藏到托盘，托盘「退出」才停服务。
-所有任务 / 消息 / runtime 状态都经 `GET /api/ws` 推送，界面不做轮询。
+所有任务 / 消息 / runtime 状态都经 `GET /api/ws` 推送，界面不做轮询。两种连接模式（右上「连接设置」随时切换）：
+
+| 模式 | `desktop.json` | 行为 |
+|---|---|---|
+| **本机托管**（默认） | `"mode": "local"` | 把 server 与 daemon 作为子进程托管起来：关窗口只是隐藏到托盘，托盘「退出」才停服务。 |
+| **远程客户端** | `"mode": "remote"` + `"remote_url"` | 只填 server 地址与 `human_token`，**不启动任何本地进程**（也不需要 Go 二进制）；头部显示「远程：<host>」。目标机用 `daemon autostart` 常驻 daemon。 |
+
+远程模式适合「一台目标机干活，另一台设备（ZeroTier / 局域网）上控制」：目标机 `nontica daemon autostart enable` + 以 `BIND_ADDR=<ZeroTier IP> HUMAN_TOKEN=<token>` 起 server；控制端 `desktop.json` 写 `{"mode":"remote","remote_url":"http://<ZeroTier IP>:8080","human_token":"<token>"}`（或从连接设置页填），HTTP 请求自动带 `Authorization: Bearer`，WS 走 `?token=`。同一台机器上既用 `autostart` 又在 desktop 开本机托管会抢任务（同一个 `daemon.id`），请二选一。
 
 ### 前置
 
@@ -155,10 +161,12 @@ pnpm -C desktop dist        # 打包 → desktop/release/nontica-<version>.AppIm
    | 键 | 默认值 | 说明 |
    |---|---|---|
    | `database_url` | `""` | 空 → 回退环境变量 `DATABASE_URL` |
-   | `bind_addr` | `127.0.0.1` | server 监听地址；填 ZeroTier / 局域网 IP 并设置 `human_token` 后，其它设备即可远程访问（`0.0.0.0` 时本机仍连 `127.0.0.1`）。注意：填具体 IP 后本机 renderer 的 WS 地址也变为该 IP，而界面 CSP 目前只放行回环——在「连接设置页」任务落地前，本机自用时请保持 `127.0.0.1` 或 `0.0.0.0` |
-   | `port` | `8080` | server 端口 |
+   | `mode` | `"local"` | `local` 本机托管 / `remote` 远程客户端（仅连接 `remote_url`，不启动进程） |
+   | `remote_url` | `""` | 远程模式必填：`http(s)://host[:port]`，不带路径 / 查询串 |
+   | `bind_addr` | `127.0.0.1` | 本机托管时 server 的监听地址；填 ZeroTier / 局域网 IP 并设置 `human_token` 后，其它设备即可远程访问（`0.0.0.0` 时本机仍连 `127.0.0.1`；填具体 IP 时本机界面也连该 IP） |
+   | `port` | `8080` | 本机托管时 server 的端口 |
    | `daemon_token` | 随机生成 | 应用与 server/daemon 之间的 Bearer token |
-   | `human_token` | `""` | 空 = `/api/*` 不鉴权（仅 `bind_addr` 为回环时允许） |
+   | `human_token` | `""` | 本机托管：空 = `/api/*` 不鉴权（仅 `bind_addr` 为回环时允许）；远程模式：目标机 server 的 `HUMAN_TOKEN` |
    | `max_concurrent` | `4` | daemon 并发槽位 |
    | `pi_executable` | `pi` | pi 可执行文件路径 |
 
@@ -169,14 +177,16 @@ pnpm -C desktop dist        # 打包 → desktop/release/nontica-<version>.AppIm
 3. 拉起 `nontica daemon start --foreground`（配置写在 `~/.nontica/desktop-daemon.yaml`）。若已用 `nontica daemon autostart enable` 常驻 daemon，请改用远程客户端模式连接，不要在 desktop 里再开托管（同一 `daemon.id` 会抢任务）。
 
 连不上数据库时界面显示「数据库不可达」并给出上面的 Docker 命令；改好 `database_url` 后点「重启服务」。
-server / daemon 的 stdout+stderr 逐行追加到 `~/.nontica/desktop.log`，界面右上「日志」可看尾部。
+server / daemon 的 stdout+stderr 逐行追加到 `~/.nontica/desktop.log`，界面右上「日志」可看尾部（远程模式没有本地进程，故不显示「重启服务」与「日志」）。
+连接设置页可切换模式、填 server 地址与 human token、「测试连接」（正常 / token 无效 / 不可达三态）；保存后需点「重新连接」生效。远程模式下连不上会显示「无法连接到 <地址>」，token 错误会显示「token 无效（401）」，两者都带「打开连接设置」入口。
 
 ### 已知限制
 
 - 复用已有 server 时不校验其 `DAEMON_TOKEN` 是否与本机一致；不一致时 daemon 注册 401，状态「异常」，看日志即可定位。
 - 消息流只渲染最近 500 条（向上可继续加载），超长任务可能有卡顿；没有虚拟列表。
 - 只保证 Linux AppImage；mac / win 的 electron-builder 目标为空。
-- 界面无设置页：改配置请直接编辑 `~/.nontica/desktop.json`（连接设置页见后续任务）。
+- 连接设置页只管「连接」（模式 / 地址 / human token）；`database_url`、`bind_addr`、`port`、`max_concurrent`、`pi_executable` 仍需手编 `~/.nontica/desktop.json`。只支持一个远程地址，不做 profile 切换历史。
+- 界面 CSP 的 `connect-src` 按协议放行（`http(s)://*:*`、`ws(s)://*:*`），因为 Electron 的 `file://` 页面上 meta CSP 无法在运行期收窄（header 注入只能与之取交集）；脚本来源仍是 `'self'`，真正的边界是 server 的 `HUMAN_TOKEN`。
 - `bind_addr` 为非回环地址而 `human_token` 为空时，托管的 server 会按上文规则拒绝启动，界面显示「异常（server 退出）」，看日志可见 `set HUMAN_TOKEN` 提示。
 
 ## 开发
