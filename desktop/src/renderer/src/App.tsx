@@ -8,8 +8,9 @@ import {
   useTask,
   useLastApiErrorStatus,
   useSelectedTaskId,
+  useView,
 } from './store/hooks'
-import type { WsState } from './store/realtime'
+import type { AppView, WsState } from './store/realtime'
 import { supervisorStateLabel } from './store/status-labels'
 import type { SupervisorStatus } from '../../shared/types'
 import { LogDrawer } from './components/LogDrawer'
@@ -21,6 +22,7 @@ import { ConnectionSettings } from './features/connection/ConnectionSettings'
 import { TaskList } from './features/tasks/TaskList'
 import { TaskDetail } from './features/tasks/TaskDetail'
 import { NewTaskDialog } from './features/tasks/NewTaskDialog'
+import { AgentsPage } from './features/agents/AgentsPage'
 
 /**
  * App shell: header (runtime status, supervisor state, ws state, settings,
@@ -42,6 +44,7 @@ export default function App() {
   // row updated the store but never re-rendered the detail pane.
   const selectedTaskId = useSelectedTaskId()
   const selectedTask = useTask(selectedTaskId)
+  const view = useView()
   const clientRef = useRef<RealtimeClient | null>(null)
 
   useEffect(() => {
@@ -112,6 +115,20 @@ export default function App() {
           {wsLabel(wsState)}
         </span>
         <span className="ml-auto flex items-center gap-2">
+          <span className="flex items-center gap-1" role="tablist" aria-label="主导航">
+            {VIEW_OPTIONS.map((option) => (
+              <Button
+                key={option.value}
+                variant="ghost"
+                size="sm"
+                role="tab"
+                aria-selected={view === option.value}
+                onClick={() => realtimeStore.setView(option.value)}
+              >
+                {option.label}
+              </Button>
+            ))}
+          </span>
           {!isRemote && (status?.state === 'degraded' || status?.state === 'db-unreachable') && (
             <Button variant="secondary" size="sm" onClick={() => void window.nontica.restart()}>
               重启服务
@@ -155,6 +172,9 @@ export default function App() {
       )}
 
       <main className="flex min-h-0 flex-1 flex-col px-6 py-4">
+        {view === 'agents' ? (
+          <AgentsPage />
+        ) : (
         <SplitPane
           left={
             <TaskList
@@ -179,6 +199,7 @@ export default function App() {
           minRatio={0.28}
           maxRatio={0.7}
         />
+        )}
       </main>
 
       <NewTaskDialog open={newTaskOpen} onOpenChange={setNewTaskOpen} />
@@ -189,6 +210,11 @@ export default function App() {
     </div>
   )
 }
+
+const VIEW_OPTIONS: ReadonlyArray<{ value: AppView; label: string }> = [
+  { value: 'tasks', label: '任务' },
+  { value: 'agents', label: 'Agents' },
+]
 
 function statusBadgeVariant(
   status: SupervisorStatus,

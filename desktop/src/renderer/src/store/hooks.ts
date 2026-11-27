@@ -4,7 +4,7 @@ import { useSyncExternalStore } from 'react'
 import { realtimeStore } from './realtime'
 import { getLastApiErrorStatus, subscribeApiErrors } from '../api/client'
 import type { Agent, Message, Runtime, Task } from '../../../shared/protocol'
-import type { WsState } from './realtime'
+import type { AppView, WsState } from './realtime'
 
 export function useTasks(): Task[] {
   return useSyncExternalStore(realtimeStore.subscribe, realtimeStore.getTasks)
@@ -52,4 +52,9 @@ export function useLogOpen(): boolean {
 /** Currently selected task id (null = detail pane shows the empty state). */
 export function useSelectedTaskId(): string | null {
   return useSyncExternalStore(realtimeStore.subscribe, realtimeStore.getSelectedTaskId)
+}
+
+/** Main view switch (tasks / agents). */
+export function useView(): AppView {
+  return useSyncExternalStore(realtimeStore.subscribe, realtimeStore.getView)
 }

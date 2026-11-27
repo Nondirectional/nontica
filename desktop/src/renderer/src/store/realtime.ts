@@ -63,7 +63,12 @@ interface StoreShape {
   wsEverOpened: boolean
   selectedTaskId: string | null
   logOpen: boolean
+  /** Which main view App renders; 'tasks' keeps the task SplitPane,
+   * 'agents' shows the agent settings page. */
+  view: AppView
 }
+
+export type AppView = 'tasks' | 'agents'
 
 const initialState: StoreShape = {
   tasks: new Map(),
@@ -74,6 +79,7 @@ const initialState: StoreShape = {
   wsEverOpened: false,
   selectedTaskId: null,
   logOpen: false,
+  view: 'tasks',
 }
 
 export class RealtimeStore {
@@ -143,6 +149,8 @@ export class RealtimeStore {
 
   getLogOpen = (): boolean => this.state.logOpen
 
+  getView = (): AppView => this.state.view
+
   // --- mutations ----------------------------------------------------------------
 
   selectTask(taskId: string | null): void {
@@ -154,6 +162,12 @@ export class RealtimeStore {
   setLogOpen(open: boolean): void {
     if (this.state.logOpen === open) return
     this.state = { ...this.state, logOpen: open }
+    this.revisionBump()
+  }
+
+  setView(view: AppView): void {
+    if (this.state.view === view) return
+    this.state = { ...this.state, view }
     this.revisionBump()
   }
 

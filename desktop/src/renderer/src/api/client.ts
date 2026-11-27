@@ -53,6 +53,26 @@ export interface CreateTaskInput {
   context_files?: CreateTaskContextFile[]
 }
 
+export interface CreateAgentInput {
+  name: string
+  model?: string
+  thinking_level?: string
+  runtime_id?: string
+  max_concurrent_tasks?: number
+  instruction?: string
+}
+
+/** All optional: PATCH sends only what changed. Empty string clears a text
+ * field or unbinds the runtime; omit the key to leave it unchanged. */
+export interface UpdateAgentInput {
+  name?: string
+  model?: string
+  thinking_level?: string
+  runtime_id?: string
+  max_concurrent_tasks?: number
+  instruction?: string
+}
+
 export class ApiError extends Error {
   constructor(
     message: string,
@@ -121,6 +141,21 @@ export class HumanApi {
   async listAgents(): Promise<Agent[]> {
     const body = await this.request<{ agents: Agent[] }>('/api/agents')
     return body.agents
+  }
+
+  /** Create an agent. Empty-string optional fields are sent as empty strings:
+   * the server stores them as NULL (= inherit runtime defaults). */
+  async createAgent(input: CreateAgentInput): Promise<Agent> {
+    return this.request<Agent>('/api/agents', { method: 'POST', body: JSON.stringify(input) })
+  }
+
+  /** Partial update: only the keys present in `patch` are sent, matching the
+   * server's pointer semantics (absent = unchanged, '' = clear / unbind). */
+  async updateAgent(agentId: string, patch: UpdateAgentInput): Promise<Agent> {
+    return this.request<Agent>(`/api/agents/${agentId}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    })
   }
 }
 

@@ -17,6 +17,7 @@
 |---|---|---|
 | Generic, reusable, no nontica concepts | the kit (`@non/ui`) | `DataTable`, `SplitPane`, `AppDialog`, `Select`, `StatusDot`, `Badge`, `Disclosure`, `JsonView`, `useConfirm`, `useToast` |
 | Nontica business widget | `renderer/src/features/tasks/` | `TaskList`, `TaskDetail`, `MessageStream`, `NewTaskDialog`, `Markdown` |
+| Nontica business widget | `renderer/src/features/agents/` | `AgentsPage`, `AgentDialog` |
 | App chrome | `renderer/src/components/` | `LogDrawer` |
 | Pure presentation logic | a `.ts` sibling next to the widget, no JSX | `task-status.ts`, `pair-tool-calls.ts`, `prompt-summary.ts`, `relative-time.ts` |
 
@@ -49,3 +50,21 @@ The daemon persists **one row per pi delta** (`internal/agent/pi.go` forwards ev
 - Tailwind utility classes + kit design tokens only; no inline `style=` except for genuinely dynamic values (e.g. a computed pane width), no raw hex colours.
 - Respect `.dark` (use `dark:` variants); never hardcode a light-only colour.
 - Layout skeleton: `SplitPane` left = task list, right = detail; header shows runtime `StatusDot`, supervisor state, and WS connection state.
+
+## Settings forms: one create / edit dialog, diff-only PATCH (`features/agents/AgentDialog.tsx`)
+
+- A dialog that both creates and edits takes `entity: T | null` (`null` = create) plus the
+  lookup lists it needs (`runtimes`), and re-primes its local form state in an effect keyed on
+  `[open, entity]` so opening it for another row never leaks the previous values.
+- Create posts the whole form. Edit sends **only the fields that differ from the loaded entity**
+  (`diffAgentForm(initial, current)` returns a `Partial`), because the server's PATCH is
+  pointer-semantics: absent = unchanged, `''` = clear / unbind. Sending an untouched empty
+  field would wrongly "clear" it. An empty diff disables the submit button instead of firing a
+  no-op request.
+- Validation is local and pure (`parseMaxConcurrent`): name non-blank after `trim`, numbers
+  parsed with an explicit regex so `"1.5"` / `""` are rejected, not coerced. Server 4xx
+  messages are toasted verbatim (`ApiError.message`) and the dialog stays open with the form
+  intact. Success closes the dialog; the list updates via the `ui:agent` frame, never an
+  optimistic write.
+- `FormField` with `required` renders the label as `名称*`; tests must match with
+  `getByLabelText(/^名称/)` (exact `'名称'` fails).

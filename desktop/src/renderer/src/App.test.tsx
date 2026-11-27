@@ -179,3 +179,30 @@ describe('App list → detail wiring', () => {
     expect(assistantTurns.length).toBeGreaterThanOrEqual(1)
   })
 })
+
+describe('App view switch (11-28-desktop-agent-settings)', () => {
+  it('switches to the Agents page and back without losing the selected task', () => {
+    realtimeStore.applySnapshot({
+      tasks: [task('task-aaaa-1111', 'first prompt'), task('task-bbbb-2222', 'second prompt')],
+      runtimes: [runtime],
+      agents: [{ ...agent, id: 'ag-x', name: 'reviewer' }],
+    })
+    renderApp()
+    fireEvent.click(screen.getByText('second prompt'))
+    expect(screen.getByText('消息流')).toBeInTheDocument()
+
+    // Header tabs are role="tab"; the Agents page replaces the SplitPane.
+    fireEvent.click(screen.getByRole('tab', { name: 'Agents' }))
+    expect(screen.queryByText('消息流')).not.toBeInTheDocument()
+    const tabs = screen.getAllByRole('tab')
+    expect(tabs.find((t) => t.textContent === 'Agents')?.getAttribute('aria-selected')).toBe('true')
+    expect(screen.getByRole('row', { name: /reviewer/ })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '新建 agent' })).toBeInTheDocument()
+
+    // Back to tasks: the previously selected task is still the detail pane.
+    fireEvent.click(screen.getByRole('tab', { name: '任务' }))
+    expect(screen.getByText('消息流')).toBeInTheDocument()
+    const detail = screen.getByText('消息流').closest('div.flex-1') as HTMLElement
+    expect(within(detail).getByText('second prompt')).toBeInTheDocument()
+  })
+})
