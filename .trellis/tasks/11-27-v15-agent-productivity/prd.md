@@ -38,20 +38,20 @@ v1（pi-scheduler-mvp）到 v1.1（pi-capabilities）解决了「任务能跑、
 
 ## Acceptance Criteria（父任务级：端到端）
 
-- [ ] AC1 提交一个带 2 个附件文件的任务到 git 仓库 cwd → agent 在 `<cwd>/.nontica/context/` 下读到这两个文件 → agent 的改动直接出现在该仓库工作区（无 worktree、无 `nontica/*` 分支）。
-- [ ] AC2 桌面端新建 agent、填 instruction、绑 runtime → 不重启任何进程 → 下一个任务带上指令（消息流里 agent 行为符合指令）。
-- [ ] AC3 任务详情页：一个因 API key 错误失败的任务显示「配置错误，不会自动重试」；一个成功任务显示 token 用量。
-- [ ] AC4 运行中任务，桌面端 steer → 1s 内消息流出现 user 消息（不再是 5s 轮询延迟）。
+- [x] AC1 提交一个带 2 个附件文件的任务到 git 仓库 cwd → agent 在 `<cwd>/.nontica/context/` 下读到这两个文件 → agent 的改动直接出现在该仓库工作区（无 worktree、无 `nontica/*` 分支）。（`11-28-task-context-files` AC4 真机 e2e：a.txt + sub/b.md 落盘、brief 含两个绝对路径；worktree 部分见 AC5）
+- [x] AC2 桌面端新建 agent、填 instruction、绑 runtime → 不重启任何进程 → 下一个任务带上指令（消息流里 agent 行为符合指令）。（`11-28-desktop-agent-settings` App 级测试覆盖 header → AgentsPage → AgentDialog；真机 e2e：daemon 启动前经 API 建 agent + PATCH instruction，daemon 起后任务 `--append-system-prompt` 含该指令）
+- [x] AC3 任务详情页：一个因 API key 错误失败的任务显示「配置错误，不会自动重试」；一个成功任务显示 token 用量。（`11-28-task-observability` failure-reason / usage-summary + TaskDetail 测试；真机 e2e usage 落库）
+- [x] AC4 运行中任务，桌面端 steer → 1s 内消息流出现 user 消息（不再是 5s 轮询延迟）。（`11-28-task-observability` 真机 e2e：steer → 假 pi 收到 steer 间隔 6–7 ms）
 - [x] AC5 对 git 仓库 cwd 提交任务：运行中 `git worktree list` 只有主 checkout、`git branch --list 'nontica/*'` 为空；结束后仓库无新分支 / 新 worktree。（`11-27-no-worktree`）
-- [ ] AC6 四个子任务各自归档，README / backend / frontend spec 同步更新。
+- [x] AC6 四个子任务各自归档，README / backend / frontend spec 同步更新。
 
 ## Task Map
 
 | 子任务 | 交付物 | 独立验收 | 依赖 |
 |---|---|---|---|
-| A `task-context-files` | task 表 `context_files JSONB`、`POST /api/tasks` 与 CLI 扩展、`ClaimedTask.context_files`、daemon 落盘 `<cwd>/.nontica/context/`、简报列清单 | 带附件任务 → `<cwd>/.nontica/context/` 内文件存在且 agent 读到 | 无 |
-| B `desktop-agent-settings` | agent 新建 / 编辑对话框、instruction 多行编辑、runtime 下拉、保存后 `ui:agent` 刷新 | 桌面端建 agent → `GET /api/agents` 出现；改 instruction → 新任务生效 | 无（消费已有 API） |
-| C `task-observability` | 详情页 failure_reason 分级 + usage 展示；daemon `readTaskWakeupMessages` 接 supplement 唤醒 | AC3 + AC4 | 无 |
+| A `task-context-files` | task 表 `context_files JSONB`、`POST /api/tasks` 与 CLI 扩展、`ClaimedTask.context_files`、daemon 落盘 `<cwd>/.nontica/context/`、简报列清单 | 带附件任务 → `<cwd>/.nontica/context/` 内文件存在且 agent 读到 | **已完成**（`f6c36c8`，archive `1ced4f2`） |
+| B `desktop-agent-settings` | agent 新建 / 编辑对话框、instruction 多行编辑、runtime 下拉、保存后 `ui:agent` 刷新 | 桌面端建 agent → `GET /api/agents` 出现；改 instruction → 新任务生效 | **已完成**（`91702fe`） |
+| C `task-observability` | 详情页 failure_reason 分级 + usage 展示；daemon `readTaskWakeupMessages` 接 supplement 唤醒 | AC3 + AC4 | **已完成**（`a7a9083`，archive `920aca1`） |
 | ~~D `worktree-retention`~~ → `no-worktree` | 删除 `internal/execenv`；`handleTask` 直接用 `task.Cwd`；README / spec / 桌面端标签跟随 | AC5 | **已完成**（独立，不阻塞 A） |
 
 ## Out of Scope（v1.5）
