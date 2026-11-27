@@ -157,7 +157,10 @@ type ClaimedTask struct {
 	Cwd           string `json:"cwd"`
 	Model         string `json:"model,omitempty"`
 	ThinkingLevel string `json:"thinking_level,omitempty"`
-	DispatchedAt  string `json:"dispatched_at"`
+	// AgentInstruction is the agent's instruction (system prompt appendage).
+	// Empty when the agent has none.
+	AgentInstruction string `json:"agent_instruction,omitempty"`
+	DispatchedAt     string `json:"dispatched_at"`
 }
 
 // TaskStatusResponse is the daemon's authoritative cancellation view.

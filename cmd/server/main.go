@@ -131,6 +131,7 @@ func router(h *handler.Handler, cfg config.Config) http.Handler {
 		})
 
 		r.Post("/api/agents", h.CreateAgent)
+		r.Patch("/api/agents/{id}", h.UpdateAgent)
 		r.Get("/api/agents", h.ListAgents)
 		r.Get("/api/runtimes", h.ListRuntimes)
 

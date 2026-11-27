@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -148,6 +149,7 @@ func newUIHandler(t *testing.T, pool *pgxpool.Pool, notifier *fakeNotifier) (*Ha
 	}
 	r := chi.NewRouter()
 	r.Post("/api/agents", h.CreateAgent)
+	r.Patch("/api/agents/{id}", h.UpdateAgent)
 	r.Post("/api/tasks", h.CreateTask)
 	r.Post("/api/tasks/{id}/cancel", h.CancelTask)
 	r.Post("/api/daemon/tasks/{id}/messages", h.ReportTaskMessages)
@@ -159,7 +161,14 @@ func newUIHandler(t *testing.T, pool *pgxpool.Pool, notifier *fakeNotifier) (*Ha
 // resolve exactly like they do behind cmd/server.
 func postJSON(t *testing.T, router http.Handler, path string, body string) *httptest.ResponseRecorder {
 	t.Helper()
-	req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+	return requestJSON(t, router, http.MethodPost, path, body)
+}
+
+// requestJSON issues a JSON request with an arbitrary method (PATCH has no
+// convenience wrapper in net/http, so the verb is spelled out).
+func requestJSON(t *testing.T, router http.Handler, method, path, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest(method, path, strings.NewReader(body))
 	rec := httptest.NewRecorder()
 	router.ServeHTTP(rec, req)
 	return rec
@@ -395,6 +404,128 @@ func TestCreateAgentNotifiesAgentUpserted(t *testing.T) {
 	}
 	if notifier.agents[0].Name != "ui-push-agent" {
 		t.Fatalf("pushed agent name = %q, want ui-push-agent", notifier.agents[0].Name)
+	}
+}
+
+// TestUpdateAgentNotifiesAgentUpserted pins the PATCH contract end to end:
+// only the fields in the body change, the empty string clears, the push
+// carries the same payload GET would return, and the DB row agrees.
+func TestUpdateAgentNotifiesAgentUpserted(t *testing.T) {
+	pool := newTestPool(t)
+	notifier := &fakeNotifier{}
+	_, q, router := newUIHandler(t, pool, notifier)
+	agentID, runtimeID := seedAgentRuntime(t, q, 2, 4)
+
+	ctx := context.Background()
+	if _, err := q.UpdateAgent(ctx, db.UpdateAgentParams{
+		ID:          agentID,
+		Model:       pgtype.Text{String: "old-model", Valid: true},
+		Instruction: pgtype.Text{String: "old instruction", Valid: true},
+	}); err != nil {
+		t.Fatalf("seed agent: %v", err)
+	}
+	path := "/api/agents/" + uuidString(agentID)
+
+	// 1. An empty object leaves every column as it is and still broadcasts.
+	rec := requestJSON(t, router, http.MethodPatch, path, `{}`)
+	requireStatus(t, rec, http.StatusOK)
+	row, err := q.GetAgent(ctx, agentID)
+	if err != nil {
+		t.Fatalf("get agent: %v", err)
+	}
+	if row.Model.String != "old-model" || row.Instruction.String != "old instruction" || row.RuntimeID != runtimeID {
+		t.Fatalf("empty PATCH changed the row: model=%q instruction=%q runtime=%s",
+			row.Model.String, row.Instruction.String, uuidString(row.RuntimeID))
+	}
+	if len(notifier.agents) != 1 {
+		t.Fatalf("NotifyAgentUpserted calls after empty PATCH = %d, want 1", len(notifier.agents))
+	}
+
+	// 2. A real update: new instruction, same model. The pushed payload must
+	// match what the row now holds.
+	rec = requestJSON(t, router, http.MethodPatch, path, `{"instruction":"new instruction"}`)
+	requireStatus(t, rec, http.StatusOK)
+	body := decodeBody[agentResponse](t, rec)
+	if body.Instruction == nil || *body.Instruction != "new instruction" {
+		t.Fatalf("response instruction = %v, want "+"new instruction", body.Instruction)
+	}
+	if body.Model == nil || *body.Model != "old-model" {
+		t.Fatalf("response model = %v, want old-model (absent from the PATCH)", body.Model)
+	}
+	if len(notifier.agents) != 2 {
+		t.Fatalf("NotifyAgentUpserted calls = %d, want 2", len(notifier.agents))
+	}
+	pushed := notifier.agents[1]
+	if pushed.Instruction == nil || *pushed.Instruction != "new instruction" || pushed.ID != body.ID {
+		t.Fatalf("pushed payload %+v differs from the response %+v", pushed, body)
+	}
+
+	// 3. Clearing the instruction with "" must yield NULL, not ''.
+	rec = requestJSON(t, router, http.MethodPatch, path, `{"instruction":""}`)
+	requireStatus(t, rec, http.StatusOK)
+	body = decodeBody[agentResponse](t, rec)
+	if body.Instruction != nil {
+		t.Fatalf("cleared instruction still in response: %q", *body.Instruction)
+	}
+	row, err = q.GetAgent(ctx, agentID)
+	if err != nil {
+		t.Fatalf("get agent: %v", err)
+	}
+	if row.Instruction.Valid {
+		t.Fatalf("instruction column = %q after clearing, want NULL", row.Instruction.String)
+	}
+
+	// 4. Unbinding the runtime: the regression this pins is the COALESCE
+	// chain swallowing the NULL, so assert the column, not just the status.
+	rec = requestJSON(t, router, http.MethodPatch, path, `{"runtime_id":"","model":""}`)
+	requireStatus(t, rec, http.StatusOK)
+	body = decodeBody[agentResponse](t, rec)
+	if body.RuntimeID != nil || body.Model != nil {
+		t.Fatalf("unbind response still bound: runtime_id=%v model=%v", body.RuntimeID, body.Model)
+	}
+	row, err = q.GetAgent(ctx, agentID)
+	if err != nil {
+		t.Fatalf("get agent: %v", err)
+	}
+	if row.RuntimeID.Valid {
+		t.Fatalf("runtime_id column = %s after unbind, want NULL", uuidString(row.RuntimeID))
+	}
+	if row.Model.Valid {
+		t.Fatalf("model column = %q after clearing, want NULL", row.Model.String)
+	}
+	if len(notifier.agents) != 4 {
+		t.Fatalf("NotifyAgentUpserted calls = %d, want 4", len(notifier.agents))
+	}
+}
+
+func TestUpdateAgentRejectsBadInput(t *testing.T) {
+	pool := newTestPool(t)
+	notifier := &fakeNotifier{}
+	_, q, router := newUIHandler(t, pool, notifier)
+	agentID, _ := seedAgentRuntime(t, q, 2, 4)
+
+	tests := []struct {
+		name string
+		id   string
+		body string
+		want int
+	}{
+		{"unknown agent", uuid.NewString(), `{"name":"x"}`, http.StatusNotFound},
+		{"malformed id", "not-a-uuid", `{}`, http.StatusBadRequest},
+		{"blank name", uuidString(agentID), `{"name":"  "}`, http.StatusBadRequest},
+		{"zero max_concurrent_tasks", uuidString(agentID), `{"max_concurrent_tasks":0}`, http.StatusBadRequest},
+		{"malformed runtime_id", uuidString(agentID), `{"runtime_id":"nope"}`, http.StatusBadRequest},
+		{"unknown runtime_id", uuidString(agentID), `{"runtime_id":"` + uuid.NewString() + `"}`, http.StatusBadRequest},
+		{"invalid JSON", uuidString(agentID), `{`, http.StatusBadRequest},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rec := requestJSON(t, router, http.MethodPatch, "/api/agents/"+tt.id, tt.body)
+			requireStatus(t, rec, tt.want)
+		})
+	}
+	if len(notifier.agents) != 0 {
+		t.Fatalf("NotifyAgentUpserted called %d times on rejected PATCHes, want 0", len(notifier.agents))
 	}
 }
 

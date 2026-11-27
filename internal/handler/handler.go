@@ -147,6 +147,15 @@ func textPtr(t pgtype.Text) *string {
 	return &t.String
 }
 
+// instructionPtr omits blank instructions from responses: NULL and the empty
+// string both mean "no instruction", so neither surfaces in JSON.
+func instructionPtr(t pgtype.Text) *string {
+	if !t.Valid || t.String == "" {
+		return nil
+	}
+	return &t.String
+}
+
 func timestamp(t pgtype.Timestamptz) string {
 	if !t.Valid {
 		return ""
@@ -182,6 +191,7 @@ type agentResponse struct {
 	ThinkingLevel      *string `json:"thinking_level,omitempty"`
 	RuntimeID          *string `json:"runtime_id,omitempty"`
 	MaxConcurrentTasks int32   `json:"max_concurrent_tasks"`
+	Instruction        *string `json:"instruction,omitempty"`
 	CreatedAt          string  `json:"created_at"`
 	UpdatedAt          string  `json:"updated_at"`
 }
@@ -195,6 +205,7 @@ func newAgentResponse(a db.Agent) agentResponse {
 		ThinkingLevel:      textPtr(a.ThinkingLevel),
 		RuntimeID:          uuidPtr(a.RuntimeID),
 		MaxConcurrentTasks: a.MaxConcurrentTasks,
+		Instruction:        instructionPtr(a.Instruction),
 		CreatedAt:          timestamp(a.CreatedAt),
 		UpdatedAt:          timestamp(a.UpdatedAt),
 	}
