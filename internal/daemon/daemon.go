@@ -26,7 +26,6 @@ import (
 	"unicode/utf8"
 
 	"nontica/internal/agent"
-	"nontica/internal/execenv"
 	"nontica/internal/protocol"
 )
 
@@ -562,22 +561,25 @@ func (d *Daemon) runBatchPoller(pollerCtx, taskCtx context.Context, sem chan int
 }
 
 // handleTask runs one claimed task from environment setup to terminal report.
+//
+// The task runs directly in task.Cwd: nontica never creates, switches or
+// removes git worktrees or branches. Isolation, if wanted, is the caller's
+// (point cwd at a prepared worktree) or the agent's (open one itself) decision.
 func (d *Daemon) handleTask(ctx context.Context, task protocol.ClaimedTask) {
 	taskLog := d.logger.With("task_id", task.ID, "runtime_id", task.RuntimeID)
 
-	env, err := execenv.Prepare(ctx, d.cfg.WorkspacesRoot, task)
-	if err != nil {
-		taskLog.Error("prepare task environment failed", "error", err)
+	workDir := strings.TrimSpace(task.Cwd)
+	if workDir == "" {
+		taskLog.Error("task has no cwd")
 		d.reportTerminal(ctx, terminalReportKindFail, task.ID, d.interruptedFailure(
 			ctx, task.ID, taskLog,
-			"prepare task environment: "+err.Error(),
+			"task has no cwd",
 			"agent_error",
-			task.Cwd,
+			"",
 			"",
 		))
 		return
 	}
-	defer execenv.Cleanup(env)
 
 	promptFiles, err := writePromptFiles(taskLog, task)
 	if err != nil {
@@ -586,7 +588,7 @@ func (d *Daemon) handleTask(ctx context.Context, task protocol.ClaimedTask) {
 			ctx, task.ID, taskLog,
 			"write task prompt files: "+err.Error(),
 			"agent_error",
-			env.WorkDir,
+			workDir,
 			"",
 		))
 		return
@@ -603,7 +605,7 @@ func (d *Daemon) handleTask(ctx context.Context, task protocol.ClaimedTask) {
 			// it instead of launching pi at all.
 			taskLog.Info("task cancel requested before start; acknowledging cancellation")
 			d.reportTerminal(ctx, terminalReportKindCancelAck, task.ID, protocol.TaskCancelAckRequest{
-				WorkDir: env.WorkDir,
+				WorkDir: workDir,
 			})
 			return
 		}
@@ -612,7 +614,7 @@ func (d *Daemon) handleTask(ctx context.Context, task protocol.ClaimedTask) {
 			ctx, task.ID, taskLog,
 			"start task: "+err.Error(),
 			"agent_error",
-			env.WorkDir,
+			workDir,
 			"",
 		))
 		return
@@ -628,7 +630,7 @@ func (d *Daemon) handleTask(ctx context.Context, task protocol.ClaimedTask) {
 	}
 
 	session, err := d.backend.Execute(runCtx, task.Prompt, agent.ExecOptions{
-		Cwd:                 env.WorkDir,
+		Cwd:                 workDir,
 		Model:               task.Model,
 		ThinkingLevel:       task.ThinkingLevel,
 		SessionPath:         sessionPath,
@@ -643,7 +645,7 @@ func (d *Daemon) handleTask(ctx context.Context, task protocol.ClaimedTask) {
 			ctx, task.ID, taskLog,
 			err.Error(),
 			classifyExecuteFailure(err),
-			env.WorkDir,
+			workDir,
 			sessionPath,
 		))
 		return
@@ -663,7 +665,7 @@ func (d *Daemon) handleTask(ctx context.Context, task protocol.ClaimedTask) {
 	<-supplementDone
 
 	taskLog.Info("agent finished", "status", result.Status, "duration_ms", result.DurationMs)
-	d.finishTask(ctx, task.ID, env.WorkDir, result, ctx.Err() != nil, taskLog)
+	d.finishTask(ctx, task.ID, workDir, result, ctx.Err() != nil, taskLog)
 }
 
 // interruptedFailure adjusts a failure report for a run cut short by the

@@ -170,7 +170,7 @@ function TaskDetailView({ task, onClose }: { task: Task; onClose?: () => void })
           <MetaRow label="cwd">
             <span className="font-mono text-xs">{task.cwd}</span>
           </MetaRow>
-          <MetaRow label="work_dir">
+          <MetaRow label="执行目录">
             {task.work_dir ? <span className="font-mono text-xs">{task.work_dir}</span> : <span className="text-fg-muted">—</span>}
           </MetaRow>
           <MetaRow label="尝试">

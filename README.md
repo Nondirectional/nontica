@@ -18,7 +18,7 @@
 ┌────────────────────────────────────────────────────────┴─────────────┐
 │ nontica daemon（用户机器）                                             │
 │  register → WS(唤醒/心跳) + HTTP 心跳 + HTTP claim 轮询               │
-│  → slot-before-claim → execenv(workdir) → pi --mode rpc 子进程        │
+│  → slot-before-claim → cwd 原地启动 pi --mode rpc 子进程              │
 │  → messages / complete | fail / cancel-ack（终态先落 outbox 再上报）  │
 └──────────────────────────────────────────────────────────────────────┘
 ```
@@ -112,7 +112,7 @@ daemon（`~/.nontica/config.yaml`，CLI 可用 `NONTICA_SERVER_URL` / `NONTICA_D
 | `server_url` | – | server 地址（必填） |
 | `daemon_token` | – | 与 server `DAEMON_TOKEN` 一致（必填） |
 | `max_concurrent` | `4` | runtime 级并发槽位 |
-| `workspaces_root` | `~/.nontica/workspaces` | worktree / outbox / 日志根目录 |
+| `workspaces_root` | `~/.nontica/workspaces` | daemon 本地状态根目录（终态 outbox、日志）；不再承载 worktree |
 | `poll_interval` | `5s` | HTTP claim 兜底轮询间隔 |
 | `heartbeat_interval` | `15s` | 心跳间隔 |
 | `cancel_poll_interval` | `5s` | 取消状态轮询间隔（WS 唤醒会立即补查） |
@@ -214,7 +214,6 @@ internal/service     claim 事务、fail + retry
 internal/daemonws    daemon WS hub（按 runtime 路由唤醒、心跳 ack、慢客户端逐出）
 internal/daemon      daemon 主循环、HTTP/WS 客户端、终态 outbox
 internal/agent       pi backend（RPC 模式、进程组清理、turn error 宽限、steer）
-internal/execenv     workdir 准备（git 仓库 → worktree）
 internal/protocol    daemon ↔ server 线协议
 internal/middleware  daemon token 认证
 internal/config      env 配置
@@ -233,7 +232,8 @@ deploy/docker-compose.yml
 - daemon 自身 SIGTERM 导致的 abort 归为 `agent_error`，不自动重试。
 - 插话靠 5s 轮询，WS `task_supplement_available` 唤醒尚未接入。
 - 单 workspace、静态 token；无 JWT / 多租户。
-- 仅支持 pi 作为执行后端；无 worktree GC。
+- 仅支持 pi 作为执行后端。
+- 任务在 `cwd` 原地执行：应用不建、不删 git worktree 与分支（v1 的自动 worktree 已移除）。同一仓库并发任务会互相干扰；需要隔离请把 `cwd` 指向已建好的 worktree，或在 agent 指令里让 agent 自己开。
 - agent 指令（system prompt 追加段）已支持：建 / 改 agent 时带 `instruction`（`POST /api/agents` / `PATCH /api/agents/{id}`，CLI 对应 `--instruction` / `--instruction-file`），daemon 每个任务以 `--append-system-prompt` 注入。
 - agent 配置变更（含指令）只对新领取的任务生效，运行中任务不受影响。
 - daemon 以 `--approve --no-mcp` 启动 pi（不再传 `--no-skills --no-approve`）：任务目录所在仓库被**一律信任**，用户级与仓库级 skills 自动发现，仓库 `.pi/settings.json` 里若配了 `packages` 会在启动时触发 `npm install`；仓库 `.pi/extensions` 与 `.pi/mcp.json` 仍以 `--no-extensions --no-mcp` 关闭，MCP 下发留待后续版本。

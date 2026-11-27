@@ -22,7 +22,6 @@ internal/
   uiws/              human-side WebSocket hub (GET /api/ws; snapshot/subscribe injected)
   daemon/            the machine agent: poll loop, pi execution, outbox, cancel watcher, config
   agent/             Backend interface + pi RPC implementation (stdlib only; multica-derived, attribution headers)
-  execenv/           workdir / worktree preparation
 pkg/db/
   queries/           sqlc sources          generated/  sqlc output (committed)
   migrations/        NNNSQL up/down pairs + runner

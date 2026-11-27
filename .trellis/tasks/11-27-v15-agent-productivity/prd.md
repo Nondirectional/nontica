@@ -1,4 +1,4 @@
-# v1.5：让 agent 真正能干活——任务附件、agent 配置页、可观测性、worktree 保留
+# v1.5：让 agent 真正能干活——任务附件、agent 配置页、可观测性
 
 ## Goal
 
@@ -8,7 +8,7 @@ v1（pi-scheduler-mvp）到 v1.1（pi-capabilities）解决了「任务能跑、
 
 ## Background
 
-- 现状（HEAD 830911f）：`execenv.Cleanup`（`internal/execenv/prepare.go:81-113`）在任务结束后立刻 `git worktree remove --force` + `branch -D nontica/<task-id>`，agent 产生的改动**全部丢弃**；非 git cwd 则原地改。
+- 现状（HEAD 830911f）：`execenv` 在 git cwd 下自动建 worktree，任务结束后立刻删 worktree + 分支，agent 产生的改动**全部丢弃**。**2026-11-27 决策反转**：应用不再控制 worktree——`internal/execenv` 已整体删除（任务 `11-27-no-worktree`），任务一律在 `cwd` 原地执行，改动直接落在用户仓库工作区；隔离由用户（cwd 指向 worktree）或 agent（指令里自己开）负责。
 - `task.result` JSONB 里已经存了 `TaskResult{output, session_id, work_dir, usage[]}`（`internal/protocol/messages.go:216-223`），但桌面端详情页只把 `result` 当一个 JSON 折叠（`TaskDetail.tsx:122-128`），`failure_reason` 没有任何展示。
 - `classifyExecuteFailure`（`internal/daemon/daemon.go:1139-1158`）已区分 `provider_network / provider_auth / provider_quota / agent_error / timeout`，但 server 重试白名单只有 `runtime_offline / runtime_recovery / timeout / provider_network`（`internal/service/task.go:34-39`）。
 - server 在 steer 时已 `NotifyTaskSupplement`（`internal/handler/task.go:346`），daemon `readTaskWakeupMessages`（`internal/daemon/wakeup.go:284-310`）只处理 `task_available / task_cancelled / heartbeat_ack`，**没接 `task_supplement_available`**，插话靠 5s 轮询（README 已知限制）。
@@ -33,30 +33,30 @@ v1（pi-scheduler-mvp）到 v1.1（pi-capabilities）解决了「任务能跑、
   - C2 详情页展示 `result.usage`（按 model 汇总 input / output / cache_read / cache_write）。
   - C3 daemon 接上 `daemon:task_supplement_available`，插话即时送达（去掉 5s 延迟）。
   - C4 重试白名单是否纳入 `provider_quota`（退避后重试）留子任务讨论；默认**不改**。
-- R4 **worktree 保留策略**（D）：任务结束后**不再删除分支** `nontica/<task-id>`；worktree 目录按可配置时长保留（daemon 配置 `worktree_retention`，默认如 `24h`），到期由 daemon 启动时与周期性 GC 清理；任务详情页显示分支名与「改动是否还在」。`completed` 与 `failed/cancelled` 是否区别对待由子任务决定。
+- ~~R4 worktree 保留策略（D）~~ → **被 `11-27-no-worktree` 取代**：应用零介入 git；`work_dir` 字段语义改为「实际执行目录」（= cwd）。
 - R5 README / spec 跟随各子任务更新。
 
 ## Acceptance Criteria（父任务级：端到端）
 
-- [ ] AC1 提交一个带 2 个附件文件的任务到 git 仓库 cwd → agent 在 worktree `.nontica/context/` 下读到这两个文件 → 完成后 `git branch --list 'nontica/*'` 能看到该任务分支，`git log` 含 agent 的提交（或工作区改动可见）。
+- [ ] AC1 提交一个带 2 个附件文件的任务到 git 仓库 cwd → agent 在 `<cwd>/.nontica/context/` 下读到这两个文件 → agent 的改动直接出现在该仓库工作区（无 worktree、无 `nontica/*` 分支）。
 - [ ] AC2 桌面端新建 agent、填 instruction、绑 runtime → 不重启任何进程 → 下一个任务带上指令（消息流里 agent 行为符合指令）。
 - [ ] AC3 任务详情页：一个因 API key 错误失败的任务显示「配置错误，不会自动重试」；一个成功任务显示 token 用量。
 - [ ] AC4 运行中任务，桌面端 steer → 1s 内消息流出现 user 消息（不再是 5s 轮询延迟）。
-- [ ] AC5 daemon 重启后，超过保留期的 worktree 被清理，未超期的保留；分支不受影响。
+- [x] AC5 对 git 仓库 cwd 提交任务：运行中 `git worktree list` 只有主 checkout、`git branch --list 'nontica/*'` 为空；结束后仓库无新分支 / 新 worktree。（`11-27-no-worktree`）
 - [ ] AC6 四个子任务各自归档，README / backend / frontend spec 同步更新。
 
 ## Task Map
 
 | 子任务 | 交付物 | 独立验收 | 依赖 |
 |---|---|---|---|
-| A `task-context-files` | task 表 `context_files JSONB`、`POST /api/tasks` 与 CLI 扩展、`ClaimedTask.context_files`、daemon 落盘 `.nontica/context/`、简报列清单 | 带附件任务 → worktree 内文件存在且 agent 读到 | 无（协议字段加在 `ClaimedTask`，与 pi-auto-discover 不冲突） |
+| A `task-context-files` | task 表 `context_files JSONB`、`POST /api/tasks` 与 CLI 扩展、`ClaimedTask.context_files`、daemon 落盘 `<cwd>/.nontica/context/`、简报列清单 | 带附件任务 → `<cwd>/.nontica/context/` 内文件存在且 agent 读到 | 无 |
 | B `desktop-agent-settings` | agent 新建 / 编辑对话框、instruction 多行编辑、runtime 下拉、保存后 `ui:agent` 刷新 | 桌面端建 agent → `GET /api/agents` 出现；改 instruction → 新任务生效 | 无（消费已有 API） |
 | C `task-observability` | 详情页 failure_reason 分级 + usage 展示；daemon `readTaskWakeupMessages` 接 supplement 唤醒 | AC3 + AC4 | 无 |
-| D `worktree-retention` | daemon 配置 `worktree_retention`；`execenv.Cleanup` 改为保留分支 + 延时删 worktree；启动 + 周期 GC；任务响应带 `branch`；详情页显示 | AC1 后半 + AC5 | 建议在 A 之后（A 也要动 `ClaimedTask` 与 `execenv`） |
+| ~~D `worktree-retention`~~ → `no-worktree` | 删除 `internal/execenv`；`handleTask` 直接用 `task.Cwd`；README / spec / 桌面端标签跟随 | AC5 | **已完成**（独立，不阻塞 A） |
 
 ## Out of Scope（v1.5）
 
 - skills 下发、MCP、extensions 放开、多 provider。
 - issue / project / inbox / 评论 / 看板 / 多租户。
 - 运行中任务热更新 agent 配置（pi 能力边界）。
-- worktree 改动的自动 PR / commit 归档到主分支（D 只负责「不丢」，怎么合回去是人来做）。
+- 任何 worktree / 分支管理（应用零介入 git）。

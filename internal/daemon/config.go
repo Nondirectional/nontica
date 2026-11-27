@@ -34,9 +34,11 @@ const (
 // Durations are parsed from YAML strings such as "5s" or from bare numbers
 // (interpreted as seconds).
 type Config struct {
-	ServerURL          string        `yaml:"server_url"`
-	DaemonToken        string        `yaml:"daemon_token"`
-	MaxConcurrent      int           `yaml:"max_concurrent"`
+	ServerURL     string `yaml:"server_url"`
+	DaemonToken   string `yaml:"daemon_token"`
+	MaxConcurrent int    `yaml:"max_concurrent"`
+	// WorkspacesRoot hosts daemon-local state (the terminal-report outbox and
+	// logs). It no longer holds worktrees: tasks run directly in task.Cwd.
 	WorkspacesRoot     string        `yaml:"workspaces_root"`
 	PollInterval       time.Duration `yaml:"poll_interval"`
 	HeartbeatInterval  time.Duration `yaml:"heartbeat_interval"`
