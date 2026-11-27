@@ -82,6 +82,14 @@ Never make a 409 mean "permanent failure" for a terminal report; that was the ca
 - `workspaces_root` therefore only hosts the terminal-report outbox (`.pending-terminal-reports/`) and logs; `task.work_dir` / `TaskResult.work_dir` keep their wire names but mean "directory pi ran in", which now always equals `cwd`.
 - Cost, accepted: two concurrent tasks on the same repo see each other's edits. Do not re-introduce a daemon-side worktree layer to fix that — document it and let the caller isolate via `cwd`.
 
+### Supplement delivery (since 11-28-task-observability)
+
+- A supplement is offered to the daemon as `daemon:task_supplement_available` (`protocol.TaskSupplementAvailablePayload{TaskID}`), a **content-free hint** like `task_available` / `task_cancelled`. The daemon never takes content from the socket; it calls `POST /api/daemon/tasks/{id}/supplements/claim` to fetch pending rows (initial call right after subscribe, then on every wake).
+- The per-task wake lives in `internal/daemon/wakeup.go` `taskSignal` (the former `cancelBroadcaster`, renamed because it now serves both the cancel watcher and the supplement poller): `Subscribe(taskID)` returns a single-use channel closed by `Trigger(taskID)` or `Broadcast()`. `supplementLoop` (`daemon.go`) keeps a **30s** fallback ticker (`supplementFallbackInterval`), so a lost hint costs at most one ticker period.
+- Routing: `readTaskWakeupMessages` routes by `payload.TaskID`; a missing/empty task id (server could not route) falls back to `supplementSignal.Broadcast()` so every running task polls and converges. Test: `internal/daemon/wakeup.go` / `wakeup_supplement_test.go`.
+- This is the same content-free-hint design as the claim/cancel paths and requires **no wire change** — only the daemon consumes the event it was already receiving but ignoring.
+
+---
 ### Agent instruction & task brief delivery (since 11-27-pi-capabilities)
 
 Contract — two `--append-system-prompt <file>` arguments, nothing else:

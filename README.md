@@ -230,7 +230,7 @@ deploy/docker-compose.yml
 - `~/.nontica/daemon.log` 无轮转；autostart 模式下 stderr 另有一份进 systemd journal（`journalctl --user -u nontica-daemon`），macOS 进 `~/.nontica/daemon.err.log`；Windows 不支持 autostart。
 - 开机即启动（无人登录）需要 `loginctl enable-linger $USER`，enable 只提示不代做。
 - daemon 自身 SIGTERM 导致的 abort 归为 `agent_error`，不自动重试。
-- 插话靠 5s 轮询，WS `task_supplement_available` 唤醒尚未接入。
+- 插话的 WS 唤醒是「尽力而为」：路由到具体任务时毫秒级拉取；WS 断开或服务端无法路由时退回 30s 轮询兜底。
 - 单 workspace、静态 token；无 JWT / 多租户。
 - 仅支持 pi 作为执行后端。
 - 任务在 `cwd` 原地执行：应用不建、不删 git worktree 与分支（v1 的自动 worktree 已移除）。同一仓库并发任务会互相干扰；需要隔离请把 `cwd` 指向已建好的 worktree，或在 agent 指令里让 agent 自己开。

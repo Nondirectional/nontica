@@ -1,0 +1,4 @@
+{"file": ".trellis/tasks/11-28-task-observability/prd.md", "reason": "Goal, D1–D7, R1–R10"}
+{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "Cancellation semantics, process handling, daemon goroutine hygiene"}
+{"file": ".trellis/spec/backend/database-guidelines.md", "reason": "Query conventions; FailTask result write"}
+{"file": ".trellis/spec/frontend/component-guidelines.md", "reason": "Message stream / detail panel component rules"}

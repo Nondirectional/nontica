@@ -85,13 +85,17 @@ WHERE id = @id AND status = 'running'
 RETURNING *;
 
 -- name: FailTask :one
+-- result carries the failed attempt's usage (and session / work_dir), so the
+-- tokens a 20-minute run burned before a 429 are not lost. A NULL @result
+-- keeps whatever an earlier attempt wrote.
 UPDATE task
 SET status = 'failed',
     completed_at = now(),
     error = @error,
     failure_reason = NULLIF(@failure_reason::text, ''),
     session_id = COALESCE(NULLIF(@session_id::text, ''), session_id),
-    work_dir = COALESCE(NULLIF(@work_dir::text, ''), work_dir)
+    work_dir = COALESCE(NULLIF(@work_dir::text, ''), work_dir),
+    result = COALESCE(sqlc.narg('result'), result)
 WHERE id = @id AND status IN ('dispatched', 'running')
 RETURNING *;
 

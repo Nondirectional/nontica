@@ -62,8 +62,9 @@ type Daemon struct {
 	mu       sync.RWMutex
 	runtimes map[string]Runtime
 
-	reports      *terminalReportStore
-	cancelSignal *cancelBroadcaster
+	reports          *terminalReportStore
+	cancelSignal     *taskSignal
+	supplementSignal *taskSignal
 
 	taskWG      sync.WaitGroup
 	activeTasks atomic.Int32
@@ -106,7 +107,8 @@ func New(cfg Config, logger *slog.Logger, backend agent.Backend) *Daemon {
 		logger:           logger,
 		backend:          backend,
 		runtimes:         make(map[string]Runtime),
-		cancelSignal:     newCancelBroadcaster(),
+		cancelSignal:     newTaskSignal(),
+		supplementSignal: newTaskSignal(),
 		runtimeSetCh:     make(chan struct{}, 1),
 		heartbeatStarted: make(map[string]struct{}),
 		processPIDs:      make(map[string]int),
@@ -863,19 +865,29 @@ func truncateRunes(s string, limit int) (string, bool) {
 	return string(runes[:limit]), true
 }
 
-// supplementLoop polls for steering messages while the agent is live.
-func (d *Daemon) supplementLoop(ctx context.Context, taskID string, session *agent.Session, taskLog *slog.Logger) {
-	d.pollSupplements(ctx, taskID, session, taskLog)
+// supplementFallbackInterval is the supplement poll cadence when no wakeup
+// arrives: the WS hint (daemon:task_supplement_available) is the fast path and
+// this ticker only covers a socket outage or a lost hint.
+const supplementFallbackInterval = 30 * time.Second
 
-	ticker := time.NewTicker(5 * time.Second)
+// supplementLoop delivers steering messages while the agent is live. Each
+// round subscribes to the per-task supplement signal before polling so a hint
+// that lands mid-poll is never missed; the woken channel is single-use, hence
+// the re-subscribe at the top of every iteration. The ticker is the fallback.
+func (d *Daemon) supplementLoop(ctx context.Context, taskID string, session *agent.Session, taskLog *slog.Logger) {
+	ticker := time.NewTicker(supplementFallbackInterval)
 	defer ticker.Stop()
 	for {
+		wake, unsubscribe := d.supplementSignal.subscribe(taskID)
+		d.pollSupplements(ctx, taskID, session, taskLog)
 		select {
 		case <-ctx.Done():
+			unsubscribe()
 			return
+		case <-wake:
 		case <-ticker.C:
-			d.pollSupplements(ctx, taskID, session, taskLog)
 		}
+		unsubscribe()
 	}
 }
 
@@ -904,7 +916,7 @@ func (d *Daemon) pollSupplements(ctx context.Context, taskID string, session *ag
 }
 
 // watchTaskCancellation polls the server and cancels the run when the task
-// reaches a terminal state or asks for cancellation. cancelSignal wakes it
+// reaches a terminal state or asks for cancellation. cancelSignal (a taskSignal) wakes it
 // immediately when the server pushes a hint.
 func (d *Daemon) watchTaskCancellation(ctx context.Context, taskID string, cancel context.CancelFunc, taskLog *slog.Logger) {
 	ticker := time.NewTicker(d.cfg.CancelPollInterval)

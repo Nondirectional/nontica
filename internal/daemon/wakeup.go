@@ -45,23 +45,26 @@ type taskWakeup struct {
 	runtimeID string
 }
 
-// cancelBroadcaster wakes task cancellation watchers. Broadcast wakes every
-// watcher (daemon:task_cancelled); trigger wakes only the watcher for one task
-// (heartbeat ack cancel_task_ids).
-type cancelBroadcaster struct {
+// taskSignal is a per-task wake multiplexer. Subscribe(taskID) hands back a
+// channel that is closed exactly once when Trigger(taskID) (a routed hint for
+// one task) or Broadcast() (an unroutable hint: wake everyone and let the
+// per-task poll converge) fires. Channels are single-use: a woken subscriber
+// must re-subscribe for the next event. Used by the cancel watcher
+// (daemon:task_cancelled) and the supplement poller (daemon:task_supplement_available).
+type taskSignal struct {
 	mu     sync.Mutex
 	global map[chan struct{}]struct{}
 	tasks  map[string]map[chan struct{}]struct{}
 }
 
-func newCancelBroadcaster() *cancelBroadcaster {
-	return &cancelBroadcaster{
+func newTaskSignal() *taskSignal {
+	return &taskSignal{
 		global: make(map[chan struct{}]struct{}),
 		tasks:  make(map[string]map[chan struct{}]struct{}),
 	}
 }
 
-func (b *cancelBroadcaster) subscribe(taskID string) (<-chan struct{}, func()) {
+func (b *taskSignal) subscribe(taskID string) (<-chan struct{}, func()) {
 	ch := make(chan struct{})
 	b.mu.Lock()
 	b.global[ch] = struct{}{}
@@ -95,7 +98,7 @@ func (b *cancelBroadcaster) subscribe(taskID string) (<-chan struct{}, func()) {
 }
 
 // Broadcast wakes every subscription.
-func (b *cancelBroadcaster) Broadcast() {
+func (b *taskSignal) Broadcast() {
 	b.mu.Lock()
 	for ch := range b.global {
 		close(ch)
@@ -106,7 +109,7 @@ func (b *cancelBroadcaster) Broadcast() {
 }
 
 // Trigger wakes only the subscriptions watching taskID.
-func (b *cancelBroadcaster) Trigger(taskID string) {
+func (b *taskSignal) Trigger(taskID string) {
 	if taskID == "" {
 		return
 	}
@@ -304,8 +307,21 @@ func (d *Daemon) readTaskWakeupMessages(conn *websocket.Conn, taskWakeups chan<-
 				break
 			}
 			// A missing task id means the server could not route the hint;
-			// wake every watcher so the 5s status poll still converges quickly.
+			// wake every watcher so the status poll still converges quickly.
 			d.cancelSignal.Broadcast()
+		case protocol.EventTaskSupplementAvailable:
+			var payload protocol.TaskSupplementAvailablePayload
+			if len(msg.Payload) > 0 {
+				if err := json.Unmarshal(msg.Payload, &payload); err != nil {
+					d.logger.Debug("task supplement websocket invalid payload", "error", err)
+					continue
+				}
+			}
+			if payload.TaskID != "" {
+				d.supplementSignal.Trigger(payload.TaskID)
+				break
+			}
+			d.supplementSignal.Broadcast()
 		case protocol.EventHeartbeatAck:
 			var ack protocol.DaemonHeartbeatAckPayload
 			if err := json.Unmarshal(msg.Payload, &ack); err != nil {

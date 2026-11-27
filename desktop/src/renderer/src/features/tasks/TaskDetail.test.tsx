@@ -197,3 +197,59 @@ describe('TaskDetail steer composer', () => {
     expect(screen.getByText('选择一个任务查看详情')).toBeInTheDocument()
   })
 })
+
+describe('TaskDetail failure & usage presentation (11-28-task-observability)', () => {
+  it('renders the config tier with explicit "不会自动重试" for provider_auth', () => {
+    const task: Task = {
+      ...terminalTask(),
+      id: 'task-auth-000003',
+      status: 'failed',
+      error: 'OpenAI API error (401) invalid_api_key',
+      failure_reason: 'provider_auth',
+    }
+    renderDetail(task)
+    expect(screen.getByText('凭据无效')).toBeTruthy()
+    expect(screen.getByText(/不会自动重试/)).toBeTruthy()
+    expect(screen.getByText('OpenAI API error (401) invalid_api_key')).toBeTruthy()
+  })
+
+  it('renders the retrying tier when a retryable reason still has attempts left', () => {
+    const task: Task = {
+      ...terminalTask(),
+      id: 'task-retry-000004',
+      status: 'failed',
+      error: 'connection reset',
+      failure_reason: 'provider_network',
+      attempt: 1,
+      max_attempts: 3,
+    }
+    renderDetail(task)
+    expect(screen.getByText('自动重试中')).toBeTruthy()
+    expect(screen.getByText(/已自动排队重试/)).toBeTruthy()
+  })
+
+  it('renders a per-model usage table with a total row for completed tasks', () => {
+    const task: Task = {
+      ...terminalTask(),
+      id: 'task-usage-000005',
+      result: {
+        output: 'done',
+        usage: [
+          { model: 'gpt-x', input: 1000, output: 500, cache_read: 200, cache_write: 0 },
+          { model: 'claude-y', input: 2000, output: 100, cache_read: 0, cache_write: 300 },
+        ],
+      },
+    }
+    renderDetail(task)
+    expect(screen.getByText('gpt-x')).toBeTruthy()
+    expect(screen.getByText('claude-y')).toBeTruthy()
+    expect(screen.getByText('全部模型')).toBeTruthy()
+    // 1000+2000 = 3000 input → "3.0k"
+    expect(screen.getByText('3.0k')).toBeTruthy()
+  })
+
+  it('renders no usage row when result has no usage', () => {
+    renderDetail({ ...terminalTask(), id: 'task-no-usage-000006', result: { output: 'x' } })
+    expect(screen.queryByText('用量')).toBeNull()
+  })
+})

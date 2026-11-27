@@ -151,6 +151,9 @@ type FailTaskInput struct {
 	FailureReason string
 	SessionID     string
 	WorkDir       string
+	// Result is the failed attempt's result JSONB (usage only); nil leaves the
+	// column untouched.
+	Result []byte
 }
 
 // FailTaskWithRetry fails a task and, when the failure reason is retryable and
@@ -176,6 +179,7 @@ func (s *Service) FailTaskWithRetry(
 		FailureReason: in.FailureReason,
 		SessionID:     in.SessionID,
 		WorkDir:       in.WorkDir,
+		Result:        in.Result,
 		ID:            id,
 	})
 	if errors.Is(err, pgx.ErrNoRows) {

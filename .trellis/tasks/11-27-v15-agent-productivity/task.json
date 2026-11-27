@@ -19,7 +19,10 @@
   "pr_url": null,
   "subtasks": [],
   "children": [
-    "11-27-no-worktree"
+    "11-27-no-worktree",
+    "11-28-task-observability",
+    "11-28-task-context-files",
+    "11-28-desktop-agent-settings"
   ],
   "parent": null,
   "relatedFiles": [],

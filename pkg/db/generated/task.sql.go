@@ -358,8 +358,9 @@ SET status = 'failed',
     error = $1,
     failure_reason = NULLIF($2::text, ''),
     session_id = COALESCE(NULLIF($3::text, ''), session_id),
-    work_dir = COALESCE(NULLIF($4::text, ''), work_dir)
-WHERE id = $5 AND status IN ('dispatched', 'running')
+    work_dir = COALESCE(NULLIF($4::text, ''), work_dir),
+    result = COALESCE($5, result)
+WHERE id = $6 AND status IN ('dispatched', 'running')
 RETURNING id, agent_id, runtime_id, source, status, priority, prompt, cwd, model, thinking_level, session_id, work_dir, attempt, max_attempts, parent_task_id, failure_reason, result, error, created_at, dispatched_at, started_at, completed_at, cancel_requested_at
 `
 
@@ -368,15 +369,20 @@ type FailTaskParams struct {
 	FailureReason string
 	SessionID     string
 	WorkDir       string
+	Result        []byte
 	ID            pgtype.UUID
 }
 
+// result carries the failed attempt's usage (and session / work_dir), so the
+// tokens a 20-minute run burned before a 429 are not lost. A NULL @result
+// keeps whatever an earlier attempt wrote.
 func (q *Queries) FailTask(ctx context.Context, arg FailTaskParams) (Task, error) {
 	row := q.db.QueryRow(ctx, failTask,
 		arg.Error,
 		arg.FailureReason,
 		arg.SessionID,
 		arg.WorkDir,
+		arg.Result,
 		arg.ID,
 	)
 	var i Task

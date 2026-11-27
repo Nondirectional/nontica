@@ -508,12 +508,30 @@ func (h *Handler) FailTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// A failed attempt still burned tokens: persist its usage so the UI can
+	// show what a 429 / timeout cost. Only the usage (plus session / work_dir)
+	// goes into result — a failure has no output.
+	var result []byte
+	if len(req.Usage) > 0 {
+		encoded, encErr := json.Marshal(protocol.TaskResult{
+			SessionID: req.SessionID,
+			WorkDir:   req.WorkDir,
+			Usage:     req.Usage,
+		})
+		if encErr != nil {
+			writeError(w, http.StatusInternalServerError, "failed to encode result")
+			return
+		}
+		result = encoded
+	}
+
 	ctx := r.Context()
 	task, transitioned, retry, err := h.Svc.FailTaskWithRetry(ctx, taskID, service.FailTaskInput{
 		Error:         sanitizeText(req.Error),
 		FailureReason: req.FailureReason,
 		SessionID:     req.SessionID,
 		WorkDir:       req.WorkDir,
+		Result:        result,
 	})
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to fail task")

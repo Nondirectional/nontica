@@ -15,6 +15,12 @@ import {
   IconX,
   JsonView,
   StatusDot,
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
 } from '@non/ui'
 import { useConfirm, useToast } from '@non/ui'
 import type { Task } from '../../../../shared/protocol'
@@ -22,6 +28,8 @@ import { getApi } from '../../api/client'
 import { useAgents } from '../../store/hooks'
 import { agentDisplayName } from './prompt-summary'
 import { taskStatusView, isTerminalStatus, isCancelRequested } from './task-status'
+import { failureReasonView } from './failure-reason'
+import { parseUsage, usageTotal, formatTokens, type UsageRow } from './usage-summary'
 import { formatAbsoluteTime } from './relative-time'
 import { MessageStream } from './MessageStream'
 import { Markdown } from './Markdown'
@@ -53,6 +61,78 @@ function timelineEntries(task: Task): TimelineEntry[] {
     { label: '开始', at: task.started_at ?? null },
     { label: '完成 / 失败 / 取消', at: task.completed_at ?? null },
   ]
+}
+
+/** Failure banner: tiered explanation of failure_reason, placed under the raw
+ * error text. config / quota are the two tiers the user must act on; they
+ * never auto-retry, so the copy says so explicitly. */
+function FailureBanner({ task }: { task: Task }) {
+  const view = failureReasonView(task)
+  if (view === null) return null
+  return (
+    <Banner tone={view.tone}>
+      <div className="flex flex-col gap-0.5">
+        <span className="flex items-center gap-2 text-sm font-medium">
+          <Badge variant={view.tone === 'danger' ? 'danger' : view.tone === 'warning' ? 'warning' : 'neutral'}>
+            {view.label}
+          </Badge>
+          {view.tier === 'retrying' ? '自动重试中' : null}
+        </span>
+        <span className="text-sm">{view.hint}</span>
+      </div>
+    </Banner>
+  )
+}
+
+const USAGE_COLUMNS: { key: keyof Omit<UsageRow, 'model' | 'total'>; label: string }[] = [
+  { key: 'input', label: 'input' },
+  { key: 'output', label: 'output' },
+  { key: 'cacheRead', label: 'cache_read' },
+  { key: 'cacheWrite', label: 'cache_write' },
+]
+
+/** Per-model usage table + total row; rendered only when result.usage exists. */
+function UsageTable({ rows }: { rows: UsageRow[] }) {
+  const total = usageTotal(rows)
+  return (
+    <Table className="text-xs">
+      <TableHeader>
+        <TableRow>
+          <TableHead>model</TableHead>
+          {USAGE_COLUMNS.map((c) => (
+            <TableHead key={c.key} className="text-right">
+              {c.label}
+            </TableHead>
+          ))}
+          <TableHead className="text-right">合计</TableHead>
+        </TableRow>
+      </TableHeader>
+      <TableBody>
+        {rows.map((r) => (
+          <TableRow key={r.model}>
+            <TableCell className="font-mono">{r.model}</TableCell>
+            {USAGE_COLUMNS.map((c) => (
+              <TableCell key={c.key} className="text-right font-mono">
+                {formatTokens(r[c.key])}
+              </TableCell>
+            ))}
+            <TableCell className="text-right font-mono">{formatTokens(r.total)}</TableCell>
+          </TableRow>
+        ))}
+        {rows.length > 1 ? (
+          <TableRow>
+            <TableCell className="font-medium">全部模型</TableCell>
+            {USAGE_COLUMNS.map((c) => (
+              <TableCell key={c.key} className="text-right font-mono">
+                {formatTokens(total[c.key])}
+              </TableCell>
+            ))}
+            <TableCell className="text-right font-mono">{formatTokens(total.total)}</TableCell>
+          </TableRow>
+        ) : null}
+      </TableBody>
+    </Table>
+  )
 }
 
 function TaskDetailView({ task, onClose }: { task: Task; onClose?: () => void }) {
@@ -115,6 +195,7 @@ function TaskDetailView({ task, onClose }: { task: Task; onClose?: () => void })
   }
 
   const resultValue = task.result
+  const usageRows = parseUsage(resultValue)
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -148,6 +229,7 @@ function TaskDetailView({ task, onClose }: { task: Task; onClose?: () => void })
             </span>
           </Banner>
         ) : null}
+        {task.status === 'failed' ? <FailureBanner task={task} /> : null}
 
         <dl className="divide-y divide-border">
           <MetaRow label="Prompt">
@@ -176,6 +258,16 @@ function TaskDetailView({ task, onClose }: { task: Task; onClose?: () => void })
           <MetaRow label="尝试">
             {task.attempt} / {task.max_attempts}
           </MetaRow>
+          {usageRows.length > 0 ? (
+            <MetaRow label="用量">
+              <div className="flex flex-col gap-2">
+                <UsageTable rows={usageRows} />
+                <span className="text-xs text-fg-subtle">
+                  cache_read / cache_write 是提示缓存命中与写入的 token，多数 provider 按更低价格计费。
+                </span>
+              </div>
+            </MetaRow>
+          ) : null}
           {resultValue !== null && resultValue !== undefined ? (
             <MetaRow label="结果">
               <Disclosure summary="查看结果 JSON" variant="plain">

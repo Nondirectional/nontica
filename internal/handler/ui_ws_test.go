@@ -625,3 +625,87 @@ func TestHandleUISubscribeValidation(t *testing.T) {
 		prev = row.Seq
 	}
 }
+
+// A failed attempt still burned tokens: FailTask must persist the reported
+// usage into result (and nothing else), while a fail without usage leaves the
+// column untouched.
+func TestFailTaskPersistsUsage(t *testing.T) {
+	pool := newTestPool(t)
+	notifier := &fakeNotifier{}
+	_, q, router := newUIHandler(t, pool, notifier)
+	agentID, runtimeID := seedAgentRuntime(t, q, 4, 4)
+	ctx := context.Background()
+
+	running := func(t *testing.T, prompt string) db.Task {
+		t.Helper()
+		task, err := q.CreateTask(ctx, db.CreateTaskParams{AgentID: agentID, Source: "api", Prompt: prompt, Cwd: "/tmp"})
+		if err != nil {
+			t.Fatalf("create task: %v", err)
+		}
+		if _, execErr := pool.Exec(ctx,
+			`UPDATE task SET status = 'dispatched', runtime_id = $1, dispatched_at = now() WHERE id = $2`,
+			runtimeID, task.ID); execErr != nil {
+			t.Fatalf("dispatch task: %v", execErr)
+		}
+		task, err = q.GetTask(ctx, task.ID)
+		if err != nil {
+			t.Fatalf("reload task: %v", err)
+		}
+		if _, err := q.StartTaskForClaim(ctx, db.StartTaskForClaimParams{
+			ID: task.ID, RuntimeID: runtimeID, DispatchedAt: task.DispatchedAt,
+		}); err != nil {
+			t.Fatalf("start task: %v", err)
+		}
+		return task
+	}
+
+	// 1. Fail with usage → result.usage persisted.
+	task := running(t, "fail with usage")
+	rec := postJSON(t, router,
+		"/api/daemon/tasks/"+uuidString(task.ID)+"/fail",
+		`{"error":"rate limited","failure_reason":"provider_quota","session_id":"sess-1","work_dir":"/repo","usage":[{"model":"m1","input":10,"output":2,"cache_read":3,"cache_write":0}]}`)
+	requireStatus(t, rec, http.StatusOK)
+	got, getErr := q.GetTask(ctx, task.ID)
+	if getErr != nil {
+		t.Fatalf("get task: %v", getErr)
+	}
+	if len(got.Result) == 0 {
+		t.Fatal("result is empty, want usage JSON")
+	}
+	var result struct {
+		Output    *string `json:"output"`
+		SessionID string  `json:"session_id"`
+		WorkDir   string  `json:"work_dir"`
+		Usage     []struct {
+			Model  string `json:"model"`
+			Input  int64  `json:"input"`
+			Output int64  `json:"output"`
+		} `json:"usage"`
+	}
+	if unmarshalErr := json.Unmarshal(got.Result, &result); unmarshalErr != nil {
+		t.Fatalf("decode result %s: %v", got.Result, unmarshalErr)
+	}
+	if result.Output != nil {
+		t.Fatalf("result.output = %q, want absent on a failure", *result.Output)
+	}
+	if result.SessionID != "sess-1" || result.WorkDir != "/repo" {
+		t.Fatalf("result session/work_dir = %q/%q", result.SessionID, result.WorkDir)
+	}
+	if len(result.Usage) != 1 || result.Usage[0].Model != "m1" || result.Usage[0].Input != 10 || result.Usage[0].Output != 2 {
+		t.Fatalf("result.usage = %+v", result.Usage)
+	}
+
+	// 2. Fail without usage → result stays NULL (not "{}" or "null").
+	task2 := running(t, "fail without usage")
+	rec = postJSON(t, router,
+		"/api/daemon/tasks/"+uuidString(task2.ID)+"/fail",
+		`{"error":"boom","failure_reason":"agent_error"}`)
+	requireStatus(t, rec, http.StatusOK)
+	got, getErr = q.GetTask(ctx, task2.ID)
+	if getErr != nil {
+		t.Fatalf("get task2: %v", getErr)
+	}
+	if len(got.Result) != 0 {
+		t.Fatalf("result = %s, want NULL when no usage was reported", got.Result)
+	}
+}
