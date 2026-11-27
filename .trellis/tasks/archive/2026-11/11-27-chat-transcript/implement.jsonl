@@ -1,0 +1,7 @@
+{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "Go 工具链/质量门、attribution 头、日志键约定——M2 改 pi.go stdout 循环与新增单测必须遵守"}
+{"file": ".trellis/spec/backend/index.md", "reason": "后端开发前检查清单与提交前质量项（M2 逐条过）"}
+{"file": ".trellis/spec/frontend/component-guidelines.md", "reason": "@non/ui 必配（commit pin、tokens.css、optimizeDeps exclude/include）、features/tasks 放置规则、Message stream 现有约定（pairToolCalls/500 窗口）、shiki 规则——M1/M3/M4 都在此基础上扩展"}
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "tsc/vitest/dev 命令、@non/ui 源码直出与 CSP 坑、测试规则——每个里程碑的验证命令来源"}
+{"file": ".trellis/spec/frontend/state-management.md", "reason": "useMessages/useSyncExternalStore 约定与「渲染期禁止裸 getter」规则——MessageStream 改造时不得退化"}
+{"file": ".trellis/tasks/11-27-chat-transcript/design.md", "reason": "唯一技术依据：§3 Go stdout hook 代码、§4.2 groupTurns 骨架与 §4.3 用例表、§5 组件树/光标规则、§6.2 Vite dedupe 与 §6.3 shiki 冲突处理、§7 ChatComposer props"}
+{"file": ".trellis/tasks/11-27-chat-transcript/implement.md", "reason": "M1–M4 执行清单、验证命令、回滚点"}
