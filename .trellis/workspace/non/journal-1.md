@@ -315,3 +315,30 @@ desktop.json mode/remote_url；远程模式不启动本地进程；Q1 证实 ren
 ### Status
 
 [OK] **Completed**
+
+
+## Session 6: pi-capabilities：agent 指令 / PATCH 端点 / 简报改走 --append-system-prompt
+<!-- trellis-session: v=2 fp=9df9c18247f44b0b -->
+
+**Date**: 2026-11-27
+**Task**: pi 能力解锁 v1：agent 指令、任务简报修复、安全默认、skills/MCP 预留列
+**Branch**: `feat/pi-capabilities`
+
+### Summary
+
+agent 从「裸 pi」变成可配置：迁移 002 加 instruction TEXT 与 skills/mcp/mcp_enabled 预留列；POST/PATCH /api/agents 读写指令，CLI 新增 `agent update` 与 `--instruction[-file]`、`agent list` 加 INSTR 列。daemon 每个任务把 nontica 简报与 agent 指令写成 0600 临时文件，经两个 `--append-system-prompt` 注入 pi（简报在前、指令在后），任务结束 defer 删除；删除了 execenv 的 ensureAgentsFile（仓库自带 AGENTS.md 时简报会被整个挡掉，且非 git 场景根本不写）。pi 固定追加 `--no-approve --no-skills --no-mcp`，不让仓库 .pi/* 与 daemon 用户的 skills/MCP 配置静默生效。范围按用户确认收窄：skills/MCP 只建列不实现，桌面端归任务 C。踩坑：(1) `COALESCE(sqlc.narg(...), col)` 表达不了「置 NULL」，PATCH `runtime_id: ""` 被静默吞掉——trellis-check 在库里实证抓到，修法是每个可清空列配一个 `clear_*` 布尔走 CASE WHEN；(2) sqlc 的 schema 写绝对路径会被再拼到 sqlc.yaml 目录后面，只能用相对目录；(3) 真 pi 在隔离 HOME 下报 provider_auth（凭据在 ~/.pi/agent/models.json 无回退），冒烟时对该进程设 PI_CODING_AGENT_DIR 指回真实目录；(4) `pkill -f '<串>'` 会匹配到执行它的 bash 自身，改 pid 文件。教训已沉淀到 backend spec（database-guidelines「Partial update with clear semantics」、quality-guidelines「Agent instruction & task brief delivery」）。门禁全绿：go build/vet/golangci-lint 0 issues，go test -race 10 包 ok，desktop typecheck + vitest 230 passed；假 pi 捕获 argv 与真 pi 端到端各验一遍，AC1–8 全部点验。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `1875b41` | feat(db): agent 指令列与可清空的部分更新 |
+| `df917ef` | feat(server): agent 指令 API 与 PATCH /api/agents/{id} |
+| `b83e8a8` | feat(daemon): agent 指令与任务简报经 --append-system-prompt 下发 |
+| `6f84c59` | feat(cli): agent update 与 --instruction |
+| `a867a3e` | docs: agent 指令 API、CLI 用法与 pi 启动参数 |
+| `9c0f013` | chore(trellis): pi-capabilities spec 与任务记录 |
+
+### Status
+
+[OK] **Completed**
