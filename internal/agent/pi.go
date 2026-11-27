@@ -109,8 +109,14 @@ func runContext(ctx context.Context, timeout time.Duration) (context.Context, co
 //	--session <path>    session log file (created upfront) or --no-session
 //	--no-extensions     no user extensions: no extension dialogs, no surprise
 //	                    tool registration in the first release
+//	--no-approve        non-interactive trust: never load protected project
+//	                    resources from the task directory
+//	--no-skills         don't auto-load user or project skills
+//	--no-mcp            don't connect user or project MCP servers
 //	--model <selector>  model selector, passed through verbatim
 //	--thinking <level>  per-agent reasoning level override
+//	--append-system-prompt <file>  prompt files (task brief, agent
+//	                    instruction), appended to Pi's system prompt in order
 //
 // The prompt is deliberately absent from argv; it arrives on stdin as a
 // "prompt" command. ExtraArgs are appended last so callers can add provider
@@ -122,12 +128,18 @@ func buildPiArgs(opts ExecOptions) []string {
 	} else {
 		args = append(args, "--no-session")
 	}
-	args = append(args, "--no-extensions")
+	args = append(args, "--no-extensions", "--no-approve", "--no-skills", "--no-mcp")
 	if model := strings.TrimSpace(opts.Model); model != "" {
 		args = append(args, "--model", model)
 	}
 	if opts.ThinkingLevel != "" {
 		args = append(args, "--thinking", opts.ThinkingLevel)
+	}
+	for _, path := range opts.AppendSystemPrompts {
+		if path == "" {
+			continue
+		}
+		args = append(args, "--append-system-prompt", path)
 	}
 	args = append(args, opts.ExtraArgs...)
 	return args

@@ -579,6 +579,20 @@ func (d *Daemon) handleTask(ctx context.Context, task protocol.ClaimedTask) {
 	}
 	defer execenv.Cleanup(env)
 
+	promptFiles, err := writePromptFiles(taskLog, task)
+	if err != nil {
+		taskLog.Error("write task prompt files failed", "error", err)
+		d.reportTerminal(ctx, terminalReportKindFail, task.ID, d.interruptedFailure(
+			ctx, task.ID, taskLog,
+			"write task prompt files: "+err.Error(),
+			"agent_error",
+			env.WorkDir,
+			"",
+		))
+		return
+	}
+	defer removePromptFiles(taskLog, promptFiles)
+
 	if err = d.client.StartTask(ctx, task.ID, task.RuntimeID, task.DispatchedAt); err != nil {
 		switch {
 		case errors.Is(err, ErrStaleClaim):
@@ -614,13 +628,14 @@ func (d *Daemon) handleTask(ctx context.Context, task protocol.ClaimedTask) {
 	}
 
 	session, err := d.backend.Execute(runCtx, task.Prompt, agent.ExecOptions{
-		Cwd:            env.WorkDir,
-		Model:          task.Model,
-		ThinkingLevel:  task.ThinkingLevel,
-		SessionPath:    sessionPath,
-		Timeout:        d.cfg.AgentTimeout,
-		ExecutablePath: d.cfg.PiExecutable,
-		Logger:         taskLog,
+		Cwd:                 env.WorkDir,
+		Model:               task.Model,
+		ThinkingLevel:       task.ThinkingLevel,
+		SessionPath:         sessionPath,
+		Timeout:             d.cfg.AgentTimeout,
+		AppendSystemPrompts: promptFiles,
+		ExecutablePath:      d.cfg.PiExecutable,
+		Logger:              taskLog,
 	})
 	if err != nil {
 		taskLog.Error("agent execute failed", "error", err)

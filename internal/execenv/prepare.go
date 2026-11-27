@@ -18,8 +18,6 @@ import (
 	"nontica/internal/protocol"
 )
 
-const agentsFileName = "AGENTS.md"
-
 // Environment is the resolved execution directory.
 type Environment struct {
 	WorkDir string
@@ -77,9 +75,6 @@ func Prepare(ctx context.Context, root string, task protocol.ClaimedTask) (*Envi
 	}
 
 	env := &Environment{WorkDir: workDir, RepoDir: cwd, IsWorktree: true, Branch: branch}
-	if err := ensureAgentsFile(workDir, task.Prompt); err != nil {
-		slog.Warn("write task AGENTS.md failed", "task_id", task.ID, "error", err)
-	}
 	return env, nil
 }
 
@@ -126,20 +121,4 @@ func isGitWorkTree(ctx context.Context, dir string) bool {
 func runGit(ctx context.Context, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, "git", args...)
 	return cmd.CombinedOutput()
-}
-
-// ensureAgentsFile writes a short task brief. An operator-provided AGENTS.md
-// always wins; it is never overwritten.
-func ensureAgentsFile(workDir, prompt string) error {
-	path := filepath.Join(workDir, agentsFileName)
-	if _, err := os.Stat(path); err == nil {
-		return nil
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	content := "# nontica task brief\n\n" +
-		"You are an agent scheduled by nontica. Work only inside this directory.\n" +
-		"When the task is complete, report the result in your final message.\n\n" +
-		"## Task\n\n" + prompt + "\n"
-	return os.WriteFile(path, []byte(content), 0o644)
 }

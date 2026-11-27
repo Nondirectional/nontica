@@ -275,7 +275,7 @@ func TestPiArgs(t *testing.T) {
 		{
 			name: "no session",
 			opts: ExecOptions{},
-			want: []string{"--mode", "rpc", "--no-session", "--no-extensions"},
+			want: []string{"--mode", "rpc", "--no-session", "--no-extensions", "--no-approve", "--no-skills", "--no-mcp"},
 		},
 		{
 			name: "session model thinking and extra args",
@@ -289,6 +289,7 @@ func TestPiArgs(t *testing.T) {
 				"--mode", "rpc",
 				"--session", "/tmp/nontica/pi-sessions/t1.jsonl",
 				"--no-extensions",
+				"--no-approve", "--no-skills", "--no-mcp",
 				"--model", "anthropic/claude-sonnet",
 				"--thinking", "high",
 				"--verbose",
@@ -297,7 +298,22 @@ func TestPiArgs(t *testing.T) {
 		{
 			name: "empty model and thinking are omitted",
 			opts: ExecOptions{SessionPath: "/tmp/s.jsonl", Model: "   ", ThinkingLevel: ""},
-			want: []string{"--mode", "rpc", "--session", "/tmp/s.jsonl", "--no-extensions"},
+			want: []string{"--mode", "rpc", "--session", "/tmp/s.jsonl", "--no-extensions", "--no-approve", "--no-skills", "--no-mcp"},
+		},
+		{
+			name: "append system prompts keep order and skip empty entries",
+			opts: ExecOptions{
+				SessionPath:         "/tmp/s.jsonl",
+				AppendSystemPrompts: []string{"/tmp/nontica-prompt-x/brief.md", "", "/tmp/nontica-prompt-x/agent.md"},
+			},
+			want: []string{
+				"--mode", "rpc",
+				"--session", "/tmp/s.jsonl",
+				"--no-extensions",
+				"--no-approve", "--no-skills", "--no-mcp",
+				"--append-system-prompt", "/tmp/nontica-prompt-x/brief.md",
+				"--append-system-prompt", "/tmp/nontica-prompt-x/agent.md",
+			},
 		},
 	}
 	for _, tt := range tests {

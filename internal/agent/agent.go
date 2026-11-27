@@ -93,6 +93,10 @@ type ExecOptions struct {
 	// EnableTaskSupplement is kept for interface parity. The MVP always runs
 	// Pi in RPC mode, so supplements are always available.
 	EnableTaskSupplement bool
+	// AppendSystemPrompts lists text files appended to Pi's system prompt
+	// via --append-system-prompt, in order. Files are owned by the caller
+	// and must be removed by it after the run.
+	AppendSystemPrompts []string
 	// ExtraArgs is appended verbatim to the argv (after daemon-owned flags).
 	ExtraArgs []string
 	// ExecutablePath overrides the pi binary. Empty means "pi" from PATH.

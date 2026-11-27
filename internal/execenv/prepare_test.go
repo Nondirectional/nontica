@@ -56,12 +56,9 @@ func TestPrepareCreatesWorktree(t *testing.T) {
 		t.Fatalf("worktree branch = %q, want %q", branch, env.Branch)
 	}
 
-	agents, err := os.ReadFile(filepath.Join(env.WorkDir, "AGENTS.md"))
-	if err != nil {
-		t.Fatalf("read AGENTS.md: %v", err)
-	}
-	if !strings.Contains(string(agents), "write a haiku") {
-		t.Fatalf("AGENTS.md does not contain the prompt:\n%s", agents)
+	agents, err := os.Stat(filepath.Join(env.WorkDir, "AGENTS.md"))
+	if !os.IsNotExist(err) {
+		t.Fatalf("worktree AGENTS.md should not exist (stat: %v), task brief now travels via --append-system-prompt", agents)
 	}
 
 	Cleanup(env)
@@ -82,26 +79,8 @@ func TestPrepareNonGitRunsInPlace(t *testing.T) {
 	if env.WorkDir != dir || env.IsWorktree {
 		t.Fatalf("env = %+v, want in-place cwd %s", env, dir)
 	}
-	if _, err := os.Stat(filepath.Join(dir, agentsFileName)); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(dir, "AGENTS.md")); !os.IsNotExist(err) {
 		t.Fatalf("AGENTS.md was written for a non-worktree task: %v", err)
-	}
-}
-
-func TestEnsureAgentsFileDoesNotOverwrite(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, agentsFileName)
-	if err := os.WriteFile(path, []byte("operator-owned instructions\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := ensureAgentsFile(dir, "task prompt"); err != nil {
-		t.Fatalf("ensureAgentsFile: %v", err)
-	}
-	content, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(content) != "operator-owned instructions\n" {
-		t.Fatalf("AGENTS.md was overwritten: %q", content)
 	}
 }
 
