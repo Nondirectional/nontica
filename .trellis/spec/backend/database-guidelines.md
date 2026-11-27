@@ -20,7 +20,8 @@ Generated code lives in `pkg/db/generated/` and is **committed**. Run `make sqlc
 
 ## Migrations
 
-- File naming: `NNN_short_name.up.sql` + matching `.down.sql`. `001_init` is the only migration so far.
+- File naming: `NNN_short_name.up.sql` + matching `.down.sql`. Applied so far: `001_init`, `002_agent_capabilities` (adds `agent.instruction / skills / mcp / mcp_enabled`).
+- `sqlc.yaml` points `schema` at the **directory** `pkg/db/migrations` (relative path only — sqlc appends it to the config's directory, an absolute path doubles). sqlc v1.31 reads every `*.sql` in order **including the `.down.sql` files**; `DROP COLUMN IF EXISTS` on a column the up file just added parses fine, so keep up/down pairs side by side and never add a down statement sqlc cannot parse (e.g. `DROP TABLE` of a table later files reference).
 - `make migrate` / `make migrate-down` wrap `go run ./cmd/migrate`. Applied versions are recorded in `schema_migrations(version, applied_at)`.
 - **No foreign keys** between domain tables (inherited from Multica). Relationships are application-level; `ON DELETE CASCADE` is therefore unavailable, so cleanup code must delete children explicitly (`task_message`, `task_supplement` before `task`).
 - If you add a `CONCURRENTLY` index it must be the only statement in its migration (it cannot run inside the multi-statement transaction `cmd/migrate` uses).
@@ -34,10 +35,28 @@ Generated code lives in `pkg/db/generated/` and is **committed**. Run `make sqlc
 | `override: go_type: "[]byte"` → "not a Go basic type" | sqlc wants a slice spec | `{type: "byte", slice: true}` |
 | `FOR UPDATE cannot be applied to the nullable side of an outer join` | `LEFT JOIN agent_runtime … FOR UPDATE SKIP LOCKED` | use `NOT EXISTS (…)` anti-join instead |
 | `FOR UPDATE SKIP LOCKED` on a subquery that `JOIN`s `agent_runtime` locks the runtime row too | lock propagates to joined tables | keep the locked subquery on `task` only; put agent/runtime checks inside `EXISTS (...)` |
+| `sqlc.yaml` `schema` as an absolute path → "file not found" at a doubled path | sqlc joins `schema` onto the `sqlc.yaml` directory | use the relative `pkg/db/migrations` |
 
 ---
 
 ## Query conventions
+
+### Partial update with "clear" semantics (PATCH endpoints)
+
+`COALESCE(sqlc.narg('col'), col)` implements "absent → keep" but **cannot express "set to NULL"**: a NULL parameter is indistinguishable from "not sent". Any PATCH whose contract says `""` clears the field needs an explicit flag per clearable column.
+
+```sql
+-- name: UpdateAgent :one
+UPDATE agent
+SET name = COALESCE(sqlc.narg('name'), name),                              -- NOT NULL, never cleared
+    model = CASE WHEN sqlc.arg('clear_model')::boolean THEN NULL ELSE COALESCE(sqlc.narg('model'), model) END,
+    runtime_id = CASE WHEN sqlc.arg('unset_runtime')::boolean THEN NULL ELSE COALESCE(sqlc.narg('runtime_id'), runtime_id) END,
+    ...
+```
+
+Handler mapping (`internal/handler/agent.go` `updateAgentParams`): request fields are **pointers**; `nil` → zero `pgtype` value (keep), `""` → raise the `Clear*` / `Unset*` bool and leave the value invalid, anything else → valid value. Use the `nullableText(s, &params.ClearX)` helper rather than hand-writing the three branches. The runtime existence check runs only when `params.RuntimeID.Valid && !params.UnsetRuntime`.
+
+The regression this prevents was real: the first cut mapped `runtime_id: ""` to a NULL `pgtype.UUID`, the COALESCE swallowed it, and the API silently ignored the unbind. `TestUpdateAgentNotifiesAgentUpserted` step 4 asserts the **column** (`row.RuntimeID.Valid == false`), not just the 200 — a status-only test would have passed the bug.
 
 - Every query has a `-- name: X :one|:many|:exec` line and a short comment explaining **why** when the SQL is non-obvious (claim CAS, retry whitelist).
 - Nullable columns map to `pgtype.Text` / `pgtype.Timestamptz` / `pgtype.UUID`; always check `.Valid` before `.String` / `.Time`.

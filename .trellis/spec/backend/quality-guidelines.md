@@ -77,6 +77,29 @@ Never make a 409 mean "permanent failure" for a terminal report; that was the ca
 - Terminal state is `agent_settled`, not `agent_end`. A turn ending with `stopReason=error` gets a 10-minute grace window because pi retries internally with the same stopReason.
 - **Message kinds** (`internal/agent/agent.go`): `text` / `thinking` (one `Message` **per pi delta** — the renderer's `transcript.ts` re-groups them; do not buffer here, that would kill streaming), `tool_use` / `tool_result` (per tool call), `status` / `error` (run-level), and `user`. `user` rows are produced **only** from pi's stdout `message_start` with `role: "user"` (`pi.go` `userMessageFromStart`, content via `piUserMessageText`), never from the request side: that single hook covers the initial prompt and every steer, reports the text pi actually queued (an input handler may rewrite a steer), and a `handled` (consumed) steer correctly produces no row. `protocol.TaskMessage.Type` is a plain `string` with no whitelist anywhere on the server, so a new kind needs no protocol/DB change — but the renderer's `pair-tool-calls.ts` must learn it or it renders as a status line (see frontend component-guidelines §Message stream). `TestPiUserMessageReported` pins the event shape (string content, `[{type:"text",text}]` content, `role=assistant` → nothing, malformed → nothing).
 
+### Agent instruction & task brief delivery (since 11-27-pi-capabilities)
+
+Contract — two `--append-system-prompt <file>` arguments, nothing else:
+
+```go
+// internal/agent/agent.go
+type ExecOptions struct {
+    ...
+    // AppendSystemPrompts lists text files appended to Pi's system prompt via
+    // --append-system-prompt, in order. Files are owned by the caller and must
+    // be removed by it after the run.
+    AppendSystemPrompts []string
+}
+```
+
+- `buildPiArgs` order is fixed and **tested** (`TestPiArgs`): `--mode rpc` → session → `--no-extensions --no-approve --no-skills --no-mcp` → `--model` → `--thinking` → one `--append-system-prompt <path>` per `AppendSystemPrompts[i]` (empty string skipped) → `ExtraArgs`. The three `--no-*` flags are **not** configurable through `ExecOptions` in v1: omitting `--approve` lets a user setting `defaultProjectTrust=always` silently load a repo's `.pi/*`, and the daemon must not depend on the daemon user's `~/.pi/agent/skills|mcp.json`.
+- The daemon (`internal/daemon/daemon.go` `handleTask`) writes the files **after** `execenv.Prepare` succeeds and **before** `StartTask`: `writePromptFiles(taskLog, task)` → `[brief.md, agent-instruction.md?]` under `os.MkdirTemp("", "nontica-prompt-")`, mode `0600`, `defer removePromptFiles(taskLog, files)`. The brief is always written (git worktree or not); the instruction file only when `task.AgentInstruction != ""`. Both cleanup helpers take the `task_id`-bound logger so a leftover is attributable.
+- Why files instead of argv text: pi's `resolvePromptInput` reads a flag value **as a file when the string happens to name an existing path**, so instruction text passed inline could be swapped for a file's contents; a path we created is unambiguous. Why not the worktree's `AGENTS.md` (the pre-11-27 behaviour): pi loads the repo's own `AGENTS.md` from cwd and every ancestor and the old `ensureAgentsFile` returned early when one existed, so the brief vanished on exactly the repos that had conventions; `--append-system-prompt` is additive and lands **after** `project_context` in the assembled prompt (repo conventions → nontica brief → agent instruction).
+- Why not `--system-prompt`: it **replaces** the whole default preamble (tool docs, safety text). Never use it for agent instructions.
+- `ClaimedTask.AgentInstruction` (`agent_instruction`, `omitempty`) is the only wire addition; old daemons ignore it, a new daemon against an old server just runs without instructions. Config changes apply to **newly claimed tasks only** — pi's RPC surface has no command to change the system prompt of a running process (`research/pi-capabilities.md` D).
+- `agentResponse.Instruction` is `*string` + `omitempty`, and NULL and `''` both render as absent (`instructionPtr`). `PATCH /api/agents/{id}` broadcasts `ui:agent` **after** the row is written, exactly like `POST`.
+- End-to-end proof recipe (fake pi captures argv): point `pi_executable` at a script that appends `sys.argv[1:]` to a log file and answers the RPC `prompt` with `message_start/update/end` + `agent_end` + `agent_settled`; run the daemon with `HOME=<scratch>` so `~/.nontica/daemon.id` and the session dir are isolated. A **real** pi under an isolated `HOME` fails with `provider_auth` because credentials live in `~/.pi/agent/models.json` (there is no fallback) — set `PI_CODING_AGENT_DIR=$HOME/.pi/agent` for that process to reuse the real credentials read-only.
+
 ### Goroutine hygiene in the daemon
 
 - Every task goroutine has `defer recover()` that logs the stack and reports `failed(agent_error)`; one panic must not take down sibling tasks.

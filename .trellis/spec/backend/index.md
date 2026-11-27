@@ -6,6 +6,8 @@
 
 - [ ] Read [Quality Guidelines](./quality-guidelines.md) §Toolchain (PATH, GOPROXY, lint/test gate) before running anything
 - [ ] Touching SQL or the task state machine? Read [Database Guidelines](./database-guidelines.md) §Query conventions (lock order, CAS, retry whitelist, orphan recovery)
+- [ ] Writing a PATCH endpoint that can clear a nullable column? Read [Database Guidelines](./database-guidelines.md#partial-update-with-clear-semantics-patch-endpoints) — `COALESCE` alone cannot set NULL; use the `clear_*` flag pattern
+- [ ] Changing how pi is launched or what reaches its system prompt? Read [Quality Guidelines](./quality-guidelines.md#agent-instruction--task-brief-delivery-since-11-27-pi-capabilities) §Agent instruction & task brief delivery — files via `--append-system-prompt`, never `--system-prompt`, never the worktree `AGENTS.md`
 - [ ] Porting code from Multica? Add the attribution header (see Quality §Attribution)
 - [ ] Run `sqlc generate` after editing `pkg/db/queries/*.sql`; commit `pkg/db/generated`
 - [ ] Adding a CLI command or OS-integrating code (service managers, files under `~/.config`, `~/Library`)? Read [Directory Structure](./directory-structure.md) §Platform seams + §Ownership marker — external commands go through `runCommand`, files carry the ownership marker, tests isolate `HOME`

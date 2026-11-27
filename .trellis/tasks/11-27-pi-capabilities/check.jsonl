@@ -1,0 +1,5 @@
+{"file":".trellis/spec/backend/index.md","reason":"Quality Check 清单：golangci-lint、-race 测试、ui:* 广播在 commit 之后、cmd/nontica 的 darwin/windows vet"}
+{"file":".trellis/spec/backend/database-guidelines.md","reason":"检查迁移 002 有 up/down、sqlc generated 已提交、UpdateAgent 使用 COALESCE(sqlc.narg) 飨格"}
+{"file":".trellis/spec/backend/quality-guidelines.md","reason":"检查 HTTP 状态码矩阵（400/404）、日志键约定、goroutine/defer 清理规则"}
+{"file":".trellis/tasks/11-27-pi-capabilities/prd.md","reason":"验收标准 AC1–AC8 逐条核对"}
+{"file":".trellis/tasks/11-27-pi-capabilities/design.md","reason":"argv 顺序、ExecOptions 契约、PATCH 指针语义、临时文件 0600 与清理——检查实现是否偏离设计"}
