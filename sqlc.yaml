@@ -2,7 +2,7 @@ version: "2"
 
 sql:
   - engine: "postgresql"
-    schema: "pkg/db/migrations/001_init.up.sql"
+    schema: "pkg/db/migrations"
     queries: "pkg/db/queries"
     gen:
       go:

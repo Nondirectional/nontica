@@ -18,6 +18,10 @@ type Agent struct {
 	MaxConcurrentTasks int32
 	CreatedAt          pgtype.Timestamptz
 	UpdatedAt          pgtype.Timestamptz
+	Instruction        pgtype.Text
+	Skills             []byte
+	Mcp                []byte
+	McpEnabled         bool
 }
 
 type AgentRuntime struct {

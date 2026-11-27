@@ -12,10 +12,9 @@ import (
 )
 
 const createAgent = `-- name: CreateAgent :one
-
-INSERT INTO agent (name, provider, model, thinking_level, runtime_id, max_concurrent_tasks)
-VALUES ($1, $2, $3, $4, $5, $6)
-RETURNING id, name, provider, model, thinking_level, runtime_id, max_concurrent_tasks, created_at, updated_at
+INSERT INTO agent (name, provider, model, thinking_level, runtime_id, max_concurrent_tasks, instruction)
+VALUES ($1, $2, $3, $4, $5, $6, $7)
+RETURNING id, name, provider, model, thinking_level, runtime_id, max_concurrent_tasks, created_at, updated_at, instruction, skills, mcp, mcp_enabled
 `
 
 type CreateAgentParams struct {
@@ -25,10 +24,9 @@ type CreateAgentParams struct {
 	ThinkingLevel      pgtype.Text
 	RuntimeID          pgtype.UUID
 	MaxConcurrentTasks int32
+	Instruction        pgtype.Text
 }
 
-// Queries for the agent table.
-// Derived from Multica (https://github.com/multica-ai/multica).
 func (q *Queries) CreateAgent(ctx context.Context, arg CreateAgentParams) (Agent, error) {
 	row := q.db.QueryRow(ctx, createAgent,
 		arg.Name,
@@ -37,6 +35,7 @@ func (q *Queries) CreateAgent(ctx context.Context, arg CreateAgentParams) (Agent
 		arg.ThinkingLevel,
 		arg.RuntimeID,
 		arg.MaxConcurrentTasks,
+		arg.Instruction,
 	)
 	var i Agent
 	err := row.Scan(
@@ -49,12 +48,16 @@ func (q *Queries) CreateAgent(ctx context.Context, arg CreateAgentParams) (Agent
 		&i.MaxConcurrentTasks,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Instruction,
+		&i.Skills,
+		&i.Mcp,
+		&i.McpEnabled,
 	)
 	return i, err
 }
 
 const getAgent = `-- name: GetAgent :one
-SELECT id, name, provider, model, thinking_level, runtime_id, max_concurrent_tasks, created_at, updated_at FROM agent WHERE id = $1
+SELECT id, name, provider, model, thinking_level, runtime_id, max_concurrent_tasks, created_at, updated_at, instruction, skills, mcp, mcp_enabled FROM agent WHERE id = $1
 `
 
 func (q *Queries) GetAgent(ctx context.Context, id pgtype.UUID) (Agent, error) {
@@ -70,12 +73,16 @@ func (q *Queries) GetAgent(ctx context.Context, id pgtype.UUID) (Agent, error) {
 		&i.MaxConcurrentTasks,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Instruction,
+		&i.Skills,
+		&i.Mcp,
+		&i.McpEnabled,
 	)
 	return i, err
 }
 
 const getAgentByName = `-- name: GetAgentByName :one
-SELECT id, name, provider, model, thinking_level, runtime_id, max_concurrent_tasks, created_at, updated_at FROM agent WHERE name = $1 ORDER BY created_at ASC LIMIT 1
+SELECT id, name, provider, model, thinking_level, runtime_id, max_concurrent_tasks, created_at, updated_at, instruction, skills, mcp, mcp_enabled FROM agent WHERE name = $1 ORDER BY created_at ASC LIMIT 1
 `
 
 func (q *Queries) GetAgentByName(ctx context.Context, name string) (Agent, error) {
@@ -91,12 +98,16 @@ func (q *Queries) GetAgentByName(ctx context.Context, name string) (Agent, error
 		&i.MaxConcurrentTasks,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Instruction,
+		&i.Skills,
+		&i.Mcp,
+		&i.McpEnabled,
 	)
 	return i, err
 }
 
 const listAgents = `-- name: ListAgents :many
-SELECT id, name, provider, model, thinking_level, runtime_id, max_concurrent_tasks, created_at, updated_at FROM agent ORDER BY created_at DESC
+SELECT id, name, provider, model, thinking_level, runtime_id, max_concurrent_tasks, created_at, updated_at, instruction, skills, mcp, mcp_enabled FROM agent ORDER BY created_at DESC
 `
 
 func (q *Queries) ListAgents(ctx context.Context) ([]Agent, error) {
@@ -118,6 +129,10 @@ func (q *Queries) ListAgents(ctx context.Context) ([]Agent, error) {
 			&i.MaxConcurrentTasks,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.Instruction,
+			&i.Skills,
+			&i.Mcp,
+			&i.McpEnabled,
 		); err != nil {
 			return nil, err
 		}
@@ -132,31 +147,44 @@ func (q *Queries) ListAgents(ctx context.Context) ([]Agent, error) {
 const updateAgent = `-- name: UpdateAgent :one
 UPDATE agent
 SET name = COALESCE($1, name),
-    model = COALESCE($2, model),
-    thinking_level = COALESCE($3, thinking_level),
-    runtime_id = COALESCE($4, runtime_id),
-    max_concurrent_tasks = COALESCE($5, max_concurrent_tasks),
+    -- COALESCE cannot tell "absent" from "explicitly cleared": the clear_*
+    -- booleans are only true when the caller sent an empty string.
+    model = CASE WHEN $2::boolean THEN NULL ELSE COALESCE($3, model) END,
+    thinking_level = CASE WHEN $4::boolean THEN NULL ELSE COALESCE($5, thinking_level) END,
+    runtime_id = CASE WHEN $6::boolean THEN NULL ELSE COALESCE($7, runtime_id) END,
+    max_concurrent_tasks = COALESCE($8, max_concurrent_tasks),
+    instruction = CASE WHEN $9::boolean THEN NULL ELSE COALESCE($10, instruction) END,
     updated_at = now()
-WHERE id = $6
-RETURNING id, name, provider, model, thinking_level, runtime_id, max_concurrent_tasks, created_at, updated_at
+WHERE id = $11
+RETURNING id, name, provider, model, thinking_level, runtime_id, max_concurrent_tasks, created_at, updated_at, instruction, skills, mcp, mcp_enabled
 `
 
 type UpdateAgentParams struct {
 	Name               pgtype.Text
+	ClearModel         bool
 	Model              pgtype.Text
+	ClearThinkingLevel bool
 	ThinkingLevel      pgtype.Text
+	UnsetRuntime       bool
 	RuntimeID          pgtype.UUID
 	MaxConcurrentTasks pgtype.Int4
+	ClearInstruction   bool
+	Instruction        pgtype.Text
 	ID                 pgtype.UUID
 }
 
 func (q *Queries) UpdateAgent(ctx context.Context, arg UpdateAgentParams) (Agent, error) {
 	row := q.db.QueryRow(ctx, updateAgent,
 		arg.Name,
+		arg.ClearModel,
 		arg.Model,
+		arg.ClearThinkingLevel,
 		arg.ThinkingLevel,
+		arg.UnsetRuntime,
 		arg.RuntimeID,
 		arg.MaxConcurrentTasks,
+		arg.ClearInstruction,
+		arg.Instruction,
 		arg.ID,
 	)
 	var i Agent
@@ -170,6 +198,10 @@ func (q *Queries) UpdateAgent(ctx context.Context, arg UpdateAgentParams) (Agent
 		&i.MaxConcurrentTasks,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Instruction,
+		&i.Skills,
+		&i.Mcp,
+		&i.McpEnabled,
 	)
 	return i, err
 }
