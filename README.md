@@ -54,6 +54,13 @@ max_concurrent: 2
 EOF
 ./bin/nontica daemon start --foreground --config /tmp/nontica.yaml
 
+# 想让 daemon 后台常驻（不占终端、登录即启动）：
+mkdir -p ~/.nontica && cp /tmp/nontica.yaml ~/.nontica/config.yaml
+./bin/nontica daemon autostart enable --config ~/.nontica/config.yaml   # 写 systemd user unit（无 systemd 则 XDG；macOS 为 LaunchAgent）
+./bin/nontica daemon autostart start                                   # 仅 systemd：现在就拉起（之后 kill -9 也会自动重启）
+./bin/nontica daemon autostart status --json                           # present / enabled / managed / mechanism / location / command
+./bin/nontica daemon autostart disable                                 # 卸载注册；不会停止正在运行的 daemon
+
 # 终端 3：提交任务
 ./bin/nontica runtime list
 ./bin/nontica task create "在当前目录创建 hello.txt，然后只回复 DONE" --cwd /tmp/demo
@@ -159,7 +166,7 @@ pnpm -C desktop dist        # 打包 → desktop/release/nontica-<version>.AppIm
    - 已有 nontica server 在跑：**直接复用**，不再拉起第二个；
    - 端口被别的程序占用：状态「异常（端口被占用）」；
    - 否则自己拉起 `nontica-server`，等 health 通过（≤ 15s）。
-3. 拉起 `nontica daemon start --foreground`（配置写在 `~/.nontica/desktop-daemon.yaml`）。
+3. 拉起 `nontica daemon start --foreground`（配置写在 `~/.nontica/desktop-daemon.yaml`）。若已用 `nontica daemon autostart enable` 常驻 daemon，请改用远程客户端模式连接，不要在 desktop 里再开托管（同一 `daemon.id` 会抢任务）。
 
 连不上数据库时界面显示「数据库不可达」并给出上面的 Docker 命令；改好 `database_url` 后点「重启服务」。
 server / daemon 的 stdout+stderr 逐行追加到 `~/.nontica/desktop.log`，界面右上「日志」可看尾部。
@@ -189,7 +196,7 @@ pnpm -C desktop typecheck && pnpm -C desktop test  # 桌面应用质量门
 
 ```
 cmd/server           HTTP server（人类 API + daemon API + WS hub 装配 + runtime sweeper）
-cmd/nontica          CLI：daemon start / task / agent / runtime
+cmd/nontica          CLI：daemon start / daemon autostart / task / agent / runtime
 cmd/migrate          编号 SQL 迁移执行器
 internal/handler     HTTP handlers（含 /api/daemon/ws）
 internal/service     claim 事务、fail + retry
@@ -208,7 +215,10 @@ deploy/docker-compose.yml
 
 ## 已知限制（首期）
 
-- daemon 收到 `runtime_gone` 只报错不自动重新注册（需重启 daemon）。
+- daemon 收到 `runtime_gone` 会自动重新注册（1 分钟节流），无需重启；只有配置缺失 / `daemon.id` 损坏才会退出，交给 systemd `Restart=on-failure`（5 次 / 2 分钟限流）。
+- `daemon autostart` 注册的 daemon 与 desktop「本机托管」模式拉起的 daemon 共用 `~/.nontica/daemon.id`：两者连同一个 server 会抢任务，请二选一（desktop 远程客户端模式下不拉本地 daemon，天然不冲突）。
+- `~/.nontica/daemon.log` 无轮转；autostart 模式下 stderr 另有一份进 systemd journal（`journalctl --user -u nontica-daemon`），macOS 进 `~/.nontica/daemon.err.log`；Windows 不支持 autostart。
+- 开机即启动（无人登录）需要 `loginctl enable-linger $USER`，enable 只提示不代做。
 - daemon 自身 SIGTERM 导致的 abort 归为 `agent_error`，不自动重试。
 - 插话靠 5s 轮询，WS `task_supplement_available` 唤醒尚未接入。
 - 单 workspace、静态 token；无 JWT / 多租户。
