@@ -17,9 +17,12 @@ export interface WindowHooks {
   showStatus(): void
   restartServices(): Promise<void>
   quitApp(): Promise<void>
+  /** True in remote-client mode: the tray offers 重新连接 instead of 重启服务. */
+  isRemote(): boolean
 }
 
 let tray: Tray | null = null
+let trayHooks: WindowHooks | null = null
 let win: BrowserWindow | null = null
 let quitting = false
 
@@ -93,10 +96,24 @@ export function createTray(h: WindowHooks): void {
   const image = nativeImage.createFromBuffer(TRAY_PNG_16)
   tray = new Tray(image)
   tray.setToolTip('nontica')
+  trayHooks = h
+  applyTrayMenu()
+  tray.on('double-click', () => focusWindow())
+}
+
+/** Rebuild the context menu so the mode-dependent label follows the config. */
+export function updateTrayMenu(): void {
+  if (!tray || !trayHooks) return
+  applyTrayMenu()
+}
+
+function applyTrayMenu(): void {
+  if (!tray || !trayHooks) return
+  const h = trayHooks
   const menu = Menu.buildFromTemplate([
     { label: '显示主窗口', click: () => focusWindow() },
     {
-      label: '重启服务',
+      label: h.isRemote() ? '重新连接' : '重启服务',
       click: () => {
         void h.restartServices()
       },
@@ -110,7 +127,6 @@ export function createTray(h: WindowHooks): void {
     },
   ])
   tray.setContextMenu(menu)
-  tray.on('double-click', () => focusWindow())
 }
 
 export function destroyTray(): void {

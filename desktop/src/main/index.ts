@@ -8,6 +8,7 @@ import { AppLog } from './log'
 import {
   createWindow,
   createTray,
+  updateTrayMenu,
   focusWindow,
   installAppMenu,
   quitGracefully,
@@ -38,11 +39,14 @@ async function main(): Promise<void> {
   installAppMenu()
 
   function broadcastStatus(): void {
+    const status = supervisor.getStatus()
     for (const win of BrowserWindow.getAllWindows()) {
       if (!win.isDestroyed()) {
-        win.webContents.send('nontica:status', supervisor.getStatus())
+        win.webContents.send('nontica:status', status)
       }
     }
+    // The tray label depends on the mode; rebuild it on every status push.
+    updateTrayMenu()
   }
 
   const supervisor = new Supervisor({ onStatus: broadcastStatus, log })
@@ -64,6 +68,7 @@ async function main(): Promise<void> {
     showStatus: () => focusWindow(),
     restartServices,
     quitApp: quit,
+    isRemote: () => supervisor.isRemote,
   })
 
   app.on('before-quit', (event) => {
@@ -75,11 +80,16 @@ async function main(): Promise<void> {
 
   app.on('activate', () => focusWindow())
 
+  // Start the supervisor BEFORE the window exists: the renderer builds its
+  // realtime client from its very first getStatus(), and until start() has
+  // loaded desktop.json that answer is the built-in default (local hosting,
+  // loopback). A remote client would briefly dial 127.0.0.1 and retarget.
+  // In remote mode start() only reads the config, so this costs nothing.
+  await supervisor.start(app.isPackaged, process.resourcesPath, app.getAppPath())
+
   // Renderer URL for dev (electron-vite sets ELECTRON_RENDERER_URL).
   const rendererUrl = process.env.ELECTRON_RENDERER_URL ?? null
   createWindow(join(__dirname, '../preload/index.cjs'), rendererUrl, rendererIndexPath())
-
-  await supervisor.start(app.isPackaged, process.resourcesPath, app.getAppPath())
 
   log.app('nontica desktop 已启动')
 }

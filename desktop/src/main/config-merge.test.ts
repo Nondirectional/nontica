@@ -1,12 +1,14 @@
 // Tests for desktop.json merge, sanitization and patch rules.
 
 import { describe, expect, it } from 'vitest'
-import { applyConfigDefaults, sanitizeConfig, parseConfigPatch, type DesktopConfig } from './config-merge'
+import { applyConfigDefaults, sanitizeConfig, parseConfigPatch, isRemoteUrl, type DesktopConfig } from './config-merge'
 
 const base: DesktopConfig = {
   database_url: '',
   bind_addr: '127.0.0.1',
   port: 8080,
+  mode: 'local',
+  remote_url: '',
   daemon_token: 'tok',
   human_token: '',
   max_concurrent: 4,
@@ -19,6 +21,8 @@ describe('applyConfigDefaults', () => {
       database_url: '',
       bind_addr: '127.0.0.1',
       port: 8080,
+      mode: 'local',
+      remote_url: '',
       daemon_token: '',
       human_token: '',
       max_concurrent: 4,
@@ -35,6 +39,8 @@ describe('applyConfigDefaults', () => {
       pi_executable: '/usr/local/bin/pi',
       daemon_token: 'abc',
       human_token: 'h',
+      mode: 'remote',
+      remote_url: 'http://10.147.17.1:8080',
       port_bad: 'ignored',
     })
     expect(cfg.database_url).toBe('postgres://x')
@@ -44,6 +50,8 @@ describe('applyConfigDefaults', () => {
     expect(cfg.pi_executable).toBe('/usr/local/bin/pi')
     expect(cfg.daemon_token).toBe('abc')
     expect(cfg.human_token).toBe('h')
+    expect(cfg.mode).toBe('remote')
+    expect(cfg.remote_url).toBe('http://10.147.17.1:8080')
   })
 
   it('falls back per-field on corrupt values', () => {
@@ -52,11 +60,15 @@ describe('applyConfigDefaults', () => {
       bind_addr: '',
       max_concurrent: -3,
       pi_executable: 42,
+      mode: 'hardline',
+      remote_url: 42,
     })
     expect(cfg.port).toBe(8080)
     expect(cfg.bind_addr).toBe('127.0.0.1')
     expect(cfg.max_concurrent).toBe(4)
     expect(cfg.pi_executable).toBe('pi')
+    expect(cfg.mode).toBe('local')
+    expect(cfg.remote_url).toBe('')
   })
 
   it('tolerates non-object input', () => {
@@ -72,6 +84,12 @@ describe('sanitizeConfig', () => {
     expect(JSON.stringify(pub)).not.toContain('SECRET-HUMAN')
     expect(pub.has_daemon_token).toBe(true)
     expect(pub.has_human_token).toBe(true)
+  })
+
+  it('passes mode / remote_url through', () => {
+    const pub = sanitizeConfig({ ...base, mode: 'remote', remote_url: 'https://nontica.example.com' })
+    expect(pub.mode).toBe('remote')
+    expect(pub.remote_url).toBe('https://nontica.example.com')
   })
 
   it('reports false for empty tokens', () => {
@@ -125,6 +143,67 @@ describe('parseConfigPatch', () => {
     expect(next?.database_url).toBe('postgres://z')
     expect(next?.bind_addr).toBe('10.147.17.10')
     expect(next?.pi_executable).toBe('pi')
+  })
+
+  it('applies mode patches', () => {
+    expect(parseConfigPatch(base, { mode: 'remote', remote_url: 'http://10.147.17.1:8080' })?.mode).toBe('remote')
+    expect(parseConfigPatch(base, { mode: 'local' })?.mode).toBe('local')
+    expect(parseConfigPatch(base, { mode: 'hardline' })).toBeNull()
+    expect(parseConfigPatch(base, { mode: 42 })).toBeNull()
+    expect(parseConfigPatch(base, { mode: null })).toBeNull()
+  })
+
+  it('validates remote_url strictly', () => {
+    // Accepts http/https bases, optional trailing slash, trimmed.
+    expect(parseConfigPatch(base, { remote_url: 'http://10.147.17.1:8080' })?.remote_url).toBe('http://10.147.17.1:8080')
+    expect(parseConfigPatch(base, { remote_url: '  https://nontica.example.com/  ' })?.remote_url).toBe('https://nontica.example.com')
+    // Wrong scheme.
+    expect(parseConfigPatch(base, { remote_url: 'ws://10.0.0.1:8080' })).toBeNull()
+    expect(parseConfigPatch(base, { remote_url: 'ftp://10.0.0.1' })).toBeNull()
+    // userinfo / path / query / hash would leak into the built URLs.
+    expect(parseConfigPatch(base, { remote_url: 'http://user:pass@10.0.0.1:8080' })).toBeNull()
+    expect(parseConfigPatch(base, { remote_url: 'http://10.0.0.1:8080/api' })).toBeNull()
+    expect(parseConfigPatch(base, { remote_url: 'http://10.0.0.1:8080/?x=1' })).toBeNull()
+    expect(parseConfigPatch(base, { remote_url: 'http://10.0.0.1:8080#frag' })).toBeNull()
+    // Wrong types.
+    expect(parseConfigPatch(base, { remote_url: 42 })).toBeNull()
+    // Empty is allowed in local mode.
+    expect(parseConfigPatch(base, { remote_url: '' })?.remote_url).toBe('')
+  })
+
+  it('a hand-edited remote mode without an address falls back to local', () => {
+    const cfg = applyConfigDefaults({ mode: 'remote', remote_url: '' })
+    expect(cfg.mode).toBe('local')
+    expect(cfg.remote_url).toBe('')
+    const trimmed = applyConfigDefaults({ mode: 'remote', remote_url: '  http://10.147.17.1:8080/  ' })
+    expect(trimmed.mode).toBe('remote')
+    expect(trimmed.remote_url).toBe('http://10.147.17.1:8080')
+  })
+
+  it('isRemoteUrl rejects a missing host and out-of-range ports', () => {
+    expect(isRemoteUrl('http://10.147.17.1:8080')).toBe(true)
+    expect(isRemoteUrl('http://h:65535')).toBe(true)
+    expect(isRemoteUrl('http://.')).toBe(false) // hostname "." dials nothing
+    expect(isRemoteUrl('http://h:0')).toBe(false)
+    expect(isRemoteUrl('http://h:70000')).toBe(false) // new URL() throws on >65535
+  })
+
+  it('rejects mode=remote with an empty remote_url after merging', () => {
+    // Direct patch.
+    expect(parseConfigPatch(base, { mode: 'remote' })).toBeNull()
+    // base already remote, patch only clears the url.
+    const remote: DesktopConfig = { ...base, mode: 'remote', remote_url: 'http://10.147.17.1:8080' }
+    expect(parseConfigPatch(remote, { remote_url: '' })).toBeNull()
+    // Existing remote config stays valid when untouched.
+    expect(parseConfigPatch(remote, { port: 9090 })?.remote_url).toBe('http://10.147.17.1:8080')
+  })
+
+  it('isRemoteUrl covers the same shapes the patch rule accepts', () => {
+    expect(isRemoteUrl('http://10.147.17.1:8080')).toBe(true)
+    expect(isRemoteUrl('https://nontica.example.com/')).toBe(true)
+    expect(isRemoteUrl('')).toBe(false)
+    expect(isRemoteUrl('http://u@h')).toBe(false)
+    expect(isRemoteUrl('http://h/path')).toBe(false)
   })
 
   it('accepts IPv6 listen addresses, bare and bracketed', () => {

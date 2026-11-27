@@ -104,6 +104,32 @@ describe('state machine', () => {
     expect(canTransition('running', 'stopped')).toBe(false) // must go through stopping
     expect(canTransition('unavailable', 'running')).toBe(false)
   })
+
+  it('enters remote-client mode only from stopped and leaves it through stopping', () => {
+    // local → remote: start() with mode=remote short-circuits to remote.
+    expect(canTransition('stopped', 'remote')).toBe(true)
+    // remote → local: stop() walks remote → stopping → stopped, then start().
+    expect(canTransition('remote', 'stopping')).toBe(true)
+    expect(canTransition('remote', 'stopped')).toBe(false)
+    expect(canTransition('remote', 'migrating')).toBe(false)
+    expect(canTransition('remote', 'running')).toBe(false)
+    // No other state may jump straight into remote.
+    for (const state of Object.keys(STATE_TRANSITIONS) as (keyof typeof STATE_TRANSITIONS)[]) {
+      if (state === 'stopped') continue
+      expect(
+        STATE_TRANSITIONS[state].includes('remote'),
+        `no ${state} → remote edge`,
+      ).toBe(false)
+    }
+    // Round trip stopped → remote → stopping → stopped → migrating.
+    expect(canTransition('stopping', 'stopped')).toBe(true)
+  })
+
+  it('labels the remote state and gives it an empty status message', () => {
+    expect(STATE_LABELS.remote).toBe('远程连接')
+    expect(statusMessage('remote', null)).toBe('')
+    expect(STATE_TRANSITIONS.remote.length).toBeGreaterThan(0)
+  })
 })
 
 describe('status messages', () => {

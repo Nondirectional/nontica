@@ -16,7 +16,7 @@ import { access, constants, writeFile, mkdir } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import net from 'node:net'
 
-import type { SupervisorState, SupervisorReason, SupervisorStatus } from '../shared/types'
+import type { SupervisorState, SupervisorReason, SupervisorStatus, DesktopMode } from '../shared/types'
 import {
   buildWsUrl,
   buildHttpUrl,
@@ -34,6 +34,7 @@ import {
   MIGRATE_TIMEOUT_MS,
   clampPort,
 } from './supervisor-logic'
+import { buildRemoteUrls, hostLabel } from './remote'
 import { loadDesktopConfig, saveDesktopConfig, patchDesktopConfig, publicConfig, renderDaemonYaml, desktopDaemonConfigPath } from './config'
 import type { PublicDesktopConfig, DesktopConfigPatch } from '../shared/types'
 import type { AppLog } from './log'
@@ -57,6 +58,8 @@ export class Supervisor {
     database_url: '',
     bind_addr: '127.0.0.1',
     port: 8080,
+    mode: 'local',
+    remote_url: '',
     daemon_token: '',
     human_token: '',
     max_concurrent: 4,
@@ -73,18 +76,43 @@ export class Supervisor {
 
   // --- status plumbing ---------------------------------------------------------
 
-  private emit(): void {
-    this.seq += 1
-    this.hooks.onStatus({
+  /** True while this instance runs in remote-client mode (no children). */
+  get isRemote(): boolean {
+    return this.cfg.mode === 'remote'
+  }
+
+  /** Remote-client URLs from the configured target; null in local mode. */
+  private remoteUrls(): { httpUrl: string; wsUrl: string } | null {
+    if (this.cfg.mode !== 'remote' || this.cfg.remote_url === '') return null
+    return buildRemoteUrls(this.cfg.remote_url, this.cfg.human_token)
+  }
+
+  private statusObject(): SupervisorStatus {
+    const remote = this.remoteUrls()
+    const base = {
       state: this.state,
       reason: this.reason,
       port: clampPort(this.cfg.port),
+      mode: this.cfg.mode satisfies DesktopMode,
+      serverOwned: this.serverOwned,
+      message: statusMessage(this.state, this.reason),
+    }
+    if (remote) {
+      // Remote client: URLs point at the configured target; bindAddr carries
+      // the display host so the header can show 远程：<host>.
+      return { ...base, bindAddr: hostLabel(remote.httpUrl), wsUrl: remote.wsUrl, httpUrl: remote.httpUrl }
+    }
+    return {
+      ...base,
       bindAddr: this.cfg.bind_addr,
       wsUrl: buildWsUrl(this.cfg.bind_addr, clampPort(this.cfg.port), this.cfg.human_token),
       httpUrl: buildHttpUrl(this.cfg.bind_addr, clampPort(this.cfg.port)),
-      serverOwned: this.serverOwned,
-      message: statusMessage(this.state, this.reason),
-    })
+    }
+  }
+
+  private emit(): void {
+    this.seq += 1
+    this.hooks.onStatus(this.statusObject())
   }
 
   private setState(next: SupervisorState, reason: SupervisorReason = null): void {
@@ -105,16 +133,7 @@ export class Supervisor {
   }
 
   getStatus(): SupervisorStatus {
-    return {
-      state: this.state,
-      reason: this.reason,
-      port: clampPort(this.cfg.port),
-      bindAddr: this.cfg.bind_addr,
-      wsUrl: buildWsUrl(this.cfg.bind_addr, clampPort(this.cfg.port), this.cfg.human_token),
-      httpUrl: buildHttpUrl(this.cfg.bind_addr, clampPort(this.cfg.port)),
-      serverOwned: this.serverOwned,
-      message: statusMessage(this.state, this.reason),
-    }
+    return this.statusObject()
   }
 
   // --- binaries ----------------------------------------------------------------
@@ -154,12 +173,25 @@ export class Supervisor {
   }
 
   private async startInner(packaged: boolean, resourcesPath: string, appPath: string): Promise<void> {
-    this.emit()
-    if (!(await this.resolveBinaries(packaged, resourcesPath, appPath))) return
-
+    // Remote-client mode: no local children at all. Load the config first so
+    // the emitted status carries the remote URLs, and short-circuit before
+    // resolveBinaries — a remote controller may not have the Go binaries.
     const cfg = await loadDesktopConfig()
     this.cfg = cfg
     this.emit()
+    if (cfg.mode === 'remote') {
+      if (cfg.remote_url === '') {
+        // applyConfigDefaults already turns this shape into local mode; this
+        // is a belt-and-braces guard for a config object built elsewhere.
+        this.hooks.log.app('mode=remote 但 remote_url 为空，不启动任何进程')
+        return
+      }
+      this.serverOwned = false
+      this.hooks.log.app(`远程客户端模式：连接 ${cfg.remote_url}，不启动本地进程`)
+      this.setState('remote')
+      return
+    }
+    if (!(await this.resolveBinaries(packaged, resourcesPath, appPath))) return
 
     const dsn = cfg.database_url || process.env.DATABASE_URL || ''
     if (!dsn) {
@@ -217,7 +249,12 @@ export class Supervisor {
     this.setState('running')
   }
 
-  /** Stop children in reverse order; borrowed servers are left alone. */
+  /**
+   * Stop children in reverse order; borrowed servers are left alone. Safe in
+   * remote mode too: both kills are no-ops when procs are null, and the
+   * remote→stopping edge exists so a mode switch back to local can re-enter
+   * the normal start path from stopped.
+   */
   async stop(): Promise<void> {
     if (this.stopping) return
     this.stopping = true
@@ -235,6 +272,24 @@ export class Supervisor {
   /** Restart: full cycle when we own the server, daemon-only otherwise. */
   async restart(packaged: boolean, resourcesPath: string, appPath: string): Promise<void> {
     if (this.stopping) return
+    if (this.cfg.mode === 'remote') {
+      if (this.state !== 'remote') {
+        // Just switched local → remote: children may still be alive. Stop
+        // (kills them, running → stopping → stopped), then start() reloads
+        // the config and short-circuits into the remote state.
+        await this.stop()
+        await this.start(packaged, resourcesPath, appPath)
+        return
+      }
+      // Already remote: nothing to bounce; re-emit so the renderer picks up
+      // the current remote URLs and reconnects. Only this.cfg counts — a
+      // disk-side hand edit takes effect on the next app start.
+      this.hooks.log.app('远程模式重新连接')
+      this.emit()
+      return
+    }
+    // mode !== 'remote' is guaranteed by the early return above, so the old
+    // borrowed check (running + not owned) cannot fire in remote mode.
     const borrowed = !this.serverOwned && this.state === 'running'
     if (borrowed) {
       // Only bounce the daemon; the server is not ours.
@@ -247,7 +302,7 @@ export class Supervisor {
     await this.start(packaged, resourcesPath, appPath)
   }
 
-  /** Force-kill everything (app quit path). */
+  /** Force-kill everything (app quit path). Null-safe no-ops in remote mode. */
   async killAll(): Promise<void> {
     await this.killDaemon()
     await this.killServer()
@@ -264,6 +319,8 @@ export class Supervisor {
     if (!next) return null
     this.cfg = next
     await saveDesktopConfig(this.cfg)
+    // In remote mode this only refreshes the status (URLs may have changed);
+    // the actual reconnect happens when the renderer calls restart().
     this.emit()
     return publicConfig(this.cfg)
   }

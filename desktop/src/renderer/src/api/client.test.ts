@@ -82,4 +82,36 @@ describe('HumanApi', () => {
     const api = new HumanApi(() => 'http://127.0.0.1:8080')
     await expect(api.cancelTask('t')).rejects.toMatchObject({ status: 502, message: 'HTTP 502' })
   })
+
+  it('sends Authorization: Bearer when the token provider yields a token', async () => {
+    const fetchMock = okFetch({ id: 'task-1' })
+    vi.stubGlobal('fetch', fetchMock)
+    const api = new HumanApi(() => 'http://10.147.17.1:8080', () => 'tok-1')
+    await api.createTask({ prompt: 'x', cwd: '/tmp' })
+    const [, init] = fetchMock.mock.calls[0] as [string, RequestInit]
+    expect((init.headers as Record<string, string>).Authorization).toBe('Bearer tok-1')
+  })
+
+  it('omits Authorization when the token provider yields null or empty', async () => {
+    const fetchMock = okFetch({ agents: [] })
+    vi.stubGlobal('fetch', fetchMock)
+    const api = new HumanApi(
+      () => 'http://127.0.0.1:8080',
+      async () => null,
+    )
+    await api.listAgents()
+    const firstInit = (fetchMock.mock.calls[0] as [string, RequestInit])[1]
+    expect((firstInit.headers as Record<string, string>).Authorization).toBeUndefined()
+
+    const api2 = new HumanApi(() => 'http://127.0.0.1:8080', () => '')
+    await api2.listAgents()
+    const secondInit = (fetchMock.mock.calls[1] as [string, RequestInit])[1]
+    expect((secondInit.headers as Record<string, string>).Authorization).toBeUndefined()
+  })
+
+  it('raises ApiError(401) when the server rejects the token', async () => {
+    vi.stubGlobal('fetch', okFetch({ error: 'unauthorized' }, 401))
+    const api = new HumanApi(() => 'http://127.0.0.1:8080', () => 'bad-token')
+    await expect(api.cancelTask('t')).rejects.toMatchObject({ name: 'ApiError', status: 401 })
+  })
 })

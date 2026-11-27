@@ -5,6 +5,9 @@
 // window.nontica bridge, so these shapes are the IPC contract. Keep them in
 // sync with src/main/* — both sides import this file.
 
+/** Connection mode of the desktop app (desktop.json "mode"). */
+export type DesktopMode = 'local' | 'remote'
+
 /** Supervisor process states, mirroring src/main/supervisor-logic.ts. */
 export type SupervisorState =
   | 'unavailable'
@@ -17,6 +20,7 @@ export type SupervisorState =
   | 'degraded'
   | 'db-unreachable'
   | 'stopping'
+  | 'remote'
 
 /** Reason attached to a degraded/db-unreachable/unavailable status. */
 export type SupervisorReason =
@@ -33,6 +37,8 @@ export type SupervisorReason =
 export interface SupervisorStatus {
   state: SupervisorState
   reason: SupervisorReason
+  /** Connection mode: local hosting vs remote client. */
+  mode: DesktopMode
   /** Server port (config value), present once config has loaded. */
   port: number
   /** Fully qualified ws:// URL for GET /api/ws (token already appended). */
@@ -52,6 +58,8 @@ export interface PublicDesktopConfig {
   database_url: string
   bind_addr: string
   port: number
+  mode: DesktopMode
+  remote_url: string
   has_daemon_token: boolean
   has_human_token: boolean
   max_concurrent: number
@@ -63,6 +71,8 @@ export interface DesktopConfigPatch {
   database_url?: string
   bind_addr?: string
   port?: number
+  mode?: DesktopMode
+  remote_url?: string
   human_token?: string
   max_concurrent?: number
   pi_executable?: string

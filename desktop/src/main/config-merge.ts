@@ -1,10 +1,14 @@
 // Pure desktop-config helpers: defaults merge, sanitization, patch parsing.
 // No electron / node APIs so vitest can exercise every rule.
 
+import type { DesktopMode } from '../shared/types'
+
 export interface DesktopConfig {
   database_url: string
   bind_addr: string
   port: number
+  mode: DesktopMode
+  remote_url: string
   daemon_token: string
   human_token: string
   max_concurrent: number
@@ -15,6 +19,8 @@ export interface PublicDesktopConfig {
   database_url: string
   bind_addr: string
   port: number
+  mode: DesktopMode
+  remote_url: string
   has_daemon_token: boolean
   has_human_token: boolean
   max_concurrent: number
@@ -25,6 +31,8 @@ const DEFAULTS: DesktopConfig = {
   database_url: '',
   bind_addr: '127.0.0.1',
   port: 8080,
+  mode: 'local',
+  remote_url: '',
   daemon_token: '',
   human_token: '',
   max_concurrent: 4,
@@ -66,10 +74,17 @@ export function applyConfigDefaults(raw: unknown): DesktopConfig {
   const src = (typeof raw === 'object' && raw !== null ? raw : {}) as Record<string, unknown>
   const port = asNumber(src.port)
   const maxConcurrent = asNumber(src.max_concurrent)
+  const remoteUrl = typeof src.remote_url === 'string' ? src.remote_url.trim().replace(/\/+$/, '') : DEFAULTS.remote_url
+  // "remote" without an address is not a mode we can act on: parseConfigPatch
+  // refuses it from the settings page, and a hand-edited file falls back to
+  // local hosting here instead of a status that says 远程 but dials loopback.
+  const mode = (src.mode === 'remote' && remoteUrl !== '') || src.mode === 'local' ? src.mode : DEFAULTS.mode
   return {
     database_url: asString(src.database_url) ?? DEFAULTS.database_url,
     bind_addr: (asString(src.bind_addr) ?? '').trim() || DEFAULTS.bind_addr,
     port: port !== undefined && port >= 1 && port <= 65535 ? Math.trunc(port) : DEFAULTS.port,
+    mode,
+    remote_url: mode === 'remote' ? remoteUrl : DEFAULTS.remote_url,
     daemon_token: asString(src.daemon_token) ?? DEFAULTS.daemon_token,
     human_token: asString(src.human_token) ?? DEFAULTS.human_token,
     max_concurrent:
@@ -86,6 +101,8 @@ export function sanitizeConfig(cfg: DesktopConfig): PublicDesktopConfig {
     database_url: cfg.database_url,
     bind_addr: cfg.bind_addr,
     port: cfg.port,
+    mode: cfg.mode,
+    remote_url: cfg.remote_url,
     has_daemon_token: cfg.daemon_token !== '',
     has_human_token: cfg.human_token !== '',
     max_concurrent: cfg.max_concurrent,
@@ -98,9 +115,33 @@ export interface ConfigPatchInput {
   database_url?: unknown
   bind_addr?: unknown
   port?: unknown
+  mode?: unknown
+  remote_url?: unknown
   human_token?: unknown
   max_concurrent?: unknown
   pi_executable?: unknown
+}
+
+/**
+ * A remote server base URL and nothing more: http(s) scheme, no userinfo,
+ * no path ("/" alone is tolerated), no query / hash. Anything else would
+ * leak into the wsUrl/httpUrl built from it.
+ */
+export function isRemoteUrl(v: string): boolean {
+  if (v === '') return false
+  let u: URL
+  try {
+    u = new URL(v)
+  } catch {
+    return false
+  }
+  if (u.protocol !== 'http:' && u.protocol !== 'https:') return false
+  if (u.username !== '' || u.password !== '') return false
+  if (!/[A-Za-z0-9]/.test(u.hostname)) return false // "http://." parses but dials nothing
+  if (u.port !== '' && (Number(u.port) < 1 || Number(u.port) > 65535)) return false
+  if (u.pathname !== '' && u.pathname !== '/') return false
+  if (u.search !== '' || u.hash !== '') return false
+  return true
 }
 
 /**
@@ -133,6 +174,20 @@ export function parseConfigPatch(cfg: DesktopConfig, patch: unknown): DesktopCon
     if (port === undefined || port < 1 || port > 65535) return null
     next.port = Math.trunc(port)
   }
+  if (src.mode !== undefined) {
+    if (src.mode !== 'local' && src.mode !== 'remote') return null
+    next.mode = src.mode
+  }
+  if (src.remote_url !== undefined) {
+    if (typeof src.remote_url !== 'string') return null
+    const remoteUrl = src.remote_url.trim().replace(/\/+$/, '')
+    // Empty is fine in local mode (and the merged-result check below rejects
+    // mode=remote with an empty url).
+    if (remoteUrl !== '' && !isRemoteUrl(remoteUrl)) return null
+    next.remote_url = remoteUrl
+  }
+  // A remote client without a target cannot start.
+  if (next.mode === 'remote' && next.remote_url === '') return null
   if (src.human_token !== undefined) {
     if (typeof src.human_token !== 'string') return null
     next.human_token = src.human_token.trim()

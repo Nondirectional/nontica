@@ -2,7 +2,7 @@
 // reconnect, snapshot handling, ping/pong and server-restart reconnect.
 
 import { describe, expect, it, beforeEach } from 'vitest'
-import { RealtimeClient, type WSClientOptions } from './ws'
+import { RealtimeClient, connectRealtime, type WSClientOptions } from './ws'
 import { RealtimeStore } from '../store/realtime'
 import {
   EventUISnapshot,
@@ -278,5 +278,110 @@ describe('server restart', () => {
     client.connect()
     FakeSocket.instances[0].close()
     expect(env.scheduled).toHaveLength(1)
+  })
+})
+
+describe('retarget', () => {
+  it('closes the old socket, dials the new URL, and resets ever-opened', () => {
+    const env = makeEnv()
+    const client = new RealtimeClient(env.opts('ws://old/api/ws'))
+    client.connect()
+    const first = FakeSocket.instances[0]
+    first.open()
+    expect(env.store.getWsEverOpened()).toBe(true)
+
+    client.retarget('ws://new/api/ws')
+    expect(client.url).toBe('ws://new/api/ws')
+    expect(first.closed).toBe(true)
+    expect(env.scheduled).toHaveLength(0) // immediate, no backoff timer
+    expect(env.store.getWsEverOpened()).toBe(false) // judged against the NEW target
+    expect(env.store.getWsState()).toBe('reconnecting')
+
+    const second = FakeSocket.instances[1]
+    expect(second.url).toBe('ws://new/api/ws')
+    second.open()
+    expect(env.store.getWsState()).toBe('open')
+    expect(env.store.getWsEverOpened()).toBe(true)
+  })
+
+  it('a pending reconnect timer is cancelled by retarget', () => {
+    const env = makeEnv()
+    const client = new RealtimeClient(env.opts('ws://old/api/ws'))
+    client.connect()
+    FakeSocket.instances[0].close() // schedules a backoff reconnect
+    expect(env.scheduled).toHaveLength(1)
+
+    client.retarget('ws://new/api/ws')
+    env.flushTimers() // the old timer must not fire a dial to the old URL
+    expect(FakeSocket.instances).toHaveLength(2)
+    expect(FakeSocket.instances[1].url).toBe('ws://new/api/ws')
+  })
+})
+
+describe('status channel lifecycle', () => {
+  it('close() unwinds the nontica:status subscription', () => {
+    let listener: ((status: unknown) => void) | null = null
+    let unsubscribed = 0
+    Object.defineProperty(window, 'nontica', {
+      configurable: true,
+      value: {
+        onStatus: (cb: (status: unknown) => void) => {
+          listener = cb
+          return () => {
+            unsubscribed += 1
+          }
+        },
+      },
+    })
+    const env = makeEnv()
+    const client = new RealtimeClient(env.opts('ws://old/api/ws'))
+    client.connect()
+    client.attachStatusChannel(() => {})
+    client.attachStatusChannel(() => {}) // replaces, must not double-subscribe
+    expect(unsubscribed).toBe(1)
+    client.close()
+    expect(unsubscribed).toBe(2)
+    expect(listener).not.toBeNull()
+  })
+})
+
+describe('status channel semantics', () => {
+  function withBridge(): { push: (status: Record<string, unknown>) => void; unsubscribed: () => number } {
+    let listener: ((status: unknown) => void) | null = null
+    let unsubscribed = 0
+    Object.defineProperty(window, 'nontica', {
+      configurable: true,
+      value: {
+        onStatus: (cb: (status: unknown) => void) => {
+          listener = cb
+          return () => {
+            unsubscribed += 1
+          }
+        },
+      },
+    })
+    return { push: (status) => listener?.(status), unsubscribed: () => unsubscribed }
+  }
+
+  it('remote re-emit with the same URL redials (manual 重新连接 from the tray)', () => {
+    const env = makeEnv()
+    const bridge = withBridge()
+    const client = connectRealtime('ws://remote/api/ws', env.store, env.opts('ws://remote/api/ws'))
+    const first = FakeSocket.instances[0]
+    bridge.push({ state: 'remote', wsUrl: 'ws://remote/api/ws' })
+    expect(first.closed).toBe(true)
+    expect(FakeSocket.instances[1].url).toBe('ws://remote/api/ws')
+    client.close()
+    expect(bridge.unsubscribed()).toBe(1)
+  })
+
+  it('a changed wsUrl retargets instead of redialing the old URL', () => {
+    const env = makeEnv()
+    const bridge = withBridge()
+    const client = connectRealtime('ws://old/api/ws', env.store, env.opts('ws://old/api/ws'))
+    bridge.push({ state: 'remote', wsUrl: 'ws://new/api/ws?token=t' })
+    expect(FakeSocket.instances[1].url).toBe('ws://new/api/ws?token=t')
+    expect(client.url).toBe('ws://new/api/ws?token=t')
+    client.close()
   })
 })

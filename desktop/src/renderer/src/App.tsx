@@ -1,34 +1,81 @@
-import { useEffect, useState } from 'react'
-import { StatusDot, Badge, Button, Banner, EmptyState, SplitPane } from '@non/ui'
-import { useWsState, useOnline, useLogOpen, useTask } from './store/hooks'
+import { useEffect, useRef, useState } from 'react'
+import { StatusDot, Badge, Banner, Button, EmptyState, IconButton, SplitPane, IconSliders } from '@non/ui'
+import { useWsState, useWsEverOpened, useOnline, useLogOpen, useTask, useLastApiErrorStatus } from './store/hooks'
 import type { WsState } from './store/realtime'
 import { supervisorStateLabel } from './store/status-labels'
 import type { SupervisorStatus } from '../../shared/types'
 import { LogDrawer } from './components/LogDrawer'
 import { realtimeStore } from './store/realtime'
+import { connectRealtime, type RealtimeClient } from './realtime/ws'
+import { hostLabel } from '../../shared/urls'
+import { connectionIssue } from './features/connection/connection-issue'
+import { ConnectionSettings } from './features/connection/ConnectionSettings'
 import { TaskList } from './features/tasks/TaskList'
 import { TaskDetail } from './features/tasks/TaskDetail'
 import { NewTaskDialog } from './features/tasks/NewTaskDialog'
 
 /**
- * App shell: header (runtime status, supervisor state, ws state, log drawer)
- * + main SplitPane: task list (left) / task detail (right).
+ * App shell: header (runtime status, supervisor state, ws state, settings,
+ * log drawer) + main SplitPane: task list (left) / task detail (right).
+ * Owns the single RealtimeClient: mounted once, retargeted when the
+ * supervisor hands out a new wsUrl (mode/port/remote switch).
  */
 export default function App() {
   const [status, setStatus] = useState<SupervisorStatus | null>(null)
   const wsState = useWsState()
+  const wsEverOpened = useWsEverOpened()
+  const lastApiError = useLastApiErrorStatus()
   const online = useOnline()
   const logOpen = useLogOpen()
   const [newTaskOpen, setNewTaskOpen] = useState(false)
+  const [settingsOpen, setSettingsOpen] = useState(false)
   const selectedTaskId = realtimeStore.getSelectedTaskId()
   const selectedTask = useTask(selectedTaskId)
+  const clientRef = useRef<RealtimeClient | null>(null)
 
   useEffect(() => {
     let unsubscribe: (() => void) | undefined
-    void window.nontica.getStatus().then((s: SupervisorStatus) => setStatus(s))
-    unsubscribe = window.nontica.onStatus((s: SupervisorStatus) => setStatus(s))
-    return () => unsubscribe?.()
+    let cancelled = false
+    let closed = false
+    void window.nontica.getStatus().then((s: SupervisorStatus) => {
+      if (cancelled || closed) return
+      setStatus(s)
+      // First status → wire the WS client (Q1 fix: connectRealtime previously
+      // had no caller — the renderer never actually connected).
+      if (clientRef.current === null) {
+        const client = connectRealtime(s.wsUrl, realtimeStore)
+        if (closed) {
+          // Effect was torn down while getStatus() was in flight (StrictMode
+          // double-invoke): don't leave a client alive after close().
+          client.close()
+          return
+        }
+        clientRef.current = client
+      }
+    })
+    unsubscribe = window.nontica.onStatus((s: SupervisorStatus) => {
+      if (closed) return
+      setStatus(s)
+      // connectRealtime's own onStatus listener handles retarget/serverChanged.
+    })
+    return () => {
+      cancelled = true
+      closed = true
+      unsubscribe?.()
+      clientRef.current?.close()
+      clientRef.current = null
+    }
   }, [])
+
+  const isRemote = status?.mode === 'remote'
+  // Switching to remote hides the log drawer (no local processes); make sure
+  // it does not pop back open when the user returns to local hosting.
+  useEffect(() => {
+    if (isRemote && realtimeStore.getLogOpen()) realtimeStore.setLogOpen(false)
+  }, [isRemote])
+  const issue = status
+    ? connectionIssue(status.mode, wsState, wsEverOpened, status.httpUrl, lastApiError)
+    : null
 
   return (
     <div className="flex min-h-screen flex-col">
@@ -41,7 +88,9 @@ export default function App() {
         {status && (
           <span className="flex items-center gap-1.5 text-sm text-fg-muted">
             服务：
-            <Badge variant={statusBadgeVariant(status)}>{supervisorStateLabel(status)}</Badge>
+            <Badge variant={statusBadgeVariant(status, wsState)}>
+              {isRemote ? `远程：${hostLabel(status.httpUrl)}` : supervisorStateLabel(status)}
+            </Badge>
           </span>
         )}
         <span className="flex items-center gap-1.5 text-sm text-fg-muted">
@@ -52,18 +101,41 @@ export default function App() {
           {wsLabel(wsState)}
         </span>
         <span className="ml-auto flex items-center gap-2">
-          {(status?.state === 'degraded' || status?.state === 'db-unreachable') && (
+          {!isRemote && (status?.state === 'degraded' || status?.state === 'db-unreachable') && (
             <Button variant="secondary" size="sm" onClick={() => void window.nontica.restart()}>
               重启服务
             </Button>
           )}
-          <Button variant="ghost" size="sm" onClick={() => realtimeStore.setLogOpen(!logOpen)}>
-            日志
-          </Button>
+          <IconButton
+            aria-label="连接设置"
+            tooltip="连接设置"
+            size="sm"
+            onClick={() => setSettingsOpen(true)}
+          >
+            <IconSliders size={16} />
+          </IconButton>
+          {!isRemote && (
+            <Button variant="ghost" size="sm" onClick={() => realtimeStore.setLogOpen(!logOpen)}>
+              日志
+            </Button>
+          )}
         </span>
       </header>
 
-      {status?.message && (
+      {issue && (
+        <div className="px-6 pt-4">
+          <Banner tone={issue.tone}>
+            <div className="flex items-center gap-3">
+              <span>{issue.text}</span>
+              <Button variant="secondary" size="sm" onClick={() => setSettingsOpen(true)}>
+                打开连接设置
+              </Button>
+            </div>
+          </Banner>
+        </div>
+      )}
+
+      {status?.message && issue === null && (
         <div className="px-6 pt-4">
           <Banner tone={status.state === 'db-unreachable' || status.state === 'unavailable' ? 'warning' : 'danger'}>
             {status.message}
@@ -100,12 +172,22 @@ export default function App() {
 
       <NewTaskDialog open={newTaskOpen} onOpenChange={setNewTaskOpen} />
 
-      <LogDrawer open={logOpen} onClose={() => realtimeStore.setLogOpen(false)} />
+      <ConnectionSettings open={settingsOpen} onOpenChange={setSettingsOpen} />
+
+      {!isRemote && <LogDrawer open={logOpen} onClose={() => realtimeStore.setLogOpen(false)} />}
     </div>
   )
 }
 
-function statusBadgeVariant(status: SupervisorStatus): 'success' | 'warning' | 'danger' | 'neutral' {
+function statusBadgeVariant(
+  status: SupervisorStatus,
+  wsState: WsState,
+): 'success' | 'warning' | 'danger' | 'neutral' {
+  if (status.mode === 'remote') {
+    // In remote mode the process state machine is idle ('remote'); the health
+    // signal the user cares about is the WS connection.
+    return wsState === 'open' ? 'success' : 'warning'
+  }
   switch (status.state) {
     case 'running':
       return 'success'

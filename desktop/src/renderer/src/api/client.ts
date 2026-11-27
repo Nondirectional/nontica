@@ -2,6 +2,40 @@
 // and incremental frames (D2: zero HTTP polling).
 
 import type { Agent } from '../../../shared/protocol'
+import { tokenFromWsUrl } from '../../../shared/urls'
+
+// --- last HTTP error tracker (drives the 401 connection banner) ---------------
+// App-level chrome state, not server data: a tiny external store so the shell
+// can useSyncExternalStore like the rest of its state.
+
+let lastApiErrorStatus: number | null = null
+const apiErrorListeners = new Set<() => void>()
+
+/** Latest HumanApi HTTP failure status; null after a success. */
+export function getLastApiErrorStatus(): number | null {
+  return lastApiErrorStatus
+}
+
+export function subscribeApiErrors(fn: () => void): () => void {
+  apiErrorListeners.add(fn)
+  return () => {
+    apiErrorListeners.delete(fn)
+  }
+}
+
+function recordApiStatus(status: number | null): void {
+  lastApiErrorStatus = status
+  for (const fn of apiErrorListeners) fn()
+}
+
+/**
+ * Forget the last HTTP error — called when the realtime client retargets
+ * (new server / token), so a stale "token 无效" banner does not outlive the
+ * configuration that caused it.
+ */
+export function resetApiErrorStatus(): void {
+  recordApiStatus(null)
+}
 
 export interface CreateTaskInput {
   prompt: string
@@ -23,18 +57,30 @@ export class ApiError extends Error {
 }
 
 export class HumanApi {
-  constructor(private readonly baseUrl: () => string | Promise<string>) {}
+  /** Token provider — resolved per request from the supervisor wsUrl; null =
+   * no Authorization header (local unauthenticated mode). */
+  constructor(
+    private readonly baseUrl: () => string | Promise<string>,
+    private readonly token: () => string | Promise<string | null> = async () => null,
+  ) {}
 
   private async request<T>(path: string, init?: RequestInit): Promise<T> {
     const base = await this.baseUrl()
+    const token = await this.token()
     const res = await fetch(`${base}${path}`, {
       ...init,
-      headers: { 'content-type': 'application/json', ...(init?.headers ?? {}) },
+      headers: {
+        'content-type': 'application/json',
+        ...(token !== null && token !== '' ? { Authorization: `Bearer ${token}` } : {}),
+        ...(init?.headers ?? {}),
+      },
     })
     const body = (await res.json().catch(() => null)) as ({ error?: string } & Record<string, unknown>) | null
     if (!res.ok) {
+      recordApiStatus(res.status)
       throw new ApiError(body?.error ?? `HTTP ${res.status}`, res.status)
     }
+    recordApiStatus(null)
     return body as T
   }
 
@@ -71,15 +117,23 @@ export class HumanApi {
   }
 }
 
-/** Singleton bound to the supervisor-provided port. */
+/** Singleton bound to the supervisor-provided URLs; Bearer token is derived
+ * from the wsUrl query (same channel the WS client uses — no new plaintext
+ * path). */
 let api: HumanApi | null = null
 
 export function getApi(): HumanApi {
   if (!api) {
-    api = new HumanApi(async () => {
-      const status = await window.nontica.getStatus()
-      return status.httpUrl
-    })
+    api = new HumanApi(
+      async () => {
+        const status = await window.nontica.getStatus()
+        return status.httpUrl
+      },
+      async () => {
+        const status = await window.nontica.getStatus()
+        return tokenFromWsUrl(status.wsUrl)
+      },
+    )
   }
   return api
 }

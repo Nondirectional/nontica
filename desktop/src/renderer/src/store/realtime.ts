@@ -58,6 +58,9 @@ interface StoreShape {
   runtimes: Map<string, Runtime>
   agents: Map<string, Agent>
   wsState: WsState
+  /** True once a socket reached 'open' since the last target change —
+   * distinguishes "server down" (never opened) from "connection dropped". */
+  wsEverOpened: boolean
   selectedTaskId: string | null
   logOpen: boolean
 }
@@ -68,6 +71,7 @@ const initialState: StoreShape = {
   runtimes: new Map(),
   agents: new Map(),
   wsState: 'connecting',
+  wsEverOpened: false,
   selectedTaskId: null,
   logOpen: false,
 }
@@ -133,6 +137,8 @@ export class RealtimeStore {
 
   getWsState = (): WsState => this.state.wsState
 
+  getWsEverOpened = (): boolean => this.state.wsEverOpened
+
   getSelectedTaskId = (): string | null => this.state.selectedTaskId
 
   getLogOpen = (): boolean => this.state.logOpen
@@ -152,8 +158,19 @@ export class RealtimeStore {
   }
 
   setWsState(ws: WsState): void {
-    if (this.state.wsState === ws) return
-    this.state = { ...this.state, wsState: ws }
+    const opened = this.state.wsEverOpened || ws === 'open'
+    if (this.state.wsState === ws && opened === this.state.wsEverOpened) return
+    // 'open' is sticky until retarget(): reconnect logic needs to know the
+    // target was reachable at least once. (Stamps even when wsState is
+    // already 'open' — resetWsEverOpened may have cleared the flag.)
+    this.state = { ...this.state, wsState: ws, wsEverOpened: opened }
+    this.revisionBump()
+  }
+
+  /** Target URL changed (retarget): forget the previous socket's success. */
+  resetWsEverOpened(): void {
+    if (!this.state.wsEverOpened) return
+    this.state = { ...this.state, wsEverOpened: false }
     this.revisionBump()
   }
 

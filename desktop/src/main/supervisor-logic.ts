@@ -132,7 +132,8 @@ export function isStartingState(state: SupervisorState): boolean {
  */
 export const STATE_TRANSITIONS: Readonly<Record<SupervisorState, readonly SupervisorState[]>> = {
   unavailable: ['stopped', 'stopping'],
-  stopped: ['migrating', 'db-unreachable', 'stopping', 'unavailable'],
+  // → remote: remote-client mode skips hosting entirely (no children).
+  stopped: ['migrating', 'db-unreachable', 'stopping', 'unavailable', 'remote'],
   // migrating → starting-daemon is the "reuse an existing server" path
   // (design §4.3: health already answers → skip spawning the server).
   migrating: ['starting-server', 'starting-daemon', 'db-unreachable', 'degraded', 'stopping'],
@@ -143,6 +144,9 @@ export const STATE_TRANSITIONS: Readonly<Record<SupervisorState, readonly Superv
   degraded: ['stopping', 'starting-server', 'migrating'],
   'db-unreachable': ['stopping', 'migrating', 'starting-server'],
   stopping: ['stopped', 'unavailable', 'stopping'],
+  // Remote client mode: leaving it always walks through stopping (so a
+  // switch back to local re-enters the normal start path from stopped).
+  remote: ['stopping'],
 }
 
 export function canTransition(from: SupervisorState, to: SupervisorState): boolean {
@@ -161,6 +165,7 @@ export const STATE_LABELS: Readonly<Record<SupervisorState, string>> = {
   degraded: '异常',
   'db-unreachable': '数据库不可达',
   stopping: '正在停止…',
+  remote: '远程连接',
 }
 
 /** Chinese explanation for failure reasons. */
@@ -176,7 +181,7 @@ export const REASON_MESSAGES: Readonly<Record<NonNullable<SupervisorReason>, str
 
 /** Compose a status message from state + reason. */
 export function statusMessage(state: SupervisorState, reason: SupervisorReason): string {
-  if (state === 'running') return ''
+  if (state === 'running' || state === 'remote') return ''
   if (reason) return REASON_MESSAGES[reason]
   return STATE_LABELS[state]
 }

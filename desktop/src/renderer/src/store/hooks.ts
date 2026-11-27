@@ -2,6 +2,7 @@
 
 import { useSyncExternalStore } from 'react'
 import { realtimeStore } from './realtime'
+import { getLastApiErrorStatus, subscribeApiErrors } from '../api/client'
 import type { Agent, Message, Runtime, Task } from '../../../shared/protocol'
 import type { WsState } from './realtime'
 
@@ -29,6 +30,15 @@ export function useAgents(): Agent[] {
 
 export function useWsState(): WsState {
   return useSyncExternalStore(realtimeStore.subscribe, realtimeStore.getWsState)
+}
+
+export function useWsEverOpened(): boolean {
+  return useSyncExternalStore(realtimeStore.subscribe, realtimeStore.getWsEverOpened)
+}
+
+/** Latest HumanApi HTTP failure status (null = none / last call succeeded). */
+export function useLastApiErrorStatus(): number | null {
+  return useSyncExternalStore(subscribeApiErrors, getLastApiErrorStatus)
 }
 
 export function useOnline(): boolean {

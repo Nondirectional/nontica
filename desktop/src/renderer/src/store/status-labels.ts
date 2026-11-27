@@ -30,6 +30,8 @@ export function stateLabel(state: SupervisorState): string {
       return '异常'
     case 'db-unreachable':
       return '数据库不可达'
+    case 'remote':
+      return '远程连接'
     case 'stopping':
       return '正在停止…'
   }

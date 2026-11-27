@@ -190,6 +190,47 @@ describe('notify semantics', () => {
   })
 })
 
+describe('wsEverOpened', () => {
+  it('flips true on the first open and survives non-open states', () => {
+    const store = new RealtimeStore()
+    expect(store.getWsEverOpened()).toBe(false)
+    store.setWsState('open')
+    expect(store.getWsEverOpened()).toBe(true)
+    store.setWsState('reconnecting')
+    expect(store.getWsEverOpened()).toBe(true)
+  })
+
+  it('setWsState(open) on an already-open socket stays idempotent', () => {
+    const store = new RealtimeStore()
+    store.setWsState('open')
+    const listener = vi.fn()
+    store.subscribe(listener)
+    store.setWsState('open')
+    expect(listener).not.toHaveBeenCalled()
+    expect(store.getWsEverOpened()).toBe(true)
+  })
+
+  it('resetWsEverOpened clears it (retarget) and notifies once', () => {
+    const store = new RealtimeStore()
+    store.setWsState('open')
+    const listener = vi.fn()
+    store.subscribe(listener)
+    store.resetWsEverOpened()
+    expect(store.getWsEverOpened()).toBe(false)
+    expect(listener).toHaveBeenCalledTimes(1)
+    store.resetWsEverOpened() // already false: no duplicate notification
+    expect(listener).toHaveBeenCalledTimes(1)
+  })
+
+  it('reopening after reset flips it back to true', () => {
+    const store = new RealtimeStore()
+    store.setWsState('open')
+    store.resetWsEverOpened()
+    store.setWsState('open')
+    expect(store.getWsEverOpened()).toBe(true)
+  })
+})
+
 describe('pure helpers', () => {
   it('maxSeq returns the last (highest) seq or null', () => {
     expect(maxSeq([])).toBeNull()

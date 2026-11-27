@@ -5,7 +5,7 @@
 // we use `shiki/core` + `createJavaScriptRegexEngine` (pure JS, no wasm) +
 // static ESM packs from `@shikijs/langs` / `@shikijs/themes`. The oniguruma
 // engine would need to fetch/instantiate `onig.wasm`; under CSP
-// `default-src 'self'` with `connect-src` restricted to loopback, and with
+// `default-src 'self'` with `connect-src` open by scheme (`main/csp.ts`), and with
 // file:// in packaged builds, a fetch()-based wasm load path is fragile — the
 // JS engine avoids that entire class of problems. Verified locally:
 // createHighlighterCoreSync + JS engine + static lang imports produce HTML
