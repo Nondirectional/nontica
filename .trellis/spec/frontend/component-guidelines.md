@@ -19,7 +19,7 @@
 | Nontica business widget | `renderer/src/features/tasks/` | `TaskList`, `TaskDetail`, `MessageStream`, `NewTaskDialog`, `Markdown` |
 | Nontica business widget | `renderer/src/features/agents/` | `AgentsPage`, `AgentDialog` |
 | App chrome | `renderer/src/components/` | `LogDrawer` |
-| Pure presentation logic | a `.ts` sibling next to the widget, no JSX | `task-status.ts`, `pair-tool-calls.ts`, `prompt-summary.ts`, `relative-time.ts` |
+| Pure presentation logic | a `.ts` sibling next to the widget, no JSX | `task-status.ts`, `pair-tool-calls.ts`, `prompt-summary.ts`, `relative-time.ts`, `context-attachments.ts`, `failure-reason.ts`, `usage-summary.ts` |
 
 Keep JSX files thin: put status derivation, pairing, summarising, and formatting into the `.ts` siblings so they stay unit-testable without rendering.
 
@@ -68,3 +68,16 @@ The daemon persists **one row per pi delta** (`internal/agent/pi.go` forwards ev
   optimistic write.
 - `FormField` with `required` renders the label as `名称*`; tests must match with
   `getByLabelText(/^名称/)` (exact `'名称'` fails).
+
+## File attachments in a form (`features/tasks/NewTaskDialog.tsx`, since 11-28-desktop-task-attachments)
+
+- The kit has no upload / dropzone / chip component; build the block from `FormField` + a
+  dashed-border `div` (drag-over highlight via state) + a `secondary` Button for the native
+  picker. The list is a plain `<ul aria-label>` of `IconFileText` + `InlineCode` path + muted
+  size + `IconButton aria-label="移除 <path>"`. Do not copy a dropzone in from elsewhere — if a
+  reusable one is wanted, add it to the kit.
+- Only the **relative target path** is shown (what the agent will see under
+  `.nontica/context/`); the absolute source path is kept on the entry for the IPC call and for
+  error toasts.
+- Drop handling: `onDragOver` must `preventDefault()` or the browser navigates to the file;
+  `onDrop` reads `dataTransfer.files` through `pathsFromDrop(files, window.nontica.pathForDroppedFile)`.

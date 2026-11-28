@@ -2,9 +2,9 @@
 // validated whitelist on window.nontica; the renderer never touches
 // ipcRenderer or Node.
 
-import { contextBridge, ipcRenderer } from 'electron'
+import { contextBridge, ipcRenderer, webUtils } from 'electron'
 
-import type { SupervisorStatus, PublicDesktopConfig, DesktopConfigPatch, LogLine } from '../shared/types'
+import type { SupervisorStatus, PublicDesktopConfig, DesktopConfigPatch, LogLine, ReadFileResult } from '../shared/types'
 
 export interface NonticaBridge {
   getStatus(): Promise<SupervisorStatus>
@@ -12,6 +12,12 @@ export interface NonticaBridge {
   restart(): Promise<void>
   quit(): void
   selectDirectory(defaultPath?: string): Promise<string | null>
+  selectFiles(defaultPath?: string): Promise<string[]>
+  readFileBase64(path: string): Promise<ReadFileResult>
+  /** Absolute path of a File object received in a drag-and-drop handler.
+   *  Electron ≥ 32 removed File.path; webUtils.getPathForFile is the only
+   *  way, and it is only reachable from the preload context. */
+  pathForDroppedFile(file: File): string
   getConfig(): Promise<PublicDesktopConfig>
   saveConfig(patch: DesktopConfigPatch): Promise<PublicDesktopConfig | null>
   readLog(tail?: number): Promise<LogLine[]>
@@ -31,6 +37,15 @@ const bridge: NonticaBridge = {
     void ipcRenderer.invoke('nontica:quit')
   },
   selectDirectory: (defaultPath?: string) => ipcRenderer.invoke('nontica:selectDirectory', defaultPath),
+  selectFiles: (defaultPath?: string) => ipcRenderer.invoke('nontica:selectFiles', defaultPath),
+  readFileBase64: (path: string) => ipcRenderer.invoke('nontica:readFileBase64', path),
+  pathForDroppedFile: (file: File) => {
+    try {
+      return webUtils.getPathForFile(file)
+    } catch {
+      return ''
+    }
+  },
   getConfig: () => ipcRenderer.invoke('nontica:getConfig'),
   saveConfig: (patch: DesktopConfigPatch) => ipcRenderer.invoke('nontica:saveConfig', patch),
   readLog: (tail?: number) => ipcRenderer.invoke('nontica:readLog', tail),

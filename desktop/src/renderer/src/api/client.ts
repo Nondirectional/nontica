@@ -122,6 +122,11 @@ export class HumanApi {
         thinking_level: input.thinking_level ?? '',
         priority: input.priority ?? 0,
         source: 'api',
+        // Absent (not []) when there are no files: the server omits the
+        // column and the response never echoes context_files for such tasks.
+        ...(input.context_files !== undefined && input.context_files.length > 0
+          ? { context_files: input.context_files }
+          : {}),
       }),
     })
     return { task_id: body.id }

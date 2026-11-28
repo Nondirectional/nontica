@@ -3,11 +3,33 @@
 // the WS ui:task push (no manual store writes).
 
 import { useEffect, useState } from 'react'
-import type { KeyboardEvent } from 'react'
-import { AppDialog, Button, FormField, Input, Select, SelectItem, Textarea } from '@non/ui'
+import type { DragEvent, KeyboardEvent } from 'react'
+import {
+  AppDialog,
+  Button,
+  FormField,
+  IconButton,
+  InlineCode,
+  Input,
+  Select,
+  SelectItem,
+  Textarea,
+  IconFileText,
+  IconX,
+} from '@non/ui'
 import { useToast } from '@non/ui'
 import { getApi, ApiError } from '../../api/client'
 import { useAgents } from '../../store/hooks'
+import {
+  attachmentTargetPath,
+  mergeAttachments,
+  pathsFromDrop,
+  MAX_CONTEXT_ATTACHMENTS,
+  type ContextAttachment,
+} from './context-attachments'
+import { formatBytes } from './usage-summary'
+import type { CreateTaskContextFile } from '../../api/client'
+import type { ReadFileResult } from '@shared/types'
 
 /** Valid thinking levels (protocol.ts has thinking_level?: string; UI keeps the canonical set). */
 const THINKING_LEVELS = ['off', 'minimal', 'low', 'medium', 'high'] as const
@@ -30,6 +52,11 @@ export function NewTaskDialog({ open, onOpenChange }: NewTaskDialogProps) {
   const [model, setModel] = useState('')
   const [thinking, setThinking] = useState<ThinkingLevelChoice>('medium')
   const [submitting, setSubmitting] = useState(false)
+  // Context files: the list the user sees plus the base64 bodies read at
+  // add time (keyed by target path, never re-read from disk at submit).
+  const [attachments, setAttachments] = useState<ContextAttachment[]>([])
+  const [attachmentBodies, setAttachmentBodies] = useState<Map<string, string>>(() => new Map())
+  const [dragOver, setDragOver] = useState(false)
 
   // Restore the last successfully submitted cwd (localStorage), and prime
   // agent defaults each time the dialog opens.
@@ -43,6 +70,69 @@ export function NewTaskDialog({ open, onOpenChange }: NewTaskDialogProps) {
     void window.nontica.selectDirectory(cwd === '' ? undefined : cwd).then((dir: string | null) => {
       if (dir !== null) setCwd(dir)
     })
+  }
+
+  /**
+   * Reads every picked path through the preload bridge and merges it into the
+   * list. One failing file (missing, > 1 MiB, unreadable) is toasted and
+   * skipped; the rest still land. Purely additive — never mutates state on
+   * its own, so a rejected read halfway through cannot leave a half entry.
+   */
+  const addAttachments = (sourcePaths: readonly string[]): void => {
+    if (sourcePaths.length === 0) return
+    void Promise.allSettled(
+      sourcePaths.map((sourcePath) =>
+        window.nontica.readFileBase64(sourcePath).then((file: ReadFileResult) => ({
+          sourcePath: file.path,
+          path: attachmentTargetPath(file.path, cwd),
+          size: file.size,
+          body: file.contentBase64,
+        })),
+      ),
+    ).then((results) => {
+      const ready: Array<ContextAttachment & { body: string }> = []
+      for (let i = 0; i < results.length; i += 1) {
+        const result = results[i]
+        if (result.status === 'fulfilled') {
+          ready.push(result.value)
+        } else {
+          const reason = result.reason
+          toast.error(`${sourcePaths[i]}：${reason instanceof Error ? reason.message : String(reason)}`)
+        }
+      }
+      const { attachments: merged, dropped } = mergeAttachments(
+        attachments,
+        ready.map((entry): ContextAttachment => ({ sourcePath: entry.sourcePath, path: entry.path, size: entry.size })),
+      )
+      setAttachments(merged)
+      setAttachmentBodies((prev) => {
+        const next = new Map(prev)
+        for (const file of ready) if (!prev.has(file.path)) next.set(file.path, file.body)
+        return next
+      })
+      if (dropped > 0) toast.warning(`最多 ${MAX_CONTEXT_ATTACHMENTS} 个文件，已忽略 ${dropped} 个`)
+    })
+  }
+
+  const pickFiles = (): void => {
+    void window.nontica
+      .selectFiles(cwd === '' ? undefined : cwd)
+      .then((paths: string[]) => addAttachments(paths))
+  }
+
+  const removeAttachment = (path: string): void => {
+    setAttachments((prev) => prev.filter((a) => a.path !== path))
+    setAttachmentBodies((prev) => {
+      const next = new Map(prev)
+      next.delete(path)
+      return next
+    })
+  }
+
+  const handleDrop = (event: DragEvent<HTMLDivElement>): void => {
+    event.preventDefault()
+    setDragOver(false)
+    addAttachments(pathsFromDrop(event.dataTransfer.files, window.nontica.pathForDroppedFile))
   }
 
   const handleSubmit = (): void => {
@@ -59,6 +149,13 @@ export function NewTaskDialog({ open, onOpenChange }: NewTaskDialogProps) {
         agent_id: agentId,
         model: model,
         thinking_level: thinking,
+        ...(attachments.length > 0
+          ? {
+              context_files: attachments.map(
+                (a): CreateTaskContextFile => ({ path: a.path, content_base64: attachmentBodies.get(a.path) ?? '' }),
+              ),
+            }
+          : {}),
       })
       .then(() => {
         toast.success('任务已创建')
@@ -67,12 +164,19 @@ export function NewTaskDialog({ open, onOpenChange }: NewTaskDialogProps) {
         setAgentId('')
         setModel('')
         setThinking('medium')
+        setAttachments([])
+        setAttachmentBodies(new Map())
         onOpenChange(false)
       })
       .catch((err: unknown) => {
         toast.error(err instanceof ApiError ? err.message : err instanceof Error ? err.message : '创建失败')
       })
       .finally(() => setSubmitting(false))
+  }
+
+  const handleDragOver = (event: DragEvent<HTMLDivElement>): void => {
+    event.preventDefault()
+    setDragOver(true)
   }
 
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>): void => {
@@ -144,6 +248,46 @@ export function NewTaskDialog({ open, onOpenChange }: NewTaskDialogProps) {
                 </SelectItem>
               ))}
             </Select>
+          </FormField>
+
+          <FormField
+            label="上下文文件"
+            htmlFor="new-task-context-files"
+            hint="任务开始前写入 <cwd>/.nontica/context/，agent 按需读取；单个 ≤ 1 MiB，最多 20 个"
+          >
+            <div
+              data-testid="new-task-dropzone"
+              className={
+                'flex items-center gap-3 rounded-md border border-dashed px-3 py-2 ' +
+                (dragOver ? 'border-accent bg-accent/10' : 'border-border')
+              }
+              onDragOver={handleDragOver}
+              onDragLeave={() => setDragOver(false)}
+              onDrop={handleDrop}
+            >
+              <span className="flex-1 text-sm text-fg-muted">拖放文件到这里，或</span>
+              <Button variant="secondary" size="sm" onClick={pickFiles} disabled={submitting}>
+                添加文件
+              </Button>
+            </div>
+            {attachments.length > 0 && (
+              <ul className="mt-2 space-y-1" aria-label="已添加的上下文文件">
+                {attachments.map((a) => (
+                  <li key={a.path} className="flex items-center gap-2 text-sm">
+                    <IconFileText size={14} className="shrink-0 text-fg-muted" />
+                    <InlineCode className="min-w-0 flex-1 truncate">{a.path}</InlineCode>
+                    <span className="shrink-0 text-xs text-fg-muted">{formatBytes(a.size)}</span>
+                    <IconButton
+                      aria-label={`移除 ${a.path}`}
+                      size="sm"
+                      onClick={() => removeAttachment(a.path)}
+                    >
+                      <IconX size={14} />
+                    </IconButton>
+                  </li>
+                ))}
+              </ul>
+            )}
           </FormField>
 
           <FormField label="模型" htmlFor="new-task-model" hint="provider/id">

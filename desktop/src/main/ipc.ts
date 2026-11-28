@@ -4,8 +4,10 @@
 
 import { ipcMain, dialog } from 'electron'
 import type { BrowserWindow } from 'electron'
+import { readFile, stat } from 'node:fs/promises'
 
-import type { SupervisorStatus, PublicDesktopConfig, DesktopConfigPatch, LogLine } from '../shared/types'
+import type { SupervisorStatus, PublicDesktopConfig, DesktopConfigPatch, LogLine, ReadFileResult } from '../shared/types'
+import { MAX_CONTEXT_FILE_BYTES } from '../shared/types'
 import type { Supervisor } from './supervisor'
 import type { AppLog } from './log'
 
@@ -60,6 +62,36 @@ export function registerIpc(
     return result.canceled || result.filePaths.length === 0 ? null : result.filePaths[0]
   })
 
+  // Multi-file picker for task context attachments. Returns [] on cancel.
+  ipcMain.handle('nontica:selectFiles', async (_e, defaultPath: unknown): Promise<string[]> => {
+    const win = getWindow()
+    if (!guard(win)) return []
+    const opts: Electron.OpenDialogOptions = { properties: ['openFile', 'multiSelections'] }
+    if (typeof defaultPath === 'string' && defaultPath) opts.defaultPath = defaultPath
+    const result = await dialog.showOpenDialog(opts)
+    return result.canceled ? [] : result.filePaths
+  })
+
+  // Reads one file as base64 for POST /api/tasks context_files. The renderer
+  // is sandboxed and cannot touch the filesystem, so bytes cross IPC here.
+  // The size cap is enforced with stat() *before* reading so an oversized
+  // file is never buffered; errors are thrown and surface verbatim in the
+  // renderer as the rejected invoke promise.
+  ipcMain.handle('nontica:readFileBase64', async (_e, path: unknown): Promise<ReadFileResult> => {
+    const win = getWindow()
+    if (!guard(win)) throw new Error('readFileBase64: sender not allowed')
+    if (typeof path !== 'string' || path === '') throw new Error('readFileBase64: path must be a non-empty string')
+    const info = await stat(path).catch((err: unknown) => {
+      throw new Error(`读取 ${path} 失败: ${err instanceof Error ? err.message : String(err)}`)
+    })
+    if (!info.isFile()) throw new Error(`${path} 不是文件`)
+    if (info.size > MAX_CONTEXT_FILE_BYTES) throw new Error(`${path} 超过 1 MiB`)
+    const contentBase64 = await readFile(path).catch((err: unknown) => {
+      throw new Error(`读取 ${path} 失败: ${err instanceof Error ? err.message : String(err)}`)
+    })
+    return { path, size: info.size, contentBase64: contentBase64.toString('base64') }
+  })
+
   ipcMain.handle('nontica:restart', async (): Promise<void> => {
     if (!guard(getWindow())) return
     await restartServices()
@@ -78,6 +110,8 @@ export const IPC_CHANNELS = [
   'restart',
   'quit',
   'selectDirectory',
+  'selectFiles',
+  'readFileBase64',
   'getConfig',
   'saveConfig',
   'readLog',

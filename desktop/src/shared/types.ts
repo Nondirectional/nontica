@@ -78,6 +78,19 @@ export interface DesktopConfigPatch {
   pi_executable?: string
 }
 
+/** Upper bound on one task context file, decoded. Mirrors the server's
+ * maxContextFileBytes (internal/handler/task_context_files.go); main checks
+ * it before reading so an oversized file never enters renderer memory. */
+export const MAX_CONTEXT_FILE_BYTES = 1 << 20
+
+/** Result of readFileBase64: the absolute path read, its size in bytes and
+ * the whole content as base64 (what POST /api/tasks context_files takes). */
+export interface ReadFileResult {
+  path: string
+  size: number
+  contentBase64: string
+}
+
 /** One tail line of ~/.nontica/desktop.log. */
 export interface LogLine {
   /** Line prefix, one of [app] / [server] / [daemon] / [migrate]. */

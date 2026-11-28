@@ -29,6 +29,9 @@
 - Controlled inputs only; validation is a pure function of form state (prompt required, `provider/model` free text, thinking level from the fixed set `off|minimal|low|medium|high`).
 - Submit is `async` → call `HumanApi.createTask`, then close on success and surface `ApiError.message` inline on failure; the list updates itself via the ensuing `ui:task` frame (no manual refetch, no optimistic insert).
 - Directory picking goes through `window.nontica.selectDirectory(defaultPath)` (native dialog); the field stays editable by hand.
+- Context files go through `window.nontica.selectFiles()` / `readFileBase64()` (file bytes are read in main, see directory-structure.md). Read **at add time** and keep the base64 in a `Map<path, body>` next to the list; submit maps the list onto `context_files` and omits the key entirely when empty. One failing read is toasted (`${sourcePath}：${message}`) and skipped — `Promise.allSettled`, never `all`.
+- Relative target paths come from `attachmentTargetPath(sourcePath, cwd)` (`context-attachments.ts`): under cwd keep the sub-tree, otherwise basename — the same rule as the CLI's `--context`, so a file lands in the same place regardless of client.
+- `window.nontica.*` resolves to `any` under the project tsconfig (the global `Window` augmentation is not picked up for method calls); annotate callback params explicitly (`(file: ReadFileResult) => …`), as `App.tsx` does, instead of relying on inference.
 
 ## Toast / confirm
 
