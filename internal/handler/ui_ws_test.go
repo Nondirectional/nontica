@@ -33,8 +33,9 @@ type fakeNotifier struct {
 		taskID string
 		msgs   []messageResponse
 	}
-	runtimes []runtimeResponse
-	agents   []agentResponse
+	runtimes      []runtimeResponse
+	agents        []agentResponse
+	deletedAgents []string
 }
 
 func (f *fakeNotifier) NotifyTaskAvailable(string, string)  {}
@@ -62,6 +63,11 @@ func (f *fakeNotifier) NotifyAgentUpserted(a agentResponse) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.agents = append(f.agents, a)
+}
+func (f *fakeNotifier) NotifyAgentDeleted(id string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.deletedAgents = append(f.deletedAgents, id)
 }
 
 func (f *fakeNotifier) taskCalls() int {
@@ -150,6 +156,7 @@ func newUIHandler(t *testing.T, pool *pgxpool.Pool, notifier *fakeNotifier) (*Ha
 	r := chi.NewRouter()
 	r.Post("/api/agents", h.CreateAgent)
 	r.Patch("/api/agents/{id}", h.UpdateAgent)
+	r.Delete("/api/agents/{id}", h.DeleteAgent)
 	r.Post("/api/tasks", h.CreateTask)
 	r.Get("/api/tasks/{id}", h.GetTask)
 	r.Post("/api/tasks/{id}/cancel", h.CancelTask)

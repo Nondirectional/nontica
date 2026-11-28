@@ -29,6 +29,7 @@ const (
 	EventUIMessages  = "ui:messages"
 	EventUIRuntime   = "ui:runtime"
 	EventUIAgent     = "ui:agent"
+	EventUIAgentDel  = "ui:agent_deleted"
 	EventUIPing      = "ui:ping"
 	EventUIPong      = "ui:pong"
 	EventUISubscribe = "ui:subscribe"
@@ -286,4 +287,11 @@ type Supplement struct {
 // AckSupplementRequest acknowledges delivery of a steering message.
 type AckSupplementRequest struct {
 	Status string `json:"status"`
+}
+
+// AgentDeletedPayload tells UI clients to drop an agent from their map. It is
+// a separate event rather than a flag on EventUIAgent: upsert means "replace
+// this id", deletion means "remove this id".
+type AgentDeletedPayload struct {
+	ID string `json:"id"`
 }

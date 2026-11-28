@@ -87,6 +87,16 @@ describe('upserts', () => {
     expect(store.getTasks()).toHaveLength(2)
   })
 
+  it('removeAgent drops the row and is a no-op for unknown ids', () => {
+    const store = new RealtimeStore()
+    store.applySnapshot({ tasks: [], runtimes: [], agents: [agent('a1', 'reviewer')] })
+    expect(store.getAgents().map((a) => a.id)).toEqual(['a1'])
+    store.removeAgent('missing')
+    expect(store.getAgents().map((a) => a.id)).toEqual(['a1'])
+    store.removeAgent('a1')
+    expect(store.getAgents()).toEqual([])
+  })
+
   it('runtimeOnline flips only when a runtime is online', () => {
     const store = new RealtimeStore()
     expect(store.runtimeOnline()).toBe(false)

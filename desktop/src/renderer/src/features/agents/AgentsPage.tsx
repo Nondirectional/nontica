@@ -3,7 +3,23 @@
 // create / update done here shows up without a refetch.
 
 import { useMemo, useState } from 'react'
-import { Badge, Button, EmptyState, StatusDot, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@non/ui'
+import {
+  Badge,
+  Button,
+  EmptyState,
+  IconButton,
+  StatusDot,
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  IconX,
+  TableRow,
+  useConfirm,
+  useToast,
+} from '@non/ui'
+import { ApiError, getApi } from '../../api/client'
 import { useAgents, useRuntimes } from '../../store/hooks'
 import type { Agent, Runtime } from '../../../../shared/protocol'
 import { formatRelativeTime } from '../tasks/relative-time'
@@ -12,6 +28,8 @@ import { AgentDialog } from './AgentDialog'
 export function AgentsPage() {
   const agents = useAgents()
   const runtimes = useRuntimes()
+  const toast = useToast()
+  const { confirm } = useConfirm()
   const [dialogOpen, setDialogOpen] = useState(false)
   const [editing, setEditing] = useState<Agent | null>(null)
 
@@ -25,6 +43,27 @@ export function AgentsPage() {
   const openEdit = (agent: Agent): void => {
     setEditing(agent)
     setDialogOpen(true)
+  }
+
+  // No --force equivalent: an agent with active tasks cannot be deleted
+  // (its queued tasks would never be claimed), so the server's 409 is the
+  // contract and the message is shown verbatim. The row disappears via the
+  // ui:agent_deleted frame, not a local write.
+  const remove = (agent: Agent): void => {
+    void confirm({
+      title: `删除 agent「${agent.name}」？`,
+      description: '删除后历史任务仍保留；该 agent 不能再领取新任务。',
+      confirmText: '删除',
+      danger: true,
+    }).then((ok) => {
+      if (!ok) return
+      getApi()
+        .deleteAgent(agent.id)
+        .then(() => toast.success('agent 已删除'))
+        .catch((err: unknown) => {
+          toast.error(err instanceof ApiError ? err.message : err instanceof Error ? err.message : '删除失败')
+        })
+    })
   }
 
   return (
@@ -53,6 +92,7 @@ export function AgentsPage() {
               <TableHead>Runtime</TableHead>
               <TableHead className="text-right">并发</TableHead>
               <TableHead>更新时间</TableHead>
+              <TableHead className="w-10" aria-label="操作" />
             </TableRow>
           </TableHeader>
           <TableBody>
@@ -90,6 +130,22 @@ export function AgentsPage() {
                   <TableCell className="text-right tabular-nums">{agent.max_concurrent_tasks}</TableCell>
                   <TableCell className="text-fg-muted">
                     {formatRelativeTime(agent.updated_at ?? agent.created_at)}
+                  </TableCell>
+                  <TableCell>
+                    {agent.name !== 'default' && (
+                      <IconButton
+                        variant="danger"
+                        size="sm"
+                        aria-label={`删除 agent ${agent.name}`}
+                        tooltip="删除"
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          remove(agent)
+                        }}
+                      >
+                        <IconX size={14} />
+                      </IconButton>
+                    )}
                   </TableCell>
                 </TableRow>
               )

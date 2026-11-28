@@ -228,6 +228,15 @@ export class RealtimeStore {
     this.bump('agents')
   }
 
+  /** ui:agent_deleted: the server refused nothing and the row is gone. */
+  removeAgent(id: string): void {
+    if (!this.state.agents.has(id)) return
+    const agents = new Map(this.state.agents)
+    agents.delete(id)
+    this.state = { ...this.state, agents }
+    this.bump('agents')
+  }
+
   /** ui:messages: append + seq dedupe for one task. */
   appendMessages(taskId: string, messages: Message[]): void {
     if (messages.length === 0) return

@@ -143,6 +143,11 @@ export class HumanApi {
     return body.agents
   }
 
+  /** 204 on success; 409 for the default agent or an agent with active tasks. */
+  async deleteAgent(agentId: string): Promise<void> {
+    await this.request(`/api/agents/${agentId}`, { method: 'DELETE' })
+  }
+
   /** Create an agent. Empty-string optional fields are sent as empty strings:
    * the server stores them as NULL (= inherit runtime defaults). */
   async createAgent(input: CreateAgentInput): Promise<Agent> {

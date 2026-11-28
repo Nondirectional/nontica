@@ -25,3 +25,18 @@ SET name = COALESCE(sqlc.narg('name'), name),
     updated_at = now()
 WHERE id = @id
 RETURNING *;
+
+-- name: DeleteAgent :exec
+-- Deletes the row only. task.agent_id has no foreign key (deliberately:
+-- historical tasks keep their agent_id), so callers must refuse to delete an
+-- agent that still has non-terminal tasks — see CountActiveTasksByAgent.
+DELETE FROM agent
+WHERE id = @id;
+
+-- name: CountActiveTasksByAgent :one
+-- Non-terminal tasks that would be orphaned (never claimed, never failed) if
+-- the agent row disappeared: ClaimNextTask's EXISTS requires the agent row.
+SELECT count(*)
+FROM task
+WHERE agent_id = @agent_id
+  AND status IN ('queued', 'dispatched', 'running');

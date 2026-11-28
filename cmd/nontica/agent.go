@@ -16,7 +16,7 @@ func newAgentCmd() *cobra.Command {
 		Use:   "agent",
 		Short: "Manage agent configurations",
 	}
-	cmd.AddCommand(newAgentCreateCmd(), newAgentListCmd(), newAgentUpdateCmd())
+	cmd.AddCommand(newAgentCreateCmd(), newAgentListCmd(), newAgentUpdateCmd(), newAgentDeleteCmd())
 	return cmd
 }
 
@@ -212,4 +212,27 @@ func shortID(id *string) string {
 		return value[:8]
 	}
 	return value
+}
+
+func newAgentDeleteCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "delete <id>",
+		Short: "Delete an agent configuration",
+		Long: `Delete an agent configuration.
+
+Only an idle agent can be deleted: the "default" agent is protected (tasks
+without an agent_id resolve to it and would recreate it), and an agent that
+still has queued / dispatched / running tasks is refused — those tasks could
+never be claimed afterwards. Cancel them first. Historical tasks keep their
+agent_id.`,
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			client := newAPIClient(cmd)
+			if err := client.delete(cmd.Context(), "/api/agents/"+args[0]); err != nil {
+				return err
+			}
+			fmt.Printf("agent %s deleted\n", args[0])
+			return nil
+		},
+	}
 }

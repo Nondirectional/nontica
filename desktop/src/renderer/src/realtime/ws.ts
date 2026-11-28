@@ -20,6 +20,7 @@ import {
   EventUISubscribe,
   type UIServerFrame,
   type UIClientFrame,
+  EventUIAgentDeleted,
 } from '../../../shared/protocol'
 import { backoffDelayMs } from '../../../main/supervisor-logic'
 import type { RealtimeStore } from '../store/realtime'
@@ -198,6 +199,9 @@ export class RealtimeClient {
         break
       case EventUIAgent:
         this.opts.store.upsertAgent(frame.payload)
+        break
+      case EventUIAgentDeleted:
+        this.opts.store.removeAgent(frame.payload.id)
         break
       case EventUIPing:
         this.send({ type: EventUIPong })

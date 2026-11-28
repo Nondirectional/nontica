@@ -87,6 +87,7 @@ export const EventUITask = 'ui:task'
 export const EventUIMessages = 'ui:messages'
 export const EventUIRuntime = 'ui:runtime'
 export const EventUIAgent = 'ui:agent'
+export const EventUIAgentDeleted = 'ui:agent_deleted'
 export const EventUIPing = 'ui:ping'
 export const EventUIPong = 'ui:pong'
 export const EventUISubscribe = 'ui:subscribe'
@@ -95,6 +96,11 @@ export interface UISnapshotPayload {
   tasks: Task[]
   runtimes: Runtime[]
   agents: Agent[]
+}
+
+/** ui:agent_deleted: drop the agent from the map. Separate from ui:agent (upsert = replace). */
+export interface UIAgentDeletedPayload {
+  id: string
 }
 
 export interface UIMessagesPayload {
@@ -114,6 +120,7 @@ export type UIServerFrame =
   | { type: typeof EventUIMessages; payload: UIMessagesPayload }
   | { type: typeof EventUIRuntime; payload: Runtime }
   | { type: typeof EventUIAgent; payload: Agent }
+  | { type: typeof EventUIAgentDeleted; payload: UIAgentDeletedPayload }
   | { type: typeof EventUIPing; payload?: unknown }
 
 export type UIClientFrame =

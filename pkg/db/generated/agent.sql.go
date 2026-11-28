@@ -11,6 +11,22 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const countActiveTasksByAgent = `-- name: CountActiveTasksByAgent :one
+SELECT count(*)
+FROM task
+WHERE agent_id = $1
+  AND status IN ('queued', 'dispatched', 'running')
+`
+
+// Non-terminal tasks that would be orphaned (never claimed, never failed) if
+// the agent row disappeared: ClaimNextTask's EXISTS requires the agent row.
+func (q *Queries) CountActiveTasksByAgent(ctx context.Context, agentID pgtype.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, countActiveTasksByAgent, agentID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const createAgent = `-- name: CreateAgent :one
 INSERT INTO agent (name, provider, model, thinking_level, runtime_id, max_concurrent_tasks, instruction)
 VALUES ($1, $2, $3, $4, $5, $6, $7)
@@ -54,6 +70,19 @@ func (q *Queries) CreateAgent(ctx context.Context, arg CreateAgentParams) (Agent
 		&i.McpEnabled,
 	)
 	return i, err
+}
+
+const deleteAgent = `-- name: DeleteAgent :exec
+DELETE FROM agent
+WHERE id = $1
+`
+
+// Deletes the row only. task.agent_id has no foreign key (deliberately:
+// historical tasks keep their agent_id), so callers must refuse to delete an
+// agent that still has non-terminal tasks — see CountActiveTasksByAgent.
+func (q *Queries) DeleteAgent(ctx context.Context, id pgtype.UUID) error {
+	_, err := q.db.Exec(ctx, deleteAgent, id)
+	return err
 }
 
 const getAgent = `-- name: GetAgent :one

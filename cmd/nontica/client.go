@@ -42,6 +42,10 @@ func (c *apiClient) patch(ctx context.Context, path string, body, out any) error
 	return c.do(ctx, http.MethodPatch, path, body, out)
 }
 
+func (c *apiClient) delete(ctx context.Context, path string) error {
+	return c.do(ctx, http.MethodDelete, path, nil, nil)
+}
+
 func (c *apiClient) do(ctx context.Context, method, path string, body, out any) error {
 	var reader io.Reader
 	if body != nil {

@@ -29,6 +29,7 @@ type Notifier interface {
 	NotifyTaskMessages(taskID string, msgs []messageResponse)
 	NotifyRuntimeUpserted(rt runtimeResponse)
 	NotifyAgentUpserted(a agentResponse)
+	NotifyAgentDeleted(id string)
 }
 
 type noopNotifier struct{}
@@ -40,6 +41,7 @@ func (noopNotifier) NotifyTaskUpserted(taskResponse)              {}
 func (noopNotifier) NotifyTaskMessages(string, []messageResponse) {}
 func (noopNotifier) NotifyRuntimeUpserted(runtimeResponse)        {}
 func (noopNotifier) NotifyAgentUpserted(agentResponse)            {}
+func (noopNotifier) NotifyAgentDeleted(string)                    {}
 
 func orNoop(n Notifier) Notifier {
 	if n == nil {
@@ -258,6 +260,15 @@ func (n *HubNotifier) NotifyAgentUpserted(a agentResponse) {
 		return
 	}
 	if frame, ok := uiFrame(protocol.EventUIAgent, a); ok {
+		n.ui.Broadcast(frame)
+	}
+}
+
+func (n *HubNotifier) NotifyAgentDeleted(id string) {
+	if n.ui == nil {
+		return
+	}
+	if frame, ok := uiFrame(protocol.EventUIAgentDel, protocol.AgentDeletedPayload{ID: id}); ok {
 		n.ui.Broadcast(frame)
 	}
 }

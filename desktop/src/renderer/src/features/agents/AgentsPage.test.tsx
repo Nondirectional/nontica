@@ -2,22 +2,42 @@
 // binding / unbound text), empty state, row click opens the editor.
 
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
-import { render, screen, fireEvent, cleanup, within } from '@testing-library/react'
-import { ToastProvider, ConfirmProvider } from '@non/ui'
+import { render, screen, fireEvent, cleanup, within, waitFor, act } from '@testing-library/react'
+import { ToastProvider, ConfirmProvider, TooltipProvider } from '@non/ui'
 import { AgentsPage } from './AgentsPage'
+import { ApiError } from '../../api/client'
 import { realtimeStore } from '../../store/realtime'
 import type { Agent, Runtime } from '../../../../shared/protocol'
 
+const { deleteAgentMock, toastError, confirmMock } = vi.hoisted(() => ({
+  deleteAgentMock: vi.fn(),
+  toastError: vi.fn(),
+  confirmMock: vi.fn(),
+}))
+
 vi.mock('../../api/client', () => ({
-  ApiError: class ApiError extends Error {},
-  getApi: () => ({ createAgent: vi.fn(), updateAgent: vi.fn() }),
+  ApiError: class ApiError extends Error {
+    constructor(
+      message: string,
+      readonly status: number,
+    ) {
+      super(message)
+      this.name = 'ApiError'
+    }
+  },
+  getApi: () => ({
+    createAgent: vi.fn(),
+    updateAgent: vi.fn(),
+    deleteAgent: (id: string) => deleteAgentMock(id),
+  }),
 }))
 
 vi.mock('@non/ui', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@non/ui')>()
   return {
     ...actual,
-    useToast: () => ({ error: (): void => {}, success: (): void => {}, info: (): void => {}, warning: (): void => {} }),
+    useToast: () => ({ error: toastError, success: (): void => {}, info: (): void => {}, warning: (): void => {} }),
+    useConfirm: () => ({ confirm: confirmMock }),
   }
 })
 
@@ -47,7 +67,9 @@ function renderPage() {
   render(
     <ToastProvider>
       <ConfirmProvider>
-        <AgentsPage />
+        <TooltipProvider>
+          <AgentsPage />
+        </TooltipProvider>
       </ConfirmProvider>
     </ToastProvider>,
   )
@@ -56,6 +78,11 @@ function renderPage() {
 beforeEach(() => {
   cleanup()
   realtimeStore.reset()
+  deleteAgentMock.mockReset()
+  deleteAgentMock.mockResolvedValue(undefined)
+  toastError.mockReset()
+  confirmMock.mockReset()
+  confirmMock.mockResolvedValue(true)
 })
 
 afterEach(() => cleanup())
@@ -117,4 +144,50 @@ describe('AgentsPage', () => {
     // Blank form: name empty, so create is rendered but disabled.
     expect(screen.getByRole('button', { name: '创建' })).toBeDisabled()
   })
+
+  it('hides the delete button on the default agent', () => {
+    realtimeStore.applySnapshot({ tasks: [], runtimes: [], agents: [agent({ id: 'a-def', name: 'default' })] })
+    renderPage()
+    expect(screen.queryByRole('button', { name: /删除 agent/ })).toBeNull()
+  })
+
+  it('asks for confirmation, then calls deleteAgent for the row', async () => {
+    realtimeStore.applySnapshot({ tasks: [], runtimes: [], agents: [agent({ id: 'a-1', name: 'reviewer' })] })
+    renderPage()
+    fireEvent.click(screen.getByRole('button', { name: '删除 agent reviewer' }))
+    expect(confirmMock).toHaveBeenCalledTimes(1)
+    const opts = confirmMock.mock.calls[0][0] as { title: string; danger: boolean }
+    expect(opts.title).toContain('reviewer')
+    expect(opts.danger).toBe(true)
+    await waitFor(() => expect(deleteAgentMock).toHaveBeenCalledWith('a-1'))
+    // Row is still there until the server's ui:agent_deleted frame lands.
+    expect(screen.getByRole('row', { name: /reviewer/ })).toBeTruthy()
+  })
+
+  it('does nothing when the confirmation is dismissed', () => {
+    confirmMock.mockResolvedValue(false)
+    realtimeStore.applySnapshot({ tasks: [], runtimes: [], agents: [agent({ id: 'a-1' })] })
+    renderPage()
+    fireEvent.click(screen.getByRole('button', { name: '删除 agent reviewer' }))
+    expect(deleteAgentMock).not.toHaveBeenCalled()
+  })
+
+  it('toasts the server message on 409 and keeps the row', async () => {
+    deleteAgentMock.mockRejectedValue(new ApiError('agent has 1 active task(s); cancel or wait for them first', 409))
+    realtimeStore.applySnapshot({ tasks: [], runtimes: [], agents: [agent({ id: 'a-1' })] })
+    renderPage()
+    fireEvent.click(screen.getByRole('button', { name: '删除 agent reviewer' }))
+    await waitFor(() => expect(toastError).toHaveBeenCalled())
+    expect(toastError.mock.calls[0][0]).toContain('1 active task')
+    expect(screen.getByRole('row', { name: /reviewer/ })).toBeTruthy()
+  })
+
+  it('removes the row when the ui:agent_deleted frame arrives', () => {
+    realtimeStore.applySnapshot({ tasks: [], runtimes: [], agents: [agent({ id: 'a-1' })] })
+    renderPage()
+    act(() => realtimeStore.removeAgent('a-1'))
+    expect(screen.queryByRole('row', { name: /reviewer/ })).toBeNull()
+    expect(screen.getByText('还没有 agent')).toBeTruthy()
+  })
 })
+

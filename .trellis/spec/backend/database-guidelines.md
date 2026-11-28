@@ -100,6 +100,19 @@ Three sweepers guard against tasks stuck in `dispatched`/`running` when the daem
 
 All three feed the same retry path (`Service.RetryFailedTask` + `Notifier.NotifyRetryQueued`).
 
+### No foreign key from task to agent — gate deletes on active tasks (since 11-28-agent-delete)
+
+`task.agent_id` deliberately has **no FK** to `agent`: historical tasks must survive agent changes and the claim path only needs the id. The cost is that nothing at the DB level stops an agent row from disappearing while tasks still point at it, and `ClaimNextTask`'s `EXISTS (... FROM agent a ...)` means such tasks would sit `queued` forever — never claimed, never failed, invisible to every sweeper (the runtime is still online).
+
+So `DELETE /api/agents/{id}` (`Handler.DeleteAgent`) is a guarded path, not a bare delete:
+
+1. `GetAgent` → 404 when missing.
+2. `name == 'default'` → 409. `resolveAgent` auto-creates `default` for requests without `agent_id`, so deleting it would just resurrect it.
+3. `CountActiveTasksByAgent` (`status IN ('queued','dispatched','running')`) > 0 → 409 with the count. Terminal tasks (`completed` / `failed` / `cancelled`) do not block.
+4. Only then `DeleteAgent` + `Notifier.NotifyAgentDeleted(id)` → `ui:agent_deleted`.
+
+Callers that read the agent row by task (`NotifyRetryQueued`, `ClaimTasks`'s retry branch) already tolerate `pgx.ErrNoRows`; keep that invariant when adding new `GetAgent` call sites. There is no `--force`: the only correct resolution for an agent with active tasks is to cancel them first.
+
 ---
 
 ## Tests
