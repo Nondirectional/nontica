@@ -138,6 +138,12 @@ func router(h *handler.Handler, cfg config.Config) http.Handler {
 
 		r.Post("/api/tasks", h.CreateTask)
 		r.Get("/api/tasks", h.ListTasks)
+		r.Post("/api/issues", h.CreateIssue)
+		r.Get("/api/issues", h.ListIssues)
+		r.Get("/api/issues/{id}", h.GetIssue)
+		r.Patch("/api/issues/{id}", h.UpdateIssue)
+		r.Delete("/api/issues/{id}", h.DeleteIssue)
+		r.Post("/api/issues/{id}/runs", h.CreateIssueRun)
 		r.Get("/api/tasks/{id}", h.GetTask)
 		r.Get("/api/tasks/{id}/messages", h.ListTaskMessages)
 		r.Post("/api/tasks/{id}/cancel", h.CancelTask)

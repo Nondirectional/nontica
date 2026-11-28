@@ -1,0 +1,3 @@
+{"file": ".trellis/spec/backend/database-guidelines.md", "reason": "issue 表 + task.issue_id 迁移、PATCH clear 语义、无 FK 约定、sqlc 坑"}
+{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "toolchain gate、ui:* 通知在 commit 之后、daemon API 幂等、attribution"}
+{"file": ".trellis/spec/backend/directory-structure.md", "reason": "CLI 命令布局、runCommand、所有权标记"}

@@ -30,6 +30,8 @@ type Notifier interface {
 	NotifyRuntimeUpserted(rt runtimeResponse)
 	NotifyAgentUpserted(a agentResponse)
 	NotifyAgentDeleted(id string)
+	NotifyIssueUpserted(issue issueResponse)
+	NotifyIssueDeleted(id string)
 }
 
 type noopNotifier struct{}
@@ -42,6 +44,8 @@ func (noopNotifier) NotifyTaskMessages(string, []messageResponse) {}
 func (noopNotifier) NotifyRuntimeUpserted(runtimeResponse)        {}
 func (noopNotifier) NotifyAgentUpserted(agentResponse)            {}
 func (noopNotifier) NotifyAgentDeleted(string)                    {}
+func (noopNotifier) NotifyIssueUpserted(issueResponse)            {}
+func (noopNotifier) NotifyIssueDeleted(string)                    {}
 
 func orNoop(n Notifier) Notifier {
 	if n == nil {
@@ -164,6 +168,15 @@ func (h *Handler) notifyRuntimeUpsertedByID(ctx context.Context, id pgtype.UUID)
 	h.Notifier.NotifyRuntimeUpserted(newRuntimeResponse(rt))
 }
 
+// AdvanceIssuesForTasks applies the terminal issue rule to each task's issue
+// and pushes the fresh rows. For background paths (the sweeper) that fail
+// tasks with single statements, outside FailTaskWithRetry's transaction.
+func (h *Handler) AdvanceIssuesForTasks(ctx context.Context, tasks []db.Task) {
+	for _, t := range tasks {
+		h.advanceIssueAndNotify(ctx, t)
+	}
+}
+
 // NotifyTasksChanged broadcasts the named task rows (reloaded fresh) to every
 // UI client. Missing ids are skipped. Called by the runtime sweeper, which
 // only knows ids; callers already holding a fresh row use notifyTaskUpserted.
@@ -269,6 +282,24 @@ func (n *HubNotifier) NotifyAgentDeleted(id string) {
 		return
 	}
 	if frame, ok := uiFrame(protocol.EventUIAgentDel, protocol.AgentDeletedPayload{ID: id}); ok {
+		n.ui.Broadcast(frame)
+	}
+}
+
+func (n *HubNotifier) NotifyIssueUpserted(issue issueResponse) {
+	if n.ui == nil {
+		return
+	}
+	if frame, ok := uiFrame(protocol.EventUIIssue, issue); ok {
+		n.ui.Broadcast(frame)
+	}
+}
+
+func (n *HubNotifier) NotifyIssueDeleted(id string) {
+	if n.ui == nil {
+		return
+	}
+	if frame, ok := uiFrame(protocol.EventUIIssueDel, protocol.IssueDeletedPayload{ID: id}); ok {
 		n.ui.Broadcast(frame)
 	}
 }

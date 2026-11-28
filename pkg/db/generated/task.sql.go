@@ -15,7 +15,7 @@ const cancelQueuedTask = `-- name: CancelQueuedTask :one
 UPDATE task
 SET status = 'cancelled', completed_at = now()
 WHERE id = $1 AND status = 'queued'
-RETURNING id, agent_id, runtime_id, source, status, priority, prompt, cwd, model, thinking_level, session_id, work_dir, attempt, max_attempts, parent_task_id, failure_reason, result, error, created_at, dispatched_at, started_at, completed_at, cancel_requested_at, context_files
+RETURNING id, agent_id, runtime_id, source, status, priority, prompt, cwd, model, thinking_level, session_id, work_dir, attempt, max_attempts, parent_task_id, failure_reason, result, error, created_at, dispatched_at, started_at, completed_at, cancel_requested_at, context_files, issue_id
 `
 
 func (q *Queries) CancelQueuedTask(ctx context.Context, id pgtype.UUID) (Task, error) {
@@ -46,6 +46,7 @@ func (q *Queries) CancelQueuedTask(ctx context.Context, id pgtype.UUID) (Task, e
 		&i.CompletedAt,
 		&i.CancelRequestedAt,
 		&i.ContextFiles,
+		&i.IssueID,
 	)
 	return i, err
 }
@@ -83,7 +84,7 @@ WHERE id = (
     LIMIT 1
     FOR UPDATE SKIP LOCKED
 )
-RETURNING id, agent_id, runtime_id, source, status, priority, prompt, cwd, model, thinking_level, session_id, work_dir, attempt, max_attempts, parent_task_id, failure_reason, result, error, created_at, dispatched_at, started_at, completed_at, cancel_requested_at, context_files
+RETURNING id, agent_id, runtime_id, source, status, priority, prompt, cwd, model, thinking_level, session_id, work_dir, attempt, max_attempts, parent_task_id, failure_reason, result, error, created_at, dispatched_at, started_at, completed_at, cancel_requested_at, context_files, issue_id
 `
 
 type ClaimNextTaskParams struct {
@@ -127,6 +128,7 @@ func (q *Queries) ClaimNextTask(ctx context.Context, arg ClaimNextTaskParams) (T
 		&i.CompletedAt,
 		&i.CancelRequestedAt,
 		&i.ContextFiles,
+		&i.IssueID,
 	)
 	return i, err
 }
@@ -140,7 +142,7 @@ SET status = 'completed',
     work_dir = COALESCE(NULLIF($3::text, ''), work_dir),
     error = NULL
 WHERE id = $4 AND status = 'running'
-RETURNING id, agent_id, runtime_id, source, status, priority, prompt, cwd, model, thinking_level, session_id, work_dir, attempt, max_attempts, parent_task_id, failure_reason, result, error, created_at, dispatched_at, started_at, completed_at, cancel_requested_at, context_files
+RETURNING id, agent_id, runtime_id, source, status, priority, prompt, cwd, model, thinking_level, session_id, work_dir, attempt, max_attempts, parent_task_id, failure_reason, result, error, created_at, dispatched_at, started_at, completed_at, cancel_requested_at, context_files, issue_id
 `
 
 type CompleteTaskParams struct {
@@ -183,6 +185,7 @@ func (q *Queries) CompleteTask(ctx context.Context, arg CompleteTaskParams) (Tas
 		&i.CompletedAt,
 		&i.CancelRequestedAt,
 		&i.ContextFiles,
+		&i.IssueID,
 	)
 	return i, err
 }
@@ -190,16 +193,16 @@ func (q *Queries) CompleteTask(ctx context.Context, arg CompleteTaskParams) (Tas
 const createRetryTask = `-- name: CreateRetryTask :one
 INSERT INTO task (
     agent_id, runtime_id, source, status, priority, prompt, cwd,
-    model, thinking_level, attempt, max_attempts, parent_task_id, context_files
+    model, thinking_level, attempt, max_attempts, parent_task_id, context_files, issue_id
 )
 SELECT
     parent.agent_id, NULL, parent.source, 'queued', parent.priority, parent.prompt, parent.cwd,
     parent.model, parent.thinking_level, parent.attempt + 1, parent.max_attempts, parent.id,
-    parent.context_files
+    parent.context_files, parent.issue_id
 FROM task AS parent
 WHERE parent.id = $1
   AND parent.cancel_requested_at IS NULL
-RETURNING id, agent_id, runtime_id, source, status, priority, prompt, cwd, model, thinking_level, session_id, work_dir, attempt, max_attempts, parent_task_id, failure_reason, result, error, created_at, dispatched_at, started_at, completed_at, cancel_requested_at, context_files
+RETURNING id, agent_id, runtime_id, source, status, priority, prompt, cwd, model, thinking_level, session_id, work_dir, attempt, max_attempts, parent_task_id, failure_reason, result, error, created_at, dispatched_at, started_at, completed_at, cancel_requested_at, context_files, issue_id
 `
 
 func (q *Queries) CreateRetryTask(ctx context.Context, parentTaskID pgtype.UUID) (Task, error) {
@@ -230,15 +233,16 @@ func (q *Queries) CreateRetryTask(ctx context.Context, parentTaskID pgtype.UUID)
 		&i.CompletedAt,
 		&i.CancelRequestedAt,
 		&i.ContextFiles,
+		&i.IssueID,
 	)
 	return i, err
 }
 
 const createTask = `-- name: CreateTask :one
 
-INSERT INTO task (agent_id, source, priority, prompt, cwd, model, thinking_level, context_files)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-RETURNING id, agent_id, runtime_id, source, status, priority, prompt, cwd, model, thinking_level, session_id, work_dir, attempt, max_attempts, parent_task_id, failure_reason, result, error, created_at, dispatched_at, started_at, completed_at, cancel_requested_at, context_files
+INSERT INTO task (agent_id, source, priority, prompt, cwd, model, thinking_level, context_files, issue_id)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+RETURNING id, agent_id, runtime_id, source, status, priority, prompt, cwd, model, thinking_level, session_id, work_dir, attempt, max_attempts, parent_task_id, failure_reason, result, error, created_at, dispatched_at, started_at, completed_at, cancel_requested_at, context_files, issue_id
 `
 
 type CreateTaskParams struct {
@@ -250,6 +254,7 @@ type CreateTaskParams struct {
 	Model         pgtype.Text
 	ThinkingLevel pgtype.Text
 	ContextFiles  []byte
+	IssueID       pgtype.UUID
 }
 
 // Queries for the task table and its state machine.
@@ -265,6 +270,7 @@ func (q *Queries) CreateTask(ctx context.Context, arg CreateTaskParams) (Task, e
 		arg.Model,
 		arg.ThinkingLevel,
 		arg.ContextFiles,
+		arg.IssueID,
 	)
 	var i Task
 	err := row.Scan(
@@ -292,6 +298,7 @@ func (q *Queries) CreateTask(ctx context.Context, arg CreateTaskParams) (Task, e
 		&i.CompletedAt,
 		&i.CancelRequestedAt,
 		&i.ContextFiles,
+		&i.IssueID,
 	)
 	return i, err
 }
@@ -308,7 +315,7 @@ WHERE id IN (
       AND t.status IN ('dispatched', 'running')
     FOR UPDATE SKIP LOCKED
 )
-RETURNING id, agent_id, runtime_id, source, status, priority, prompt, cwd, model, thinking_level, session_id, work_dir, attempt, max_attempts, parent_task_id, failure_reason, result, error, created_at, dispatched_at, started_at, completed_at, cancel_requested_at, context_files
+RETURNING id, agent_id, runtime_id, source, status, priority, prompt, cwd, model, thinking_level, session_id, work_dir, attempt, max_attempts, parent_task_id, failure_reason, result, error, created_at, dispatched_at, started_at, completed_at, cancel_requested_at, context_files, issue_id
 `
 
 // Daemon recovery: fail every in-flight task still bound to a runtime that a
@@ -349,6 +356,7 @@ func (q *Queries) FailActiveTasksForRuntime(ctx context.Context, runtimeID pgtyp
 			&i.CompletedAt,
 			&i.CancelRequestedAt,
 			&i.ContextFiles,
+			&i.IssueID,
 		); err != nil {
 			return nil, err
 		}
@@ -370,7 +378,7 @@ SET status = 'failed',
     work_dir = COALESCE(NULLIF($4::text, ''), work_dir),
     result = COALESCE($5, result)
 WHERE id = $6 AND status IN ('dispatched', 'running')
-RETURNING id, agent_id, runtime_id, source, status, priority, prompt, cwd, model, thinking_level, session_id, work_dir, attempt, max_attempts, parent_task_id, failure_reason, result, error, created_at, dispatched_at, started_at, completed_at, cancel_requested_at, context_files
+RETURNING id, agent_id, runtime_id, source, status, priority, prompt, cwd, model, thinking_level, session_id, work_dir, attempt, max_attempts, parent_task_id, failure_reason, result, error, created_at, dispatched_at, started_at, completed_at, cancel_requested_at, context_files, issue_id
 `
 
 type FailTaskParams struct {
@@ -420,6 +428,7 @@ func (q *Queries) FailTask(ctx context.Context, arg FailTaskParams) (Task, error
 		&i.CompletedAt,
 		&i.CancelRequestedAt,
 		&i.ContextFiles,
+		&i.IssueID,
 	)
 	return i, err
 }
@@ -444,7 +453,7 @@ SET status = 'failed',
     failure_reason = 'runtime_offline'
 FROM victims
 WHERE t.id = victims.id AND t.status IN ('dispatched', 'running')
-RETURNING t.id, t.agent_id, t.runtime_id, t.source, t.status, t.priority, t.prompt, t.cwd, t.model, t.thinking_level, t.session_id, t.work_dir, t.attempt, t.max_attempts, t.parent_task_id, t.failure_reason, t.result, t.error, t.created_at, t.dispatched_at, t.started_at, t.completed_at, t.cancel_requested_at, t.context_files
+RETURNING t.id, t.agent_id, t.runtime_id, t.source, t.status, t.priority, t.prompt, t.cwd, t.model, t.thinking_level, t.session_id, t.work_dir, t.attempt, t.max_attempts, t.parent_task_id, t.failure_reason, t.result, t.error, t.created_at, t.dispatched_at, t.started_at, t.completed_at, t.cancel_requested_at, t.context_files, t.issue_id
 `
 
 type FailTasksForOfflineRuntimesParams struct {
@@ -489,6 +498,7 @@ func (q *Queries) FailTasksForOfflineRuntimes(ctx context.Context, arg FailTasks
 			&i.CompletedAt,
 			&i.CancelRequestedAt,
 			&i.ContextFiles,
+			&i.IssueID,
 		); err != nil {
 			return nil, err
 		}
@@ -501,7 +511,7 @@ func (q *Queries) FailTasksForOfflineRuntimes(ctx context.Context, arg FailTasks
 }
 
 const getTask = `-- name: GetTask :one
-SELECT id, agent_id, runtime_id, source, status, priority, prompt, cwd, model, thinking_level, session_id, work_dir, attempt, max_attempts, parent_task_id, failure_reason, result, error, created_at, dispatched_at, started_at, completed_at, cancel_requested_at, context_files FROM task WHERE id = $1
+SELECT id, agent_id, runtime_id, source, status, priority, prompt, cwd, model, thinking_level, session_id, work_dir, attempt, max_attempts, parent_task_id, failure_reason, result, error, created_at, dispatched_at, started_at, completed_at, cancel_requested_at, context_files, issue_id FROM task WHERE id = $1
 `
 
 func (q *Queries) GetTask(ctx context.Context, id pgtype.UUID) (Task, error) {
@@ -532,6 +542,7 @@ func (q *Queries) GetTask(ctx context.Context, id pgtype.UUID) (Task, error) {
 		&i.CompletedAt,
 		&i.CancelRequestedAt,
 		&i.ContextFiles,
+		&i.IssueID,
 	)
 	return i, err
 }
@@ -566,16 +577,18 @@ func (q *Queries) ListCancelRequestedTaskIDsByRuntime(ctx context.Context, runti
 }
 
 const listTasks = `-- name: ListTasks :many
-SELECT id, agent_id, runtime_id, source, status, priority, prompt, cwd, model, thinking_level, session_id, work_dir, attempt, max_attempts, parent_task_id, failure_reason, result, error, created_at, dispatched_at, started_at, completed_at, cancel_requested_at, context_files FROM task
+SELECT id, agent_id, runtime_id, source, status, priority, prompt, cwd, model, thinking_level, session_id, work_dir, attempt, max_attempts, parent_task_id, failure_reason, result, error, created_at, dispatched_at, started_at, completed_at, cancel_requested_at, context_files, issue_id FROM task
 WHERE ($1::text IS NULL OR status = $1::text)
   AND ($2::uuid IS NULL OR agent_id = $2::uuid)
+  AND ($3::uuid IS NULL OR issue_id = $3::uuid)
 ORDER BY created_at DESC
-LIMIT $4 OFFSET $3
+LIMIT $5 OFFSET $4
 `
 
 type ListTasksParams struct {
 	Status  pgtype.Text
 	AgentID pgtype.UUID
+	IssueID pgtype.UUID
 	Off     int32
 	Lim     int32
 }
@@ -584,6 +597,7 @@ func (q *Queries) ListTasks(ctx context.Context, arg ListTasksParams) ([]Task, e
 	rows, err := q.db.Query(ctx, listTasks,
 		arg.Status,
 		arg.AgentID,
+		arg.IssueID,
 		arg.Off,
 		arg.Lim,
 	)
@@ -619,6 +633,7 @@ func (q *Queries) ListTasks(ctx context.Context, arg ListTasksParams) ([]Task, e
 			&i.CompletedAt,
 			&i.CancelRequestedAt,
 			&i.ContextFiles,
+			&i.IssueID,
 		); err != nil {
 			return nil, err
 		}
@@ -636,7 +651,7 @@ SET status = 'cancelled', completed_at = now()
 WHERE id = $1
   AND status IN ('dispatched', 'running')
   AND cancel_requested_at IS NOT NULL
-RETURNING id, agent_id, runtime_id, source, status, priority, prompt, cwd, model, thinking_level, session_id, work_dir, attempt, max_attempts, parent_task_id, failure_reason, result, error, created_at, dispatched_at, started_at, completed_at, cancel_requested_at, context_files
+RETURNING id, agent_id, runtime_id, source, status, priority, prompt, cwd, model, thinking_level, session_id, work_dir, attempt, max_attempts, parent_task_id, failure_reason, result, error, created_at, dispatched_at, started_at, completed_at, cancel_requested_at, context_files, issue_id
 `
 
 func (q *Queries) MarkTaskCancelled(ctx context.Context, id pgtype.UUID) (Task, error) {
@@ -667,6 +682,7 @@ func (q *Queries) MarkTaskCancelled(ctx context.Context, id pgtype.UUID) (Task, 
 		&i.CompletedAt,
 		&i.CancelRequestedAt,
 		&i.ContextFiles,
+		&i.IssueID,
 	)
 	return i, err
 }
@@ -697,7 +713,7 @@ WHERE id IN (
     LIMIT $4::int
     FOR UPDATE SKIP LOCKED
 )
-RETURNING id, agent_id, runtime_id, source, status, priority, prompt, cwd, model, thinking_level, session_id, work_dir, attempt, max_attempts, parent_task_id, failure_reason, result, error, created_at, dispatched_at, started_at, completed_at, cancel_requested_at, context_files
+RETURNING id, agent_id, runtime_id, source, status, priority, prompt, cwd, model, thinking_level, session_id, work_dir, attempt, max_attempts, parent_task_id, failure_reason, result, error, created_at, dispatched_at, started_at, completed_at, cancel_requested_at, context_files, issue_id
 `
 
 type ReclaimStaleActiveTasksParams struct {
@@ -754,6 +770,7 @@ func (q *Queries) ReclaimStaleActiveTasks(ctx context.Context, arg ReclaimStaleA
 			&i.CompletedAt,
 			&i.CancelRequestedAt,
 			&i.ContextFiles,
+			&i.IssueID,
 		); err != nil {
 			return nil, err
 		}
@@ -769,7 +786,7 @@ const requestTaskCancel = `-- name: RequestTaskCancel :one
 UPDATE task
 SET cancel_requested_at = now()
 WHERE id = $1 AND status IN ('dispatched', 'running')
-RETURNING id, agent_id, runtime_id, source, status, priority, prompt, cwd, model, thinking_level, session_id, work_dir, attempt, max_attempts, parent_task_id, failure_reason, result, error, created_at, dispatched_at, started_at, completed_at, cancel_requested_at, context_files
+RETURNING id, agent_id, runtime_id, source, status, priority, prompt, cwd, model, thinking_level, session_id, work_dir, attempt, max_attempts, parent_task_id, failure_reason, result, error, created_at, dispatched_at, started_at, completed_at, cancel_requested_at, context_files, issue_id
 `
 
 func (q *Queries) RequestTaskCancel(ctx context.Context, id pgtype.UUID) (Task, error) {
@@ -800,6 +817,7 @@ func (q *Queries) RequestTaskCancel(ctx context.Context, id pgtype.UUID) (Task, 
 		&i.CompletedAt,
 		&i.CancelRequestedAt,
 		&i.ContextFiles,
+		&i.IssueID,
 	)
 	return i, err
 }
@@ -813,7 +831,7 @@ WHERE id = $1
   AND runtime_id = $2
   AND dispatched_at = $3
   AND cancel_requested_at IS NULL
-RETURNING id, agent_id, runtime_id, source, status, priority, prompt, cwd, model, thinking_level, session_id, work_dir, attempt, max_attempts, parent_task_id, failure_reason, result, error, created_at, dispatched_at, started_at, completed_at, cancel_requested_at, context_files
+RETURNING id, agent_id, runtime_id, source, status, priority, prompt, cwd, model, thinking_level, session_id, work_dir, attempt, max_attempts, parent_task_id, failure_reason, result, error, created_at, dispatched_at, started_at, completed_at, cancel_requested_at, context_files, issue_id
 `
 
 type StartTaskForClaimParams struct {
@@ -852,6 +870,7 @@ func (q *Queries) StartTaskForClaim(ctx context.Context, arg StartTaskForClaimPa
 		&i.CompletedAt,
 		&i.CancelRequestedAt,
 		&i.ContextFiles,
+		&i.IssueID,
 	)
 	return i, err
 }

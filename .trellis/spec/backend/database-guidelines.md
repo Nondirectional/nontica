@@ -114,6 +114,24 @@ So `DELETE /api/agents/{id}` (`Handler.DeleteAgent`) is a guarded path, not a ba
 
 Callers that read the agent row by task (`NotifyRetryQueued`, `ClaimTasks`'s retry branch) already tolerate `pgx.ErrNoRows`; keep that invariant when adding new `GetAgent` call sites. There is no `--force`: the only correct resolution for an agent with active tasks is to cancel them first.
 
+### Issue layer: derived status, no FK, detach-on-delete (since 11-28-issue-layer)
+
+`issue` is a human-facing request (`open → in_progress → in_review → done`); every `task` created under it is one *run* (`task.issue_id`, plain `UUID` column, **no FK** — same rule as `task.agent_id`; `004_issue`). The issue status is **derived on the server, never sent by the agent path**:
+
+| trigger | transition | where |
+|---|---|---|
+| a run is claimed (queued → dispatched) | `open → in_progress` (CAS on `status='open'`) | `claimForRuntime` tx, `internal/service/issue.go advanceIssueOnStart` |
+| a run reaches a terminal state and **no** active run remains and the latest terminal run is `completed` | `in_progress → in_review` (CAS) | `FailTaskWithRetry` tx (fail) / `Service.AdvanceIssueForTask` (complete / cancel-ack / queued-cancel / orphan recovery / sweeper) |
+| latest terminal run is `failed` / `cancelled` | **stays `in_progress`** — a failure never moves an issue back to `open` | same |
+| human `PATCH {status}` | only `in_review→done|open`, `done→open`; anything else 409 | `Handler.UpdateIssue` via `service.CanTransitionIssue` |
+
+- `UPDATE … WHERE id=@id AND status=@current` (`UpdateIssueStatusIfCurrent`, `:execrows`) is the only write the automated path uses, so concurrent terminal events (a retry child queued in the same tx as the parent's `failed`) cannot double-advance. `CountActiveRuns` (`queued|dispatched|running`) gates the terminal transition: a retry child keeps the issue `in_progress`.
+- **Always run the terminal advance in the same transaction as the task transition when there is one** (`claimForRuntime`, `FailTaskWithRetry`); handlers that do a single-statement transition (`CompleteTask`, `AckTaskCancelled`, `CancelQueuedTask`, `FailActiveTasksForRuntime` + `RetryFailedTask`) wrap it in `Service.AdvanceIssueForTask` right after. A missed call site means an issue stuck in `in_progress` — grep for `CompleteTask` , `AckTaskCancelled` , `CancelQueuedTask` when touching terminal paths.
+- `DELETE /api/issues/{id}`: `CountActiveRuns > 0` → 409; otherwise one tx: `DetachTasksFromIssue` (`issue_id = NULL`) then `DeleteIssue`. Runs are never deleted with their issue.
+- `issue.context_files` is `NOT NULL`; `encodeContextFiles` returns `nil` for an empty list, so wrap it in `nonNilJSONB` (→ `[]`) on every insert. The `task.context_files` column is nullable and keeps the old behaviour.
+- `description` is stored for humans only — `CreateIssueRun` never copies it into the prompt (decision D4). A run inherits `cwd` / `default_agent_id` / `context_files` only when the request field is empty; `context_files` on the run **replaces** (does not merge with) the issue's.
+- sqlc: `to` / `from` are reserved words — name the CAS params `sqlc.arg('new_status')` / `sqlc.arg('current_status')`.
+
 ---
 
 ## Tests

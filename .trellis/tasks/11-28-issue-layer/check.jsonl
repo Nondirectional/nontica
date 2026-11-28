@@ -1,0 +1,2 @@
+{"file": ".trellis/spec/backend/database-guidelines.md", "reason": "校验迁移/sqlc/状态机 CAS"}
+{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "校验 gate 与通知规则"}

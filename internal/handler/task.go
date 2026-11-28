@@ -173,6 +173,14 @@ func (h *Handler) ListTasks(w http.ResponseWriter, r *http.Request) {
 		}
 		params.AgentID = id
 	}
+	if raw := r.URL.Query().Get("issue_id"); raw != "" {
+		id, err := parseUUID(raw)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "issue_id must be a UUID")
+			return
+		}
+		params.IssueID = id
+	}
 	if raw := r.URL.Query().Get("limit"); raw != "" {
 		limit, err := strconv.Atoi(raw)
 		if err != nil || limit <= 0 {
@@ -286,6 +294,7 @@ func (h *Handler) CancelTask(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusInternalServerError, "failed to cancel task")
 			return
 		}
+		h.advanceIssueAndNotify(ctx, updated)
 		h.notifyTaskUpserted(newTaskResponse(updated))
 		writeJSON(w, http.StatusOK, newTaskResponse(updated))
 

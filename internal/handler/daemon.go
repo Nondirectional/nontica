@@ -190,6 +190,10 @@ func (h *Handler) RecoverRuntimeOrphans(w http.ResponseWriter, r *http.Request) 
 		retried++
 		h.NotifyRetryQueued(ctx, retry.AgentID, uuidString(retry.ID))
 	}
+	// Orphaned runs are terminal; let their issues reflect that.
+	for _, task := range failed {
+		h.advanceIssueAndNotify(ctx, task)
+	}
 
 	writeJSON(w, http.StatusOK, protocol.RecoverOrphansResponse{Recovered: len(failed), Retried: retried})
 }
@@ -495,6 +499,7 @@ func (h *Handler) CompleteTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	slog.Info("task transitioned", "task_id", uuidString(task.ID), "status", task.Status)
+	h.advanceIssueAndNotify(r.Context(), task)
 	h.notifyTaskUpserted(newTaskResponse(task))
 	writeJSON(w, http.StatusOK, newTaskResponse(task))
 }
@@ -551,6 +556,9 @@ func (h *Handler) FailTask(w http.ResponseWriter, r *http.Request) {
 	}
 
 	slog.Info("task transitioned", "task_id", uuidString(task.ID), "status", task.Status, "failure_reason", task.FailureReason.String)
+	// The issue row advanced in the same transaction as the failure
+	// (FailTaskWithRetry); only the push is left to do here.
+	h.notifyIssueChangedByTask(ctx, task)
 	h.notifyTaskUpserted(newTaskResponse(task))
 	if retry != nil {
 		h.notifyTaskUpserted(newTaskResponse(*retry))
@@ -614,6 +622,7 @@ func (h *Handler) AckTaskCancelled(w http.ResponseWriter, r *http.Request) {
 		slog.Warn("reject pending supplements", "err", err, "task_id", uuidString(taskID))
 	}
 
+	h.advanceIssueAndNotify(ctx, task)
 	h.notifyTaskUpserted(newTaskResponse(task))
 	writeJSON(w, http.StatusOK, newTaskResponse(task))
 }

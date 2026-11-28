@@ -31,7 +31,7 @@ func newRootCmd() *cobra.Command {
 	root.PersistentFlags().String("server", defaultServerURL(), "nontica server URL")
 	root.PersistentFlags().String("token", os.Getenv("NONTICA_DAEMON_TOKEN"), "daemon bearer token")
 
-	root.AddCommand(newDaemonCmd(), newTaskCmd(), newAgentCmd(), newRuntimeCmd())
+	root.AddCommand(newDaemonCmd(), newTaskCmd(), newIssueCmd(), newAgentCmd(), newRuntimeCmd())
 	return root
 }
 

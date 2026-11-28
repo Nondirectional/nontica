@@ -36,6 +36,8 @@ const (
 	EventUIRuntime   = "ui:runtime"
 	EventUIAgent     = "ui:agent"
 	EventUIAgentDel  = "ui:agent_deleted"
+	EventUIIssue     = "ui:issue"
+	EventUIIssueDel  = "ui:issue_deleted"
 	EventUIPing      = "ui:ping"
 	EventUIPong      = "ui:pong"
 	EventUISubscribe = "ui:subscribe"
@@ -56,6 +58,7 @@ type UISnapshotPayload struct {
 	Tasks    []json.RawMessage `json:"tasks"`
 	Runtimes []json.RawMessage `json:"runtimes"`
 	Agents   []json.RawMessage `json:"agents"`
+	Issues   []json.RawMessage `json:"issues"`
 }
 
 // UIMessagesPayload carries newly persisted transcript rows for one task, in
@@ -366,5 +369,10 @@ type AckSupplementRequest struct {
 // a separate event rather than a flag on EventUIAgent: upsert means "replace
 // this id", deletion means "remove this id".
 type AgentDeletedPayload struct {
+	ID string `json:"id"`
+}
+
+// IssueDeletedPayload tells the UI to drop an issue from its store.
+type IssueDeletedPayload struct {
 	ID string `json:"id"`
 }

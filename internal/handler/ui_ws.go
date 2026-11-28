@@ -16,6 +16,10 @@ import (
 // endpoint already caps at the same number.
 const snapshotTaskLimit = 500
 
+// snapshotIssueLimit bounds the issue list in the snapshot frame; the UI
+// shows the most recently updated ones.
+const snapshotIssueLimit = 200
+
 // UIWebSocket upgrades a human client after HumanAuthWS has authenticated the
 // request. The hub registers the connection, then renders the snapshot (tasks,
 // runtimes, agents) and queues it ahead of any incremental frame before the
@@ -46,6 +50,10 @@ func (h *Handler) buildSnapshot(ctx context.Context) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	issues, err := h.DB.ListIssues(ctx, db.ListIssuesParams{Lim: snapshotIssueLimit, Off: 0})
+	if err != nil {
+		return nil, err
+	}
 
 	var raw json.RawMessage
 	taskRows := make([]json.RawMessage, 0, len(tasks))
@@ -69,6 +77,13 @@ func (h *Handler) buildSnapshot(ctx context.Context) ([]byte, error) {
 		}
 		agentRows = append(agentRows, raw)
 	}
+	issueRows := make([]json.RawMessage, 0, len(issues))
+	for _, i := range issues {
+		if raw, err = json.Marshal(newIssueResponse(i)); err != nil {
+			return nil, err
+		}
+		issueRows = append(issueRows, raw)
+	}
 
 	frame, err := json.Marshal(protocol.Message{
 		Type: protocol.EventUISnapshot,
@@ -76,6 +91,7 @@ func (h *Handler) buildSnapshot(ctx context.Context) ([]byte, error) {
 			Tasks:    taskRows,
 			Runtimes: runtimeRows,
 			Agents:   agentRows,
+			Issues:   issueRows,
 		}),
 	})
 	if err != nil {

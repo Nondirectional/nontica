@@ -3,8 +3,8 @@
 -- pkg/db/queries/agent.sql ClaimAgentTask.
 
 -- name: CreateTask :one
-INSERT INTO task (agent_id, source, priority, prompt, cwd, model, thinking_level, context_files)
-VALUES (@agent_id, @source, @priority, @prompt, @cwd, @model, @thinking_level, sqlc.narg('context_files'))
+INSERT INTO task (agent_id, source, priority, prompt, cwd, model, thinking_level, context_files, issue_id)
+VALUES (@agent_id, @source, @priority, @prompt, @cwd, @model, @thinking_level, sqlc.narg('context_files'), sqlc.narg('issue_id'))
 RETURNING *;
 
 -- name: GetTask :one
@@ -14,6 +14,7 @@ SELECT * FROM task WHERE id = @id;
 SELECT * FROM task
 WHERE (sqlc.narg('status')::text IS NULL OR status = sqlc.narg('status')::text)
   AND (sqlc.narg('agent_id')::uuid IS NULL OR agent_id = sqlc.narg('agent_id')::uuid)
+  AND (sqlc.narg('issue_id')::uuid IS NULL OR issue_id = sqlc.narg('issue_id')::uuid)
 ORDER BY created_at DESC
 LIMIT @lim OFFSET @off;
 
@@ -130,12 +131,12 @@ RETURNING *;
 -- name: CreateRetryTask :one
 INSERT INTO task (
     agent_id, runtime_id, source, status, priority, prompt, cwd,
-    model, thinking_level, attempt, max_attempts, parent_task_id, context_files
+    model, thinking_level, attempt, max_attempts, parent_task_id, context_files, issue_id
 )
 SELECT
     parent.agent_id, NULL, parent.source, 'queued', parent.priority, parent.prompt, parent.cwd,
     parent.model, parent.thinking_level, parent.attempt + 1, parent.max_attempts, parent.id,
-    parent.context_files
+    parent.context_files, parent.issue_id
 FROM task AS parent
 WHERE parent.id = @parent_task_id
   AND parent.cancel_requested_at IS NULL

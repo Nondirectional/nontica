@@ -294,6 +294,7 @@ type taskResponse struct {
 	Attempt           int32                 `json:"attempt"`
 	MaxAttempts       int32                 `json:"max_attempts"`
 	ParentTaskID      *string               `json:"parent_task_id,omitempty"`
+	IssueID           *string               `json:"issue_id,omitempty"`
 	FailureReason     *string               `json:"failure_reason,omitempty"`
 	ContextFiles      []taskContextFileView `json:"context_files,omitempty"`
 	Result            json.RawMessage       `json:"result,omitempty"`
@@ -322,6 +323,7 @@ func newTaskResponse(t db.Task) taskResponse {
 		Attempt:           t.Attempt,
 		MaxAttempts:       t.MaxAttempts,
 		ParentTaskID:      uuidPtr(t.ParentTaskID),
+		IssueID:           uuidPtr(t.IssueID),
 		FailureReason:     textPtr(t.FailureReason),
 		Error:             textPtr(t.Error),
 		CreatedAt:         timestamp(t.CreatedAt),

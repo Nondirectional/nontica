@@ -69,6 +69,15 @@ func validateContextFiles(files []protocol.TaskContextFile) ([]protocol.TaskCont
 
 // encodeContextFiles renders the stored JSONB shape; nil when there are no
 // files so the column stays NULL rather than "null".
+// nonNilJSONB turns a nil slice into a JSON "[]" so NOT NULL jsonb columns
+// never receive SQL NULL (the issue table's context_files is NOT NULL).
+func nonNilJSONB(raw []byte) []byte {
+	if len(raw) == 0 {
+		return []byte("[]")
+	}
+	return raw
+}
+
 func encodeContextFiles(files []protocol.TaskContextFile) []byte {
 	if len(files) == 0 {
 		return nil

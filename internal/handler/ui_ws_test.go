@@ -36,6 +36,8 @@ type fakeNotifier struct {
 	runtimes      []runtimeResponse
 	agents        []agentResponse
 	deletedAgents []string
+	issues        []issueResponse
+	deletedIssues []string
 }
 
 func (f *fakeNotifier) NotifyTaskAvailable(string, string)  {}
@@ -68,6 +70,16 @@ func (f *fakeNotifier) NotifyAgentDeleted(id string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.deletedAgents = append(f.deletedAgents, id)
+}
+func (f *fakeNotifier) NotifyIssueUpserted(issue issueResponse) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.issues = append(f.issues, issue)
+}
+func (f *fakeNotifier) NotifyIssueDeleted(id string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.deletedIssues = append(f.deletedIssues, id)
 }
 
 func (f *fakeNotifier) taskCalls() int {
@@ -160,6 +172,15 @@ func newUIHandler(t *testing.T, pool *pgxpool.Pool, notifier *fakeNotifier) (*Ha
 	r.Post("/api/tasks", h.CreateTask)
 	r.Get("/api/tasks/{id}", h.GetTask)
 	r.Post("/api/tasks/{id}/cancel", h.CancelTask)
+	r.Get("/api/tasks", h.ListTasks)
+	r.Post("/api/issues", h.CreateIssue)
+	r.Get("/api/issues", h.ListIssues)
+	r.Get("/api/issues/{id}", h.GetIssue)
+	r.Patch("/api/issues/{id}", h.UpdateIssue)
+	r.Delete("/api/issues/{id}", h.DeleteIssue)
+	r.Post("/api/issues/{id}/runs", h.CreateIssueRun)
+	r.Post("/api/daemon/tasks/{id}/complete", h.CompleteTask)
+	r.Post("/api/daemon/tasks/{id}/cancel-ack", h.AckTaskCancelled)
 	r.Post("/api/daemon/tasks/claim", h.ClaimTasks)
 	r.Post("/api/daemon/tasks/{id}/messages", h.ReportTaskMessages)
 	r.Post("/api/daemon/tasks/{id}/fail", h.FailTask)

@@ -125,6 +125,13 @@ func (s *Service) claimForRuntime(
 		claimed = append(claimed, task)
 	}
 
+	// Issues move open → in_progress in the same transaction as the claim.
+	for i := range claimed {
+		if err := advanceIssueOnStart(q, ctx, claimed[i].IssueID); err != nil {
+			return nil, fmt.Errorf("commit claim: %w", err)
+		}
+	}
+
 	if err := tx.Commit(ctx); err != nil {
 		// The claim was not committed, so returning the rows would tell the
 		// daemon to run tasks the database still considers queued.
@@ -201,6 +208,10 @@ func (s *Service) FailTaskWithRetry(
 			return db.Task{}, false, nil, fmt.Errorf("create retry task: %w", createErr)
 		}
 		retry = &child
+	}
+
+	if err := advanceIssueOnTerminal(q, ctx, task.IssueID); err != nil {
+		return db.Task{}, false, nil, err
 	}
 
 	if err := tx.Commit(ctx); err != nil {

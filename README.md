@@ -70,7 +70,19 @@ mkdir -p ~/.nontica && cp /tmp/nontica.yaml ~/.nontica/config.yaml
 ./bin/nontica task logs <task-id> --follow
 ./bin/nontica task steer <task-id> "改为创建 world.txt"
 ./bin/nontica task cancel <task-id>
+./bin/nontica task list --issue <issue-id>                     # 只看某个 issue 下的 run
+
+# issue：人写需求单，一次执行 = issue 下的一个 run（task）。issue 状态由 run 结果推导，不用手动改
+./bin/nontica issue create "给支付模块补单测" --description "覆盖率到 80%，别改业务代码" --cwd ~/proj/shop
+./bin/nontica issue create "修登录偶发 500" --description-file notes.md --agent reviewer --context logs.txt   # description 不进 prompt
+./bin/nontica issue run <issue-id> --prompt "先列出缺口，再逐个补"          # 继承 issue 的 agent / cwd / context 文件，--agent/--model/--cwd 可覆盖
+./bin/nontica issue list [--status open|in_progress|in_review|done]
+./bin/nontica issue show <issue-id>                                      # 含 run 时间线
+./bin/nontica issue close <issue-id>                                     # in_review → done
+./bin/nontica issue reopen <issue-id>                                    # in_review|done → open
 ```
+
+`issue` 的状态流：`open` →（任一 run 被领取）→ `in_progress` →（所有 run 结束且最后一次成功）→ `in_review` →（人工）→ `done`；失败的 run **不会**把 issue 退回 `open`，issue 停在 `in_progress` 等人决定。删 issue 只解除 run 的关联（`issue_id` 置空），run 本身保留。
 
 ## API
 
@@ -83,11 +95,16 @@ mkdir -p ~/.nontica && cp /tmp/nontica.yaml ~/.nontica/config.yaml
 | `DELETE /api/agents/{id}` | 删除 agent → 204 并广播 `ui:agent_deleted`。只能删「空闲」agent：`default` 不可删（无 `agent_id` 的任务会自动重建它）；有 queued / dispatched / running 任务时 409（这些任务之后永远不会被领取，先 cancel）。历史任务保留 `agent_id` |
 | `GET /api/agents` / `GET /api/runtimes` | 列表 |
 | `POST /api/tasks` `{prompt, cwd, agent_id?, model?, thinking_level?, priority?, context_files?}` | 入队；`agent_id` 空时自动用/建 `default` agent；`context_files: [{path, content_base64}]` 为任务级上下文文件（≤ 20 个、单个 ≤ 1 MiB、合计 ≤ 8 MiB，`path` 相对），daemon 在 agent 启动前写到 `<cwd>/.nontica/context/`，响应只回 `[{path, size}]` |
-| `GET /api/tasks?status=&agent_id=` / `GET /api/tasks/{id}` | 查询 |
+| `GET /api/tasks?status=&agent_id=&issue_id=` / `GET /api/tasks/{id}` | 查询；task 响应含 `issue_id`（不在 issue 下时省略） |
+| `POST /api/issues` `{title, cwd, description?, default_agent_id?, context_files?}` | 建 issue（`open`）；`description` 只存在 issue 上，**不会**进任何 run 的 prompt |
+| `POST /api/issues/{id}/runs` `{prompt, agent_id?, model?, thinking_level?, cwd?, context_files?}` | 在 issue 下入队一个 run：缺省字段继承 issue 的 `default_agent_id` / `cwd` / `context_files`；响应即 task |
+| `GET /api/issues?status=` / `GET /api/issues/{id}` | 列表 / 详情（详情含 `runs`，按创建顺序） |
+| `PATCH /api/issues/{id}` `{title?, description?, default_agent_id?, cwd?, status?}` | 改 issue；`status` 只允许人工转移 `in_review→done|open`、`done→open`，其余 409；成功广播 `ui:issue` |
+| `DELETE /api/issues/{id}` | 删除 → 204 并广播 `ui:issue_deleted`；有 queued/dispatched/running 的 run 时 409；已结束的 run 保留，`issue_id` 置空 |
 | `GET /api/tasks/{id}/messages?after_seq=` | 事件流（text / thinking / tool_use / tool_result / status / error） |
 | `POST /api/tasks/{id}/cancel` | 取消 |
 | `POST /api/tasks/{id}/steer` `{message}` | 插话（任务须 running） |
-| `GET /api/ws` | 人类侧实时推送（WebSocket）：连接后先收 `ui:snapshot`，之后收 `ui:task` / `ui:messages` / `ui:runtime` / `ui:agent` 增量；上行仅 `ui:subscribe {task_id, after_seq}` 与 `ui:pong` |
+| `GET /api/ws` | 人类侧实时推送（WebSocket）：连接后先收 `ui:snapshot`，之后收 `ui:task` / `ui:messages` / `ui:runtime` / `ui:agent` / `ui:issue` 增量；上行仅 `ui:subscribe {task_id, after_seq}` 与 `ui:pong` |
 
 `/api/ws` 的鉴权同上，但浏览器 `WebSocket` 不能带 header，所以也接受 `?token=`（与 header 等价）。握手前校验 Origin：只放行回环地址、`file://`（打包后的桌面应用）与无 Origin 的非浏览器客户端。桌面应用的全部实时数据都来自这条通道，**不做 HTTP 轮询**。
 

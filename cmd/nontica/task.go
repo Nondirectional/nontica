@@ -31,6 +31,7 @@ type taskView struct {
 	Error         *string               `json:"error"`
 	ContextFiles  []taskContextFileView `json:"context_files"`
 	Result        json.RawMessage       `json:"result"`
+	IssueID       *string               `json:"issue_id"`
 	CreatedAt     string                `json:"created_at"`
 	StartedAt     *string               `json:"started_at"`
 	CompletedAt   *string               `json:"completed_at"`
@@ -185,6 +186,7 @@ func readContextFiles(cwd string, paths []string) ([]map[string]string, error) {
 func newTaskListCmd() *cobra.Command {
 	var status string
 	var agentName string
+	var issueID string
 
 	cmd := &cobra.Command{
 		Use:   "list",
@@ -203,6 +205,9 @@ func newTaskListCmd() *cobra.Command {
 				}
 				query += "agent_id=" + agentID + "&"
 			}
+			if issueID != "" {
+				query += "issue_id=" + issueID + "&"
+			}
 			var out struct {
 				Tasks []taskView `json:"tasks"`
 			}
@@ -213,16 +218,21 @@ func newTaskListCmd() *cobra.Command {
 				fmt.Println("no tasks")
 				return nil
 			}
-			fmt.Printf("%-36s %-10s %-8s %-12s %s\n", "ID", "STATUS", "PRIORITY", "CREATED", "PROMPT")
+			fmt.Printf("%-36s %-10s %-8s %-12s %-36s %s\n", "ID", "STATUS", "PRIORITY", "CREATED", "ISSUE", "PROMPT")
 			for _, task := range out.Tasks {
-				fmt.Printf("%-36s %-10s %-8d %-12s %s\n",
-					task.ID, task.Status, task.Priority, shortTime(task.CreatedAt), truncate(task.Prompt, 60))
+				issue := "-"
+				if task.IssueID != nil {
+					issue = *task.IssueID
+				}
+				fmt.Printf("%-36s %-10s %-8d %-12s %-36s %s\n",
+					task.ID, task.Status, task.Priority, shortTime(task.CreatedAt), issue, truncate(task.Prompt, 60))
 			}
 			return nil
 		},
 	}
 	cmd.Flags().StringVar(&status, "status", "", "filter by status")
 	cmd.Flags().StringVar(&agentName, "agent", "", "filter by agent name or id")
+	cmd.Flags().StringVar(&issueID, "issue", "", "filter by issue id")
 	return cmd
 }
 
@@ -242,6 +252,9 @@ func newTaskGetCmd() *cobra.Command {
 			fmt.Printf("agent:    %s\n", task.AgentID)
 			fmt.Printf("cwd:      %s\n", task.Cwd)
 			fmt.Printf("priority: %d\n", task.Priority)
+			if task.IssueID != nil {
+				fmt.Printf("issue:    %s\n", *task.IssueID)
+			}
 			if task.WorkDir != nil {
 				fmt.Printf("workdir:  %s\n", *task.WorkDir)
 			}

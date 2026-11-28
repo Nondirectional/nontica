@@ -36,6 +36,18 @@ type AgentRuntime struct {
 	CreatedAt          pgtype.Timestamptz
 }
 
+type Issue struct {
+	ID             pgtype.UUID
+	Title          string
+	Description    string
+	Status         string
+	DefaultAgentID pgtype.UUID
+	Cwd            string
+	ContextFiles   []byte
+	CreatedAt      pgtype.Timestamptz
+	UpdatedAt      pgtype.Timestamptz
+}
+
 type Task struct {
 	ID                pgtype.UUID
 	AgentID           pgtype.UUID
@@ -61,6 +73,7 @@ type Task struct {
 	CompletedAt       pgtype.Timestamptz
 	CancelRequestedAt pgtype.Timestamptz
 	ContextFiles      []byte
+	IssueID           pgtype.UUID
 }
 
 type TaskMessage struct {
