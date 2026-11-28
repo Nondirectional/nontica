@@ -1,12 +1,13 @@
-// Agent settings page: table of agents + create / edit dialog. Data comes
-// from the realtime store (fed by ui:snapshot and ui:agent frames), so a
-// create / update done here shows up without a refetch.
+// Agent settings page (single column in the shell canvas): PanelHeader with
+// the create action, one-line description, scrollable table. Data comes from
+// the realtime store (fed by ui:snapshot and ui:agent frames), so a create /
+// update done here shows up without a refetch.
 
 import { useMemo, useState } from 'react'
 import {
   Badge,
-  Button,
   EmptyState,
+  IconPlus,
   IconButton,
   StatusDot,
   Table,
@@ -23,6 +24,7 @@ import { ApiError, getApi } from '../../api/client'
 import { useAgents, useRuntimes } from '../../store/hooks'
 import type { Agent, Runtime } from '../../../../shared/protocol'
 import { formatRelativeTime } from '../tasks/relative-time'
+import { PanelHeader } from '../../components/shell/PanelHeader'
 import { AgentDialog } from './AgentDialog'
 
 export function AgentsPage() {
@@ -67,97 +69,101 @@ export function AgentsPage() {
   }
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-4">
-      <div className="flex items-center justify-between">
-        <div>
-          <h2 className="text-base font-semibold">Agents</h2>
-          <p className="text-sm text-fg-muted">
-            每个任务由一个 agent 执行；这里配置它的指令、默认模型、thinking 与运行它的 runtime。
-          </p>
-        </div>
-        <Button variant="primary" size="sm" onClick={openCreate}>
-          新建 agent
-        </Button>
-      </div>
+    <div className="flex min-h-0 flex-1 flex-col">
+      <PanelHeader
+        title="Agents"
+        actions={
+          <IconButton aria-label="新建 agent" variant="active" size="md" onClick={openCreate}>
+            <IconPlus />
+          </IconButton>
+        }
+      />
+      <p className="shrink-0 px-4 pt-3 text-xs text-fg-muted">
+        每个任务由一个 agent 执行；这里配置它的指令、默认模型、thinking 与运行它的 runtime。
+      </p>
 
       {sorted.length === 0 ? (
-        <EmptyState title="还没有 agent" description="新建一个 agent 后，任务创建时就可以选择它" />
+        <div className="flex min-h-0 flex-1 items-center justify-center">
+          <EmptyState title="还没有 agent" description="新建一个 agent 后，任务创建时就可以选择它" />
+        </div>
       ) : (
-        <Table>
-          <TableHeader>
-            <TableRow>
-              <TableHead>名称</TableHead>
-              <TableHead>模型</TableHead>
-              <TableHead>Thinking</TableHead>
-              <TableHead>Runtime</TableHead>
-              <TableHead className="text-right">并发</TableHead>
-              <TableHead>更新时间</TableHead>
-              <TableHead className="w-10" aria-label="操作" />
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {sorted.map((agent) => {
-              const runtime = agent.runtime_id ? runtimeById.get(agent.runtime_id) : undefined
-              return (
-                <TableRow
-                  key={agent.id}
-                  className="cursor-pointer"
-                  data-agent-id={agent.id}
-                  onClick={() => openEdit(agent)}
-                >
-                  <TableCell>
-                    <span className="flex items-center gap-2">
-                      <span className="font-medium">{agent.name}</span>
-                      {agent.name === 'default' && <Badge variant="accent">默认</Badge>}
-                      {agent.skills?.length ? <Badge variant="neutral">skills {agent.skills.length}</Badge> : null}
-                      {agent.mcp?.length ? (
-                        <Badge variant={agent.mcp_enabled ? 'success' : 'warning'}>
-                          MCP {agent.mcp.length}{agent.mcp_enabled ? '' : '（未启用）'}
-                        </Badge>
-                      ) : null}
-                    </span>
-                  </TableCell>
-                  <TableCell className="text-fg-muted">{agent.model ?? '继承 runtime'}</TableCell>
-                  <TableCell className="text-fg-muted">{agent.thinking_level ?? '继承 runtime'}</TableCell>
-                  <TableCell>
-                    {runtime ? (
-                      <span className="flex items-center gap-1.5">
-                        <StatusDot
-                          state={runtime.status === 'online' ? 'on' : 'off'}
-                          label={runtime.status}
-                        />
-                        {runtime.device_name ?? runtime.id.slice(0, 8)}
-                        {runtime.status !== 'online' && <span className="text-fg-muted">（离线）</span>}
+        <div className="min-h-0 flex-1 overflow-auto px-2 pb-2">
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>名称</TableHead>
+                <TableHead>模型</TableHead>
+                <TableHead>Thinking</TableHead>
+                <TableHead>Runtime</TableHead>
+                <TableHead className="text-right">并发</TableHead>
+                <TableHead>更新时间</TableHead>
+                <TableHead className="w-10" aria-label="操作" />
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {sorted.map((agent) => {
+                const runtime = agent.runtime_id ? runtimeById.get(agent.runtime_id) : undefined
+                return (
+                  <TableRow
+                    key={agent.id}
+                    className="cursor-pointer"
+                    data-agent-id={agent.id}
+                    onClick={() => openEdit(agent)}
+                  >
+                    <TableCell>
+                      <span className="flex items-center gap-2">
+                        <span className="font-medium">{agent.name}</span>
+                        {agent.name === 'default' && <Badge variant="accent">默认</Badge>}
+                        {agent.skills?.length ? <Badge variant="neutral">skills {agent.skills.length}</Badge> : null}
+                        {agent.mcp?.length ? (
+                          <Badge variant={agent.mcp_enabled ? 'success' : 'warning'}>
+                            MCP {agent.mcp.length}{agent.mcp_enabled ? '' : '（未启用）'}
+                          </Badge>
+                        ) : null}
                       </span>
-                    ) : (
-                      <span className="text-fg-muted">任意在线 runtime</span>
-                    )}
-                  </TableCell>
-                  <TableCell className="text-right tabular-nums">{agent.max_concurrent_tasks}</TableCell>
-                  <TableCell className="text-fg-muted">
-                    {formatRelativeTime(agent.updated_at ?? agent.created_at)}
-                  </TableCell>
-                  <TableCell>
-                    {agent.name !== 'default' && (
-                      <IconButton
-                        variant="danger"
-                        size="sm"
-                        aria-label={`删除 agent ${agent.name}`}
-                        tooltip="删除"
-                        onClick={(e) => {
-                          e.stopPropagation()
-                          remove(agent)
-                        }}
-                      >
-                        <IconX size={14} />
-                      </IconButton>
-                    )}
-                  </TableCell>
-                </TableRow>
-              )
-            })}
-          </TableBody>
-        </Table>
+                    </TableCell>
+                    <TableCell className="text-fg-muted">{agent.model ?? '继承 runtime'}</TableCell>
+                    <TableCell className="text-fg-muted">{agent.thinking_level ?? '继承 runtime'}</TableCell>
+                    <TableCell>
+                      {runtime ? (
+                        <span className="flex items-center gap-1.5">
+                          <StatusDot
+                            state={runtime.status === 'online' ? 'on' : 'off'}
+                            label={runtime.status}
+                          />
+                          {runtime.device_name ?? runtime.id.slice(0, 8)}
+                          {runtime.status !== 'online' && <span className="text-fg-muted">（离线）</span>}
+                        </span>
+                      ) : (
+                        <span className="text-fg-muted">任意在线 runtime</span>
+                      )}
+                    </TableCell>
+                    <TableCell className="text-right tabular-nums">{agent.max_concurrent_tasks}</TableCell>
+                    <TableCell className="text-fg-muted">
+                      {formatRelativeTime(agent.updated_at ?? agent.created_at)}
+                    </TableCell>
+                    <TableCell>
+                      {agent.name !== 'default' && (
+                        <IconButton
+                          variant="danger"
+                          size="sm"
+                          aria-label={`删除 agent ${agent.name}`}
+                          tooltip="删除"
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            remove(agent)
+                          }}
+                        >
+                          <IconX size={14} />
+                        </IconButton>
+                      )}
+                    </TableCell>
+                  </TableRow>
+                )
+              })}
+            </TableBody>
+          </Table>
+        </div>
       )}
 
       <AgentDialog open={dialogOpen} onOpenChange={setDialogOpen} agent={editing} runtimes={runtimes} />

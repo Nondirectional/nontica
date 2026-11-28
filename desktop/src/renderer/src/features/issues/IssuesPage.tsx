@@ -1,8 +1,10 @@
-// Issues page (R5): master-detail like the task view. Left: issue list with
-// status filter tabs (open / in_review / all / done), each row showing the
-// derived status badge, title, latest-run status and relative time. Right:
-// IssueDetail. Issues live in the realtime store (ui:snapshot + ui:issue);
-// the latest-run status is read from the task map by issue_id.
+// Issues page (R5): master-detail like the task view, hosted in the shell's
+// SidebarPanel (resizable / foldable, pref key nontica.sidebar.issues).
+// Left: issue list with status filter tabs (open / in_review / all / done),
+// each row showing the derived status badge, title, latest-run status and
+// relative time. Right: IssueDetail. Issues live in the realtime store
+// (ui:snapshot + ui:issue); the latest-run status is read from the task map
+// by issue_id.
 
 import { useMemo, useState } from 'react'
 import type { ReactNode } from 'react'
@@ -11,12 +13,14 @@ import {
   Button,
   EmptyState,
   IconPlus,
-  SplitPane,
+  IconButton,
   StatusDot,
   Tabs,
   TabsList,
   TabsTrigger,
 } from '@non/ui'
+import { SidebarCollapsedBar, SidebarPanel } from '../../components/shell/SidebarPanel'
+import { useSidebarState } from '../../components/shell/useSidebarState'
 import type { Issue, Task } from '../../../../shared/protocol'
 import { useIssueDetailClosed, useIssues, useSelectedIssueId, useTasks } from '../../store/hooks'
 import { realtimeStore, sortIssues } from '../../store/realtime'
@@ -73,9 +77,9 @@ function IssueList({ selectedIssueId, onSelect, onNewIssue }: IssueListProps) {
   const visible = useMemo(() => filterIssues(issues, filter), [issues, filter])
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-4">
+    <div className="flex min-h-0 flex-1 flex-col">
       <Tabs value={filter} onValueChange={(v) => setFilter(v as IssueFilter)}>
-        <TabsList>
+        <TabsList className="mx-4 mt-3 self-start bg-transparent">
           {ISSUE_FILTER_OPTIONS.map((option) => (
             <TabsTrigger key={option.value} value={option.value}>
               {option.label}
@@ -83,7 +87,7 @@ function IssueList({ selectedIssueId, onSelect, onNewIssue }: IssueListProps) {
           ))}
         </TabsList>
       </Tabs>
-      <div className="min-h-0 flex-1 overflow-y-auto" data-issue-selected-id={selectedIssueId ?? undefined}>
+      <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-2" data-issue-selected-id={selectedIssueId ?? undefined}>
         {visible.length === 0 ? (
           <EmptyState
             title="没有符合条件的 issue"
@@ -154,41 +158,34 @@ export function IssuesPage() {
     [issues, selectedIssueId],
   )
 
+  const sidebar = useSidebarState('nontica.sidebar.issues')
+  const newIssueAction = (
+    <IconButton aria-label="新建 issue" variant="active" size="md" onClick={() => setNewIssueOpen(true)}>
+      <IconPlus />
+    </IconButton>
+  )
+
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-4">
-      <div className="flex items-center justify-between">
-        <div>
-          <h2 className="text-base font-semibold">Issues</h2>
-          <p className="text-sm text-fg-muted">人写的需求单；每次 run 是 issue 下的一次执行</p>
-        </div>
-        <Button variant="primary" size="sm" onClick={() => setNewIssueOpen(true)}>
-          <IconPlus size={14} />
-          新建 issue
-        </Button>
+    <>
+      <SidebarPanel state={sidebar} title="Issues" actions={newIssueAction}>
+        <IssueList
+          selectedIssueId={selectedIssueId}
+          onSelect={(id) => realtimeStore.selectIssue(id)}
+          onNewIssue={() => setNewIssueOpen(true)}
+        />
+      </SidebarPanel>
+      <div className="relative flex min-w-0 flex-1 flex-col overflow-hidden">
+        {sidebar.hidden && <SidebarCollapsedBar state={sidebar} title="Issues" actions={newIssueAction} />}
+        {selected !== null ? (
+          <IssueDetail key={selected.id} issue={selected} />
+        ) : (
+          <div className="flex min-h-0 flex-1 items-center justify-center">
+            <EmptyState title="选择一个 issue 查看详情" description="在左侧列表中选择 issue，或新建一个" />
+          </div>
+        )}
       </div>
-      <SplitPane
-        left={
-          <IssueList
-            selectedIssueId={selectedIssueId}
-            onSelect={(id) => realtimeStore.selectIssue(id)}
-            onNewIssue={() => setNewIssueOpen(true)}
-          />
-        }
-        right={
-          selected !== null ? (
-            <IssueDetail key={selected.id} issue={selected} />
-          ) : (
-            <div className="flex min-h-0 flex-1 items-center justify-center">
-              <EmptyState title="选择一个 issue 查看详情" description="在左侧列表中选择 issue，或新建一个" />
-            </div>
-          )
-        }
-        defaultRatio={0.38}
-        minRatio={0.25}
-        maxRatio={0.6}
-      />
       <NewIssueDialog open={newIssueOpen} onOpenChange={setNewIssueOpen} />
-    </div>
+    </>
   )
 }
 

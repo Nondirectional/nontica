@@ -62,3 +62,20 @@
   content-visibility: auto;
   contain-intrinsic-size: auto 64px;
 }
+
+/* Electron 窗口拖拽区（shell 布局）：工具栏 / 侧栏可拖动窗口，交互子元素必须 opt-out */
+@layer utilities {
+  .app-drag {
+    -webkit-app-region: drag;
+  }
+  .app-no-drag {
+    -webkit-app-region: no-drag;
+  }
+}
+
+/* 侧栏拖拽改宽期间：全文档接管光标与选区（useSidebarState 置 html.sidebar-resizing） */
+html.sidebar-resizing,
+html.sidebar-resizing * {
+  cursor: col-resize !important;
+  user-select: none !important;
+}

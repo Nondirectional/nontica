@@ -1,7 +1,9 @@
-// Task list panel (3.1): DataTable + status dots + filter tabs + row
-// selection. DataTable has no onRowClick, so every cell renders a clickable
-// <button> (SelectCell); the selected row highlights via a row-level
-// data-selected attribute styled in index.css (no @non/ui changes).
+// Task list panel (3.1): filter tabs + DataTable + status dots + row
+// selection. The page title / "new task" action live in the shell's
+// PanelHeader (components/shell); this component is only the panel body.
+// DataTable has no onRowClick, so every cell renders a clickable <button>
+// (SelectCell); the selected row highlights via a row-level data-selected
+// attribute styled in index.css (no @non/ui changes).
 
 import { useMemo, useState } from 'react'
 import type { ReactNode } from 'react'
@@ -10,7 +12,6 @@ import {
   Button,
   DataTable,
   IconPlus,
-  PageHeader,
   StatusDot,
   Tabs,
   TabsList,
@@ -146,19 +147,9 @@ export function TaskList({ selectedTaskId, onSelect, onNewTask }: TaskListProps)
   )
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-4">
-      <PageHeader
-        title="任务"
-        description="派发给 agent 的执行任务"
-        actions={
-          <Button variant="primary" size="sm" onClick={onNewTask}>
-            <IconPlus size={14} />
-            新建任务
-          </Button>
-        }
-      />
+    <div className="flex min-h-0 flex-1 flex-col">
       <Tabs value={filter} onValueChange={(v) => setFilter(v as TaskFilter)}>
-        <TabsList>
+        <TabsList className="mx-4 mt-3 self-start border-border bg-transparent">
           {TASK_FILTER_OPTIONS.map((option) => (
             <TabsTrigger key={option.value} value={option.value}>
               {option.label}
@@ -166,7 +157,7 @@ export function TaskList({ selectedTaskId, onSelect, onNewTask }: TaskListProps)
           ))}
         </TabsList>
       </Tabs>
-      <div className="min-h-0 flex-1" data-task-selected-id={selectedTaskId ?? undefined}>
+      <div className="min-h-0 flex-1 px-2 pb-2" data-task-selected-id={selectedTaskId ?? undefined}>
         <TaskListTable
           selectedTaskId={selectedTaskId}
           onSelect={onSelect}

@@ -194,7 +194,7 @@ describe('App view switch (11-28-desktop-agent-settings)', () => {
     fireEvent.click(screen.getByText('second prompt'))
     expect(screen.getByText('消息流')).toBeInTheDocument()
 
-    // Header tabs are role="tab"; the Agents page replaces the SplitPane.
+    // Rail items are role="tab"; the Agents page replaces the sidebar + detail pair.
     fireEvent.click(screen.getByRole('tab', { name: 'Agents' }))
     expect(screen.queryByText('消息流')).not.toBeInTheDocument()
     const tabs = screen.getAllByRole('tab')
@@ -207,5 +207,48 @@ describe('App view switch (11-28-desktop-agent-settings)', () => {
     expect(screen.getByText('消息流')).toBeInTheDocument()
     const detail = screen.getByText('消息流').closest('div.flex-1') as HTMLElement
     expect(within(detail).getByText('second prompt')).toBeInTheDocument()
+  })
+})
+
+describe('App shell (11-29-desktop-ui-layout)', () => {
+  it('renders rail + toolbar + canvas and keeps the selected task when the list is folded', () => {
+    realtimeStore.applySnapshot({
+      tasks: [task('task-aaaa-1111', 'first prompt'), task('task-bbbb-2222', 'second prompt')],
+      runtimes: [runtime],
+      agents: [agent],
+    })
+    renderApp()
+    expect(screen.getByRole('navigation', { name: '主导航' })).toBeInTheDocument()
+    expect(screen.getByRole('toolbar', { name: '窗口工具栏' })).toBeInTheDocument()
+    expect(screen.getByTestId('content-region')).toBeInTheDocument()
+    expect(screen.getByTestId('sidebar-panel')).not.toHaveAttribute('aria-hidden')
+
+    fireEvent.click(screen.getByText('second prompt'))
+    expect(screen.getByText('消息流')).toBeInTheDocument()
+
+    // Fold the list: the detail stays, the collapsed bar offers "unfold".
+    fireEvent.click(screen.getByRole('button', { name: '折叠列表' }))
+    expect(screen.getByTestId('sidebar-panel')).toHaveAttribute('aria-hidden', 'true')
+    expect(screen.getByText('消息流')).toBeInTheDocument()
+    // The folded list stays mounted (inert + aria-hidden); the role query must
+    // no longer see the list row while the detail pane is still exposed.
+    expect(within(screen.getByTestId('sidebar-panel')).queryByRole('button')).toBeNull()
+    expect(screen.getByRole('button', { name: '展开列表' })).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: '展开列表' }))
+    expect(screen.getByTestId('sidebar-panel')).not.toHaveAttribute('aria-hidden')
+    expect(within(screen.getByTestId('sidebar-panel')).getByText('second prompt')).toBeInTheDocument()
+  })
+
+  it('exposes the global entry points on the rail', () => {
+    renderApp()
+    expect(screen.getByRole('button', { name: '连接设置' })).toBeInTheDocument()
+    // "日志" exists twice on purpose: rail icon button + toolbar text button.
+    expect(screen.getAllByRole('button', { name: '日志' }).length).toBe(2)
+    // "新建任务": panel header icon; with no tasks the empty state adds a text one.
+    expect(screen.getAllByRole('button', { name: '新建任务' }).length).toBe(2)
+    // Rail tabs are vertical and carry the three views.
+    const tablist = screen.getByRole('tablist', { name: '主导航' })
+    expect(within(tablist).getAllByRole('tab').map((t) => t.textContent)).toEqual(['任务', 'Issues', 'Agents'])
   })
 })

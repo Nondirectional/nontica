@@ -1,5 +1,21 @@
 import { useEffect, useRef, useState } from 'react'
-import { StatusDot, Badge, Banner, Button, EmptyState, IconButton, SplitPane, IconSliders } from '@non/ui'
+import type { ReactNode } from 'react'
+import {
+  Badge,
+  Banner,
+  Button,
+  EmptyState,
+  IconInbox,
+  IconPipeline,
+  IconPlus,
+  IconUsers,
+  IconButton,
+} from '@non/ui'
+import { AppRail, type ShellView } from './components/shell/AppRail'
+import { MainCanvas } from './components/shell/MainCanvas'
+import { SidebarCollapsedBar, SidebarPanel } from './components/shell/SidebarPanel'
+import { StatusReadout, ToolbarButton, WindowToolbar } from './components/shell/WindowToolbar'
+import { useSidebarState } from './components/shell/useSidebarState'
 import {
   useWsState,
   useWsEverOpened,
@@ -10,13 +26,14 @@ import {
   useSelectedTaskId,
   useView,
 } from './store/hooks'
-import type { AppView, WsState } from './store/realtime'
+import type { WsState } from './store/realtime'
 import { supervisorStateLabel } from './store/status-labels'
 import type { SupervisorStatus } from '../../shared/types'
 import { LogDrawer } from './components/LogDrawer'
 import { realtimeStore } from './store/realtime'
 import { connectRealtime, type RealtimeClient } from './realtime/ws'
 import { hostLabel } from '../../shared/urls'
+import type { Task } from '../../shared/protocol'
 import { connectionIssue } from './features/connection/connection-issue'
 import { ConnectionSettings } from './features/connection/ConnectionSettings'
 import { TaskList } from './features/tasks/TaskList'
@@ -26,8 +43,9 @@ import { AgentsPage } from './features/agents/AgentsPage'
 import { IssuesPage } from './features/issues/IssuesPage'
 
 /**
- * App shell: header (runtime status, supervisor state, ws state, settings,
- * log drawer) + main SplitPane: task list (left) / task detail (right).
+ * App shell (Multica-style, design 11-29-desktop-ui-layout):
+ *   [AppRail 56px] [WindowToolbar 40px]
+ *                  [MainCanvas: SidebarPanel | content column]
  * Owns the single RealtimeClient: mounted once, retargeted when the
  * supervisor hands out a new wsUrl (mode/port/remote switch).
  */
@@ -46,7 +64,9 @@ export default function App() {
   const selectedTaskId = useSelectedTaskId()
   const selectedTask = useTask(selectedTaskId)
   const view = useView()
+  const sidebar = useSidebarState('nontica.sidebar.tasks')
   const clientRef = useRef<RealtimeClient | null>(null)
+  const platform = typeof navigator !== 'undefined' ? navigator.platform : undefined
 
   useEffect(() => {
     let unsubscribe: (() => void) | undefined
@@ -92,118 +112,109 @@ export default function App() {
     ? connectionIssue(status.mode, wsState, wsEverOpened, status.httpUrl, lastApiError)
     : null
 
+  const railItems: ReadonlyArray<{ view: ShellView; label: string; icon: ReactNode }> = [
+    { view: 'tasks', label: '任务', icon: <IconPipeline size={20} /> },
+    { view: 'issues', label: 'Issues', icon: <IconInbox size={20} /> },
+    { view: 'agents', label: 'Agents', icon: <IconUsers size={20} /> },
+  ]
+
   return (
-    <div className="flex min-h-screen flex-col">
-      <header className="flex items-center gap-4 border-b border-border px-6 py-3">
-        <h1 className="text-base font-semibold">nontica</h1>
-        <span className="flex items-center gap-1.5 text-sm text-fg-muted">
-          <StatusDot state={online ? 'on' : 'off'} label={online ? 'runtime 在线' : 'runtime 离线'} />
-          {online ? '在线' : '离线'}
-        </span>
-        {status && (
-          <span className="flex items-center gap-1.5 text-sm text-fg-muted">
-            服务：
-            <Badge variant={statusBadgeVariant(status, wsState)}>
-              {isRemote ? `远程：${hostLabel(status.httpUrl)}` : supervisorStateLabel(status)}
-            </Badge>
-          </span>
-        )}
-        <span className="flex items-center gap-1.5 text-sm text-fg-muted">
-          <StatusDot
-            state={wsState === 'open' ? 'on' : wsState === 'connecting' ? 'unknown' : 'off'}
-            label={wsLabel(wsState)}
-          />
-          {wsLabel(wsState)}
-        </span>
-        <span className="ml-auto flex items-center gap-2">
-          <span className="flex items-center gap-1" role="tablist" aria-label="主导航">
-            {VIEW_OPTIONS.map((option) => (
-              <Button
-                key={option.value}
-                variant="ghost"
-                size="sm"
-                role="tab"
-                aria-selected={view === option.value}
-                onClick={() => realtimeStore.setView(option.value)}
-              >
-                {option.label}
-              </Button>
-            ))}
-          </span>
-          {!isRemote && (status?.state === 'degraded' || status?.state === 'db-unreachable') && (
-            <Button variant="secondary" size="sm" onClick={() => void window.nontica.restart()}>
-              重启服务
-            </Button>
-          )}
-          <IconButton
-            aria-label="连接设置"
-            tooltip="连接设置"
-            size="sm"
-            onClick={() => setSettingsOpen(true)}
-          >
-            <IconSliders size={16} />
-          </IconButton>
-          {!isRemote && (
-            <Button variant="ghost" size="sm" onClick={() => realtimeStore.setLogOpen(!logOpen)}>
-              日志
-            </Button>
-          )}
-        </span>
-      </header>
-
-      {issue && (
-        <div className="px-6 pt-4">
-          <Banner tone={issue.tone}>
-            <div className="flex items-center gap-3">
-              <span>{issue.text}</span>
-              <Button variant="secondary" size="sm" onClick={() => setSettingsOpen(true)}>
-                打开连接设置
-              </Button>
-            </div>
-          </Banner>
-        </div>
-      )}
-
-      {status?.message && issue === null && (
-        <div className="px-6 pt-4">
-          <Banner tone={status.state === 'db-unreachable' || status.state === 'unavailable' ? 'warning' : 'danger'}>
-            {status.message}
-          </Banner>
-        </div>
-      )}
-
-      <main className="flex min-h-0 flex-1 flex-col px-6 py-4">
-        {view === 'issues' ? (
-          <IssuesPage />
-        ) : view === 'agents' ? (
-          <AgentsPage />
-        ) : (
-        <SplitPane
-          left={
-            <TaskList
-              selectedTaskId={selectedTaskId}
-              onSelect={(id) => realtimeStore.selectTask(id)}
-              onNewTask={() => setNewTaskOpen(true)}
+    <div className="flex h-screen w-screen overflow-hidden bg-bg">
+      <AppRail
+        items={railItems}
+        view={view}
+        onViewChange={(next) => realtimeStore.setView(next)}
+        onOpenLog={isRemote ? undefined : () => realtimeStore.setLogOpen(true)}
+        onOpenSettings={() => setSettingsOpen(true)}
+      />
+      <div className="flex min-w-0 flex-1 flex-col">
+        <WindowToolbar platform={platform} status={
+          <>
+            <StatusReadout state={online ? 'on' : 'off'} label={online ? 'runtime 在线' : 'runtime 离线'} text={online ? '在线' : '离线'} />
+            {status && (
+              <span className="flex items-center gap-1.5 text-xs text-fg-muted">
+                服务：
+                <Badge variant={statusBadgeVariant(status, wsState)}>
+                  {isRemote ? `远程：${hostLabel(status.httpUrl)}` : supervisorStateLabel(status)}
+                </Badge>
+            </span>
+            )}
+            <StatusReadout
+              state={wsState === 'open' ? 'on' : wsState === 'connecting' ? 'unknown' : 'off'}
+              label={wsLabel(wsState)}
+              text={wsLabel(wsState)}
             />
-          }
-          right={
-            selectedTask !== null ? (
-              <TaskDetail task={selectedTask} />
-            ) : (
-              <div className="flex min-h-0 flex-1 items-center justify-center">
-                <EmptyState
-                  title="选择一个任务查看详情"
-                  description="在左侧列表中选择任务，或新建一个任务"
-                />
+          </>
+        } actions={
+          <>
+            {!isRemote && (status?.state === 'degraded' || status?.state === 'db-unreachable') && (
+              <Button variant="secondary" size="sm" onClick={() => void window.nontica.restart()}>
+                重启服务
+              </Button>
+            )}
+            {!isRemote && (
+              <ToolbarButton onClick={() => realtimeStore.setLogOpen(true)}>日志</ToolbarButton>
+            )}
+          </>
+        } />
+
+        {issue && (
+          <div className="mx-2 mt-2 shrink-0">
+            <Banner tone={issue.tone}>
+              <div className="flex items-center gap-3">
+                <span>{issue.text}</span>
+                <Button variant="secondary" size="sm" onClick={() => setSettingsOpen(true)}>
+                  打开连接设置
+                </Button>
               </div>
-            )
-          }
-          defaultRatio={0.42}
-          minRatio={0.28}
-          maxRatio={0.7}
-        />
+            </Banner>
+          </div>
         )}
-      </main>
+
+        {status?.message && issue === null && (
+          <div className="mx-2 mt-2 shrink-0">
+            <Banner tone={status.state === 'db-unreachable' || status.state === 'unavailable' ? 'warning' : 'danger'}>
+              {status.message}
+            </Banner>
+          </div>
+        )}
+
+        <MainCanvas>
+          {view === 'issues' ? (
+            <IssuesPage />
+          ) : view === 'agents' ? (
+            <AgentsPage />
+          ) : (
+            <>
+              <SidebarPanel
+                state={sidebar}
+                title="任务"
+                actions={
+                  <IconButton aria-label="新建任务" variant="active" size="md" onClick={() => setNewTaskOpen(true)}>
+                    <IconPlus />
+                  </IconButton>
+                }
+              >
+                <TaskList
+                  selectedTaskId={selectedTaskId}
+                  onSelect={(id) => realtimeStore.selectTask(id)}
+                  onNewTask={() => setNewTaskOpen(true)}
+                />
+              </SidebarPanel>
+              <div className="relative flex min-w-0 flex-1 flex-col overflow-hidden">
+                {sidebar.hidden && (
+                  <SidebarCollapsedBar state={sidebar} title="任务" actions={
+                    <IconButton aria-label="新建任务" variant="active" size="md" onClick={() => setNewTaskOpen(true)}>
+                      <IconPlus />
+                    </IconButton>
+                  } />
+                )}
+                <TaskDetailOrEmpty selectedTask={selectedTask} />
+              </div>
+            </>
+          )}
+        </MainCanvas>
+      </div>
 
       <NewTaskDialog open={newTaskOpen} onOpenChange={setNewTaskOpen} />
 
@@ -214,11 +225,19 @@ export default function App() {
   )
 }
 
-const VIEW_OPTIONS: ReadonlyArray<{ value: AppView; label: string }> = [
-  { value: 'tasks', label: '任务' },
-  { value: 'issues', label: 'Issues' },
-  { value: 'agents', label: 'Agents' },
-]
+function TaskDetailOrEmpty({ selectedTask }: { selectedTask: Task | null }) {
+  if (selectedTask === null) {
+    return (
+      <div className="flex min-h-0 flex-1 items-center justify-center">
+        <EmptyState
+          title="选择一个任务查看详情"
+          description="在左侧列表中选择任务，或新建一个任务"
+        />
+      </div>
+    )
+  }
+  return <TaskDetail task={selectedTask} />
+}
 
 function statusBadgeVariant(
   status: SupervisorStatus,

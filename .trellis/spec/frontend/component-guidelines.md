@@ -50,7 +50,22 @@ The daemon persists **one row per pi delta** (`internal/agent/pi.go` forwards ev
 
 - Tailwind utility classes + kit design tokens only; no inline `style=` except for genuinely dynamic values (e.g. a computed pane width), no raw hex colours.
 - Respect `.dark` (use `dark:` variants); never hardcode a light-only colour.
-- Layout skeleton: `SplitPane` left = task list, right = detail; header shows runtime `StatusDot`, supervisor state, and WS connection state.
+- Layout skeleton (since 11-29-desktop-ui-layout, Multica-style): `App.tsx` renders
+  `flex h-screen` → [`AppRail` 56px `bg-sidebar`] + [column: `WindowToolbar` 40px drag strip
+  (runtime `StatusDot`, supervisor `Badge`, WS state, global actions) → banners → `MainCanvas`
+  (rounded `bg-surface` card, `m-2`, `ring-1 ring-border`)]. Inside the canvas a master-detail
+  view is `SidebarPanel | content column`; a single-column page (Agents) is `PanelHeader` +
+  scrollable body. Shell pieces live in `components/shell/`, are presentational (the parent owns
+  `useSidebarState(storageKey)` so it can also render `SidebarCollapsedBar`), and never import
+  the realtime store. The one allowed inline `style=` here is the sidebar's pixel width.
+- Sidebar preference (`{ width, collapsed }`) is device-level UI state → `localStorage` under
+  `nontica.sidebar.<view>`; parse / clamp / drag-release logic is pure in `sidebar-prefs.ts`.
+  Viewport ≤ 899px forces the fold (not persisted). `.app-drag` / `.app-no-drag` utilities
+  (`index.css`) mark Electron drag regions — every interactive child of a drag region needs
+  `app-no-drag`.
+- Page titles and the primary create action go in the shell `PanelHeader` (h-12, `IconButton`
+  with an `aria-label`), not in a `PageHeader` inside the page body; page bodies are scroll
+  containers (`min-h-0 flex-1 overflow-auto`).
 
 ## Settings forms: one create / edit dialog, diff-only PATCH (`features/agents/AgentDialog.tsx`)
 
@@ -98,8 +113,8 @@ The daemon persists **one row per pi delta** (`internal/agent/pi.go` forwards ev
 
 ## Master-detail pages (`features/issues/IssuesPage.tsx`, since 11-28-issue-layer)
 
-- Same skeleton as the tasks view: `SplitPane` left = list, right = detail, `EmptyState` when the
-  selection is empty. Reuse `SelectCell` (`data-task-selected` is what `index.css` keys the row
+- Same skeleton as the tasks view: `SidebarPanel` left = list, right = detail (`SidebarCollapsedBar`
+  over the detail when folded), `EmptyState` when the selection is empty. Reuse `SelectCell` (`data-task-selected` is what `index.css` keys the row
   highlight on) rather than inventing a second selected-row style.
 - Selection lives in the store (`selectedIssueId`), not in component state, so the TaskDetail →
   issue link (`realtimeStore.openIssue`) can land on the right row. When the stored selection is
