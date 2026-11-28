@@ -28,8 +28,8 @@ func (q *Queries) CountActiveTasksByAgent(ctx context.Context, agentID pgtype.UU
 }
 
 const createAgent = `-- name: CreateAgent :one
-INSERT INTO agent (name, provider, model, thinking_level, runtime_id, max_concurrent_tasks, instruction)
-VALUES ($1, $2, $3, $4, $5, $6, $7)
+INSERT INTO agent (name, provider, model, thinking_level, runtime_id, max_concurrent_tasks, instruction, skills, mcp, mcp_enabled)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9::jsonb, $10)
 RETURNING id, name, provider, model, thinking_level, runtime_id, max_concurrent_tasks, created_at, updated_at, instruction, skills, mcp, mcp_enabled
 `
 
@@ -41,6 +41,9 @@ type CreateAgentParams struct {
 	RuntimeID          pgtype.UUID
 	MaxConcurrentTasks int32
 	Instruction        pgtype.Text
+	Skills             []byte
+	Mcp                []byte
+	McpEnabled         bool
 }
 
 func (q *Queries) CreateAgent(ctx context.Context, arg CreateAgentParams) (Agent, error) {
@@ -52,6 +55,9 @@ func (q *Queries) CreateAgent(ctx context.Context, arg CreateAgentParams) (Agent
 		arg.RuntimeID,
 		arg.MaxConcurrentTasks,
 		arg.Instruction,
+		arg.Skills,
+		arg.Mcp,
+		arg.McpEnabled,
 	)
 	var i Agent
 	err := row.Scan(
@@ -183,8 +189,13 @@ SET name = COALESCE($1, name),
     runtime_id = CASE WHEN $6::boolean THEN NULL ELSE COALESCE($7, runtime_id) END,
     max_concurrent_tasks = COALESCE($8, max_concurrent_tasks),
     instruction = CASE WHEN $9::boolean THEN NULL ELSE COALESCE($10, instruction) END,
+    -- JSONB lists are replaced whole: set_skills / set_mcp are true only when
+    -- the key was present in the PATCH body (an empty array is a real value).
+    skills = CASE WHEN $11::boolean THEN $12::jsonb ELSE skills END,
+    mcp = CASE WHEN $13::boolean THEN $14::jsonb ELSE mcp END,
+    mcp_enabled = COALESCE($15, mcp_enabled),
     updated_at = now()
-WHERE id = $11
+WHERE id = $16
 RETURNING id, name, provider, model, thinking_level, runtime_id, max_concurrent_tasks, created_at, updated_at, instruction, skills, mcp, mcp_enabled
 `
 
@@ -199,6 +210,11 @@ type UpdateAgentParams struct {
 	MaxConcurrentTasks pgtype.Int4
 	ClearInstruction   bool
 	Instruction        pgtype.Text
+	SetSkills          bool
+	Skills             []byte
+	SetMcp             bool
+	Mcp                []byte
+	McpEnabled         pgtype.Bool
 	ID                 pgtype.UUID
 }
 
@@ -214,6 +230,11 @@ func (q *Queries) UpdateAgent(ctx context.Context, arg UpdateAgentParams) (Agent
 		arg.MaxConcurrentTasks,
 		arg.ClearInstruction,
 		arg.Instruction,
+		arg.SetSkills,
+		arg.Skills,
+		arg.SetMcp,
+		arg.Mcp,
+		arg.McpEnabled,
 		arg.ID,
 	)
 	var i Agent

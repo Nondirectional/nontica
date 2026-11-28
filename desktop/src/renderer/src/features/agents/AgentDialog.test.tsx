@@ -4,7 +4,7 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, fireEvent, cleanup, waitFor } from '@testing-library/react'
 import { ToastProvider, ConfirmProvider } from '@non/ui'
-import { AgentDialog, diffAgentForm, parseMaxConcurrent, type FormState } from './AgentDialog'
+import { AgentDialog, diffAgentForm, emptyForm, parseMaxConcurrent, type FormState } from './AgentDialog'
 import type { Agent, Runtime } from '../../../../shared/protocol'
 
 const { createAgentMock, updateAgentMock, toastError } = vi.hoisted(() => ({
@@ -57,6 +57,9 @@ const loaded: Agent = {
   id: 'ag-1',
   name: 'reviewer',
   provider: 'pi',
+  skills: [],
+  mcp: [],
+  mcp_enabled: false,
   model: 'openai/gpt-5',
   thinking_level: 'high',
   instruction: 'review carefully',
@@ -106,6 +109,7 @@ describe('AgentDialog form helpers', () => {
 
   it('diffAgentForm only reports changed fields and keeps "" as a real clear', () => {
     const initial: FormState = {
+      ...emptyForm(),
       name: 'reviewer',
       instruction: 'review carefully',
       model: 'openai/gpt-5',
@@ -151,8 +155,93 @@ describe('AgentDialog create', () => {
       thinking_level: '',
       runtime_id: '',
       max_concurrent_tasks: 2,
+      skills: [],
+      mcp: [],
+      mcp_enabled: false,
     })
     await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false))
+  })
+
+  it('sends parsed skills and wire-shaped MCP servers, with the gate', async () => {
+    renderDialog(null)
+    fireEvent.change(screen.getByLabelText(/^名称/), { target: { value: 'bot' } })
+    fireEvent.change(screen.getByLabelText(/^Skills/), {
+      target: { value: '/skills/a\n\n  /skills/b/SKILL.md  \n' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: '添加服务器' }))
+    fireEvent.change(screen.getByLabelText('服务器名称'), { target: { value: 'fs' } })
+    fireEvent.change(screen.getByLabelText(/^命令/), { target: { value: 'npx' } })
+    fireEvent.change(screen.getByLabelText(/^参数/), { target: { value: '-y\nserver-fs\n/tmp' } })
+    fireEvent.change(screen.getByLabelText(/^环境变量/), { target: { value: 'API_KEY=secret' } })
+    fireEvent.click(screen.getByRole('switch', { name: '启用 MCP' }))
+    fireEvent.click(screen.getByRole('button', { name: '创建' }))
+    await waitFor(() => expect(createAgentMock).toHaveBeenCalledTimes(1))
+    expect(createAgentMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        skills: ['/skills/a', '/skills/b/SKILL.md'],
+        mcp: [
+          {
+            name: 'fs',
+            transport: 'stdio',
+            command: 'npx',
+            args: ['-y', 'server-fs', '/tmp'],
+            env: { API_KEY: 'secret' },
+          },
+        ],
+        mcp_enabled: true,
+      }),
+    )
+  })
+
+  it('blocks submit on a relative skill path and an MCP row without a command', async () => {
+    renderDialog(null)
+    fireEvent.change(screen.getByLabelText(/^名称/), { target: { value: 'bot' } })
+    fireEvent.change(screen.getByLabelText(/^Skills/), { target: { value: 'skills/a' } })
+    expect(screen.getByRole('button', { name: '创建' })).toBeDisabled()
+    expect(screen.getByText('skill 路径必须是 runtime 上的绝对路径')).toBeTruthy()
+    fireEvent.change(screen.getByLabelText(/^Skills/), { target: { value: '/skills/a' } })
+    expect(screen.getByRole('button', { name: '创建' })).toBeEnabled()
+    fireEvent.click(screen.getByRole('button', { name: '添加服务器' }))
+    fireEvent.change(screen.getByLabelText('服务器名称'), { target: { value: 'fs' } })
+    expect(screen.getByRole('button', { name: '创建' })).toBeDisabled()
+    expect(screen.getByText('服务器 fs：stdio 服务器需要 command')).toBeTruthy()
+  })
+})
+
+describe('AgentDialog edit (capabilities)', () => {
+  it('sends skills / mcp only when the parsed list changed; blank rows and trailing newlines are noise', async () => {
+    const agent: Agent = {
+      ...loaded,
+      skills: ['/skills/a'],
+      mcp: [{ name: 'fs', transport: 'stdio', command: 'npx', args: ['-y', 'srv'] }],
+      mcp_enabled: false,
+    }
+    renderDialog(agent)
+    // Same skills with a trailing blank line and whitespace: no patch key.
+    fireEvent.change(screen.getByLabelText(/^Skills/), { target: { value: '  /skills/a  \n\n' } })
+    // Add an empty MCP row: still no change.
+    fireEvent.click(screen.getByRole('button', { name: '添加服务器' }))
+    expect(screen.getByRole('button', { name: '保存' })).toBeDisabled()
+    fireEvent.change(screen.getByLabelText(/^Skills/), { target: { value: '/skills/a\n/skills/b' } })
+    expect(screen.getByRole('button', { name: '保存' })).toBeEnabled()
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    await waitFor(() => expect(updateAgentMock).toHaveBeenCalledWith('ag-1', { skills: ['/skills/a', '/skills/b'] }))
+  })
+
+  it('sends mcp: [] and mcp_enabled when the list is emptied and the gate flipped', async () => {
+    const agent: Agent = {
+      ...loaded,
+      skills: [],
+      mcp: [{ name: 'fs', transport: 'stdio', command: 'npx' }],
+      mcp_enabled: true,
+    }
+    renderDialog(agent)
+    fireEvent.click(screen.getByRole('button', { name: '删除服务器 fs' }))
+    fireEvent.click(screen.getByRole('switch', { name: '启用 MCP' }))
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    await waitFor(() =>
+      expect(updateAgentMock).toHaveBeenCalledWith('ag-1', { mcp: [], mcp_enabled: false }),
+    )
   })
 })
 

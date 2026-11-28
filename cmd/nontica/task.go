@@ -389,14 +389,17 @@ func newTaskSteerCmd() *cobra.Command {
 }
 
 type agentView struct {
-	ID                 string  `json:"id"`
-	Name               string  `json:"name"`
-	Provider           string  `json:"provider"`
-	Model              *string `json:"model"`
-	ThinkingLevel      *string `json:"thinking_level"`
-	RuntimeID          *string `json:"runtime_id"`
-	MaxConcurrentTasks int32   `json:"max_concurrent_tasks"`
-	Instruction        *string `json:"instruction"`
+	ID                 string           `json:"id"`
+	Name               string           `json:"name"`
+	Provider           string           `json:"provider"`
+	Model              *string          `json:"model"`
+	ThinkingLevel      *string          `json:"thinking_level"`
+	RuntimeID          *string          `json:"runtime_id"`
+	MaxConcurrentTasks int32            `json:"max_concurrent_tasks"`
+	Instruction        *string          `json:"instruction"`
+	Skills             []string         `json:"skills"`
+	MCP                []map[string]any `json:"mcp"`
+	MCPEnabled         bool             `json:"mcp_enabled"`
 }
 
 // resolveAgentID accepts a UUID or an agent name.

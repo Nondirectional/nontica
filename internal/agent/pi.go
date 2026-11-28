@@ -117,7 +117,10 @@ func runContext(ctx context.Context, timeout time.Duration) (context.Context, co
 //	                    configurable: the operator owns every repo nontica
 //	                    runs against.
 //	--no-mcp            don't connect user or project MCP servers (--approve
-//	                    does not override this either)
+//	                    does not override this either). Dropped when the agent
+//	                    carries MCP servers: -e builtin:mcp -e <generated> then
+//	                    connects exactly those and nothing from mcp.json, because
+//	                    --no-extensions still excludes every discovered extension.
 //	--model <selector>  model selector, passed through verbatim
 //	--thinking <level>  per-agent reasoning level override
 //	--append-system-prompt <file>  prompt files (task brief, agent
@@ -133,7 +136,17 @@ func buildPiArgs(opts ExecOptions) []string {
 	} else {
 		args = append(args, "--no-session")
 	}
-	args = append(args, "--no-extensions", "--approve", "--no-mcp")
+	args = append(args, "--no-extensions", "--approve")
+	if opts.MCPExtensionPath == "" {
+		args = append(args, "--no-mcp")
+	} else {
+		args = append(args, "-e", "builtin:mcp", "-e", opts.MCPExtensionPath)
+	}
+	for _, skill := range opts.Skills {
+		if skill = strings.TrimSpace(skill); skill != "" {
+			args = append(args, "--skill", skill)
+		}
+	}
 	if model := strings.TrimSpace(opts.Model); model != "" {
 		args = append(args, "--model", model)
 	}

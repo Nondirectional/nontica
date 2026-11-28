@@ -301,6 +301,37 @@ func TestPiArgs(t *testing.T) {
 			want: []string{"--mode", "rpc", "--session", "/tmp/s.jsonl", "--no-extensions", "--approve", "--no-mcp"},
 		},
 		{
+			name: "skills become repeated --skill after the trust flags; blank skipped",
+			opts: ExecOptions{
+				SessionPath: "/tmp/s.jsonl",
+				Skills:      []string{"/skills/a", "  ", "/skills/b/SKILL.md"},
+			},
+			want: []string{
+				"--mode", "rpc",
+				"--session", "/tmp/s.jsonl",
+				"--no-extensions",
+				"--approve", "--no-mcp",
+				"--skill", "/skills/a",
+				"--skill", "/skills/b/SKILL.md",
+			},
+		},
+		{
+			name: "mcp extension drops --no-mcp and keeps only builtin:mcp plus the generated file",
+			opts: ExecOptions{
+				SessionPath:      "/tmp/s.jsonl",
+				MCPExtensionPath: "/tmp/nontica-mcp-x/mcp.js",
+				ExtraArgs:        []string{"--verbose"},
+			},
+			want: []string{
+				"--mode", "rpc",
+				"--session", "/tmp/s.jsonl",
+				"--no-extensions",
+				"--approve",
+				"-e", "builtin:mcp", "-e", "/tmp/nontica-mcp-x/mcp.js",
+				"--verbose",
+			},
+		},
+		{
 			name: "append system prompts keep order and skip empty entries",
 			opts: ExecOptions{
 				SessionPath:         "/tmp/s.jsonl",

@@ -1,6 +1,6 @@
 -- name: CreateAgent :one
-INSERT INTO agent (name, provider, model, thinking_level, runtime_id, max_concurrent_tasks, instruction)
-VALUES (@name, @provider, @model, @thinking_level, @runtime_id, @max_concurrent_tasks, @instruction)
+INSERT INTO agent (name, provider, model, thinking_level, runtime_id, max_concurrent_tasks, instruction, skills, mcp, mcp_enabled)
+VALUES (@name, @provider, @model, @thinking_level, @runtime_id, @max_concurrent_tasks, @instruction, @skills::jsonb, @mcp::jsonb, @mcp_enabled)
 RETURNING *;
 
 -- name: GetAgent :one
@@ -22,6 +22,11 @@ SET name = COALESCE(sqlc.narg('name'), name),
     runtime_id = CASE WHEN sqlc.arg('unset_runtime')::boolean THEN NULL ELSE COALESCE(sqlc.narg('runtime_id'), runtime_id) END,
     max_concurrent_tasks = COALESCE(sqlc.narg('max_concurrent_tasks'), max_concurrent_tasks),
     instruction = CASE WHEN sqlc.arg('clear_instruction')::boolean THEN NULL ELSE COALESCE(sqlc.narg('instruction'), instruction) END,
+    -- JSONB lists are replaced whole: set_skills / set_mcp are true only when
+    -- the key was present in the PATCH body (an empty array is a real value).
+    skills = CASE WHEN sqlc.arg('set_skills')::boolean THEN sqlc.narg('skills')::jsonb ELSE skills END,
+    mcp = CASE WHEN sqlc.arg('set_mcp')::boolean THEN sqlc.narg('mcp')::jsonb ELSE mcp END,
+    mcp_enabled = COALESCE(sqlc.narg('mcp_enabled'), mcp_enabled),
     updated_at = now()
 WHERE id = @id
 RETURNING *;

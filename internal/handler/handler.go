@@ -199,8 +199,32 @@ type agentResponse struct {
 	RuntimeID          *string `json:"runtime_id,omitempty"`
 	MaxConcurrentTasks int32   `json:"max_concurrent_tasks"`
 	Instruction        *string `json:"instruction,omitempty"`
-	CreatedAt          string  `json:"created_at"`
-	UpdatedAt          string  `json:"updated_at"`
+	// Skills are extra --skill paths for pi; [] when the agent has none.
+	Skills []string `json:"skills"`
+	// MCPServers is the agent's MCP server list; [] when it has none.
+	MCPServers []protocol.MCPServerConfig `json:"mcp"`
+	// MCPEnabled gates whether the daemon connects MCPServers at all.
+	MCPEnabled bool   `json:"mcp_enabled"`
+	CreatedAt  string `json:"created_at"`
+	UpdatedAt  string `json:"updated_at"`
+}
+
+// decodeAgentSkills reads the skills JSONB column ([] when NULL).
+func decodeAgentSkills(raw []byte) []string {
+	skills := []string{}
+	if len(raw) > 0 {
+		_ = json.Unmarshal(raw, &skills)
+	}
+	return skills
+}
+
+// decodeAgentMCP reads the mcp JSONB column ([] when NULL).
+func decodeAgentMCP(raw []byte) []protocol.MCPServerConfig {
+	servers := []protocol.MCPServerConfig{}
+	if len(raw) > 0 {
+		_ = json.Unmarshal(raw, &servers)
+	}
+	return servers
 }
 
 func newAgentResponse(a db.Agent) agentResponse {
@@ -213,6 +237,9 @@ func newAgentResponse(a db.Agent) agentResponse {
 		RuntimeID:          uuidPtr(a.RuntimeID),
 		MaxConcurrentTasks: a.MaxConcurrentTasks,
 		Instruction:        instructionPtr(a.Instruction),
+		Skills:             decodeAgentSkills(a.Skills),
+		MCPServers:         decodeAgentMCP(a.Mcp),
+		MCPEnabled:         a.McpEnabled,
 		CreatedAt:          timestamp(a.CreatedAt),
 		UpdatedAt:          timestamp(a.UpdatedAt),
 	}

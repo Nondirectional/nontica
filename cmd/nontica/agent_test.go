@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -21,10 +22,69 @@ func newUpdateFlagSetForTest(t *testing.T, args ...string) (*pflag.FlagSet, agen
 	fs.Int32Var(&flags.maxConcurrent, "max-concurrent", 0, "")
 	fs.StringVar(&flags.instruction, "instruction", "", "")
 	fs.StringVar(&flags.instructionFile, "instruction-file", "", "")
+	fs.StringArrayVar(&flags.skills, "skill", nil, "")
+	fs.StringArrayVar(&flags.mcp, "mcp", nil, "")
+	fs.BoolVar(&flags.mcpEnabled, "mcp-enabled", false, "")
+	fs.BoolVar(&flags.mcpDisabled, "mcp-disabled", false, "")
 	if err := fs.Parse(args); err != nil {
 		t.Fatalf("parse flags: %v", err)
 	}
 	return fs, flags
+}
+
+func TestBuildAgentUpdateBodySkillsAndMCP(t *testing.T) {
+	dir := t.TempDir()
+	specFile := filepath.Join(dir, "mcp.json")
+	if err := os.WriteFile(specFile, []byte(`[{"name":"b","command":"bb"}]`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fs, flags := newUpdateFlagSetForTest(t,
+		"--skill", " /skills/a ", "--skill", "", "--skill", "/skills/b",
+		"--mcp", `{"name":"a","command":"aa"}`, "--mcp", specFile,
+		"--mcp-enabled",
+	)
+	body, err := buildAgentUpdateBody(fs, flags)
+	if err != nil {
+		t.Fatalf("buildAgentUpdateBody: %v", err)
+	}
+	if got := body["skills"]; !reflect.DeepEqual(got, []string{"/skills/a", "/skills/b"}) {
+		t.Errorf("skills = %#v", got)
+	}
+	wantMCP := []map[string]any{{"name": "a", "command": "aa"}, {"name": "b", "command": "bb"}}
+	if got := body["mcp"]; !reflect.DeepEqual(got, wantMCP) {
+		t.Errorf("mcp = %#v", got)
+	}
+	if body["mcp_enabled"] != true {
+		t.Errorf("mcp_enabled = %v", body["mcp_enabled"])
+	}
+}
+
+func TestBuildAgentUpdateBodyMCPSpecRejectsNonJSON(t *testing.T) {
+	// Starts with "{" so it is treated as inline JSON, not a file path.
+	fs, flags := newUpdateFlagSetForTest(t, "--mcp", "{not-json")
+	if _, err := buildAgentUpdateBody(fs, flags); err == nil || !strings.Contains(err.Error(), "JSON") {
+		t.Fatalf("err = %v, want a JSON error", err)
+	}
+	// A bare word is a path; a missing file is reported as such.
+	fs, flags = newUpdateFlagSetForTest(t, "--mcp", filepath.Join(t.TempDir(), "missing.json"))
+	if _, err := buildAgentUpdateBody(fs, flags); err == nil || !strings.Contains(err.Error(), "read --mcp file") {
+		t.Fatalf("err = %v, want a read error", err)
+	}
+}
+
+func TestBuildAgentUpdateBodyMCPDisabledAndConflict(t *testing.T) {
+	fs, flags := newUpdateFlagSetForTest(t, "--mcp-disabled")
+	body, err := buildAgentUpdateBody(fs, flags)
+	if err != nil {
+		t.Fatalf("buildAgentUpdateBody: %v", err)
+	}
+	if body["mcp_enabled"] != false {
+		t.Fatalf("mcp_enabled = %v, want false", body["mcp_enabled"])
+	}
+	fs, flags = newUpdateFlagSetForTest(t, "--mcp-enabled", "--mcp-disabled")
+	if _, err := buildAgentUpdateBody(fs, flags); err == nil {
+		t.Fatal("want an error when both gate flags are set")
+	}
 }
 
 func TestBuildAgentUpdateBodyOnlyChangedFlags(t *testing.T) {

@@ -327,6 +327,9 @@ func (h *Handler) buildClaimedTasks(ctx context.Context, tasks []db.Task) ([]pro
 			ThinkingLevel:    thinking,
 			AgentInstruction: agent.Instruction.String,
 			ContextFiles:     decodeContextFiles(task.ContextFiles),
+			AgentSkills:      decodeAgentSkills(agent.Skills),
+			AgentMCPServers:  decodeAgentMCP(agent.Mcp),
+			AgentMCPEnabled:  agent.McpEnabled,
 			DispatchedAt:     timestamp(task.DispatchedAt),
 		})
 	}

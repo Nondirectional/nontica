@@ -3,7 +3,13 @@
 // Derived from Multica (https://github.com/multica-ai/multica), pkg/protocol.
 package protocol
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"regexp"
+	"strings"
+)
 
 // Message is the WebSocket envelope: {"type": "...", "payload": {...}}.
 type Message struct {
@@ -154,6 +160,65 @@ type TaskContextFile struct {
 	ContentBase64 string `json:"content_base64"`
 }
 
+// MCPServerConfig is one entry of an agent's MCP server list. The wire and
+// storage shape is the same as a Claude-compatible mcpServers entry, so the
+// daemon can write it into a task-local mcp.json with only the name as the
+// key. Exactly one of Command (stdio) or URL (streamable HTTP) must be set.
+type MCPServerConfig struct {
+	Name string `json:"name"`
+	// Transport is "stdio" or "http"; empty means infer from Command / URL.
+	Transport string            `json:"transport,omitempty"`
+	Command   string            `json:"command,omitempty"`
+	Args      []string          `json:"args,omitempty"`
+	Env       map[string]string `json:"env,omitempty"`
+	Cwd       string            `json:"cwd,omitempty"`
+	URL       string            `json:"url,omitempty"`
+	Headers   map[string]string `json:"headers,omitempty"`
+	// Exposure mirrors pi's setting: "codemode" (default), "direct",
+	// "deferred" or "hidden". Tools are only declared to the model directly
+	// with "direct".
+	Exposure string `json:"exposure,omitempty"`
+	// Timeout is the per-server connect timeout in seconds; 0 keeps pi's
+	// default (60).
+	Timeout int `json:"timeout,omitempty"`
+}
+
+// Validate checks the structural rules the daemon relies on when it renders
+// the entry into mcp.json.
+func (c MCPServerConfig) Validate() error {
+	if !mcpNameRe.MatchString(c.Name) {
+		return errors.New("name must match [A-Za-z0-9_-]+")
+	}
+	hasCommand := strings.TrimSpace(c.Command) != ""
+	hasURL := strings.TrimSpace(c.URL) != ""
+	switch {
+	case hasCommand && hasURL:
+		return errors.New("set either command (stdio) or url (http), not both")
+	case !hasCommand && !hasURL:
+		return errors.New("needs either command (stdio) or url (http)")
+	}
+	switch c.Transport {
+	case "", "stdio", "http", "streamable-http":
+	default:
+		return fmt.Errorf("unsupported transport %q", c.Transport)
+	}
+	if hasURL && (c.Transport == "stdio") {
+		return errors.New("transport stdio requires command, not url")
+	}
+	if hasCommand && (c.Transport == "http" || c.Transport == "streamable-http") {
+		return errors.New("transport http requires url, not command")
+	}
+	for k, v := range c.Env {
+		if strings.TrimSpace(k) == "" {
+			return errors.New("env keys must not be empty")
+		}
+		_ = v
+	}
+	return nil
+}
+
+var mcpNameRe = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
+
 // ClaimedTask is one task handed to a daemon. DispatchedAt is the claim
 // generation and must be echoed back on start.
 type ClaimedTask struct {
@@ -172,7 +237,15 @@ type ClaimedTask struct {
 	// ContextFiles are materialised under <cwd>/.nontica/context/ before the
 	// agent starts. Empty when the task carries none.
 	ContextFiles []TaskContextFile `json:"context_files,omitempty"`
-	DispatchedAt string            `json:"dispatched_at"`
+	// AgentSkills are extra skill paths handed to pi as --skill <path>. They
+	// add to the auto-discovered user and repo skills; empty when the agent
+	// has none.
+	AgentSkills []string `json:"agent_skills,omitempty"`
+	// AgentMCPServers are rendered into a task-local mcp.json and connected
+	// only when AgentMCPEnabled is true.
+	AgentMCPServers []MCPServerConfig `json:"agent_mcp_servers,omitempty"`
+	AgentMCPEnabled bool              `json:"agent_mcp_enabled,omitempty"`
+	DispatchedAt    string            `json:"dispatched_at"`
 }
 
 // TaskStatusResponse is the daemon's authoritative cancellation view.

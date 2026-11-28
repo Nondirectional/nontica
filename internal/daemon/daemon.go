@@ -597,6 +597,27 @@ func (d *Daemon) handleTask(ctx context.Context, task protocol.ClaimedTask) {
 	}
 	defer removePromptFiles(taskLog, promptFiles)
 
+	// Agent-scoped MCP servers reach pi through a generated extension (see
+	// writeMCPExtension). The gate is explicit per agent: a server runs an
+	// arbitrary command on this runtime, so an enabled flag on the server side
+	// is not enough to make the daemon run it.
+	mcpExtPath := ""
+	if task.AgentMCPEnabled && len(task.AgentMCPServers) > 0 {
+		mcpExtPath, err = writeMCPExtension(taskLog, task.AgentMCPServers)
+		if err != nil {
+			taskLog.Error("write mcp extension failed", "error", err)
+			d.reportTerminal(ctx, terminalReportKindFail, task.ID, d.interruptedFailure(
+				ctx, task.ID, taskLog,
+				"write mcp extension: "+err.Error(),
+				"agent_error",
+				workDir,
+				"",
+			))
+			return
+		}
+		defer removeMCPExtension(taskLog, mcpExtPath)
+	}
+
 	if err = d.client.StartTask(ctx, task.ID, task.RuntimeID, task.DispatchedAt); err != nil {
 		switch {
 		case errors.Is(err, ErrStaleClaim):
@@ -650,6 +671,8 @@ func (d *Daemon) handleTask(ctx context.Context, task protocol.ClaimedTask) {
 		SessionPath:         sessionPath,
 		Timeout:             d.cfg.AgentTimeout,
 		AppendSystemPrompts: promptFiles,
+		Skills:              task.AgentSkills,
+		MCPExtensionPath:    mcpExtPath,
 		ExecutablePath:      d.cfg.PiExecutable,
 		Logger:              taskLog,
 	})

@@ -99,6 +99,14 @@ type ExecOptions struct {
 	AppendSystemPrompts []string
 	// ExtraArgs is appended verbatim to the argv (after daemon-owned flags).
 	ExtraArgs []string
+	// Skills are extra skill paths handed to pi as --skill <path>, after the
+	// auto-discovered user and repo skills. Empty disables nothing.
+	Skills []string
+	// MCPExtensionPath, when set, drops --no-mcp and loads the generated
+	// extension at that path plus the builtin MCP support it needs. The file
+	// registers the agent's servers through pi.registerMcpServer; the daemon
+	// owns it and removes it after the run.
+	MCPExtensionPath string
 	// ExecutablePath overrides the pi binary. Empty means "pi" from PATH.
 	ExecutablePath string
 	Logger         *slog.Logger

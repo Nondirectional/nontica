@@ -1,7 +1,7 @@
 // Human API client: write operations only — reads come from the WS snapshot
 // and incremental frames (D2: zero HTTP polling).
 
-import type { Agent } from '../../../shared/protocol'
+import type { Agent, MCPServerConfig } from '../../../shared/protocol'
 import { tokenFromWsUrl } from '../../../shared/urls'
 
 // --- last HTTP error tracker (drives the 401 connection banner) ---------------
@@ -60,10 +60,14 @@ export interface CreateAgentInput {
   runtime_id?: string
   max_concurrent_tasks?: number
   instruction?: string
+  skills?: string[]
+  mcp?: MCPServerConfig[]
+  mcp_enabled?: boolean
 }
 
 /** All optional: PATCH sends only what changed. Empty string clears a text
- * field or unbinds the runtime; omit the key to leave it unchanged. */
+ * field or unbinds the runtime; omit the key to leave it unchanged. `skills`
+ * and `mcp` replace the whole list when present; `[]` clears them. */
 export interface UpdateAgentInput {
   name?: string
   model?: string
@@ -71,6 +75,9 @@ export interface UpdateAgentInput {
   runtime_id?: string
   max_concurrent_tasks?: number
   instruction?: string
+  skills?: string[]
+  mcp?: MCPServerConfig[]
+  mcp_enabled?: boolean
 }
 
 export class ApiError extends Error {

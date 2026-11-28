@@ -109,6 +109,12 @@ export function AgentsPage() {
                     <span className="flex items-center gap-2">
                       <span className="font-medium">{agent.name}</span>
                       {agent.name === 'default' && <Badge variant="accent">默认</Badge>}
+                      {agent.skills?.length ? <Badge variant="neutral">skills {agent.skills.length}</Badge> : null}
+                      {agent.mcp?.length ? (
+                        <Badge variant={agent.mcp_enabled ? 'success' : 'warning'}>
+                          MCP {agent.mcp.length}{agent.mcp_enabled ? '' : '（未启用）'}
+                        </Badge>
+                      ) : null}
                     </span>
                   </TableCell>
                   <TableCell className="text-fg-muted">{agent.model ?? '继承 runtime'}</TableCell>

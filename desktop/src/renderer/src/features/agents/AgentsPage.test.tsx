@@ -41,12 +41,15 @@ vi.mock('@non/ui', async (importOriginal) => {
   }
 })
 
-function agent(over: Partial<Agent>): Agent {
+function agent(over: Partial<Agent> = {}): Agent {
   return {
-    id: over.id ?? 'a-1',
+    id: 'a-1',
     name: 'reviewer',
     provider: 'pi',
     max_concurrent_tasks: 1,
+    skills: [],
+    mcp: [],
+    mcp_enabled: false,
     created_at: '2026-11-28T00:00:00Z',
     updated_at: '2026-11-28T00:00:00Z',
     ...over,
@@ -117,6 +120,24 @@ describe('AgentsPage', () => {
     expect(row.textContent).toContain('macbook')
     expect(row.textContent).toContain('3')
     expect(row.textContent).not.toContain('继承 runtime')
+  })
+
+  it('shows capability badges: skills count, MCP count with the enabled state', () => {
+    realtimeStore.applySnapshot({
+      tasks: [],
+      runtimes: [],
+      agents: [
+        agent({ id: 'a-1', skills: ['/s/a', '/s/b'], mcp: [{ name: 'fs', transport: 'stdio', command: 'npx' }], mcp_enabled: false }),
+        agent({ id: 'a-2', name: 'on', mcp: [{ name: 'fs', transport: 'stdio', command: 'npx' }], mcp_enabled: true }),
+      ],
+    })
+    renderPage()
+    const off = screen.getByRole('row', { name: /reviewer/ })
+    expect(within(off).getByText('skills 2')).toBeTruthy()
+    expect(within(off).getByText('MCP 1（未启用）')).toBeTruthy()
+    const on = screen.getByRole('row', { name: /on/ })
+    expect(within(on).getByText('MCP 1')).toBeTruthy()
+    expect(within(on).queryByText(/skills/)).toBeNull()
   })
 
   it('flags an offline bound runtime', () => {

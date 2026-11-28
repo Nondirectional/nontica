@@ -79,6 +79,9 @@ const agent: Agent = {
   name: 'coder',
   provider: 'pi',
   max_concurrent_tasks: 4,
+  skills: [],
+  mcp: [],
+  mcp_enabled: false,
   created_at: '2026-11-26T10:00:00Z',
   updated_at: '2026-11-26T10:00:00Z',
 }

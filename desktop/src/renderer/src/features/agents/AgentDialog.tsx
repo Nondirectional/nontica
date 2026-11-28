@@ -7,8 +7,19 @@ import { useEffect, useState } from 'react'
 import { AppDialog, Button, FormField, Input, Select, SelectItem, Textarea, useToast } from '@non/ui'
 import { ApiError, getApi } from '../../api/client'
 import type { CreateAgentInput, UpdateAgentInput } from '../../api/client'
-import type { Agent, Runtime } from '../../../../shared/protocol'
+import type { Agent, MCPServerConfig, Runtime } from '../../../../shared/protocol'
 import { runtimeLabel } from './AgentsPage'
+import {
+  MCPServersEditor,
+  MCPSwitch,
+  SkillsField,
+  draftFromServer,
+  firstSkillError,
+  parseSkills,
+  skillsText,
+  toMCPServers,
+  type MCPServerDraft,
+} from './AgentCapabilities'
 
 /** Matches pi --thinking levels; '' means "inherit the runtime default". */
 export const AGENT_THINKING_LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh'] as const
@@ -28,12 +39,28 @@ export interface FormState {
   thinking: string
   runtimeId: string
   maxConcurrent: string
+  /** Textarea text for skills; the wire list is parseSkills(skills). */
+  skills: string
+  mcpDrafts: MCPServerDraft[]
+  mcpEnabled: boolean
+}
+
+export function emptyForm(): FormState {
+  return {
+    name: '',
+    instruction: '',
+    model: '',
+    thinking: '',
+    runtimeId: '',
+    maxConcurrent: '1',
+    skills: '',
+    mcpDrafts: [],
+    mcpEnabled: false,
+  }
 }
 
 function formFromAgent(agent: Agent | null): FormState {
-  if (agent === null) {
-    return { name: '', instruction: '', model: '', thinking: '', runtimeId: '', maxConcurrent: '1' }
-  }
+  if (agent === null) return emptyForm()
   return {
     name: agent.name,
     instruction: agent.instruction ?? '',
@@ -41,6 +68,9 @@ function formFromAgent(agent: Agent | null): FormState {
     thinking: agent.thinking_level ?? '',
     runtimeId: agent.runtime_id ?? '',
     maxConcurrent: String(agent.max_concurrent_tasks),
+    skills: skillsText(agent.skills ?? []),
+    mcpDrafts: (agent.mcp ?? []).map(draftFromServer),
+    mcpEnabled: agent.mcp_enabled ?? false,
   }
 }
 
@@ -56,7 +86,30 @@ export function diffAgentForm(initial: FormState, current: FormState): UpdateAge
   if (current.maxConcurrent !== initial.maxConcurrent) {
     patch.max_concurrent_tasks = Number.parseInt(current.maxConcurrent, 10)
   }
+  // Lists are compared in their wire shape: a trailing blank line in the
+  // skills textarea or a half-typed server that is still blank is not a
+  // change the server needs to see.
+  if (!sameList(parseSkills(current.skills), parseSkills(initial.skills))) {
+    patch.skills = parseSkills(current.skills)
+  }
+  const currentMCP = toMCPServers(current.mcpDrafts).servers
+  const initialMCP = toMCPServers(initial.mcpDrafts).servers
+  if (!sameList(currentMCP, initialMCP, mcpKey)) {
+    patch.mcp = currentMCP
+  }
+  if (current.mcpEnabled !== initial.mcpEnabled) patch.mcp_enabled = current.mcpEnabled
   return patch
+}
+
+function sameList<T>(a: T[], b: T[], key: (item: T) => string = (item) => String(item)): boolean {
+  if (a.length !== b.length) return false
+  return a.every((item, i) => key(item) === key(b[i]))
+}
+
+/** Stable identity for an MCP server config: field order is the wire order
+ * from toMCPServer, so JSON.stringify is deterministic for equal configs. */
+function mcpKey(s: MCPServerConfig): string {
+  return JSON.stringify(s)
 }
 
 export function parseMaxConcurrent(raw: string): number | null {
@@ -80,11 +133,18 @@ export function AgentDialog({ open, onOpenChange, agent, runtimes }: AgentDialog
   }, [open, agent])
 
   const maxConcurrent = parseMaxConcurrent(form.maxConcurrent)
+  const skillError = firstSkillError(parseSkills(form.skills))
+  const { servers: mcpServers, error: mcpError } = toMCPServers(form.mcpDrafts)
   const patch = agent === null ? null : diffAgentForm(initial, form)
   // Edit with an untouched form has nothing to send: keep the button off
   // rather than firing an empty PATCH.
   const canSubmit =
-    form.name.trim() !== '' && maxConcurrent !== null && !submitting && (patch === null || Object.keys(patch).length > 0)
+    form.name.trim() !== '' &&
+    maxConcurrent !== null &&
+    skillError === null &&
+    mcpError === null &&
+    !submitting &&
+    (patch === null || Object.keys(patch).length > 0)
 
   const set = <K extends keyof FormState>(key: K, value: FormState[K]): void =>
     setForm((prev) => ({ ...prev, [key]: value }))
@@ -102,6 +162,9 @@ export function AgentDialog({ open, onOpenChange, agent, runtimes }: AgentDialog
             thinking_level: form.thinking,
             runtime_id: form.runtimeId,
             max_concurrent_tasks: maxConcurrent,
+            skills: parseSkills(form.skills),
+            mcp: mcpServers,
+            mcp_enabled: form.mcpEnabled,
           } satisfies CreateAgentInput)
         : api.updateAgent(agent.id, patch ?? {})
     request
@@ -212,6 +275,11 @@ export function AgentDialog({ open, onOpenChange, agent, runtimes }: AgentDialog
             />
           </FormField>
         </div>
+
+        <SkillsField value={form.skills} onChange={(text) => set('skills', text)} error={skillError} />
+
+        <MCPServersEditor drafts={form.mcpDrafts} onChange={(drafts) => set('mcpDrafts', drafts)} error={mcpError} />
+        <MCPSwitch checked={form.mcpEnabled} onChange={(checked) => set('mcpEnabled', checked)} />
       </div>
     </AppDialog>
   )

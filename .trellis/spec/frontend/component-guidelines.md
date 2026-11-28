@@ -68,6 +68,16 @@ The daemon persists **one row per pi delta** (`internal/agent/pi.go` forwards ev
   optimistic write.
 - `FormField` with `required` renders the label as `名称*`; tests must match with
   `getByLabelText(/^名称/)` (exact `'名称'` fails).
+- **List-valued fields (skills, MCP servers)** live in a sibling module
+  (`features/agents/AgentCapabilities.tsx`, since 11-28-agent-capabilities) that owns the
+  text ↔ wire mapping: skills are a textarea (`parseSkills` = one trimmed path per line), MCP
+  servers are structured drafts (`MCPServerDraft`, every field a string so half-typed input is
+  representable; `toMCPServers` converts + validates and drops blank rows). `diffAgentForm`
+  compares the **parsed** lists (`sameList` on `parseSkills(...)` / `toMCPServers(...).servers`),
+  so a trailing blank line or an accidentally added empty row is not a change. Validation
+  errors from the capability block go into the field-level `error` prop and disable submit
+  exactly like an empty name. Labels inside the MCP rows are prefixed (`服务器名称`) to avoid
+  colliding with the agent's own `名称` in `getByLabelText`.
 
 ## File attachments in a form (`features/tasks/NewTaskDialog.tsx`, since 11-28-desktop-task-attachments)
 

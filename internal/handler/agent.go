@@ -1,12 +1,17 @@
 package handler
 
 import (
+	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
+	"path/filepath"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
+
+	"nontica/internal/protocol"
 
 	db "nontica/pkg/db/generated"
 )
@@ -18,6 +23,16 @@ type createAgentRequest struct {
 	RuntimeID          string `json:"runtime_id"`
 	MaxConcurrentTasks int    `json:"max_concurrent_tasks"`
 	Instruction        string `json:"instruction"`
+	// Skills lists skill directories or SKILL.md files (absolute paths on the
+	// runtime). Empty means none; the agent still gets pi's auto-discovered
+	// user and repo skills.
+	Skills []string `json:"skills"`
+	// MCPServers are validated and stored as the mcp JSONB column.
+	MCPServers []protocol.MCPServerConfig `json:"mcp"`
+	// MCPEnabled gates whether the daemon hands the servers to pi. Off by
+	// default: MCP servers run arbitrary commands on the runtime, so enabling
+	// is an explicit operator decision per agent.
+	MCPEnabled bool `json:"mcp_enabled"`
 }
 
 // CreateAgent creates a reusable agent configuration.
@@ -36,6 +51,15 @@ func (h *Handler) CreateAgent(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "max_concurrent_tasks must not be negative")
 		return
 	}
+	mcpJSON, err := validateAgentMCPServers(req.MCPServers)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := validateAgentSkills(req.Skills); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	maxConcurrent := int32(req.MaxConcurrentTasks)
 	if maxConcurrent == 0 {
 		maxConcurrent = 1
@@ -48,6 +72,9 @@ func (h *Handler) CreateAgent(w http.ResponseWriter, r *http.Request) {
 		ThinkingLevel:      pgtype.Text{String: req.ThinkingLevel, Valid: req.ThinkingLevel != ""},
 		MaxConcurrentTasks: maxConcurrent,
 		Instruction:        pgtype.Text{String: req.Instruction, Valid: req.Instruction != ""},
+		Skills:             encodeAgentSkills(req.Skills),
+		Mcp:                mcpJSON,
+		McpEnabled:         req.MCPEnabled,
 	}
 	if req.RuntimeID != "" {
 		runtimeID, err := parseUUID(req.RuntimeID)
@@ -84,6 +111,14 @@ type updateAgentRequest struct {
 	RuntimeID          *string `json:"runtime_id"`
 	MaxConcurrentTasks *int32  `json:"max_concurrent_tasks"`
 	Instruction        *string `json:"instruction"`
+	// Skills replaces the whole list when present. nil = unchanged.
+	Skills *[]string `json:"skills"`
+	// MCPServers replaces the whole list when present; [] clears it. The
+	// pointer is non-nil for an empty array, which is how "remove all
+	// servers" differs from "leave unchanged".
+	MCPServers *[]protocol.MCPServerConfig `json:"mcp"`
+	// MCPEnabled flips the gate when present.
+	MCPEnabled *bool `json:"mcp_enabled"`
 }
 
 // updateAgentParams turns a PATCH body into sqlc params. A nil request field
@@ -115,6 +150,27 @@ func updateAgentParams(req updateAgentRequest) (db.UpdateAgentParams, error) {
 			return db.UpdateAgentParams{}, errors.New("max_concurrent_tasks must be at least 1")
 		}
 		params.MaxConcurrentTasks = pgtype.Int4{Int32: *req.MaxConcurrentTasks, Valid: true}
+	}
+	// JSONB columns: presence of the key replaces the whole value, so the
+	// update query can set the column directly (no clear_* flag needed: an
+	// empty array IS the cleared state).
+	if req.Skills != nil {
+		if err := validateAgentSkills(*req.Skills); err != nil {
+			return db.UpdateAgentParams{}, err
+		}
+		params.Skills = encodeAgentSkills(*req.Skills)
+		params.SetSkills = true
+	}
+	if req.MCPServers != nil {
+		mcpJSON, err := validateAgentMCPServers(*req.MCPServers)
+		if err != nil {
+			return db.UpdateAgentParams{}, err
+		}
+		params.Mcp = mcpJSON
+		params.SetMcp = true
+	}
+	if req.MCPEnabled != nil {
+		params.McpEnabled = pgtype.Bool{Bool: *req.MCPEnabled, Valid: true}
 	}
 	// runtime_id is resolved by the caller: the empty string unbinds, a real
 	// id must be checked against the DB first.
@@ -198,6 +254,72 @@ func (h *Handler) ListAgents(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"agents": out})
 }
+
+// validateAgentSkills checks skill paths before they are stored. Paths are
+// interpreted on the runtime that executes the agent, so the server can only
+// validate the shape, not existence.
+func validateAgentSkills(skills []string) error {
+	if len(skills) > maxAgentSkills {
+		return fmt.Errorf("skills must not exceed %d entries", maxAgentSkills)
+	}
+	for i, s := range skills {
+		s = strings.TrimSpace(s)
+		if s == "" {
+			return fmt.Errorf("skills[%d] must not be empty", i)
+		}
+		if !filepath.IsAbs(s) {
+			return fmt.Errorf("skills[%d] must be an absolute path on the runtime: %q", i, s)
+		}
+	}
+	return nil
+}
+
+// maxAgentSkills caps the --skill arguments handed to pi.
+const maxAgentSkills = 20
+
+// encodeAgentSkills renders the list as the JSONB document stored in
+// agent.skills. An empty list is stored as the JSON "[]" so the column is
+// never a NULL/[] mix.
+func encodeAgentSkills(skills []string) []byte {
+	out, _ := json.Marshal(normalizeAgentSkills(skills))
+	return out
+}
+
+// normalizeAgentSkills trims every entry; the stored form is the trimmed
+// one so the daemon can pass paths through verbatim.
+func normalizeAgentSkills(skills []string) []string {
+	out := make([]string, 0, len(skills))
+	for _, s := range skills {
+		if t := strings.TrimSpace(s); t != "" {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+// validateAgentMCPServers turns the request list into the JSONB document
+// stored in agent.mcp. Empty is stored as [] (not NULL) for the same reason
+// as skills. Entries are validated structurally; whether a command exists is
+// the runtime's problem.
+func validateAgentMCPServers(servers []protocol.MCPServerConfig) ([]byte, error) {
+	if len(servers) > maxAgentMCPServers {
+		return nil, fmt.Errorf("mcp must not exceed %d entries", maxAgentMCPServers)
+	}
+	seen := map[string]bool{}
+	for i, s := range servers {
+		if err := s.Validate(); err != nil {
+			return nil, fmt.Errorf("mcp[%d]: %w", i, err)
+		}
+		if seen[s.Name] {
+			return nil, fmt.Errorf("mcp: duplicate server name %q", s.Name)
+		}
+		seen[s.Name] = true
+	}
+	return json.Marshal(servers)
+}
+
+// maxAgentMCPServers caps the servers written into a task's mcp.json.
+const maxAgentMCPServers = 20
 
 // ListRuntimes lists registered daemon runtimes.
 func (h *Handler) ListRuntimes(w http.ResponseWriter, r *http.Request) {

@@ -17,8 +17,31 @@ export interface Agent {
   instruction?: string
   runtime_id?: string | null
   max_concurrent_tasks: number
+  /** Extra `--skill` paths handed to pi (absolute on the runtime). `[]` = none;
+   * the agent still gets pi's auto-discovered user and repo skills. */
+  skills: string[]
+  /** MCP servers for this agent. `[]` = none. */
+  mcp: MCPServerConfig[]
+  /** Gate for `mcp`: the daemon only connects servers when this is true. */
+  mcp_enabled: boolean
   created_at: string
   updated_at: string
+}
+
+/** One MCP server entry, same shape as the Go `protocol.MCPServerConfig`. */
+export interface MCPServerConfig {
+  name: string
+  /** `stdio` (has `command`) or `http` / `streamable-http` (has `url`). Empty lets the server infer. */
+  transport?: string
+  command?: string
+  args?: string[]
+  env?: Record<string, string>
+  cwd?: string
+  url?: string
+  headers?: Record<string, string>
+  /** pi tool exposure; nontica defaults to `direct` so tools are callable by the model. */
+  exposure?: string
+  timeout?: number
 }
 
 export interface Runtime {
