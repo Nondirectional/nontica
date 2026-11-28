@@ -2,8 +2,8 @@
 // ordering and selector reference stability.
 
 import { describe, expect, it, vi } from 'vitest'
-import { RealtimeStore, mergeMessages, sortTasks, isTaskActive, maxSeq } from './realtime'
-import type { Agent, Message, Runtime, Task } from '../../../shared/protocol'
+import { RealtimeStore, mergeMessages, sortTasks, isTaskActive, maxSeq, sortIssues } from './realtime'
+import type { Agent, Issue, Message, Runtime, Task } from '../../../shared/protocol'
 
 function task(partial: Partial<Task> & { id: string }): Task {
   return {
@@ -51,6 +51,75 @@ const agent = (id: string, name = 'coder'): Agent => ({
   mcp_enabled: false,
   created_at: '2026-11-26T10:00:00Z',
   updated_at: '2026-11-26T10:00:00Z',
+})
+
+const issue = (id: string, status: Issue['status'] = 'open', updatedAt = '2026-11-28T10:00:00Z'): Issue => ({
+  id,
+  title: 'issue',
+  description: '',
+  status,
+  cwd: '/tmp',
+  created_at: '2026-11-28T10:00:00Z',
+  updated_at: updatedAt,
+})
+
+describe('issues', () => {
+  it('selectIssue(null) marks the detail as explicitly closed; selecting an issue reopens it', () => {
+    const store = new RealtimeStore()
+    expect(store.getIssueDetailClosed()).toBe(false)
+    store.upsertIssue(issue('i1'))
+    store.selectIssue('i1')
+    expect(store.getIssueDetailClosed()).toBe(false)
+    store.selectIssue(null)
+    expect(store.getSelectedIssueId()).toBeNull()
+    expect(store.getIssueDetailClosed()).toBe(true)
+    store.openIssue('i1')
+    expect(store.getIssueDetailClosed()).toBe(false)
+    // A delete is not "the user closed the pane": the flag is left as-is.
+    store.selectIssue(null)
+    store.removeIssue('i1')
+    expect(store.getIssueDetailClosed()).toBe(true)
+  })
+
+  it('snapshot without issues (older server) yields an empty map, with issues replaces it', () => {
+    const store = new RealtimeStore()
+    store.upsertIssue(issue('i1'))
+    store.applySnapshot({ tasks: [], runtimes: [], agents: [] })
+    expect(store.getIssues()).toEqual([])
+    store.applySnapshot({ tasks: [], runtimes: [], agents: [], issues: [issue('i2'), issue('i3')] })
+    expect(store.getIssues().map((i) => i.id).sort()).toEqual(['i2', 'i3'])
+  })
+
+  it('ui:issue upserts by id without duplicating; ui:issue_deleted removes and clears selection', () => {
+    const store = new RealtimeStore()
+    store.upsertIssue(issue('i1'))
+    store.upsertIssue(issue('i1', 'in_progress'))
+    expect(store.getIssues().map((i) => i.status)).toEqual(['in_progress'])
+    store.selectIssue('i1')
+    expect(store.getSelectedIssueId()).toBe('i1')
+    store.removeIssue('i1')
+    expect(store.getIssues()).toEqual([])
+    expect(store.getSelectedIssueId()).toBeNull()
+    store.removeIssue('missing')
+  })
+
+  it('sortIssues: open/in_progress first, then in_review, then done; newest updated_at first', () => {
+    const sorted = sortIssues([
+      issue('done', 'done', '2026-11-28T12:00:00Z'),
+      issue('old-open', 'open', '2026-11-01T00:00:00Z'),
+      issue('review', 'in_review'),
+      issue('prog', 'in_progress', '2026-11-28T11:00:00Z'),
+      issue('new-open', 'open', '2026-11-28T13:00:00Z'),
+    ])
+    expect(sorted.map((i) => i.id)).toEqual(['new-open', 'prog', 'old-open', 'review', 'done'])
+  })
+
+  it('openIssue switches the view and selects', () => {
+    const store = new RealtimeStore()
+    store.openIssue('i9')
+    expect(store.getView()).toBe('issues')
+    expect(store.getSelectedIssueId()).toBe('i9')
+  })
 })
 
 describe('snapshot replacement', () => {

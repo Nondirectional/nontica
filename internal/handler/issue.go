@@ -258,6 +258,18 @@ func (h *Handler) UpdateIssue(w http.ResponseWriter, r *http.Request) {
 			params.Description = pgtype.Text{String: *req.Description, Valid: true}
 		}
 	}
+	if req.DefaultAgentID != nil {
+		raw := strings.TrimSpace(*req.DefaultAgentID)
+		if raw == "" {
+			params.UnsetDefaultAgent = true
+		} else {
+			agentID, ok := h.lookupAgentID(w, r, raw)
+			if !ok {
+				return
+			}
+			params.DefaultAgentID = agentID
+		}
+	}
 	if req.Status != nil {
 		to := strings.TrimSpace(*req.Status)
 		current, err := h.DB.GetIssue(r.Context(), id)
@@ -326,6 +338,14 @@ func (h *Handler) DeleteIssue(w http.ResponseWriter, r *http.Request) {
 	}
 	defer func() { _ = tx.Rollback(r.Context()) }()
 	q := db.New(tx)
+	// Snapshot the runs before detaching so their rows can be re-broadcast
+	// with issue_id = null; otherwise clients keep showing the Issue link
+	// until the next full snapshot.
+	detached, err := q.ListTasksByIssue(r.Context(), id)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to delete issue")
+		return
+	}
 	if err := q.DetachTasksFromIssue(r.Context(), id); err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to delete issue")
 		return
@@ -339,6 +359,13 @@ func (h *Handler) DeleteIssue(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.Notifier.NotifyIssueDeleted(uuidString(id))
+	// Push the detached rows ourselves (NotifyTasksChanged is gated on
+	// UIHub, which is only bound on the live server) — same path as every
+	// other task transition in the handlers.
+	for i := range detached {
+		detached[i].IssueID = pgtype.UUID{}
+		h.notifyTaskUpserted(newTaskResponse(detached[i]))
+	}
 	w.WriteHeader(http.StatusNoContent)
 }
 

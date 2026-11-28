@@ -1,0 +1,187 @@
+// IssuesPage tests: master-detail wiring — filter tabs, status badge, the
+// latest-run status column, selection → detail, and the empty state.
+
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { ConfirmProvider, ToastProvider } from '@non/ui'
+import { IssuesPage, latestRunOf } from './IssuesPage'
+import { realtimeStore } from '../../store/realtime'
+import type { Issue, Task } from '../../../../shared/protocol'
+
+const { api, toast } = vi.hoisted(() => ({
+  api: { getIssue: vi.fn(), createIssueRun: vi.fn(), updateIssue: vi.fn(), createIssue: vi.fn() },
+  // Stable object: a fresh object per render would rebuild every useCallback
+  // that depends on toast and loop the effects.
+  toast: { error: vi.fn(), success: vi.fn(), info: vi.fn(), warning: vi.fn() },
+}))
+
+vi.mock('../../api/client', () => ({
+  ApiError: class ApiError extends Error {
+    constructor(
+      message: string,
+      readonly status: number,
+    ) {
+      super(message)
+      this.name = 'ApiError'
+    }
+  },
+  getApi: () => api,
+}))
+
+vi.mock('@non/ui', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@non/ui')>()
+  return {
+    ...actual,
+    useToast: () => toast,
+  }
+})
+
+function issue(id: string, title: string, status: Issue['status'], updatedAt: string): Issue {
+  return { id, title, description: '', status, cwd: '/repo', created_at: updatedAt, updated_at: updatedAt }
+}
+
+function run(id: string, issueId: string, status: Task['status'], createdAt: string): Task {
+  return {
+    id,
+    issue_id: issueId,
+    agent_id: 'a1',
+    source: 'api',
+    status,
+    priority: 0,
+    prompt: 'p',
+    cwd: '/repo',
+    attempt: 1,
+    max_attempts: 3,
+    created_at: createdAt,
+  }
+}
+
+// Radix Tabs activate on mousedown (not click), so jsdom tests must press the
+// trigger the way a real pointer would.
+function selectTab(name: string): void {
+  const tab = screen.getByRole('tab', { name })
+  fireEvent.mouseDown(tab, { button: 0, ctrlKey: false })
+  fireEvent.click(tab)
+}
+
+function renderPage(): void {
+  render(
+    <ToastProvider>
+      <ConfirmProvider>
+        <IssuesPage />
+      </ConfirmProvider>
+    </ToastProvider>,
+  )
+}
+
+beforeEach(() => {
+  cleanup()
+  realtimeStore.reset()
+  api.getIssue.mockReset()
+  api.getIssue.mockResolvedValue({ runs: [] } as never)
+  api.createIssue.mockReset()
+})
+
+afterEach(() => {
+  cleanup()
+  realtimeStore.reset()
+})
+
+describe('latestRunOf', () => {
+  it('picks the newest run carrying the issue_id and ignores other issues', () => {
+    const tasks = [run('t1', 'i1', 'completed', '2026-11-28T10:00:00Z'), run('t2', 'i1', 'running', '2026-11-28T11:00:00Z'), run('t3', 'i2', 'failed', '2026-11-28T12:00:00Z')]
+    expect(latestRunOf('i1', tasks)?.id).toBe('t2')
+    expect(latestRunOf('i9', tasks)).toBeUndefined()
+  })
+})
+
+describe('IssuesPage', () => {
+  it('shows the empty state when there are no issues', () => {
+    renderPage()
+    expect(screen.getByText('没有符合条件的 issue')).toBeTruthy()
+    expect(screen.getByRole('button', { name: /新建第一个 issue/ })).toBeTruthy()
+  })
+
+  it('defaults to the open tab: lists open + in_progress with status badge and latest-run status', () => {
+    realtimeStore.applySnapshot({
+      tasks: [run('t1', 'i1', 'running', '2026-11-28T10:00:00Z')],
+      runtimes: [],
+      agents: [],
+      issues: [
+        issue('i1', '修登录', 'in_progress', '2026-11-28T10:00:00Z'),
+        issue('i2', '写文档', 'open', '2026-11-28T09:00:00Z'),
+        issue('i3', '已完成的', 'done', '2026-11-28T08:00:00Z'),
+      ],
+    })
+    renderPage()
+    const list = screen.getByRole('list', { name: 'issue 列表' })
+    const rows = within(list).getAllByRole('listitem')
+    expect(rows.map((r) => r.textContent)).toEqual([
+      expect.stringContaining('修登录'),
+      expect.stringContaining('写文档'),
+    ])
+    expect(within(rows[0]).getByText('进行中')).toBeTruthy()
+    expect(rows[0].textContent).toContain('运行中')
+    expect(within(rows[1]).getByText('尚无 run')).toBeTruthy()
+    expect(within(list).queryByText('已完成的')).toBeNull()
+  })
+
+  it('switching to 全部 shows done issues too; 已完成 shows only done', () => {
+    realtimeStore.applySnapshot({
+      tasks: [],
+      runtimes: [],
+      agents: [],
+      issues: [issue('i1', '修登录', 'in_progress', '2026-11-28T10:00:00Z'), issue('i3', '已完成的', 'done', '2026-11-28T08:00:00Z')],
+    })
+    renderPage()
+    selectTab('全部')
+    expect(within(screen.getByRole('list', { name: 'issue 列表' })).getByText('已完成的')).toBeTruthy()
+    selectTab('已完成')
+    const list = screen.getByRole('list', { name: 'issue 列表' })
+    expect(within(list).getByText('已完成的')).toBeTruthy()
+    expect(within(list).queryByText('修登录')).toBeNull()
+  })
+
+  it('selects the first issue by default so the detail pane has content, and follows a click', async () => {
+    realtimeStore.applySnapshot({
+      tasks: [],
+      runtimes: [],
+      agents: [],
+      issues: [issue('i1', '第一个', 'open', '2026-11-28T10:00:00Z'), issue('i2', '第二个', 'open', '2026-11-28T09:00:00Z')],
+    })
+    renderPage()
+    await waitFor(() => {
+      expect(screen.getByTestId('issue-detail')).toBeTruthy()
+    })
+    expect(within(screen.getByTestId('issue-detail')).getByText('第一个')).toBeTruthy()
+    fireEvent.click(screen.getByText('第二个'))
+    expect(realtimeStore.getSelectedIssueId()).toBe('i2')
+    expect(within(screen.getByTestId('issue-detail')).getByText('第二个')).toBeTruthy()
+  })
+
+  it('the close button on the detail empties the right pane until a row is clicked', async () => {
+    realtimeStore.applySnapshot({
+      tasks: [],
+      runtimes: [],
+      agents: [],
+      issues: [issue('i1', '第一个', 'open', '2026-11-28T10:00:00Z'), issue('i2', '第二个', 'open', '2026-11-28T09:00:00Z')],
+    })
+    renderPage()
+    await screen.findByTestId('issue-detail')
+    fireEvent.click(screen.getByRole('button', { name: '关闭 issue 详情' }))
+    expect(screen.queryByTestId('issue-detail')).toBeNull()
+    expect(screen.getByText('选择一个 issue 查看详情')).toBeTruthy()
+    // The list is still there; clicking a row brings the detail back.
+    fireEvent.click(screen.getByText('第二个'))
+    expect(await screen.findByTestId('issue-detail')).toBeTruthy()
+    expect(realtimeStore.getSelectedIssueId()).toBe('i2')
+  })
+
+  it('opens the 新建 issue dialog from the header button', () => {
+    realtimeStore.applySnapshot({ tasks: [], runtimes: [], agents: [], issues: [] })
+    renderPage()
+    fireEvent.click(screen.getByRole('button', { name: /新建 issue/ }))
+    expect(screen.getByRole('dialog')).toBeTruthy()
+    expect(screen.getByLabelText(/标题/)).toBeTruthy()
+  })
+})

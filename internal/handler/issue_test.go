@@ -172,6 +172,22 @@ func TestIssueLifecycle(t *testing.T) {
 	if len(notifier.deletedIssues) != 1 {
 		t.Fatalf("issue_deleted pushes = %d, want 1", len(notifier.deletedIssues))
 	}
+	// The detached run is pushed too, otherwise clients keep the Issue link
+	// until the next snapshot.
+	notifier.mu.Lock()
+	var detachedPush *taskResponse
+	for i := range notifier.tasks {
+		if notifier.tasks[i].ID == created.ID {
+			detachedPush = &notifier.tasks[i]
+		}
+	}
+	notifier.mu.Unlock()
+	if detachedPush == nil {
+		t.Fatalf("detached run %s was not re-broadcast after issue delete", created.ID)
+	}
+	if detachedPush.IssueID != nil {
+		t.Fatalf("re-broadcast run must carry issue_id null, got %v", *detachedPush.IssueID)
+	}
 
 	// GET /api/issues/{id} embeds runs oldest first.
 	issue4 := seedIssue(t, q, agentID, "get")
@@ -319,5 +335,48 @@ func TestSnapshotIncludesIssues(t *testing.T) {
 	}
 	if len(payload.Issues) < 1 {
 		t.Fatal("snapshot issues is empty, want the seeded issue")
+	}
+}
+
+func TestIssuePatchDefaultAgent(t *testing.T) {
+	pool := newTestPool(t)
+	notifier := &fakeNotifier{}
+	_, q, router := newUIHandler(t, pool, notifier)
+	agentID, runtimeID := seedAgentRuntime(t, q, 4, 4)
+	ctx := context.Background()
+	other, err := q.CreateAgent(ctx, db.CreateAgentParams{Name: "other", Provider: "pi", MaxConcurrentTasks: 1, Skills: []byte("[]"), Mcp: []byte("[]")})
+	if err != nil {
+		t.Fatalf("create other agent: %v", err)
+	}
+	_ = runtimeID
+	issue := seedIssue(t, q, agentID, "patch-agent")
+	path := "/api/issues/" + uuidString(issue.ID)
+
+	// Set to another existing agent.
+	rec := requestJSON(t, router, http.MethodPatch, path, `{"default_agent_id":"`+uuidString(other.ID)+`"}`)
+	requireStatus(t, rec, http.StatusOK)
+	row, err := q.GetIssue(ctx, issue.ID)
+	if err != nil {
+		t.Fatalf("reload issue: %v", err)
+	}
+	if !row.DefaultAgentID.Valid || uuidString(row.DefaultAgentID) != uuidString(other.ID) {
+		t.Fatalf("PATCH default_agent_id not applied, got %v", row.DefaultAgentID)
+	}
+
+	// Unknown agent → 400, nothing changes.
+	rec = requestJSON(t, router, http.MethodPatch, path, `{"default_agent_id":"`+uuid.NewString()+`"}`)
+	requireStatus(t, rec, http.StatusBadRequest)
+	rec = requestJSON(t, router, http.MethodPatch, path, `{"default_agent_id":"not-a-uuid"}`)
+	requireStatus(t, rec, http.StatusBadRequest)
+
+	// Empty string unsets it.
+	rec = requestJSON(t, router, http.MethodPatch, path, `{"default_agent_id":""}`)
+	requireStatus(t, rec, http.StatusOK)
+	row, err = q.GetIssue(ctx, issue.ID)
+	if err != nil {
+		t.Fatalf("reload issue: %v", err)
+	}
+	if row.DefaultAgentID.Valid {
+		t.Fatalf("PATCH default_agent_id \"\" must unset, got %v", row.DefaultAgentID)
 	}
 }

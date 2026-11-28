@@ -15,6 +15,8 @@ import {
   EventUIMessages,
   EventUIRuntime,
   EventUIAgent,
+  EventUIIssue,
+  EventUIIssueDeleted,
   EventUIPing,
   EventUIPong,
   EventUISubscribe,
@@ -202,6 +204,12 @@ export class RealtimeClient {
         break
       case EventUIAgentDeleted:
         this.opts.store.removeAgent(frame.payload.id)
+        break
+      case EventUIIssue:
+        this.opts.store.upsertIssue(frame.payload)
+        break
+      case EventUIIssueDeleted:
+        this.opts.store.removeIssue(frame.payload.id)
         break
       case EventUIPing:
         this.send({ type: EventUIPong })

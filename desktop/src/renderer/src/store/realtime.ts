@@ -1,9 +1,9 @@
 // RealtimeStore: single source of truth for tasks / messages / runtimes /
-// agents, fed by the WS client. Built for useSyncExternalStore: snapshots are
+// agents / issues, fed by the WS client. Built for useSyncExternalStore: snapshots are
 // cached per-key and only recomputed when the underlying revision changes, so
 // selectors return stable references across unrelated updates (design §3.1).
 
-import type { Agent, Message, Runtime, Task } from '../../../shared/protocol'
+import type { Agent, Issue, Message, Runtime, Task } from '../../../shared/protocol'
 
 export type WsState = 'connecting' | 'open' | 'reconnecting'
 
@@ -52,32 +52,56 @@ export function maxSeq(messages: Message[]): number | null {
   return messages[messages.length - 1]?.seq ?? null
 }
 
+/** Issue list order: still being worked on first (open / in_progress), then
+ *  awaiting review, then closed; newest updated_at wins inside a group. */
+const ISSUE_RANK: Record<Issue['status'], number> = { open: 0, in_progress: 0, in_review: 1, done: 2 }
+
+/** Deterministic issue ordering (pure + stable, like sortTasks). */
+export function sortIssues(issues: Issue[]): Issue[] {
+  return [...issues].sort((a, b) => {
+    const ra = ISSUE_RANK[a.status] ?? 0
+    const rb = ISSUE_RANK[b.status] ?? 0
+    if (ra !== rb) return ra - rb
+    const t = b.updated_at.localeCompare(a.updated_at)
+    return t !== 0 ? t : a.id.localeCompare(b.id)
+  })
+}
+
 interface StoreShape {
   tasks: Map<string, Task>
   messagesByTask: Map<string, Message[]>
   runtimes: Map<string, Runtime>
   agents: Map<string, Agent>
+  issues: Map<string, Issue>
   wsState: WsState
   /** True once a socket reached 'open' since the last target change —
    * distinguishes "server down" (never opened) from "connection dropped". */
   wsEverOpened: boolean
   selectedTaskId: string | null
+  /** Selected issue in the Issues view; independent of selectedTaskId. */
+  selectedIssueId: string | null
+  /** True once the user explicitly closed the detail pane; IssuesPage then
+   *  stops falling back to the first row. Cleared by selectIssue(id)/openIssue. */
+  issueDetailClosed: boolean
   logOpen: boolean
   /** Which main view App renders; 'tasks' keeps the task SplitPane,
-   * 'agents' shows the agent settings page. */
+   * 'agents' shows the agent settings page, 'issues' the issue list + detail. */
   view: AppView
 }
 
-export type AppView = 'tasks' | 'agents'
+export type AppView = 'tasks' | 'agents' | 'issues'
 
 const initialState: StoreShape = {
   tasks: new Map(),
   messagesByTask: new Map(),
   runtimes: new Map(),
   agents: new Map(),
+  issues: new Map(),
   wsState: 'connecting',
   wsEverOpened: false,
   selectedTaskId: null,
+  selectedIssueId: null,
+  issueDetailClosed: false,
   logOpen: false,
   view: 'tasks',
 }
@@ -92,7 +116,7 @@ export class RealtimeStore {
    * stable references for unrelated updates).
    */
   private cache = new Map<string, { rev: number; value: unknown }>()
-  private revs = { tasks: 0, task: 0, messages: 0, runtimes: 0, agents: 0, online: 0 }
+  private revs = { tasks: 0, task: 0, messages: 0, runtimes: 0, agents: 0, issues: 0, online: 0 }
 
   private revisionBump(): void {
     for (const fn of this.listeners) fn()
@@ -147,9 +171,22 @@ export class RealtimeStore {
 
   getSelectedTaskId = (): string | null => this.state.selectedTaskId
 
+  getIssues = (): Issue[] => this.getSnapshot('issues', 'issues', () => sortIssues([...this.state.issues.values()]))
+
+  getIssue = (id: string | null): Issue | null => {
+    if (!id) return null
+    return this.getSnapshot(`issue:${id}`, 'issues', () => this.state.issues.get(id) ?? null)
+  }
+
+  getSelectedIssueId = (): string | null => this.state.selectedIssueId
+
   getLogOpen = (): boolean => this.state.logOpen
 
   getView = (): AppView => this.state.view
+
+  /** Monotonic counter bumped on every task upsert; the issue detail panel
+   *  uses it to know when its locally cached run list may be stale. */
+  getTasksRevision = (): number => this.revs.tasks
 
   // --- mutations ----------------------------------------------------------------
 
@@ -157,6 +194,21 @@ export class RealtimeStore {
     if (this.state.selectedTaskId === taskId) return
     this.state = { ...this.state, selectedTaskId: taskId }
     this.bump('task')
+  }
+
+  selectIssue(issueId: string | null): void {
+    const issueDetailClosed = issueId === null
+    if (this.state.selectedIssueId === issueId && this.state.issueDetailClosed === issueDetailClosed) return
+    this.state = { ...this.state, selectedIssueId: issueId, issueDetailClosed }
+    this.bump('issues')
+  }
+
+  getIssueDetailClosed = (): boolean => this.state.issueDetailClosed
+
+  /** Issues view → open the owning issue (TaskDetail link). */
+  openIssue(issueId: string): void {
+    this.state = { ...this.state, view: 'issues', selectedIssueId: issueId, issueDetailClosed: false }
+    this.bump('issues')
   }
 
   setLogOpen(open: boolean): void {
@@ -189,13 +241,16 @@ export class RealtimeStore {
   }
 
   /** ui:snapshot replaces every map wholesale (对账，design §3.1). */
-  applySnapshot(payload: { tasks: Task[]; runtimes: Runtime[]; agents: Agent[] }): void {
+  applySnapshot(payload: { tasks: Task[]; runtimes: Runtime[]; agents: Agent[]; issues?: Issue[] }): void {
     const tasks = new Map<string, Task>()
     for (const t of payload.tasks) tasks.set(t.id, t)
     const runtimes = new Map<string, Runtime>()
     for (const r of payload.runtimes) runtimes.set(r.id, r)
     const agents = new Map<string, Agent>()
     for (const a of payload.agents) agents.set(a.id, a)
+    // Issues are absent from servers older than 004_issue → empty map.
+    const issues = new Map<string, Issue>()
+    for (const i of payload.issues ?? []) issues.set(i.id, i)
     // Messages survive snapshots: the server does not include transcripts,
     // and replayed history for the open task arrives via subscribe.
     this.state = {
@@ -203,8 +258,9 @@ export class RealtimeStore {
       tasks,
       runtimes,
       agents,
+      issues,
     }
-    this.bump('tasks', 'task', 'runtimes', 'agents', 'online')
+    this.bump('tasks', 'task', 'runtimes', 'agents', 'issues', 'online')
   }
 
   upsertTask(task: Task): void {
@@ -226,6 +282,25 @@ export class RealtimeStore {
     agents.set(agent.id, agent)
     this.state = { ...this.state, agents }
     this.bump('agents')
+  }
+
+  upsertIssue(issue: Issue): void {
+    const issues = new Map(this.state.issues)
+    issues.set(issue.id, issue)
+    this.state = { ...this.state, issues }
+    this.bump('issues')
+  }
+
+  /** ui:issue_deleted: clear the selection if it pointed at the removed row. */
+  removeIssue(id: string): void {
+    if (!this.state.issues.has(id)) return
+    const issues = new Map(this.state.issues)
+    issues.delete(id)
+    // Deletion is not "the user closed the pane": keep issueDetailClosed as-is
+    // so the fallback-to-first-row rule still applies when it was open.
+    const selectedIssueId = this.state.selectedIssueId === id ? null : this.state.selectedIssueId
+    this.state = { ...this.state, issues, selectedIssueId }
+    this.bump('issues')
   }
 
   /** ui:agent_deleted: the server refused nothing and the row is gone. */
@@ -257,7 +332,7 @@ export class RealtimeStore {
   /** Test helper: replace everything. */
   reset(): void {
     this.state = initialState
-    this.revs = { tasks: 0, task: 0, messages: 0, runtimes: 0, agents: 0, online: 0 }
+    this.revs = { tasks: 0, task: 0, messages: 0, runtimes: 0, agents: 0, issues: 0, online: 0 }
     this.cache.clear()
     this.revisionBump()
   }

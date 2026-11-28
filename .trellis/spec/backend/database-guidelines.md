@@ -116,6 +116,13 @@ Callers that read the agent row by task (`NotifyRetryQueued`, `ClaimTasks`'s ret
 
 ### Issue layer: derived status, no FK, detach-on-delete (since 11-28-issue-layer)
 
+- Deleting an issue detaches its runs in the same tx and **re-broadcasts each detached task**
+  (`notifyTaskUpserted` with `IssueID` cleared) *before* `ui:issue_deleted`. Do not use
+  `NotifyTasksChanged` here: it is gated on `UIHub` (nil in tests, bound only on the live
+  server) and would silently drop the push.
+- `PATCH default_agent_id`: `""` → `UnsetDefaultAgent`, otherwise must resolve to an existing
+  agent (400 otherwise). Same three-state rule as `clear_model` on agents.
+
 `issue` is a human-facing request (`open → in_progress → in_review → done`); every `task` created under it is one *run* (`task.issue_id`, plain `UUID` column, **no FK** — same rule as `task.agent_id`; `004_issue`). The issue status is **derived on the server, never sent by the agent path**:
 
 | trigger | transition | where |

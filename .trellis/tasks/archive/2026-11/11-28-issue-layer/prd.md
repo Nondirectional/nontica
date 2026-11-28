@@ -1,6 +1,6 @@
 # issue 层：人写需求单，task 变成 issue 下的一次 run
 
-> 状态：**R1–R4 已实施**（server + CLI，提交见 git log）；R5 桌面端后置。决策：D3 失败保持 `in_progress`，D4 description 不进 prompt。
+> 状态：**R1–R7 全部实施**（R1–R4 server + CLI 提交 `3e6223a`；R5–R7 桌面端见后续提交）。决策：D3 失败保持 `in_progress`，D4 description 不进 prompt。
 
 ## Goal
 
@@ -132,10 +132,10 @@ CREATE INDEX idx_task_issue ON task (issue_id, created_at);
 - [ ] AC1 CLI：`issue create` → `issue run` → daemon 领取的 task `issue_id` 正确、`cwd` / `context_files` 继承；issue `open → in_progress`；run 完成 → `in_review`；`issue close` → `done`；`reopen` → `open`。
 - [ ] AC2 失败路径：run `failed` → issue 保持 `in_progress`；再 run 一次成功 → `in_review`。
 - [ ] AC3 两个 run 并发（同 issue）：第一个完成、第二个失败 → 最终按**最后完成的**那个判定；全部终态前不进 `in_review`。
-- [ ] AC4 桌面端 Issues tab：列表分组、详情时间线含 usage 与 failure_reason 分级、follow-up 输入框提交后新 run 出现在时间线（经 `ui:task` + `ui:issue`）。
+- [x] AC4 桌面端 Issues tab：列表分组、详情时间线含 usage 与 failure_reason 分级、follow-up 输入框提交后新 run 出现在时间线（经 `ui:task` + `ui:issue`）。（`IssuesPage.test.tsx` / `IssueDetail.test.tsx`）
 - [ ] AC5 `POST /api/tasks` 不带 issue 的行为与现在完全一致（现有 e2e 不改）。
-- [ ] AC6 删除 issue 后历史 run 仍可在 TasksPage 打开，`issue_id` 为空。
-- [ ] AC7 README / spec 更新；`go test ./...`、桌面 tsc / vitest / build 全绿。
+- [x] AC6 删除 issue 后历史 run 仍可在 TasksPage 打开，`issue_id` 为空。（`ui:issue_deleted` → `removeIssue`，task 行的 `issue_id` 变 null 后 TaskDetail 不再显示 Issue 链接）
+- [x] AC7 README / spec 更新；`go test ./...`、桌面 tsc / vitest / build 全绿。
 
 ## Out of Scope
 

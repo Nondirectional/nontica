@@ -3,11 +3,17 @@
 import { useSyncExternalStore } from 'react'
 import { realtimeStore } from './realtime'
 import { getLastApiErrorStatus, subscribeApiErrors } from '../api/client'
-import type { Agent, Message, Runtime, Task } from '../../../shared/protocol'
+import type { Agent, Issue, Message, Runtime, Task } from '../../../shared/protocol'
 import type { AppView, WsState } from './realtime'
 
 export function useTasks(): Task[] {
   return useSyncExternalStore(realtimeStore.subscribe, realtimeStore.getTasks)
+}
+
+/** Changes whenever any task is upserted — a cheap staleness signal for
+ *  derived data (e.g. an issue's run list) that is fetched over HTTP. */
+export function useTasksRevision(): number {
+  return useSyncExternalStore(realtimeStore.subscribe, realtimeStore.getTasksRevision)
 }
 
 export function useTask(id: string | null): Task | null {
@@ -26,6 +32,22 @@ export function useRuntimes(): Runtime[] {
 
 export function useAgents(): Agent[] {
   return useSyncExternalStore(realtimeStore.subscribe, realtimeStore.getAgents)
+}
+
+export function useIssues(): Issue[] {
+  return useSyncExternalStore(realtimeStore.subscribe, realtimeStore.getIssues)
+}
+
+export function useIssue(id: string | null): Issue | null {
+  return useSyncExternalStore(realtimeStore.subscribe, () => realtimeStore.getIssue(id))
+}
+
+export function useSelectedIssueId(): string | null {
+  return useSyncExternalStore(realtimeStore.subscribe, realtimeStore.getSelectedIssueId)
+}
+
+export function useIssueDetailClosed(): boolean {
+  return useSyncExternalStore(realtimeStore.subscribe, realtimeStore.getIssueDetailClosed)
 }
 
 export function useWsState(): WsState {

@@ -1,7 +1,7 @@
 // Human API client: write operations only — reads come from the WS snapshot
 // and incremental frames (D2: zero HTTP polling).
 
-import type { Agent, MCPServerConfig } from '../../../shared/protocol'
+import type { Agent, Issue, IssueDetail, IssueStatus, MCPServerConfig, Task } from '../../../shared/protocol'
 import { tokenFromWsUrl } from '../../../shared/urls'
 
 // --- last HTTP error tracker (drives the 401 connection banner) ---------------
@@ -51,6 +51,35 @@ export interface CreateTaskInput {
   thinking_level?: string
   priority?: number
   context_files?: CreateTaskContextFile[]
+}
+
+/** POST /api/issues. */
+export interface CreateIssueInput {
+  title: string
+  description?: string
+  cwd: string
+  default_agent_id?: string
+  context_files?: CreateTaskContextFile[]
+}
+
+/** POST /api/issues/{id}/runs: every field except prompt inherits the issue
+ * when left empty; context_files replaces (does not merge with) the issue's. */
+export interface CreateIssueRunInput {
+  prompt: string
+  agent_id?: string
+  model?: string
+  thinking_level?: string
+  cwd?: string
+  context_files?: CreateTaskContextFile[]
+}
+
+export interface UpdateIssueInput {
+  title?: string
+  description?: string
+  default_agent_id?: string
+  cwd?: string
+  /** Only in_review→done|open and done→open are accepted (409 otherwise). */
+  status?: IssueStatus
 }
 
 export interface CreateAgentInput {
@@ -158,6 +187,57 @@ export class HumanApi {
   /** 204 on success; 409 for the default agent or an agent with active tasks. */
   async deleteAgent(agentId: string): Promise<void> {
     await this.request(`/api/agents/${agentId}`, { method: 'DELETE' })
+  }
+
+  /** Create an issue; it starts 'open'. */
+  async createIssue(input: CreateIssueInput): Promise<Issue> {
+    return this.request<Issue>('/api/issues', {
+      method: 'POST',
+      body: JSON.stringify({
+        title: input.title,
+        description: input.description ?? '',
+        cwd: input.cwd,
+        default_agent_id: input.default_agent_id ?? '',
+        ...(input.context_files !== undefined && input.context_files.length > 0
+          ? { context_files: input.context_files }
+          : {}),
+      }),
+    })
+  }
+
+  /** Start a run under an issue; the response is the queued task. */
+  async createIssueRun(issueId: string, input: CreateIssueRunInput): Promise<Task> {
+    return this.request<Task>(`/api/issues/${issueId}/runs`, {
+      method: 'POST',
+      body: JSON.stringify({
+        prompt: input.prompt,
+        agent_id: input.agent_id ?? '',
+        model: input.model ?? '',
+        thinking_level: input.thinking_level ?? '',
+        cwd: input.cwd ?? '',
+        ...(input.context_files !== undefined && input.context_files.length > 0
+          ? { context_files: input.context_files }
+          : {}),
+      }),
+    })
+  }
+
+  /** Issue plus its runs (oldest first), for the detail panel's timeline. */
+  async getIssue(issueId: string): Promise<IssueDetail> {
+    return this.request<IssueDetail>(`/api/issues/${issueId}`)
+  }
+
+  /** Partial update; only the keys present in `patch` are sent. */
+  async updateIssue(issueId: string, patch: UpdateIssueInput): Promise<Issue> {
+    return this.request<Issue>(`/api/issues/${issueId}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    })
+  }
+
+  /** 204 on success; 409 while the issue still has queued / dispatched / running runs. */
+  async deleteIssue(issueId: string): Promise<void> {
+    await this.request(`/api/issues/${issueId}`, { method: 'DELETE' })
   }
 
   /** Create an agent. Empty-string optional fields are sent as empty strings:

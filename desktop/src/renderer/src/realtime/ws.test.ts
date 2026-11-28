@@ -12,6 +12,9 @@ import {
   EventUIPing,
   EventUIPong,
   EventUISubscribe,
+  EventUIIssue,
+  EventUIIssueDeleted,
+  type Issue,
   type Task,
 } from '../../../shared/protocol'
 
@@ -220,6 +223,31 @@ describe('frames', () => {
       },
     })
     expect(store.getMessages('t1').map((m) => m.seq)).toEqual([1, 2])
+  })
+
+  it('routes ui:issue / ui:issue_deleted frames to the store', () => {
+    const env = makeEnv()
+    const store = env.store
+    const client = new RealtimeClient(env.opts('ws://x/api/ws'))
+    client.connect()
+    const socket = FakeSocket.instances[0]
+    socket.open()
+
+    const issue: Issue = {
+      id: 'i1',
+      title: 'ship it',
+      description: '',
+      status: 'open',
+      cwd: '/tmp',
+      created_at: 'x',
+      updated_at: 'x',
+    }
+    socket.receive({ type: EventUIIssue, payload: issue })
+    expect(store.getIssues().map((i) => i.id)).toEqual(['i1'])
+    socket.receive({ type: EventUIIssue, payload: { ...issue, status: 'in_progress' } })
+    expect(store.getIssue('i1')?.status).toBe('in_progress')
+    socket.receive({ type: EventUIIssueDeleted, payload: { id: 'i1' } })
+    expect(store.getIssues()).toEqual([])
   })
 
   it('answers ui:ping with ui:pong and ignores garbage', () => {

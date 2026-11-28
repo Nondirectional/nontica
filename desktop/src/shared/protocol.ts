@@ -87,6 +87,8 @@ export interface Task {
   started_at?: string | null
   completed_at?: string | null
   cancel_requested_at?: string | null
+  /** Set when the task is a run under an issue; absent otherwise. */
+  issue_id?: string | null
 }
 
 export interface Message {
@@ -103,6 +105,31 @@ export interface Message {
   created_at: string
 }
 
+/** An issue status as the server derives / accepts it (internal/service/issue.go). */
+export type IssueStatus = 'open' | 'in_progress' | 'in_review' | 'done'
+
+/**
+ * A human-written request; every task created under it is one run. Status is
+ * derived on the server from run transitions — only in_review→done|open and
+ * done→open may be set by a PATCH.
+ */
+export interface Issue {
+  id: string
+  title: string
+  description: string
+  status: IssueStatus
+  default_agent_id?: string | null
+  cwd: string
+  context_files?: TaskContextFileView[]
+  created_at: string
+  updated_at: string
+}
+
+/** GET /api/issues/{id}: the issue plus its runs in creation order. */
+export interface IssueDetail extends Issue {
+  runs: Task[]
+}
+
 // --- ws frame envelope --------------------------------------------------------
 
 export const EventUISnapshot = 'ui:snapshot'
@@ -111,6 +138,8 @@ export const EventUIMessages = 'ui:messages'
 export const EventUIRuntime = 'ui:runtime'
 export const EventUIAgent = 'ui:agent'
 export const EventUIAgentDeleted = 'ui:agent_deleted'
+export const EventUIIssue = 'ui:issue'
+export const EventUIIssueDeleted = 'ui:issue_deleted'
 export const EventUIPing = 'ui:ping'
 export const EventUIPong = 'ui:pong'
 export const EventUISubscribe = 'ui:subscribe'
@@ -119,10 +148,17 @@ export interface UISnapshotPayload {
   tasks: Task[]
   runtimes: Runtime[]
   agents: Agent[]
+  /** Absent from servers older than 004_issue; the store treats it as []. */
+  issues?: Issue[]
 }
 
 /** ui:agent_deleted: drop the agent from the map. Separate from ui:agent (upsert = replace). */
 export interface UIAgentDeletedPayload {
+  id: string
+}
+
+/** ui:issue_deleted: drop the issue from the map. */
+export interface UIIssueDeletedPayload {
   id: string
 }
 
@@ -144,6 +180,8 @@ export type UIServerFrame =
   | { type: typeof EventUIRuntime; payload: Runtime }
   | { type: typeof EventUIAgent; payload: Agent }
   | { type: typeof EventUIAgentDeleted; payload: UIAgentDeletedPayload }
+  | { type: typeof EventUIIssue; payload: Issue }
+  | { type: typeof EventUIIssueDeleted; payload: UIIssueDeletedPayload }
   | { type: typeof EventUIPing; payload?: unknown }
 
 export type UIClientFrame =

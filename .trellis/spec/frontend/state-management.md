@@ -15,17 +15,30 @@
 
 | Frame | Store method | Semantics |
 |---|---|---|
-| `ui:snapshot` | `applySnapshot({tasks, runtimes, agents})` | **Replaces** the three maps (reconciliation). Always the first frame after connect; it does **not** clear `messagesByTask` |
+| `ui:snapshot` | `applySnapshot({tasks, runtimes, agents, issues})` | **Replaces** the four maps (reconciliation). Always the first frame after connect; it does **not** clear `messagesByTask`. `issues` is optional on the payload (older servers omit it → empty map) |
 | `ui:task` | `upsertTask(task)` | by `id`; the payload is the complete row, no client-side diffing |
 | `ui:runtime` | `upsertRuntime(rt)` | by `id` |
 | `ui:agent` | `upsertAgent(agent)` | by `id` |
+| `ui:agent_deleted` | `removeAgent(id)` | deletion is always an explicit frame |
+| `ui:issue` | `upsertIssue(issue)` | by `id`; fired on create / field update / **derived status change** |
+| `ui:issue_deleted` | `removeIssue(id)` | also clears `selectedIssueId` if it pointed at the deleted row |
 | `ui:messages` | `appendMessages(taskId, msgs)` | merge by `seq`, sorted ascending; a later frame with the same `seq` overwrites (idempotent replay) |
 
 Pure helpers (unit-tested in `store/realtime.test.ts`):
 
 - `sortTasks` — active (`dispatched` / `running` / cancel-requested) first, then `created_at` descending.
+- `sortIssues` — not closed first (`open` / `in_progress`), then `in_review`, then `done`; inside a group `updated_at` descending. The Issues list filter (`issue-status.ts` `matchIssueFilter`) is applied on top of this order.
 - `mergeMessages(existing, incoming)` — dedup by `seq`, keep the incoming copy on collision, stable order.
 - `maxSeq(messages)` — `lastSeq(taskId)` on the store is what the WS client sends as `after_seq` when resubscribing.
+
+### Issues: what the store holds vs. what is fetched on demand (since 11-28-issue-layer)
+
+The store keeps only the `issue` rows (`issues` Map) and `selectedIssueId`. The **run list of an
+issue is not in the store**: `IssueDetail` fetches `GET /api/issues/:id` (which embeds `runs`)
+and refetches whenever `useTasksRevision()` changes — i.e. on every `ui:task` / snapshot. That
+keeps the WS payload small (the task frames already stream in) while the detail pane stays
+current. Guard: a response for an issue the user has already left is dropped, never `setRuns`.
+`openIssue(id)` = switch `view` to `'issues'` **and** select, used by the TaskDetail → issue link.
 
 ## Reconnect / resume (`realtime/ws.ts`)
 

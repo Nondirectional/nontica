@@ -142,7 +142,7 @@ daemon（`~/.nontica/config.yaml`，CLI 可用 `NONTICA_SERVER_URL` / `NONTICA_D
 ## 桌面应用
 
 `desktop/` 是一个 Electron 应用（React 19 + [`@non/ui`](https://github.com/Nondirectional/non-ui-kit) + Tailwind v4），
-所有任务 / 消息 / runtime 状态都经 `GET /api/ws` 推送，界面不做轮询。右上「任务 | Agents」切换主视图：Agents 页可新建 / 编辑 agent（名称、指令、默认模型、thinking、绑定 runtime、并发上限）并删除空闲 agent，保存后由 `ui:agent` / `ui:agent_deleted` 推送即时刷新。新建任务对话框可附带「上下文文件」（文件选择器多选或拖放；单个 ≤ 1 MiB、最多 20 个），任务开始前写到 `<cwd>/.nontica/context/`，与 CLI `task create --context` 落盘规则一致。两种连接模式（右上「连接设置」随时切换）：
+所有任务 / 消息 / runtime 状态都经 `GET /api/ws` 推送，界面不做轮询。右上「任务 | Issues | Agents」切换主视图：Issues 页把「人写的需求单」和它下面的多次 run 放在一起（左列表按状态筛选，右侧 run 时间线可展开 transcript、发起 follow-up run、在 `in_review` 时验收 / 打回）；issue 的状态由 server 根据 run 推导（open → in_progress → in_review → done），界面只提供人工转移按钮。Agents 页可新建 / 编辑 agent（名称、指令、默认模型、thinking、绑定 runtime、并发上限、agent 级 skills / MCP 服务器）并删除空闲 agent，保存后由 `ui:agent` / `ui:agent_deleted` 推送即时刷新。新建任务对话框可附带「上下文文件」（文件选择器多选或拖放；单个 ≤ 1 MiB、最多 20 个），任务开始前写到 `<cwd>/.nontica/context/`，与 CLI `task create --context` 落盘规则一致。两种连接模式（右上「连接设置」随时切换）：
 
 | 模式 | `desktop.json` | 行为 |
 |---|---|---|

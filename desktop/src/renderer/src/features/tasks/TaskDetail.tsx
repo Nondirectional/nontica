@@ -25,7 +25,8 @@ import {
 import { useConfirm, useToast } from '@non/ui'
 import type { Task } from '../../../../shared/protocol'
 import { getApi } from '../../api/client'
-import { useAgents } from '../../store/hooks'
+import { useAgents, useIssue } from '../../store/hooks'
+import { realtimeStore } from '../../store/realtime'
 import { agentDisplayName } from './prompt-summary'
 import { taskStatusView, isTerminalStatus, isCancelRequested } from './task-status'
 import { failureReasonView } from './failure-reason'
@@ -153,6 +154,8 @@ function TaskDetailView({ task, onClose }: { task: Task; onClose?: () => void })
   }, [task.id])
 
   const agentsById = new Map(agents.map((a) => [a.id, { name: a.name }]))
+  // Owning issue, if this task is a run of one (issue_id is null for plain tasks).
+  const issue = useIssue(task.issue_id ?? null)
 
   const handleCancel = (): void => {
     void confirm({
@@ -235,6 +238,17 @@ function TaskDetailView({ task, onClose }: { task: Task; onClose?: () => void })
           <MetaRow label="Prompt">
             <Markdown content={task.prompt} />
           </MetaRow>
+          {issue !== null || task.issue_id ? (
+            <MetaRow label="Issue">
+              <button
+                type="button"
+                className="text-left text-accent underline-offset-2 hover:underline"
+                onClick={() => task.issue_id && realtimeStore.openIssue(task.issue_id)}
+              >
+                {issue !== null ? issue.title : `issue ${(task.issue_id ?? '').slice(0, 8)}`}
+              </button>
+            </MetaRow>
+          ) : null}
           <MetaRow label="Agent">
             {agentDisplayName(task, agentsById)}
             <span className="ml-2 font-mono text-xs text-fg-subtle">{task.agent_id}</span>

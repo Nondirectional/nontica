@@ -23,6 +23,7 @@ import { TaskList } from './features/tasks/TaskList'
 import { TaskDetail } from './features/tasks/TaskDetail'
 import { NewTaskDialog } from './features/tasks/NewTaskDialog'
 import { AgentsPage } from './features/agents/AgentsPage'
+import { IssuesPage } from './features/issues/IssuesPage'
 
 /**
  * App shell: header (runtime status, supervisor state, ws state, settings,
@@ -172,7 +173,9 @@ export default function App() {
       )}
 
       <main className="flex min-h-0 flex-1 flex-col px-6 py-4">
-        {view === 'agents' ? (
+        {view === 'issues' ? (
+          <IssuesPage />
+        ) : view === 'agents' ? (
           <AgentsPage />
         ) : (
         <SplitPane
@@ -213,6 +216,7 @@ export default function App() {
 
 const VIEW_OPTIONS: ReadonlyArray<{ value: AppView; label: string }> = [
   { value: 'tasks', label: '任务' },
+  { value: 'issues', label: 'Issues' },
   { value: 'agents', label: 'Agents' },
 ]
 

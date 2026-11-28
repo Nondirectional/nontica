@@ -1,0 +1,80 @@
+// issue-status: labels, filters and the human-triggerable transitions.
+
+import { describe, expect, it } from 'vitest'
+import {
+  ISSUE_FILTER_OPTIONS,
+  filterIssues,
+  issueActions,
+  issueStatusView,
+  matchIssueFilter,
+} from './issue-status'
+import type { Issue } from '../../../../shared/protocol'
+
+function issue(partial: Partial<Issue> & { id: string }): Issue {
+  return {
+    title: 't',
+    description: '',
+    status: 'open',
+    cwd: '/tmp',
+    created_at: '2026-11-28T10:00:00Z',
+    updated_at: '2026-11-28T10:00:00Z',
+    ...partial,
+  }
+}
+
+describe('issueStatusView', () => {
+  it('maps every status to a distinct Chinese label and badge', () => {
+    const labels = new Set<string>()
+    for (const status of ['open', 'in_progress', 'in_review', 'done'] as const) {
+      const view = issueStatusView(status)
+      labels.add(view.label)
+      expect(view.badge).toBeTruthy()
+    }
+    expect(labels.size).toBe(4)
+    expect(issueStatusView('in_review').label).toBe('待验收')
+    expect(issueStatusView('in_progress').dot).toBe('on')
+  })
+
+  it('falls back to the raw status for an unknown value', () => {
+    expect(issueStatusView('weird' as Issue['status']).label).toBe('weird')
+  })
+})
+
+describe('filters', () => {
+  it("'open' tab shows open + in_progress; 'in_review' and 'done' are exact", () => {
+    const open = issue({ id: '1' })
+    const prog = issue({ id: '2', status: 'in_progress' })
+    const review = issue({ id: '3', status: 'in_review' })
+    const done = issue({ id: '4', status: 'done' })
+    const all = [open, prog, review, done]
+    expect(filterIssues(all, 'open').map((i) => i.id)).toEqual(['1', '2'])
+    expect(filterIssues(all, 'in_review').map((i) => i.id)).toEqual(['3'])
+    expect(filterIssues(all, 'done').map((i) => i.id)).toEqual(['4'])
+    expect(filterIssues(all, 'all')).toBe(all)
+    expect(matchIssueFilter(review, 'open')).toBe(false)
+  })
+
+  it('tab order is open / in_review / all / done', () => {
+    expect(ISSUE_FILTER_OPTIONS.map((o) => o.value)).toEqual(['open', 'in_review', 'all', 'done'])
+  })
+})
+
+describe('issueActions (manual transitions only)', () => {
+  it('in_review offers 验收通过 (done) and 打回 (open)', () => {
+    const actions = issueActions('in_review')
+    expect(actions.map((a) => [a.label, a.next])).toEqual([
+      ['验收通过', 'done'],
+      ['打回', 'open'],
+    ])
+    expect(actions[0].variant).toBe('primary')
+  })
+
+  it('done offers 重新打开 (open)', () => {
+    expect(issueActions('done').map((a) => a.next)).toEqual(['open'])
+  })
+
+  it('open and in_progress have no buttons (status is derived from runs)', () => {
+    expect(issueActions('open')).toEqual([])
+    expect(issueActions('in_progress')).toEqual([])
+  })
+})

@@ -18,8 +18,9 @@
 | Generic, reusable, no nontica concepts | the kit (`@non/ui`) | `DataTable`, `SplitPane`, `AppDialog`, `Select`, `StatusDot`, `Badge`, `Disclosure`, `JsonView`, `useConfirm`, `useToast` |
 | Nontica business widget | `renderer/src/features/tasks/` | `TaskList`, `TaskDetail`, `MessageStream`, `NewTaskDialog`, `Markdown` |
 | Nontica business widget | `renderer/src/features/agents/` | `AgentsPage`, `AgentDialog` |
+| Nontica business widget | `renderer/src/features/issues/` | `IssuesPage`, `IssueDetail`, `NewIssueDialog` |
 | App chrome | `renderer/src/components/` | `LogDrawer` |
-| Pure presentation logic | a `.ts` sibling next to the widget, no JSX | `task-status.ts`, `pair-tool-calls.ts`, `prompt-summary.ts`, `relative-time.ts`, `context-attachments.ts`, `failure-reason.ts`, `usage-summary.ts` |
+| Pure presentation logic | a `.ts` sibling next to the widget, no JSX | `task-status.ts`, `pair-tool-calls.ts`, `prompt-summary.ts`, `relative-time.ts`, `context-attachments.ts`, `failure-reason.ts`, `usage-summary.ts`, `issues/issue-status.ts` |
 
 Keep JSX files thin: put status derivation, pairing, summarising, and formatting into the `.ts` siblings so they stay unit-testable without rendering.
 
@@ -79,15 +80,45 @@ The daemon persists **one row per pi delta** (`internal/agent/pi.go` forwards ev
   exactly like an empty name. Labels inside the MCP rows are prefixed (`服务器名称`) to avoid
   colliding with the agent's own `名称` in `getByLabelText`.
 
-## File attachments in a form (`features/tasks/NewTaskDialog.tsx`, since 11-28-desktop-task-attachments)
+## File attachments in a form (`features/tasks/useContextAttachments.ts`, since 11-28-desktop-task-attachments)
 
-- The kit has no upload / dropzone / chip component; build the block from `FormField` + a
-  dashed-border `div` (drag-over highlight via state) + a `secondary` Button for the native
-  picker. The list is a plain `<ul aria-label>` of `IconFileText` + `InlineCode` path + muted
-  size + `IconButton aria-label="移除 <path>"`. Do not copy a dropzone in from elsewhere — if a
-  reusable one is wanted, add it to the kit.
+- The state and IPC live in the `useContextAttachments(cwd)` hook (shared by `NewTaskDialog` and
+  `NewIssueDialog`); the **JSX block is per dialog** and is built from `FormField` + a
+  dashed-border `div` (drag-over highlight from the hook's `dragOver`) + a `secondary` Button for
+  the native picker. The list is a plain `<ul aria-label>` of `IconFileText` + `InlineCode` path +
+  muted size + `IconButton aria-label="移除 <path>"`. Do not copy a dropzone in from elsewhere —
+  if a reusable one is wanted, add it to the kit (then both dialogs drop their copy).
+  `contextFilesPayload(attachments, bodies)` is the only place that shapes the
+  `{path, content_base64}` array the API expects.
 - Only the **relative target path** is shown (what the agent will see under
   `.nontica/context/`); the absolute source path is kept on the entry for the IPC call and for
   error toasts.
 - Drop handling: `onDragOver` must `preventDefault()` or the browser navigates to the file;
   `onDrop` reads `dataTransfer.files` through `pathsFromDrop(files, window.nontica.pathForDroppedFile)`.
+
+## Master-detail pages (`features/issues/IssuesPage.tsx`, since 11-28-issue-layer)
+
+- Same skeleton as the tasks view: `SplitPane` left = list, right = detail, `EmptyState` when the
+  selection is empty. Reuse `SelectCell` (`data-task-selected` is what `index.css` keys the row
+  highlight on) rather than inventing a second selected-row style.
+- Selection lives in the store (`selectedIssueId`), not in component state, so the TaskDetail →
+  issue link (`realtimeStore.openIssue`) can land on the right row. When the stored selection is
+  missing or points at a deleted / filtered-out issue, the page falls back to the first row of
+  the **sorted** list; the fallback is derived at render time and is never written back to the
+  store (otherwise filtering would silently move the user's selection).
+- **Explicit close ≠ deleted selection.** `selectIssue(null)` sets `issueDetailClosed`; the
+  page honours it (empty pane) and only falls back to the first row when the selection was
+  cleared *by a delete*. Without the flag the X button is a no-op.
+- `IssueDetail` is keyed by issue id (`<IssueDetail key={selected.id}>`) so a switch resets
+  composer / expanded / submitting state for free. Its run fetch is latest-wins (sequence
+  counter + current-id ref); the fetch callback must not depend on context values like `toast`
+  (use a ref) — a new identity per render re-runs the effect, and the effect's `setRuns` then
+  loops the render.
+- `@non/ui` `Select` swallows `''` on the Radix path, so "不指定" must be a sentinel value
+  (`NO_AGENT` in `issue-status.ts`), mapped back to `''` on submit — never `<SelectItem value="">`.
+- Status transitions are server-derived. The UI only offers the two human transitions
+  (`in_review → done | open`, `done → open`), generated from `issueActions(status)` in
+  `issue-status.ts` so the buttons and the confirm copy never drift. Follow-up runs are
+  `POST /api/issues/:id/runs`; the composer's agent defaults to `issue.default_agent_id`, then
+  the latest run's agent, then scheduler choice — never inherit silently from the *previous*
+  issue.
