@@ -486,3 +486,46 @@ agent 从「裸 pi」变成可配置：迁移 002 加 instruction TEXT 与 skill
 - PRD W6 可选项 pathExists 提示未做（ProjectDialog 不感知 supervisor mode），如需再做
 - 回到 11-29-agent-chat：按「conversation 属于 project」重写 PRD D3/D4/Q7，再规划实施
 - 本机环境：bili index.db 完整性告警（备份并移走 index.db{,-wal,-shm} 后重启）；桌面 daemon 的 pi 路径 ~/.nvm/versions/node/v24.11.1/bin/pi 不存在；8080 仍跑旧 server 二进制
+
+
+## Session 12: agent-chat：项目内多轮对话（conversation）
+<!-- trellis-session: v=2 fp=5c92faac3e95299d -->
+
+**Date**: 2026-11-30
+**Task**: agent-chat：项目内多轮对话（conversation）
+**Branch**: `main`
+
+### Summary
+
+conversation 实体：每轮 = task（agent/cwd 固定、共享 pi session），server/daemon/desktop/CLI 全链路落地并 e2e 验证
+
+### Main Changes
+
+- migration 009 + conversation.sql + ListTasks hide_conversations
+- internal/handler/conversation.go + ui:conversation + sweeper/orphan touch
+- daemon human_token / sessionPathFor / ExtensionPaths / issue-tools 扩展
+- desktop conversations store + 4 个组件 + ws 补订阅 + 重连重拉
+- CLI conversation 子命令 + task list --all
+- README / spec 更新
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `34a0474` | feat(conversation): multi-turn agent chat inside a project |
+
+### Testing
+
+- [OK] go test -race ./... 277 passed
+- [OK] desktop tsc + vitest 470 passed
+- [OK] e2e：两轮记忆、create_issue/run_issue、三个 409
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- 对话列表加 ProjectSelect 筛选 + 改名 / 归档入口（check NIT #10）
+- run_issue 与对话轮次并发是设计行为，观察是否需要串行化
+- 考虑 ConversationList / NewConversationDialog 单测
