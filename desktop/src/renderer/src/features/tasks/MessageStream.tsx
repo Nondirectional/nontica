@@ -28,8 +28,9 @@ interface TurnViewProps {
   streaming: boolean
 }
 
-/** Render one transcript turn; memoized so streaming deltas only re-render the growing turn. */
-const TurnView = memo(
+/** Render one transcript turn; memoized so streaming deltas only re-render the growing turn.
+ *  Exported for the conversation view, which stitches several turns' transcripts. */
+export const TurnView = memo(
   function TurnView({ turn, streaming }: TurnViewProps) {
     switch (turn.kind) {
       case 'user':

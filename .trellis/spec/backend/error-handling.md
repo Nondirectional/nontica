@@ -38,9 +38,19 @@ Questions to answer:
 
 ## API Error Responses
 
-<!-- Standard error response format -->
+All human/daemon handlers answer with `{"error": "<message>"}` and a matching HTTP status via `writeError`; the CLI surfaces it as `server returned <status>: <message>`.
 
-(To be filled by the team)
+Conversation routes (since 11-29-agent-chat, `internal/handler/conversation.go`):
+
+| Status | Message | Trigger |
+|---|---|---|
+| 400 | `title must be a non-empty string of at most 200 characters` | `PATCH …/conversations/{id}` |
+| 404 | `conversation not found` | cross-workspace or unknown id (also `project not found` on create) |
+| 409 | `conversation is archived` | send to an archived conversation |
+| 409 | `conversation is busy` | a turn is queued/dispatched/running (checked under FOR UPDATE) |
+| 409 | `conversation has active tasks; cancel or wait for them first` | archive while busy |
+| 409 | `conversation agent no longer exists` | agent row deleted after creation |
+| 409 | `agent has %d conversation(s); archive them first` | `DELETE …/agents/{id}` with unarchived conversations |
 
 ---
 

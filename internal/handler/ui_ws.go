@@ -7,6 +7,7 @@ import (
 	"net/http"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"nontica/internal/protocol"
 	"nontica/internal/uiws"
@@ -56,7 +57,14 @@ func (h *Handler) buildSnapshot(ctx context.Context, workspaceID string) ([]byte
 		return nil, errors.New("snapshot requires a workspace id")
 	}
 
-	tasks, err := h.DB.ListTasks(ctx, db.ListTasksParams{WorkspaceID: workspaceUUID, Lim: snapshotTaskLimit, Off: 0})
+	// Conversation turns are not part of the snapshot (PRD D10): the
+	// conversation view loads them on demand through its own endpoints.
+	tasks, err := h.DB.ListTasks(ctx, db.ListTasksParams{
+		WorkspaceID:       workspaceUUID,
+		Lim:               snapshotTaskLimit,
+		Off:               0,
+		HideConversations: pgtype.Bool{Bool: true, Valid: true},
+	})
 	if err != nil {
 		return nil, err
 	}

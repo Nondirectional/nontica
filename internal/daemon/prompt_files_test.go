@@ -13,7 +13,7 @@ import (
 func TestWritePromptFilesWithoutInstruction(t *testing.T) {
 	task := protocol.ClaimedTask{ID: "task-1", Prompt: "write a haiku"}
 
-	files, err := writePromptFiles(slog.Default(), task)
+	files, err := writePromptFiles(slog.Default(), task, briefOptions{})
 	if err != nil {
 		t.Fatalf("writePromptFiles: %v", err)
 	}
@@ -53,7 +53,7 @@ func TestWritePromptFilesWithInstruction(t *testing.T) {
 		AgentInstruction: "Always answer in Chinese.",
 	}
 
-	files, err := writePromptFiles(slog.Default(), task)
+	files, err := writePromptFiles(slog.Default(), task, briefOptions{})
 	if err != nil {
 		t.Fatalf("writePromptFiles: %v", err)
 	}
@@ -105,7 +105,7 @@ func TestWritePromptFilesProjectInstructionAfterAgent(t *testing.T) {
 		AgentInstruction:   "agent rules",
 		ProjectInstruction: "project rules",
 	}
-	files, err := writePromptFiles(slog.Default(), task)
+	files, err := writePromptFiles(slog.Default(), task, briefOptions{})
 	if err != nil {
 		t.Fatalf("writePromptFiles: %v", err)
 	}
@@ -126,12 +126,52 @@ func TestWritePromptFilesProjectInstructionAfterAgent(t *testing.T) {
 	}
 
 	// Project-only (no agent instruction) is still appended after the brief.
-	files, err = writePromptFiles(slog.Default(), protocol.ClaimedTask{Prompt: "p", ProjectInstruction: "only project"})
+	files, err = writePromptFiles(slog.Default(), protocol.ClaimedTask{Prompt: "p", ProjectInstruction: "only project"}, briefOptions{})
 	if err != nil {
 		t.Fatalf("writePromptFiles(project only): %v", err)
 	}
 	defer removePromptFiles(slog.Default(), files)
 	if len(files) != 2 || filepath.Base(files[1]) != "project-instruction.md" {
 		t.Fatalf("project-only: got %v, want [brief.md project-instruction.md]", files)
+	}
+}
+
+func TestWritePromptFilesConversationBrief(t *testing.T) {
+	task := protocol.ClaimedTask{ID: "turn-1", Prompt: "这个模块是做什么的", ConversationID: "conv-1"}
+	read := func(opts briefOptions) string {
+		files, err := writePromptFiles(slog.Default(), task, opts)
+		if err != nil {
+			t.Fatalf("writePromptFiles: %v", err)
+		}
+		defer removePromptFiles(slog.Default(), files)
+		brief, err := os.ReadFile(files[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(brief)
+	}
+
+	for name, opts := range map[string]briefOptions{
+		"tools":    {conversation: true, issueTools: true},
+		"no tools": {conversation: true},
+	} {
+		brief := read(opts)
+		if !strings.HasPrefix(brief, conversationBriefPrefix) {
+			t.Fatalf("[%s] conversation brief must start with the conversation prefix:\n%s", name, brief)
+		}
+		if strings.Contains(brief, taskBriefHeader) {
+			t.Fatalf("[%s] conversation brief must not carry the scheduled-task preamble:\n%s", name, brief)
+		}
+		if !strings.Contains(brief, "## Task\n\n"+task.Prompt) {
+			t.Fatalf("[%s] brief missing the prompt:\n%s", name, brief)
+		}
+		hasTools := strings.Contains(brief, conversationBriefTools)
+		hasNoTools := strings.Contains(brief, conversationBriefNoTools)
+		if opts.issueTools && (!hasTools || hasNoTools) {
+			t.Fatalf("[%s] brief must mention the tools and not the no-tools notice:\n%s", name, brief)
+		}
+		if !opts.issueTools && (hasTools || !hasNoTools) {
+			t.Fatalf("[%s] brief must carry the no-tools notice and not the tools line:\n%s", name, brief)
+		}
 	}
 }

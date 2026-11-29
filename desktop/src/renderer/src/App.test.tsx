@@ -283,7 +283,7 @@ describe('App shell (11-29-desktop-ui-layout)', () => {
     // Rail tabs are vertical and carry the four views (workspace switcher in
     // the toolbar, 项目 page between Issues and Agents).
     const tablist = screen.getByRole('tablist', { name: '主导航' })
-    expect(within(tablist).getAllByRole('tab').map((t) => t.textContent)).toEqual(['任务', 'Issues', '项目', 'Agents'])
+    expect(within(tablist).getAllByRole('tab').map((t) => t.textContent)).toEqual(['任务', 'Issues', '对话', '项目', 'Agents'])
     expect(screen.getByRole('button', { name: '切换 workspace' })).toBeInTheDocument()
   })
 })

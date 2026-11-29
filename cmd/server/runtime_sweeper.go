@@ -91,6 +91,7 @@ func sweepOfflineRuntimeTasks(ctx context.Context, h *handler.Handler, cfg confi
 	if len(failed) > 0 {
 		h.NotifyTasksChanged(ctx, taskIDs(failed)...)
 		h.AdvanceIssuesForTasks(ctx, failed)
+		h.TouchConversationsForTasks(ctx, failed)
 	}
 
 	requeueFailedTasks(ctx, h, failed)
@@ -116,6 +117,7 @@ func sweepStaleActiveTasks(ctx context.Context, h *handler.Handler, cfg config.C
 	if len(failed) > 0 {
 		h.NotifyTasksChanged(ctx, taskIDs(failed)...)
 		h.AdvanceIssuesForTasks(ctx, failed)
+		h.TouchConversationsForTasks(ctx, failed)
 	}
 	for _, task := range failed {
 		slog.Warn("runtime sweeper: reclaimed orphaned task",

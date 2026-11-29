@@ -155,6 +155,13 @@ The daemon persists **one row per pi delta** (`internal/agent/pi.go` forwards ev
   pre-selected: the dialog auto-selects the workspace agent, so the user must be able to switch back to
   不指定 (regression test: `NewTaskDialog.test.tsx` "lets the user switch back from Nino to 不指定").
 
+### Conversation view (`features/conversations/`, since 11-29-agent-chat)
+
+- `ConversationsPage` (master-detail like `IssuesPage`): `SidebarPanel` 'nontica.sidebar.conversations' + `ConversationList` + `ConversationView key={effective.id}` (keyed so per-conversation state resets on switch). Effective selection = selected non-archived ?? first non-archived.
+- `ConversationView` renders `<ol aria-label="对话消息">` of `StitchedTurn {taskId, status, createdAt, nodes}` — finished turns from REST replay, the active turn from the store (`useMessages`), both through the shared `TurnView` (now exported from `MessageStream.tsx`) so tool pairing / markdown stay identical to the task detail. `useStickToBottom` from `@non/ui` keeps the stream pinned; a failed/cancelled turn gets a `conversation-turn-note`.
+- `ChatComposer` (from `@non/ui`) handles Enter = send / Shift+Enter = newline / IME; the view only supplies `busy={active !== null}`, `onStop` → `cancelTask(active.id)`, and maps 409 `conversation is busy` to `toast.warning('上一条消息还在处理，请等它结束')` instead of a red error.
+- Testing: jsdom lacks `Element.scrollTo` (called by `useStickToBottom`) — stub `window.HTMLElement.prototype.scrollTo` in `beforeEach`; `instanceof ApiError` only works with the class exported by the **mocked** `../../api/client` module.
+
 ### Workspace & project UI (since 11-29-workspace-project)
 
 - **The project is required; cwd no longer exists as a field.** `NewTaskDialog` / `NewIssueDialog` have a

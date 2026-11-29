@@ -32,7 +32,7 @@ func newRootCmd() *cobra.Command {
 	root.PersistentFlags().String("token", os.Getenv("NONTICA_DAEMON_TOKEN"), "daemon bearer token")
 	root.PersistentFlags().String("workspace", os.Getenv(workspaceEnvVar), "workspace id or name (default: NONTICA_WORKSPACE, else the only workspace on the server)")
 
-	root.AddCommand(newDaemonCmd(), newWorkspaceCmd(), newProjectCmd(), newTaskCmd(), newIssueCmd(), newAgentCmd(), newRuntimeCmd())
+	root.AddCommand(newDaemonCmd(), newWorkspaceCmd(), newProjectCmd(), newTaskCmd(), newIssueCmd(), newConversationCmd(), newAgentCmd(), newRuntimeCmd())
 	return root
 }
 

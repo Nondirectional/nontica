@@ -1,0 +1,234 @@
+package main
+
+import (
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/spf13/cobra"
+)
+
+// Conversation commands: a conversation is a remembered sequence of task
+// turns inside one project (every turn resumes the same pi session), so
+// `send` simply enqueues the next turn and `show` replays every turn's
+// transcript. Delete = archive.
+
+type conversationView struct {
+	ID          string `json:"id"`
+	WorkspaceID string `json:"workspace_id"`
+	ProjectID   string `json:"project_id"`
+	AgentID     string `json:"agent_id"`
+	Title       string `json:"title"`
+	Archived    bool   `json:"archived"`
+	CreatedAt   string `json:"created_at"`
+	UpdatedAt   string `json:"updated_at"`
+}
+
+type conversationTurnMessagesView struct {
+	TaskID   string        `json:"task_id"`
+	Status   string        `json:"status"`
+	Messages []messageView `json:"messages"`
+}
+
+func newConversationCmd() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "conversation",
+		Short: "Manage agent conversations (multi-turn chats inside a project)",
+	}
+	cmd.AddCommand(
+		newConversationListCmd(),
+		newConversationCreateCmd(),
+		newConversationShowCmd(),
+		newConversationSendCmd(),
+		newConversationArchiveCmd(),
+	)
+	return cmd
+}
+
+func newConversationListCmd() *cobra.Command {
+	var projectRef string
+	cmd := &cobra.Command{
+		Use:   "list",
+		Short: "List conversations of the workspace",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			client := newAPIClient(cmd)
+			ws, err := resolveWorkspaceRef(cmd.Context(), client, workspaceRefFromCmd(cmd))
+			if err != nil {
+				return err
+			}
+			query := "?"
+			if projectRef != "" {
+				project, err := resolveProjectRef(cmd.Context(), client, ws, projectRef)
+				if err != nil {
+					return err
+				}
+				query += "project_id=" + project.ID + "&"
+			}
+			var out struct {
+				Conversations []conversationView `json:"conversations"`
+			}
+			if err := client.get(cmd.Context(), wsBase(ws.ID)+"/conversations"+query, &out); err != nil {
+				return err
+			}
+			if len(out.Conversations) == 0 {
+				fmt.Println("no conversations")
+				return nil
+			}
+			fmt.Printf("%-36s %-12s %-36s %s\n", "ID", "UPDATED", "PROJECT", "TITLE")
+			for _, c := range out.Conversations {
+				title := c.Title
+				if title == "" {
+					title = "(untitled)"
+				}
+				fmt.Printf("%-36s %-12s %-36s %s\n", c.ID, shortTime(c.UpdatedAt), c.ProjectID, truncate(title, 60))
+			}
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&projectRef, "project", "", "filter by project id, name or root_path")
+	return cmd
+}
+
+func newConversationCreateCmd() *cobra.Command {
+	var projectRef string
+	var agentName string
+	var title string
+	cmd := &cobra.Command{
+		Use:   "create",
+		Short: "Create a conversation in a project",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if projectRef == "" {
+				return errors.New("--project is required (id, name or root_path of a project in the workspace)")
+			}
+			client := newAPIClient(cmd)
+			ws, err := resolveWorkspaceRef(cmd.Context(), client, workspaceRefFromCmd(cmd))
+			if err != nil {
+				return err
+			}
+			project, err := resolveProjectRef(cmd.Context(), client, ws, projectRef)
+			if err != nil {
+				return err
+			}
+			body := map[string]any{
+				"project_id": project.ID,
+				"title":      strings.TrimSpace(title),
+			}
+			if agentName != "" {
+				agentID, err := resolveAgentIDIn(cmd.Context(), client, ws.ID, agentName)
+				if err != nil {
+					return err
+				}
+				body["agent_id"] = agentID
+			}
+			var c conversationView
+			if err := client.post(cmd.Context(), wsBase(ws.ID)+"/conversations", body, &c); err != nil {
+				return err
+			}
+			fmt.Printf("conversation %s created in project %s (agent %s)\n", c.ID, project.Name, c.AgentID)
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&projectRef, "project", "", "project id, name or root_path (required; the conversation runs in its root_path)")
+	cmd.Flags().StringVar(&agentName, "agent", "", "agent name or id (default: the project's default agent, else the workspace agent); fixed for every turn")
+	cmd.Flags().StringVar(&title, "title", "", "optional title (default: derived from the first message)")
+	return cmd
+}
+
+func newConversationShowCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "show <id>",
+		Short: "Replay every turn of a conversation",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			client := newAPIClient(cmd)
+			ws, err := resolveWorkspaceRef(cmd.Context(), client, workspaceRefFromCmd(cmd))
+			if err != nil {
+				return err
+			}
+			var c conversationView
+			if err := client.get(cmd.Context(), wsBase(ws.ID)+"/conversations/"+args[0], &c); err != nil {
+				return err
+			}
+			title := c.Title
+			if title == "" {
+				title = "(untitled)"
+			}
+			fmt.Printf("conversation %s  %s  agent %s  updated %s\n", c.ID, title, c.AgentID, shortTime(c.UpdatedAt))
+			var out struct {
+				Tasks     []conversationTurnMessagesView `json:"tasks"`
+				Truncated bool                           `json:"truncated"`
+				NextAfter string                         `json:"next_after"`
+			}
+			if err := client.get(cmd.Context(), wsBase(ws.ID)+"/conversations/"+args[0]+"/messages", &out); err != nil {
+				return err
+			}
+			for _, turn := range out.Tasks {
+				fmt.Printf("--- turn %s (%s) ---\n", turn.TaskID, turn.Status)
+				for _, message := range turn.Messages {
+					printMessage(message)
+				}
+			}
+			if out.Truncated {
+				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "truncated; continue with ?after=%s\n", out.NextAfter)
+			}
+			return nil
+		},
+	}
+}
+
+func newConversationSendCmd() *cobra.Command {
+	var model string
+	var thinking string
+	cmd := &cobra.Command{
+		Use:   "send <id> <message>",
+		Short: "Send one message (enqueues the next turn)",
+		Args:  cobra.ExactArgs(2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			message := strings.TrimSpace(args[1])
+			if message == "" {
+				return fmt.Errorf("message 不能为空")
+			}
+			client := newAPIClient(cmd)
+			ws, err := resolveWorkspaceRef(cmd.Context(), client, workspaceRefFromCmd(cmd))
+			if err != nil {
+				return err
+			}
+			body := map[string]any{
+				"prompt":         message,
+				"model":          model,
+				"thinking_level": thinking,
+			}
+			var task taskView
+			if err := client.post(cmd.Context(), wsBase(ws.ID)+"/conversations/"+args[0]+"/messages", body, &task); err != nil {
+				return err
+			}
+			fmt.Printf("turn %s queued (%s); nontica task logs %s -f\n", task.ID, task.Status, task.ID)
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&model, "model", "", "model override for this turn")
+	cmd.Flags().StringVar(&thinking, "thinking", "", "thinking level override for this turn")
+	return cmd
+}
+
+func newConversationArchiveCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "archive <id>",
+		Short: "Archive a conversation (delete semantics; refused while a turn is active)",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			client := newAPIClient(cmd)
+			ws, err := resolveWorkspaceRef(cmd.Context(), client, workspaceRefFromCmd(cmd))
+			if err != nil {
+				return err
+			}
+			if err := client.delete(cmd.Context(), wsBase(ws.ID)+"/conversations/"+args[0]); err != nil {
+				return err
+			}
+			fmt.Printf("conversation %s archived\n", args[0])
+			return nil
+		},
+	}
+}

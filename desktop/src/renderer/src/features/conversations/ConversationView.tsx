@@ -1,0 +1,206 @@
+// Conversation view (chat pane): the stitched transcript of every turn of one
+// conversation, oldest first, plus a composer. Replay comes from
+// GET /conversations/{id}/messages (REST, cursor-capped); the active turn's
+// live chunks arrive through the ordinary ui:messages push, because turns are
+// tasks and the socket already broadcasts them workspace-wide. One active
+// turn per conversation (server rule D7), so the composer shows a busy state
+// while a turn runs; the server answers 409 "conversation is busy" anyway.
+
+import { useEffect, useMemo, useState } from 'react'
+import type { ReactNode } from 'react'
+import { Badge, ChatComposer, StatusDot, useStickToBottom, useToast } from '@non/ui'
+import { ApiError, getApi } from '../../api/client'
+import type { Conversation, ConversationMessagesResponse } from '../../../../shared/protocol'
+import { useActiveConversationTurn, useMessages, useProject } from '../../store/hooks'
+import { formatRelativeTime } from '../tasks/relative-time'
+import { taskStatusView } from '../tasks/task-status'
+import { TurnView } from '../tasks/MessageStream'
+import { groupTurns } from '../tasks/transcript'
+
+interface ConversationViewProps {
+  conversation: Conversation
+}
+
+/** One rendered turn: a task's transcript grouped into chat turns. */
+interface StitchedTurn {
+  taskId: string
+  status: string
+  createdAt: string
+  nodes: ReactNode[]
+}
+
+function errorMessage(err: unknown, fallback: string): string {
+  if (err instanceof ApiError) return err.message
+  if (err instanceof Error) return err.message
+  return fallback
+}
+
+export function ConversationView({ conversation }: ConversationViewProps) {
+  const toast = useToast()
+  const active = useActiveConversationTurn(conversation.id)
+  const project = useProject(conversation.project_id)
+  const [replay, setReplay] = useState<ConversationMessagesResponse | null>(null)
+  const [loadError, setLoadError] = useState<string | null>(null)
+  const [draft, setDraft] = useState('')
+  const [sending, setSending] = useState(false)
+  const stick = useStickToBottom<HTMLDivElement>()
+  const activeId = active?.id ?? null
+  // Hooks must be called unconditionally; the value is only used when active.
+  const liveMessages = useMessages(activeId)
+
+  // Initial replay. The component is keyed by conversation.id upstream, so
+  // state resets on switch; this re-runs when the active turn changes (a turn
+  // started or finished) so the finished turn's full transcript — including
+  // rows that never hit the push stream — is read back as a whole.
+  useEffect(() => {
+    let cancelled = false
+    getApi()
+      .conversationMessages(conversation.id)
+      .then((res) => {
+        if (cancelled) return
+        setReplay(res)
+        setLoadError(null)
+      })
+      .catch((err: unknown) => {
+        if (!cancelled) setLoadError(errorMessage(err, '加载失败'))
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [conversation.id, activeId])
+
+  // New conversation selected → follow the bottom again.
+  useEffect(() => {
+    stick.stick()
+  }, [conversation.id, stick])
+
+  const busy = active !== null
+
+  // Stitch: replay turns in order; the active turn is rendered from the
+  // store's live messages (subscribe backfill + ui:messages deltas) and is
+  // always the last one (one active turn per conversation).
+  const turns = useMemo<StitchedTurn[]>(() => {
+    const out: StitchedTurn[] = []
+    for (const turn of replay?.tasks ?? []) {
+      if (turn.task_id === activeId || turn.messages.length === 0) continue
+      const grouped = groupTurns(turn.messages)
+      if (grouped.length === 0) continue
+      out.push({
+        taskId: turn.task_id,
+        status: turn.status,
+        createdAt: turn.messages[0]?.created_at ?? '',
+        nodes: grouped.map((t) => (
+          <TurnView key={`${turn.task_id}:${t.id}`} turn={t} streaming={false} />
+        )),
+      })
+    }
+    // The active turn is always shown, even before the daemon reports the
+    // first `user` row: otherwise "send" gives no feedback while queued.
+    if (activeId !== null) {
+      let grouped = groupTurns(liveMessages)
+      if (grouped.length === 0 && active !== null && active.prompt.trim() !== '') {
+        grouped = [{ kind: 'user', id: `${activeId}:prompt`, content: active.prompt, range: { firstSeq: 0, lastSeq: 0 } }]
+      }
+      if (grouped.length > 0) {
+        out.push({
+          taskId: activeId,
+          status: active?.status ?? 'running',
+          createdAt: active?.created_at ?? '',
+          nodes: grouped.map((t, i) => (
+            <TurnView
+              key={`${activeId}:${t.id}`}
+              turn={t}
+              streaming={i === grouped.length - 1 && active?.status === 'running' && liveMessages.length > 0}
+            />
+          )),
+        })
+      }
+    }
+    return out
+  }, [replay, activeId, liveMessages, active?.status, active?.created_at, active?.prompt, active])
+
+  const handleSend = (text: string): void => {
+    if (sending || busy || conversation.archived) return
+    setSending(true)
+    getApi()
+      .sendMessage(conversation.id, { prompt: text })
+      .then(() => {
+        setDraft('')
+        stick.stick()
+      })
+      .catch((err: unknown) => {
+        if (err instanceof ApiError && err.status === 409) toast.warning('上一条消息还在处理，请等它结束')
+        else toast.error(errorMessage(err, '发送失败'))
+      })
+      .finally(() => setSending(false))
+  }
+
+  const handleStop = (): void => {
+    if (active === null) return
+    getApi()
+      .cancelTask(active.id)
+      .catch((err: unknown) => {
+        toast.error(errorMessage(err, '取消失败'))
+      })
+  }
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col" data-testid="conversation-view">
+      <header className="flex shrink-0 items-center justify-between gap-3 border-b border-border px-4 py-2">
+        <div className="flex min-w-0 items-center gap-2">
+          <h2 className="truncate text-sm font-medium text-fg">{conversation.title === '' ? '新对话' : conversation.title}</h2>
+          <Badge variant="neutral">{project?.name ?? '项目'}</Badge>
+          <span className="shrink-0 text-xs text-fg-muted" title={conversation.updated_at}>
+            {formatRelativeTime(conversation.updated_at)}
+          </span>
+        </div>
+        {active !== null ? (
+          <span className="flex shrink-0 items-center gap-1 text-xs text-fg-muted" data-testid="conversation-active-status">
+            <StatusDot state={taskStatusView(active).dot} label={taskStatusView(active).label} />
+            {taskStatusView(active).label}
+          </span>
+        ) : null}
+      </header>
+
+      <div ref={stick.containerRef} onScroll={stick.onScroll} className="min-h-0 flex-1 overflow-y-auto px-4 py-3">
+        {loadError !== null ? (
+          <p className="text-sm text-danger" role="alert">
+            {loadError}
+          </p>
+        ) : turns.length === 0 ? (
+          <div className="flex h-full items-center justify-center">
+            <p className="text-sm text-fg-subtle">
+              {replay === null ? '正在加载…' : conversation.archived ? '对话已归档' : '发一条消息开始对话'}
+            </p>
+          </div>
+        ) : (
+          <ol className="flex flex-col gap-4" aria-label="对话消息">
+            {turns.map((turn) => (
+              <li key={turn.taskId} className="flex flex-col gap-1" data-turn-status={turn.status}>
+                {turn.status === 'failed' || turn.status === 'cancelled' ? (
+                  <p className="text-xs text-fg-muted" data-testid="conversation-turn-note">
+                    {turn.status === 'failed' ? '这一轮执行失败' : '这一轮已取消'}
+                  </p>
+                ) : null}
+                {turn.nodes}
+              </li>
+            ))}
+          </ol>
+        )}
+      </div>
+
+      <div className="shrink-0 border-t border-border px-4 py-2">
+        <ChatComposer
+          value={draft}
+          onValueChange={setDraft}
+          onSubmit={handleSend}
+          busy={busy}
+          onStop={handleStop}
+          hint="Enter 发送 · Shift+Enter 换行"
+          disabled={conversation.archived || loadError !== null}
+          placeholder={conversation.archived ? '对话已归档' : '给 Agent 发消息'}
+        />
+      </div>
+    </div>
+  )
+}

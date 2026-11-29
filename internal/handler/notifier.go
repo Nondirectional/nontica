@@ -38,6 +38,7 @@ type Notifier interface {
 	NotifyAgentDeleted(workspaceID, id string)
 	NotifyIssueUpserted(workspaceID string, issue issueResponse)
 	NotifyIssueDeleted(workspaceID, id string)
+	NotifyConversationUpserted(workspaceID string, c conversationResponse)
 	NotifyWorkspaceUpserted(ws workspaceResponse)
 	NotifyWorkspaceDeleted(id string)
 	NotifyProjectUpserted(p projectResponse)
@@ -46,20 +47,21 @@ type Notifier interface {
 
 type noopNotifier struct{}
 
-func (noopNotifier) NotifyTaskAvailable(string, string)                   {}
-func (noopNotifier) NotifyTaskCancelled(string, string)                   {}
-func (noopNotifier) NotifyTaskSupplement(string, string)                  {}
-func (noopNotifier) NotifyTaskUpserted(string, taskResponse)              {}
-func (noopNotifier) NotifyTaskMessages(string, string, []messageResponse) {}
-func (noopNotifier) NotifyRuntimeUpserted(runtimeResponse)                {}
-func (noopNotifier) NotifyAgentUpserted(string, agentResponse)            {}
-func (noopNotifier) NotifyAgentDeleted(string, string)                    {}
-func (noopNotifier) NotifyIssueUpserted(string, issueResponse)            {}
-func (noopNotifier) NotifyIssueDeleted(string, string)                    {}
-func (noopNotifier) NotifyWorkspaceUpserted(workspaceResponse)            {}
-func (noopNotifier) NotifyWorkspaceDeleted(string)                        {}
-func (noopNotifier) NotifyProjectUpserted(projectResponse)                {}
-func (noopNotifier) NotifyProjectDeleted(string, string)                  {}
+func (noopNotifier) NotifyTaskAvailable(string, string)                      {}
+func (noopNotifier) NotifyTaskCancelled(string, string)                      {}
+func (noopNotifier) NotifyTaskSupplement(string, string)                     {}
+func (noopNotifier) NotifyTaskUpserted(string, taskResponse)                 {}
+func (noopNotifier) NotifyTaskMessages(string, string, []messageResponse)    {}
+func (noopNotifier) NotifyRuntimeUpserted(runtimeResponse)                   {}
+func (noopNotifier) NotifyAgentUpserted(string, agentResponse)               {}
+func (noopNotifier) NotifyAgentDeleted(string, string)                       {}
+func (noopNotifier) NotifyIssueUpserted(string, issueResponse)               {}
+func (noopNotifier) NotifyIssueDeleted(string, string)                       {}
+func (noopNotifier) NotifyConversationUpserted(string, conversationResponse) {}
+func (noopNotifier) NotifyWorkspaceUpserted(workspaceResponse)               {}
+func (noopNotifier) NotifyWorkspaceDeleted(string)                           {}
+func (noopNotifier) NotifyProjectUpserted(projectResponse)                   {}
+func (noopNotifier) NotifyProjectDeleted(string, string)                     {}
 
 func orNoop(n Notifier) Notifier {
 	if n == nil {
@@ -206,6 +208,16 @@ func (h *Handler) AdvanceIssuesForTasks(ctx context.Context, tasks []db.Task) {
 	}
 }
 
+// TouchConversationsForTasks bumps updated_at + broadcasts ui:conversation for
+// every conversation turn in the list (terminal transitions reached outside
+// the daemon report path: runtime sweeper, RecoverOrphans). Plain tasks are
+// skipped; failures only log.
+func (h *Handler) TouchConversationsForTasks(ctx context.Context, tasks []db.Task) {
+	for _, t := range tasks {
+		h.touchConversationByTask(ctx, t)
+	}
+}
+
 // NotifyTasksChanged broadcasts the named task rows (reloaded fresh) to every
 // UI client. Missing ids are skipped. Called by the runtime sweeper, which
 // only knows ids; callers already holding a fresh row use notifyTaskUpserted.
@@ -330,6 +342,15 @@ func (n *HubNotifier) NotifyIssueDeleted(workspaceID, id string) {
 		return
 	}
 	if frame, ok := uiFrame(protocol.EventUIIssueDel, protocol.IssueDeletedPayload{ID: id}); ok {
+		n.ui.BroadcastToWorkspace(workspaceID, frame)
+	}
+}
+
+func (n *HubNotifier) NotifyConversationUpserted(workspaceID string, c conversationResponse) {
+	if n.ui == nil {
+		return
+	}
+	if frame, ok := uiFrame(protocol.EventUIConversation, c); ok {
 		n.ui.BroadcastToWorkspace(workspaceID, frame)
 	}
 }

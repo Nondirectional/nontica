@@ -24,6 +24,7 @@ import {
   EventUIWorkspaceDeleted,
   EventUIProject,
   EventUIProjectDeleted,
+  EventUIConversation,
   EventUIPing,
   EventUIPong,
   EventUISubscribe,
@@ -217,6 +218,12 @@ export class RealtimeClient {
         if (selected) {
           this.subscribe(selected, this.opts.store.lastSeq(selected))
         }
+        // The open conversation's live turn is not the selected task; backfill
+        // it too so deltas missed while disconnected are not lost.
+        const turn = this.opts.store.getActiveConversationTurn(this.opts.store.getSelectedConversationId())
+        if (turn && turn.id !== selected) {
+          this.subscribe(turn.id, this.opts.store.lastSeq(turn.id))
+        }
         break
       case EventUITask:
         this.opts.store.upsertTask(frame.payload)
@@ -258,6 +265,9 @@ export class RealtimeClient {
         break
       case EventUIProjectDeleted:
         this.opts.store.removeProject(frame.payload.id)
+        break
+      case EventUIConversation:
+        this.opts.store.upsertConversation(frame.payload.conversation)
         break
       case EventUIPing:
         this.send({ type: EventUIPong })

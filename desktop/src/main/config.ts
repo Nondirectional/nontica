@@ -90,6 +90,10 @@ export function renderDaemonYaml(cfg: DesktopConfig, serverUrl: string): string 
     `daemon_token: ${cfg.daemon_token}`,
     `max_concurrent: ${cfg.max_concurrent}`,
     `pi_executable: ${cfg.pi_executable}`,
+    // The daemon needs the human token for the conversation issue tools
+    // (create_issue / run_issue call the human API). Empty keeps the key
+    // absent so the daemon treats the tools as unavailable.
+    ...(cfg.human_token ? [`human_token: ${cfg.human_token}`] : []),
     '',
   ].join('\n')
 }

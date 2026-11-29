@@ -41,6 +41,15 @@ func (h *Handler) DeleteAgent(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "workspace agent cannot be deleted")
 		return
 	}
+	convs, err := h.DB.CountActiveConversationsByAgent(r.Context(), id)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to count conversations")
+		return
+	}
+	if convs > 0 {
+		writeError(w, http.StatusConflict, fmt.Sprintf("agent has %d conversation(s); archive them first", convs))
+		return
+	}
 	active, err := h.DB.CountActiveTasksByAgent(r.Context(), id)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to count active tasks")

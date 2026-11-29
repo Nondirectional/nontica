@@ -261,3 +261,13 @@ describe('backoffDelayMs', () => {
     }
   })
 })
+
+describe('renderDaemonYaml', () => {
+  it('writes human_token only when the user set one (conversation issue tools need it)', async () => {
+    const { renderDaemonYaml } = await import('./config')
+    const { applyConfigDefaults } = await import('./config-merge')
+    const base = applyConfigDefaults({ daemon_token: 'dt', max_concurrent: 2, pi_executable: 'pi', human_token: '' })
+    expect(renderDaemonYaml(base, 'http://127.0.0.1:1')).not.toContain('human_token')
+    expect(renderDaemonYaml({ ...base, human_token: 'ht' }, 'http://127.0.0.1:1')).toContain('human_token: ht')
+  })
+})

@@ -97,6 +97,10 @@ type ExecOptions struct {
 	// via --append-system-prompt, in order. Files are owned by the caller
 	// and must be removed by it after the run.
 	AppendSystemPrompts []string
+	// ExtensionPaths lists extension modules loaded with -e, in order, on
+	// top of the daemon-owned flags. They are independent of MCPExtensionPath
+	// (which additionally re-enables builtin:mcp) and are skipped when empty.
+	ExtensionPaths []string
 	// ExtraArgs is appended verbatim to the argv (after daemon-owned flags).
 	ExtraArgs []string
 	// Skills are extra skill paths handed to pi as --skill <path>, after the

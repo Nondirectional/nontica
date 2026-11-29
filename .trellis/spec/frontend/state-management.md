@@ -50,6 +50,13 @@ keeps the WS payload small (the task frames already stream in) while the detail 
 current. Guard: a response for an issue the user has already left is dropped, never `setRuns`.
 `openIssue(id)` = switch `view` to `'issues'` **and** select, used by the TaskDetail → issue link.
 
+### Conversations (since 11-29-agent-chat)
+
+- Store holds `conversations: Map<id, Conversation>` (current workspace only — `upsertConversation` drops a frame whose `workspace_id` differs) and `selectedConversationId`. `getConversations()` sorts by `updated_at` desc; `getActiveConversationTurn(convId)` finds the first task with `conversation_id === convId` in `queued|dispatched|running` (cache key `conversation-turn:<id>`, kind `tasks`) — the "busy" state is **derived from the task map**, never stored.
+- Conversations are **not in `ui:snapshot`** (only `ui:conversation` upserts). `ConversationsPage` loads `GET …/conversations` once per workspace (`setConversations(list)` replaces the unarchived rows and keeps archived ones), then live frames keep it current. Archiving = `removeConversationFromList` → `archived: true`, the row stays (replay still works) and the selection is kept so `ConversationView` can show「对话已归档」.
+- `setCurrentWorkspace` clears conversations + selection together with the other workspace-scoped maps.
+- Replay is REST (`conversationMessages(id, after?)`), not WS: `ConversationView` stitches replay turns with the **live** turn (`useMessages(activeId)`, the same subscription every task detail uses) and re-fetches replay only when the active turn id changes (`[conversation.id, activeId]`), so a finished turn's final text comes from the server, not from the streaming buffer.
+
 ## Reconnect / resume (`realtime/ws.ts`)
 
 - Backoff: `backoffDelayMs(attempt)` in `main/supervisor-logic.ts` — 1 s × 2 per attempt, capped at 30 s, ±20 % jitter; reset to 0 on `onopen`.

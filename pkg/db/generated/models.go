@@ -40,6 +40,17 @@ type AgentRuntime struct {
 	Models             []byte
 }
 
+type Conversation struct {
+	ID          pgtype.UUID
+	WorkspaceID pgtype.UUID
+	ProjectID   pgtype.UUID
+	AgentID     pgtype.UUID
+	Title       string
+	ArchivedAt  pgtype.Timestamptz
+	CreatedAt   pgtype.Timestamptz
+	UpdatedAt   pgtype.Timestamptz
+}
+
 type Issue struct {
 	ID             pgtype.UUID
 	Title          string
@@ -94,6 +105,7 @@ type Task struct {
 	IssueID           pgtype.UUID
 	ProjectID         pgtype.UUID
 	WorkspaceID       pgtype.UUID
+	ConversationID    pgtype.UUID
 }
 
 type TaskMessage struct {

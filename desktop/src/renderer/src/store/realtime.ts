@@ -4,7 +4,16 @@
 // the underlying revision changes, so selectors return stable references
 // across unrelated updates (design §3.1).
 
-import type { Agent, Issue, Message, Project, Runtime, Task, Workspace } from '../../../shared/protocol'
+import type {
+  Agent,
+  Conversation,
+  Issue,
+  Message,
+  Project,
+  Runtime,
+  Task,
+  Workspace,
+} from '../../../shared/protocol'
 
 export type WsState = 'connecting' | 'open' | 'reconnecting'
 
@@ -121,17 +130,21 @@ interface StoreShape {
   selectedTaskId: string | null
   /** Selected issue in the Issues view; independent of selectedTaskId. */
   selectedIssueId: string | null
+  /** Conversations of the current workspace (ui:conversation upserts + REST
+   * loads); not part of ui:snapshot, so a workspace switch clears them. */
+  conversations: Map<string, Conversation>
+  selectedConversationId: string | null
   /** True once the user explicitly closed the detail pane; IssuesPage then
    *  stops falling back to the first row. Cleared by selectIssue(id)/openIssue. */
   issueDetailClosed: boolean
   logOpen: boolean
   /** Which main view App renders; 'tasks' keeps the task SplitPane,
    * 'agents' shows the agent settings page, 'issues' the issue list + detail,
-   * 'projects' the project management page. */
+   * 'projects' the project management page, 'conversations' the chat view. */
   view: AppView
 }
 
-export type AppView = 'tasks' | 'issues' | 'projects' | 'agents'
+export type AppView = 'tasks' | 'issues' | 'projects' | 'agents' | 'conversations'
 
 const initialState: StoreShape = {
   tasks: new Map(),
@@ -146,6 +159,8 @@ const initialState: StoreShape = {
   wsEverOpened: false,
   selectedTaskId: null,
   selectedIssueId: null,
+  conversations: new Map(),
+  selectedConversationId: null,
   issueDetailClosed: false,
   logOpen: false,
   view: 'tasks',
@@ -171,10 +186,13 @@ export class RealtimeStore {
     runtimes: 0,
     agents: 0,
     issues: 0,
+    conversations: 0,
+    conversation: 0,
     workspaces: 0,
     projects: 0,
     currentWorkspace: 0,
     online: 0,
+    snapshot: 0,
   }
 
   private revisionBump(): void {
@@ -239,6 +257,32 @@ export class RealtimeStore {
 
   getSelectedIssueId = (): string | null => this.state.selectedIssueId
 
+  /** Conversations of the current workspace, most recently active first. */
+  getConversations = (): Conversation[] =>
+    this.getSnapshot('conversations', 'conversations', () =>
+      [...this.state.conversations.values()]
+        .filter((c) => c.workspace_id === this.state.currentWorkspaceId)
+        .sort((a, b) => b.updated_at.localeCompare(a.updated_at)),
+    )
+
+  getConversation = (id: string | null): Conversation | null => {
+    if (!id) return null
+    return this.getSnapshot(`conversation:${id}`, 'conversation', () => this.state.conversations.get(id) ?? null)
+  }
+
+  getSelectedConversationId = (): string | null => this.state.selectedConversationId
+
+  /** The conversation's turn that is still running / queued, if any. The
+   * chat view subscribes to it for live messages and shows a busy state. */
+  getActiveConversationTurn = (conversationId: string | null): Task | null => {
+    if (!conversationId) return null
+    return this.getSnapshot(`conversation-turn:${conversationId}`, 'tasks', () =>
+      [...this.state.tasks.values()].find(
+        (t) => t.conversation_id === conversationId && (t.status === 'queued' || t.status === 'dispatched' || t.status === 'running'),
+      ) ?? null,
+    )
+  }
+
   getLogOpen = (): boolean => this.state.logOpen
 
   getView = (): AppView => this.state.view
@@ -246,6 +290,10 @@ export class RealtimeStore {
   /** Monotonic counter bumped on every task upsert; the issue detail panel
    *  uses it to know when its locally cached run list may be stale. */
   getTasksRevision = (): number => this.revs.tasks
+
+  /** Monotonic counter bumped on every applied ui:snapshot (initial connect
+   *  and every reconnect); pages with HTTP-loaded lists refetch on change. */
+  getSnapshotRevision = (): number => this.revs.snapshot
 
   // --- workspaces / projects -----------------------------------------------------
 
@@ -300,11 +348,13 @@ export class RealtimeStore {
       agents: new Map(),
       issues: new Map(),
       projects: new Map(this.state.projects),
+      conversations: new Map(),
       selectedTaskId: null,
       selectedIssueId: null,
+      selectedConversationId: null,
       issueDetailClosed: false,
     }
-    this.bump('tasks', 'task', 'messages', 'agents', 'issues', 'currentWorkspace', 'projects')
+    this.bump('tasks', 'task', 'messages', 'agents', 'issues', 'conversations', 'conversation', 'currentWorkspace', 'projects')
   }
 
   /** ui:snapshot replaces the workspace-scoped maps wholesale (对账). A frame
@@ -347,7 +397,9 @@ export class RealtimeStore {
       issues,
       projects,
     }
-    this.bump('tasks', 'task', 'runtimes', 'agents', 'issues', 'online', 'projects')
+    // 'snapshot' also ticks: pages that load a list over HTTP (conversations)
+    // use it to refetch after a reconnect, when frames may have been missed.
+    this.bump('tasks', 'task', 'runtimes', 'agents', 'issues', 'online', 'projects', 'snapshot')
   }
 
   // --- mutations ----------------------------------------------------------------
@@ -442,6 +494,49 @@ export class RealtimeStore {
     this.bump('issues')
   }
 
+  /** ui:conversation (workspace-scoped frame) and REST loads: replace one
+   * row. A frame for another workspace is ignored — the row will arrive via
+   * REST after the switch. */
+  upsertConversation(conversation: Conversation): void {
+    if (conversation.workspace_id !== this.state.currentWorkspaceId) return
+    const conversations = new Map(this.state.conversations)
+    conversations.set(conversation.id, conversation)
+    this.state = { ...this.state, conversations }
+    this.bump('conversations', 'conversation')
+  }
+
+  /** Replace the whole list from GET /conversations (the view's initial
+   * load). Rows pushed by ui:conversation in the meantime are kept when the
+   * load does not know them yet (archived rows). */
+  setConversations(conversations: Conversation[]): void {
+    const wid = this.state.currentWorkspaceId
+    const next = new Map<string, Conversation>()
+    for (const c of conversations) next.set(c.id, c)
+    for (const [id, c] of this.state.conversations) {
+      if (c.workspace_id === wid && c.archived && !next.has(id)) next.set(id, c)
+    }
+    this.state = { ...this.state, conversations: next }
+    this.bump('conversations', 'conversation')
+  }
+
+  /** An archived conversation disappears from the list; keep the row so an
+   * open chat can still render it as read-only and fall back gracefully. */
+  removeConversationFromList(id: string): void {
+    const existing = this.state.conversations.get(id)
+    const conversations = new Map(this.state.conversations)
+    if (existing) conversations.set(id, { ...existing, archived: true })
+    else conversations.delete(id)
+    // Selection is kept so the open view can show the archived state.
+    this.state = { ...this.state, conversations }
+    this.bump('conversations', 'conversation')
+  }
+
+  selectConversation(conversationId: string | null): void {
+    if (this.state.selectedConversationId === conversationId) return
+    this.state = { ...this.state, selectedConversationId: conversationId }
+    this.bump('conversation')
+  }
+
   /** ui:agent_deleted: the server refused nothing and the row is gone. */
   removeAgent(id: string): void {
     if (!this.state.agents.has(id)) return
@@ -468,8 +563,10 @@ export class RealtimeStore {
     // Its projects die with the cascade.
     const projects = new Map(this.state.projects)
     for (const [pid, p] of projects) if (p.workspace_id === id) projects.delete(pid)
-    this.state = { ...this.state, workspaces, projects }
-    this.bump('workspaces', 'projects')
+    const conversations = new Map(this.state.conversations)
+    for (const [cid, c] of conversations) if (c.workspace_id === id) conversations.delete(cid)
+    this.state = { ...this.state, workspaces, projects, conversations }
+    this.bump('workspaces', 'projects', 'conversations', 'conversation')
   }
 
   /** ui:project (global frame): insert / replace one project row. */
@@ -519,10 +616,13 @@ export class RealtimeStore {
       runtimes: 0,
       agents: 0,
       issues: 0,
+      conversations: 0,
+      conversation: 0,
       workspaces: 0,
       projects: 0,
       currentWorkspace: 0,
       online: 0,
+      snapshot: 0,
     }
     this.cache.clear()
     this.revisionBump()

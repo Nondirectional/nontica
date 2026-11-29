@@ -6,6 +6,7 @@ import {
   Button,
   EmptyState,
   IconInbox,
+  IconChat,
   IconDept,
   IconPipeline,
   IconPlus,
@@ -47,6 +48,7 @@ import { NewTaskDialog } from './features/tasks/NewTaskDialog'
 import { AgentsPage } from './features/agents/AgentsPage'
 import { IssuesPage } from './features/issues/IssuesPage'
 import { ProjectsPage } from './features/projects/ProjectList'
+import { ConversationsPage } from './features/conversations/ConversationsPage'
 import { OnboardingPage } from './features/workspace/OnboardingPage'
 
 /**
@@ -222,6 +224,7 @@ export default function App() {
   const railItems: ReadonlyArray<{ view: ShellView; label: string; icon: ReactNode }> = [
     { view: 'tasks', label: '任务', icon: <IconPipeline size={20} /> },
     { view: 'issues', label: 'Issues', icon: <IconInbox size={20} /> },
+    { view: 'conversations', label: '对话', icon: <IconChat size={20} /> },
     { view: 'projects', label: '项目', icon: <IconDept size={20} /> },
     { view: 'agents', label: 'Agents', icon: <IconUsers size={20} /> },
   ]
@@ -304,6 +307,8 @@ export default function App() {
             </div>
           ) : view === 'issues' ? (
             <IssuesPage />
+          ) : view === 'conversations' ? (
+            <ConversationsPage />
           ) : view === 'projects' ? (
             <ProjectsPage />
           ) : view === 'agents' ? (

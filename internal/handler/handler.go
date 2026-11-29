@@ -314,22 +314,25 @@ type taskResponse struct {
 	// WorkspaceID / ProjectID are the ownership columns: every task lives in
 	// exactly one workspace under exactly one project, and clients filter by
 	// both instead of joining project rows.
-	WorkspaceID       string                `json:"workspace_id"`
-	ProjectID         string                `json:"project_id"`
-	RuntimeID         *string               `json:"runtime_id,omitempty"`
-	Source            string                `json:"source"`
-	Status            string                `json:"status"`
-	Priority          int32                 `json:"priority"`
-	Prompt            string                `json:"prompt"`
-	Cwd               string                `json:"cwd"`
-	Model             *string               `json:"model,omitempty"`
-	ThinkingLevel     *string               `json:"thinking_level,omitempty"`
-	SessionID         *string               `json:"session_id,omitempty"`
-	WorkDir           *string               `json:"work_dir,omitempty"`
-	Attempt           int32                 `json:"attempt"`
-	MaxAttempts       int32                 `json:"max_attempts"`
-	ParentTaskID      *string               `json:"parent_task_id,omitempty"`
-	IssueID           *string               `json:"issue_id,omitempty"`
+	WorkspaceID   string  `json:"workspace_id"`
+	ProjectID     string  `json:"project_id"`
+	RuntimeID     *string `json:"runtime_id,omitempty"`
+	Source        string  `json:"source"`
+	Status        string  `json:"status"`
+	Priority      int32   `json:"priority"`
+	Prompt        string  `json:"prompt"`
+	Cwd           string  `json:"cwd"`
+	Model         *string `json:"model,omitempty"`
+	ThinkingLevel *string `json:"thinking_level,omitempty"`
+	SessionID     *string `json:"session_id,omitempty"`
+	WorkDir       *string `json:"work_dir,omitempty"`
+	Attempt       int32   `json:"attempt"`
+	MaxAttempts   int32   `json:"max_attempts"`
+	ParentTaskID  *string `json:"parent_task_id,omitempty"`
+	IssueID       *string `json:"issue_id,omitempty"`
+	// ConversationID is set for a chat turn (11-29-agent-chat); such tasks are
+	// hidden from the task list by default (ListTasks hide_conversations).
+	ConversationID    *string               `json:"conversation_id,omitempty"`
 	FailureReason     *string               `json:"failure_reason,omitempty"`
 	ContextFiles      []taskContextFileView `json:"context_files,omitempty"`
 	Result            json.RawMessage       `json:"result,omitempty"`
@@ -361,6 +364,7 @@ func newTaskResponse(t db.Task) taskResponse {
 		MaxAttempts:       t.MaxAttempts,
 		ParentTaskID:      uuidPtr(t.ParentTaskID),
 		IssueID:           uuidPtr(t.IssueID),
+		ConversationID:    uuidPtr(t.ConversationID),
 		FailureReason:     textPtr(t.FailureReason),
 		Error:             textPtr(t.Error),
 		CreatedAt:         timestamp(t.CreatedAt),

@@ -7,6 +7,8 @@
 
 import type {
   Agent,
+  Conversation,
+  ConversationMessagesResponse,
   Issue,
   IssueDetail,
   IssueStatus,
@@ -380,6 +382,57 @@ export class HumanApi {
   /** 204 on success; 409 while the project still has active tasks. */
   async deleteProject(projectId: string): Promise<void> {
     await this.request(this.wsPath(`/projects/${projectId}`), { method: 'DELETE' })
+  }
+
+  // --- conversations (workspace-scoped; turns are tasks) -----------------------
+
+  /** Unarchived conversations, most recently active first. */
+  async listConversations(projectId?: string): Promise<Conversation[]> {
+    const query = projectId ? `?project_id=${encodeURIComponent(projectId)}` : ''
+    const body = await this.request<{ conversations: Conversation[] }>(this.wsPath(`/conversations${query}`))
+    return body.conversations
+  }
+
+  async createConversation(input: { project_id: string; agent_id?: string; title?: string }): Promise<Conversation> {
+    return this.request<Conversation>(this.wsPath('/conversations'), {
+      method: 'POST',
+      body: JSON.stringify({
+        project_id: input.project_id,
+        agent_id: input.agent_id ?? '',
+        title: input.title ?? '',
+      }),
+    })
+  }
+
+  async getConversation(conversationId: string): Promise<Conversation> {
+    return this.request<Conversation>(this.wsPath(`/conversations/${conversationId}`))
+  }
+
+  async updateConversation(conversationId: string, patch: { title: string }): Promise<Conversation> {
+    return this.request<Conversation>(this.wsPath(`/conversations/${conversationId}`), {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    })
+  }
+
+  /** Delete = archive. 204 on success; 409 while a turn is still active. */
+  async archiveConversation(conversationId: string): Promise<void> {
+    await this.request(this.wsPath(`/conversations/${conversationId}`), { method: 'DELETE' })
+  }
+
+  /** One message = one task turn. 409 "conversation is busy" while the
+   * previous turn is still queued / running. */
+  async sendMessage(conversationId: string, input: { prompt: string; model?: string; thinking_level?: string }): Promise<Task> {
+    return this.request<Task>(this.wsPath(`/conversations/${conversationId}/messages`), {
+      method: 'POST',
+      body: JSON.stringify({ prompt: input.prompt, model: input.model ?? '', thinking_level: input.thinking_level ?? '' }),
+    })
+  }
+
+  /** Replay every turn's transcript in order. Cursor = `<task_id>:<seq>`. */
+  async conversationMessages(conversationId: string, after?: string): Promise<ConversationMessagesResponse> {
+    const query = after ? `?after=${encodeURIComponent(after)}` : ''
+    return this.request<ConversationMessagesResponse>(this.wsPath(`/conversations/${conversationId}/messages${query}`))
   }
 }
 

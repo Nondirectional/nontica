@@ -184,6 +184,17 @@ func router(h *handler.Handler, cfg config.Config) http.Handler {
 			r.Patch("/issues/{id}", h.UpdateIssue)
 			r.Delete("/issues/{id}", h.DeleteIssue)
 			r.Post("/issues/{id}/runs", h.CreateIssueRun)
+
+			// Conversations: a remembered task sequence inside one project
+			// (11-29-agent-chat). Delete = archive (soft); the transcript
+			// stays readable through GET …/messages.
+			r.Post("/conversations", h.CreateConversation)
+			r.Get("/conversations", h.ListConversations)
+			r.Get("/conversations/{id}", h.GetConversation)
+			r.Patch("/conversations/{id}", h.UpdateConversation)
+			r.Delete("/conversations/{id}", h.ArchiveConversation)
+			r.Post("/conversations/{id}/messages", h.SendMessage)
+			r.Get("/conversations/{id}/messages", h.ConversationMessages)
 		})
 
 		// Tombstones for the pre-workspace routes (AC10). The CORS catch-all

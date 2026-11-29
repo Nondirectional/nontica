@@ -1,0 +1,28 @@
+{
+  "id": "agent-chat",
+  "name": "agent-chat",
+  "title": "Agent 聊天：对话实体 + pi 会话续聊 + 桌面端对话页",
+  "description": "参考 multica 为 nontica 增加 Agent 聊天功能：新增 conversation 实体，多轮消息复用同一 pi session 续聊，桌面端提供对话列表与聊天页，复用现有 task 状态机与消息流。",
+  "status": "in_progress",
+  "dev_type": null,
+  "scope": null,
+  "package": null,
+  "priority": "P2",
+  "creator": "non",
+  "assignee": "non",
+  "createdAt": "2026-11-29",
+  "completedAt": null,
+  "branch": "main",
+  "base_branch": "main",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [],
+  "parent": null,
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {
+    "status_note": "planning done 2026-11-30: workspace/project landed (39d3125); prd D1-D12 + AC1-AC11, design.md, implement.md, jsonl written — waiting for user review before task.py start"
+  }
+}

@@ -4,7 +4,7 @@
 
 ## Store hooks (`store/hooks.ts`)
 
-`useTasks`, `useTask(id)`, `useMessages(taskId)`, `useRuntimes`, `useAgents`, `useIssues`, `useWsState`, `useOnline`, and the workspace hooks `useWorkspaces` / `useCurrentWorkspace` / `useCurrentWorkspaceId` / `useCurrentProjects` / `useProject(id)` (since 11-29-workspace-project) are all `useSyncExternalStore(realtimeStore.subscribe, selector)`. `useCurrentProjects` selects through the cached getter `getCurrentProjects` — never inline `getProjects().filter(…)` (new array per call → render storm).
+`useTasks`, `useTask(id)`, `useMessages(taskId)`, `useRuntimes`, `useAgents`, `useIssues`, `useWsState`, `useOnline`, the conversation hooks `useConversations` / `useConversation(id)` / `useSelectedConversationId` / `useActiveConversationTurn(convId)` (since 11-29-agent-chat), and the workspace hooks `useWorkspaces` / `useCurrentWorkspace` / `useCurrentWorkspaceId` / `useCurrentProjects` / `useProject(id)` (since 11-29-workspace-project) are all `useSyncExternalStore(realtimeStore.subscribe, selector)`. `useCurrentProjects` selects through the cached getter `getCurrentProjects` — never inline `getProjects().filter(…)` (new array per call → render storm).
 
 - Selectors must return **stable references** (see State Management → cached getters). Do not write `useSyncExternalStore(sub, () => tasks.filter(…))` inline — it returns a new array every call and triggers an infinite-loop warning / re-render storm.
 - `useTask(null)` / `useMessages(null)` return `null` / `[]` without subscribing to a map entry — use them for "no selection" rather than conditionally calling the hook.

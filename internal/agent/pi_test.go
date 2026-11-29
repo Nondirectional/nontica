@@ -354,6 +354,22 @@ func TestPiArgs(t *testing.T) {
 			},
 		},
 		{
+			name: "extension paths become -e after the MCP block and before skills; blank skipped",
+			opts: ExecOptions{
+				SessionPath:    "/tmp/s.jsonl",
+				ExtensionPaths: []string{"/tmp/nontica-tools-x/tools.js", "  "},
+				Skills:         []string{"/skills/a"},
+			},
+			want: []string{
+				"--mode", "rpc",
+				"--session", "/tmp/s.jsonl",
+				"--no-extensions",
+				"--approve", "--no-mcp",
+				"-e", "/tmp/nontica-tools-x/tools.js",
+				"--skill", "/skills/a",
+			},
+		},
+		{
 			name: "append system prompts keep order and skip empty entries",
 			opts: ExecOptions{
 				SessionPath:         "/tmp/s.jsonl",

@@ -146,6 +146,11 @@ func buildPiArgs(opts ExecOptions) []string {
 	} else if opts.MCPExtensionPath != "" {
 		args = append(args, "-e", "builtin:mcp", "-e", opts.MCPExtensionPath)
 	}
+	for _, path := range opts.ExtensionPaths {
+		if path = strings.TrimSpace(path); path != "" {
+			args = append(args, "-e", path)
+		}
+	}
 	for _, skill := range opts.Skills {
 		if skill = strings.TrimSpace(skill); skill != "" {
 			args = append(args, "--skill", skill)

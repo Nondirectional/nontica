@@ -47,6 +47,7 @@ type fakeNotifier struct {
 	deletedWorkspaces      []string
 	projects               []projectResponse
 	deletedProjects        []string
+	conversations          []conversationResponse
 }
 
 func (f *fakeNotifier) NotifyTaskAvailable(string, string)  {}
@@ -113,6 +114,11 @@ func (f *fakeNotifier) NotifyProjectDeleted(id, workspaceID string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.deletedProjects = append(f.deletedProjects, id)
+}
+func (f *fakeNotifier) NotifyConversationUpserted(_ string, c conversationResponse) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.conversations = append(f.conversations, c)
 }
 
 func (f *fakeNotifier) taskCalls() int {
@@ -283,7 +289,15 @@ func newUIHandler(t *testing.T, pool *pgxpool.Pool, notifier *fakeNotifier) (*Ha
 		r.Patch("/issues/{id}", h.UpdateIssue)
 		r.Delete("/issues/{id}", h.DeleteIssue)
 		r.Post("/issues/{id}/runs", h.CreateIssueRun)
+		r.Post("/conversations", h.CreateConversation)
+		r.Get("/conversations", h.ListConversations)
+		r.Get("/conversations/{id}", h.GetConversation)
+		r.Patch("/conversations/{id}", h.UpdateConversation)
+		r.Delete("/conversations/{id}", h.ArchiveConversation)
+		r.Post("/conversations/{id}/messages", h.SendMessage)
+		r.Get("/conversations/{id}/messages", h.ConversationMessages)
 	})
+	r.Post("/api/daemon/tasks/{id}/start", h.StartTask)
 	r.Post("/api/daemon/tasks/{id}/complete", h.CompleteTask)
 	r.Post("/api/daemon/tasks/{id}/cancel-ack", h.AckTaskCancelled)
 	r.Post("/api/daemon/tasks/claim", h.ClaimTasks)

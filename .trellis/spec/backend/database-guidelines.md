@@ -118,12 +118,12 @@ So `DELETE /api/agents/{id}` (`Handler.DeleteAgent`) is a guarded path, not a ba
 - `GetAgentBySystemKey(workspace_id, system_key)` replaces the former `GetAgentByName` (deleted — never resolve a system agent by name); per-workspace since 008. `ListAgents(workspace_id)` orders `(system_key IS NULL), created_at DESC`, so the workspace agent is always first.
 - `ensureNino` (`Handler.ensureNino`, `nino.go`) is the one lazy-create path: read by key → INSERT from the constants → on `23505` re-read the winner. `resolveAgent` (no `agent_id` on `POST /api/tasks` / `POST /api/issues/{id}/runs`) and `POST /api/agents/nino` both go through it; the lazy path does **not** broadcast, the bootstrap endpoint broadcasts `ui:agent` only when it created the row.
 3. `CountActiveTasksByAgent` (`status IN ('queued','dispatched','running')`) > 0 → 409 with the count. Terminal tasks (`completed` / `failed` / `cancelled`) do not block.
-4. Only then `DeleteAgent` + `Notifier.NotifyAgentDeleted(id)` → `ui:agent_deleted`.
+4. Since `11-29-agent-chat`: `CountActiveConversationsByAgent` (`archived_at IS NULL`) > 0 → 409 `agent has N conversation(s); archive them first`. A conversation's agent is fixed for its whole life (PRD D2), so an unarchived conversation is as blocking as an active task; archived conversations keep the bare `agent_id` for display.
+5. Only then `DeleteAgent` + `Notifier.NotifyAgentDeleted(id)` → `ui:agent_deleted`.
 
 Callers that read the agent row by task (`NotifyRetryQueued`, `ClaimTasks`'s retry branch) already tolerate `pgx.ErrNoRows`; keep that invariant when adding new `GetAgent` call sites. There is no `--force`: the only correct resolution for an agent with active tasks is to cancel them first.
 
 ### Issue layer: derived status, no FK, detach-on-delete (since 11-28-issue-layer)
-
 - Deleting an issue detaches its runs in the same tx and **re-broadcasts each detached task**
   (`notifyTaskUpserted` with `IssueID` cleared) *before* `ui:issue_deleted`. Do not use
   `NotifyTasksChanged` here: it is gated on `UIHub` (nil in tests, bound only on the live
@@ -146,6 +146,14 @@ Callers that read the agent row by task (`NotifyRetryQueued`, `ClaimTasks`'s ret
 - `issue.context_files` is `NOT NULL`; `encodeContextFiles` returns `nil` for an empty list, so wrap it in `nonNilJSONB` (→ `[]`) on every insert. The `task.context_files` column is nullable and keeps the old behaviour.
 - `description` is stored for humans only — `CreateIssueRun` never copies it into the prompt (decision D4). A run inherits `cwd` / `default_agent_id` / `context_files` only when the request field is empty; `context_files` on the run **replaces** (does not merge with) the issue's.
 - sqlc: `to` / `from` are reserved words — name the CAS params `sqlc.arg('new_status')` / `sqlc.arg('current_status')`.
+
+### Conversation layer: a remembered task sequence inside a project (since 11-29-agent-chat)
+
+`conversation` (`009_conversation`) is not a runtime entity: every chat message is one ordinary `task` (`source = 'api'`) whose `conversation_id` links it to the conversation, and the daemon derives the pi session file from that id (`~/.nontica/pi-sessions/conversation-<id>.jsonl`), so a new pi process per turn still resumes the same context. Shape: `workspace_id` / `project_id` are `NOT NULL … ON DELETE CASCADE` (same ownership tree as task / issue), `agent_id UUID NOT NULL` has **no FK** (like `task.agent_id`; `DeleteAgent` gates on `CountActiveConversationsByAgent`), `archived_at TIMESTAMPTZ NULL` is the soft delete (PRD D11: delete = archive, transcripts stay readable). `task.conversation_id UUID NULL REFERENCES conversation(id) ON DELETE SET NULL` + `idx_task_conversation (conversation_id, created_at)`; `CreateRetryTask` copies it so a retried turn lands on the same session file. Two BEFORE triggers follow the 008 convention: `conversation_project_workspace_check` (project must be in the conversation's workspace) and `task_conversation_project_check` (a task may only join a conversation of its own project — the daemon trusts `task.cwd` / `conversation_id`, a mismatch would run one project's chat in another directory).
+- Guards live in the handler and must run **inside the `FOR UPDATE` transaction** on the conversation row (`GetConversationForUpdate`): `ConversationHasActiveTask` (`status IN ('queued','dispatched','running')`) → 409 `conversation is busy` for `SendMessage` and `409 conversation has active tasks` for `ArchiveConversation`. `FOR UPDATE` is what serialises two parallel sends; without it both pass the EXISTS check and the second pi process would fail on the session file lock (`tryLockPiSessionFile`) — a DB guard is cheaper to explain than a runtime `agent_error`.
+- `TouchConversation :execrows` (bump `updated_at`) is called when a task joins a conversation and on every terminal transition of a conversation task (`CompleteTask`, `FailTask`, `AckTaskCancelled`, `CancelQueuedTask`) so `ListConversations ORDER BY updated_at DESC` is also the sidebar's "last activity" order. Best-effort: a failed touch logs a `Warn` and never fails the terminal transition.
+- `ListTasks` takes `sqlc.narg('hide_conversations')::boolean` (PRD D10): `ui:snapshot` and `GET /tasks` default to `true` (chat turns are hidden from the task list); `include_conversations=1` / `task list --all` pass `false`. Any new `ListTasks` call site must decide explicitly — the zero value of `pgtype.Bool{}` means **not** hidden.
+- Transcript replay (`GET /conversations/{id}/messages`) walks `ListConversationTasks ORDER BY created_at, id` and calls the existing `ListTaskMessages(after_seq)` per task in Go — no new SQL: the order of `task_id = ANY(...)` cannot be forced, and a conversation rarely exceeds a hundred turns. Cursor `after=<task_id>:<seq>`; cap `conversationReplayLimit = 5000` rows per response → `truncated: true` + `next_after`.
 
 ---
 

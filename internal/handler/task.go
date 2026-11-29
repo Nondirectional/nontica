@@ -203,13 +203,18 @@ func (h *Handler) resolveAgentForTask(ctx context.Context, w http.ResponseWriter
 }
 
 // ListTasks lists the workspace's tasks newest first, optionally filtered by
-// status, agent, issue or project.
+// status, agent, issue or project. Conversation turns are hidden unless
+// include_conversations=1 (PRD D10): they live in the conversation view, not
+// in the task list.
 func (h *Handler) ListTasks(w http.ResponseWriter, r *http.Request) {
 	ws, ok := h.requireWorkspaceValue(w, r)
 	if !ok {
 		return
 	}
 	params := db.ListTasksParams{WorkspaceID: ws.ID, Lim: 100, Off: 0}
+	if !truthyParam(r, "include_conversations") {
+		params.HideConversations = pgtype.Bool{Bool: true, Valid: true}
+	}
 
 	if raw := r.URL.Query().Get("status"); raw != "" {
 		if !validTaskStatuses[raw] {
@@ -384,6 +389,7 @@ func (h *Handler) CancelTask(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		h.advanceIssueAndNotify(ctx, updated)
+		h.touchConversationByTask(ctx, updated)
 		h.notifyTaskUpserted(newTaskResponse(updated))
 		writeJSON(w, http.StatusOK, newTaskResponse(updated))
 

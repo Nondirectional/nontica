@@ -50,6 +50,10 @@ type Config struct {
 	AgentTimeout          time.Duration `yaml:"agent_timeout"`
 	PiExecutable          string        `yaml:"pi_executable"`
 	DeviceName            string        `yaml:"device_name"`
+	// HumanToken authenticates the issue tools a conversation turn gets
+	// (create_issue / run_issue call the human API as the user would). Empty
+	// disables the tools; the brief then tells the agent they are absent.
+	HumanToken string `yaml:"human_token"`
 }
 
 // fileConfig mirrors Config with string durations so YAML can stay human
@@ -66,6 +70,7 @@ type fileConfig struct {
 	AgentTimeout          string `yaml:"agent_timeout"`
 	PiExecutable          string `yaml:"pi_executable"`
 	DeviceName            string `yaml:"device_name"`
+	HumanToken            string `yaml:"human_token"`
 }
 
 // DefaultConfigPath returns ~/.nontica/config.yaml.
@@ -88,7 +93,8 @@ func DefaultWorkspacesRoot() (string, error) {
 
 // Load reads the daemon configuration from path (or the default path when
 // empty). A missing file yields the defaults. The environment variables
-// NONTICA_SERVER_URL and NONTICA_DAEMON_TOKEN override the file.
+// NONTICA_SERVER_URL, NONTICA_DAEMON_TOKEN and NONTICA_HUMAN_TOKEN override
+// the file.
 func Load(path string) (Config, error) {
 	if strings.TrimSpace(path) == "" {
 		defaultPath, err := DefaultConfigPath()
@@ -125,6 +131,9 @@ func Load(path string) (Config, error) {
 	if v := os.Getenv("NONTICA_DAEMON_TOKEN"); v != "" {
 		cfg.DaemonToken = v
 	}
+	if v := strings.TrimSpace(os.Getenv("NONTICA_HUMAN_TOKEN")); v != "" {
+		cfg.HumanToken = v
+	}
 
 	return cfg, nil
 }
@@ -156,6 +165,9 @@ func applyFileConfig(cfg *Config, raw fileConfig) error {
 	}
 	if v := strings.TrimSpace(raw.DaemonToken); v != "" {
 		cfg.DaemonToken = v
+	}
+	if v := strings.TrimSpace(raw.HumanToken); v != "" {
+		cfg.HumanToken = v
 	}
 	if raw.MaxConcurrent != nil && *raw.MaxConcurrent > 0 {
 		cfg.MaxConcurrent = *raw.MaxConcurrent

@@ -47,4 +47,16 @@ func TestWorkspaceRoutesStillNeedAuth(t *testing.T) {
 	if rec.Code != http.StatusUnauthorized {
 		t.Fatalf("GET /api/workspaces without token: got %d, want 401", rec.Code)
 	}
+	// The conversation routes sit behind the same HumanAuth middleware.
+	ws := "11111111-1111-4111-8111-111111111111"
+	for _, path := range []string{
+		"/api/workspaces/" + ws + "/conversations",
+		"/api/workspaces/" + ws + "/conversations/" + ws + "/messages",
+	} {
+		rec = httptest.NewRecorder()
+		r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("GET %s without token: got %d, want 401", path, rec.Code)
+		}
+	}
 }

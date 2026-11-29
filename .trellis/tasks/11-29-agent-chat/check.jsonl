@@ -1,0 +1,6 @@
+{"file":".trellis/tasks/11-29-agent-chat/prd.md","reason":"Verify D1-D12 are honored and AC1-AC11 can be checked"}
+{"file":".trellis/tasks/11-29-agent-chat/design.md","reason":"Guards inside FOR UPDATE tx (§2.3), replay contract (§2.3 ConversationMessages), session path + tool-only extension (§4), no token in claim response (§5) are the contract to check against"}
+{"file":".trellis/spec/backend/quality-guidelines.md","reason":"Testing gates (-race, DATABASE_URL skip), daemon API status codes, notify-after-commit, WS hook rule"}
+{"file":".trellis/spec/backend/database-guidelines.md","reason":"sqlc conventions, CAS transitions, trigger convention"}
+{"file":".trellis/spec/frontend/quality-guidelines.md","reason":"tsc/vitest gates and component rules"}
+{"file":".trellis/spec/frontend/type-safety.md","reason":"protocol.ts ↔ Go DTO mirror check"}

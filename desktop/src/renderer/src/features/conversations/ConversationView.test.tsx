@@ -1,0 +1,148 @@
+// ConversationView: replay renders every turn in order; the live turn is
+// rendered from the store; send goes through the API; 409 shows the busy
+// toast; a running turn shows the status and the stop button.
+
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { ApiError } from '../../api/client'
+import { ConversationView } from './ConversationView'
+import { realtimeStore } from '../../store/realtime'
+import type { Conversation, ConversationMessagesResponse, Message, Task } from '../../../../shared/protocol'
+
+const { api, toast } = vi.hoisted(() => ({
+  api: { conversationMessages: vi.fn(), sendMessage: vi.fn(), cancelTask: vi.fn().mockResolvedValue(undefined) },
+  toast: { error: vi.fn(), success: vi.fn(), info: vi.fn(), warning: vi.fn() },
+}))
+
+vi.mock('../../api/client', () => ({
+  ApiError: class ApiError extends Error {
+    constructor(
+      message: string,
+      readonly status: number,
+    ) {
+      super(message)
+      this.name = 'ApiError'
+    }
+  },
+  getApi: () => api,
+}))
+
+vi.mock('@non/ui', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@non/ui')>()
+  return { ...actual, useToast: () => toast }
+})
+
+const WID = '11111111-1111-4111-8111-111111111111'
+
+function conversation(id: string): Conversation {
+  return {
+    id,
+    workspace_id: WID,
+    project_id: 'p1',
+    agent_id: 'a1',
+    title: '计划',
+    archived: false,
+    created_at: '2026-11-30T01:00:00Z',
+    updated_at: '2026-11-30T01:00:00Z',
+  }
+}
+
+function msg(seq: number, type: string, content: string, taskId: string): Message {
+  return { id: `${taskId}-${seq}`, task_id: taskId, seq, type, content, created_at: '2026-11-30T01:00:00Z' }
+}
+
+const replay: ConversationMessagesResponse = {
+  conversation_id: 'c1',
+  tasks: [
+    { task_id: 't1', status: 'completed', messages: [msg(1, 'user', '你好', 't1'), msg(2, 'assistant', '在的', 't1')] },
+  ],
+  truncated: false,
+}
+
+function runningTurn(id: string, conversationId: string): Task {
+  return {
+    id,
+    conversation_id: conversationId,
+    agent_id: 'a1',
+    workspace_id: WID,
+    project_id: 'p1',
+    source: 'api',
+    status: 'running',
+    priority: 0,
+    prompt: '再来',
+    cwd: '/repo',
+    attempt: 0,
+    max_attempts: 1,
+    created_at: '2026-11-30T02:00:00Z',
+  }
+}
+
+describe('ConversationView', () => {
+  beforeEach(() => {
+    // jsdom has no Element.scrollTo (the stick-to-bottom hook calls it).
+    Object.defineProperty(window.HTMLElement.prototype, 'scrollTo', { value: vi.fn(), configurable: true })
+    realtimeStore.reset()
+    realtimeStore.setCurrentWorkspace(WID)
+    vi.clearAllMocks()
+    api.conversationMessages.mockResolvedValue(replay)
+  })
+  afterEach(() => cleanup())
+
+  it('renders the replayed turns in order and sends a message through the API', async () => {
+    const sendMock = api.sendMessage.mockResolvedValue({})
+    render(<ConversationView conversation={conversation('c1')} />)
+    expect(await screen.findByText('你好')).toBeTruthy()
+    expect(screen.getByText('在的')).toBeTruthy()
+    expect(screen.getByRole('heading', { name: '计划' })).toBeTruthy()
+
+    const textbox = screen.getByPlaceholderText('给 Agent 发消息')
+    fireEvent.change(textbox, { target: { value: '下一题' } })
+    fireEvent.keyDown(textbox, { key: 'Enter' })
+    await waitFor(() => expect(sendMock).toHaveBeenCalledWith('c1', { prompt: '下一题' }))
+    expect(screen.queryByTestId('conversation-active-status')).toBeNull()
+  })
+
+  it('shows a busy status and renders the live turn from the store', async () => {
+    render(<ConversationView conversation={conversation('c1')} />)
+    await screen.findByText('你好')
+    realtimeStore.upsertTask(runningTurn('t2', 'c1'))
+    realtimeStore.appendMessages('c1', [])
+    realtimeStore.appendMessages('t2', [msg(1, 'user', '再来', 't2'), msg(2, 'assistant', '正在想', 't2')])
+    expect(await screen.findByText('正在想')).toBeTruthy()
+    expect(screen.getByTestId('conversation-active-status').textContent).toContain('运行中')
+    // Composer is busy: Enter does not send.
+    const textbox = screen.getByPlaceholderText('给 Agent 发消息')
+    fireEvent.change(textbox, { target: { value: 'x' } })
+    fireEvent.keyDown(textbox, { key: 'Enter' })
+    expect(api.sendMessage).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: '停止' }))
+    await waitFor(() => expect(api.cancelTask).toHaveBeenCalledWith('t2'))
+  })
+
+  it('shows the queued turn as soon as it exists, before any message row arrives', async () => {
+    render(<ConversationView conversation={conversation('c1')} />)
+    await screen.findByText('你好')
+    // The daemon has not claimed the turn yet: no ui:messages, only the task row.
+    const queued = { ...runningTurn('t3', 'c1'), status: 'queued', prompt: '第三题' }
+    realtimeStore.upsertTask(queued)
+    expect(await screen.findByText('第三题')).toBeTruthy()
+    expect(screen.getByTestId('conversation-active-status').textContent).toContain('等待')
+    expect(screen.getByPlaceholderText('给 Agent 发消息')).toBeTruthy()
+    // Once the real user row arrives it replaces the synthesized prompt bubble (same text).
+    realtimeStore.appendMessages('t3', [msg(1, 'user', '第三题', 't3')])
+    await waitFor(() => expect(screen.getAllByText('第三题')).toHaveLength(1))
+  })
+
+  it('toasts the busy message on 409 and other errors verbatim', async () => {
+    render(<ConversationView conversation={conversation('c1')} />)
+    await screen.findByText('你好')
+    const textbox = screen.getByPlaceholderText('给 Agent 发消息')
+    fireEvent.change(textbox, { target: { value: 'x' } })
+    api.sendMessage.mockRejectedValueOnce(new ApiError('conversation is busy', 409))
+    fireEvent.keyDown(textbox, { key: 'Enter' })
+    await waitFor(() => expect(toast.warning).toHaveBeenCalledWith('上一条消息还在处理，请等它结束'))
+    api.sendMessage.mockRejectedValueOnce(new ApiError('workspace not found', 404))
+    fireEvent.keyDown(textbox, { key: 'Enter' })
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith('workspace not found'))
+  })
+})

@@ -14,28 +14,29 @@ import (
 )
 
 type taskView struct {
-	ID            string                `json:"id"`
-	AgentID       string                `json:"agent_id"`
-	RuntimeID     *string               `json:"runtime_id"`
-	Source        string                `json:"source"`
-	Status        string                `json:"status"`
-	Priority      int32                 `json:"priority"`
-	Prompt        string                `json:"prompt"`
-	Cwd           string                `json:"cwd"`
-	WorkspaceID   string                `json:"workspace_id"`
-	ProjectID     string                `json:"project_id"`
-	Model         *string               `json:"model"`
-	ThinkingLevel *string               `json:"thinking_level"`
-	SessionID     *string               `json:"session_id"`
-	WorkDir       *string               `json:"work_dir"`
-	FailureReason *string               `json:"failure_reason"`
-	Error         *string               `json:"error"`
-	ContextFiles  []taskContextFileView `json:"context_files"`
-	Result        json.RawMessage       `json:"result"`
-	IssueID       *string               `json:"issue_id"`
-	CreatedAt     string                `json:"created_at"`
-	StartedAt     *string               `json:"started_at"`
-	CompletedAt   *string               `json:"completed_at"`
+	ID             string                `json:"id"`
+	AgentID        string                `json:"agent_id"`
+	RuntimeID      *string               `json:"runtime_id"`
+	Source         string                `json:"source"`
+	Status         string                `json:"status"`
+	Priority       int32                 `json:"priority"`
+	Prompt         string                `json:"prompt"`
+	Cwd            string                `json:"cwd"`
+	WorkspaceID    string                `json:"workspace_id"`
+	ProjectID      string                `json:"project_id"`
+	Model          *string               `json:"model"`
+	ThinkingLevel  *string               `json:"thinking_level"`
+	SessionID      *string               `json:"session_id"`
+	WorkDir        *string               `json:"work_dir"`
+	FailureReason  *string               `json:"failure_reason"`
+	Error          *string               `json:"error"`
+	ContextFiles   []taskContextFileView `json:"context_files"`
+	Result         json.RawMessage       `json:"result"`
+	IssueID        *string               `json:"issue_id"`
+	ConversationID *string               `json:"conversation_id"`
+	CreatedAt      string                `json:"created_at"`
+	StartedAt      *string               `json:"started_at"`
+	CompletedAt    *string               `json:"completed_at"`
 }
 
 type taskContextFileView struct {
@@ -189,10 +190,11 @@ func newTaskListCmd() *cobra.Command {
 	var agentName string
 	var issueID string
 	var projectRef string
+	var all bool
 
 	cmd := &cobra.Command{
 		Use:   "list",
-		Short: "List tasks",
+		Short: "List tasks (conversation turns hidden unless --all)",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			client := newAPIClient(cmd)
@@ -221,6 +223,9 @@ func newTaskListCmd() *cobra.Command {
 				}
 				query += "project_id=" + project.ID + "&"
 			}
+			if all {
+				query += "include_conversations=1&"
+			}
 			var out struct {
 				Tasks []taskView `json:"tasks"`
 			}
@@ -237,6 +242,9 @@ func newTaskListCmd() *cobra.Command {
 				if task.IssueID != nil {
 					issue = *task.IssueID
 				}
+				if task.ConversationID != nil {
+					issue = "conv:" + *task.ConversationID
+				}
 				fmt.Printf("%-36s %-10s %-8d %-12s %-36s %s\n",
 					task.ID, task.Status, task.Priority, shortTime(task.CreatedAt), issue, truncate(task.Prompt, 60))
 			}
@@ -247,6 +255,7 @@ func newTaskListCmd() *cobra.Command {
 	cmd.Flags().StringVar(&agentName, "agent", "", "filter by agent name or id")
 	cmd.Flags().StringVar(&issueID, "issue", "", "filter by issue id")
 	cmd.Flags().StringVar(&projectRef, "project", "", "filter by project id, name or root_path")
+	cmd.Flags().BoolVar(&all, "all", false, "also list conversation turns")
 	return cmd
 }
 

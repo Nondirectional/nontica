@@ -638,7 +638,10 @@ func (d *Daemon) handleTask(ctx context.Context, task protocol.ClaimedTask) {
 		return
 	}
 
-	promptFiles, err := writePromptFiles(taskLog, task)
+	// Decided here, before the brief is written: whether the issue-tools
+	// extension will be injected below (conversation turn + human token).
+	issueToolsEnabled := task.ConversationID != "" && strings.TrimSpace(d.cfg.HumanToken) != ""
+	promptFiles, err := writePromptFiles(taskLog, task, briefOptions{conversation: task.ConversationID != "", issueTools: issueToolsEnabled})
 	if err != nil {
 		taskLog.Error("write task prompt files failed", "error", err)
 		d.reportTerminal(ctx, terminalReportKindFail, task.ID, d.interruptedFailure(
@@ -672,6 +675,36 @@ func (d *Daemon) handleTask(ctx context.Context, task protocol.ClaimedTask) {
 			return
 		}
 		defer removeMCPExtension(taskLog, mcpExtPath)
+	}
+
+	// Conversation turns get the issue tools (create_issue / run_issue) through
+	// a generated extension that calls the human API with the daemon's human
+	// token. Without a token the tools cannot authenticate and are not
+	// injected at all; the brief then says so instead of letting the model
+	// call a tool that would 401.
+	issueToolPath := ""
+	if issueToolsEnabled {
+		issueToolPath, err = writeIssueToolExtension(taskLog, IssueToolConfig{
+			ServerURL:      d.cfg.ServerURL,
+			Token:          d.cfg.HumanToken,
+			WorkspaceID:    task.WorkspaceID,
+			ProjectID:      task.ProjectID,
+			ProjectRoot:    workDir,
+			ConversationID: task.ConversationID,
+			AgentID:        task.AgentID,
+		})
+		if err != nil {
+			taskLog.Error("write issue-tools extension failed", "error", err)
+			d.reportTerminal(ctx, terminalReportKindFail, task.ID, d.interruptedFailure(
+				ctx, task.ID, taskLog,
+				"write issue-tools extension: "+err.Error(),
+				"agent_error",
+				workDir,
+				"",
+			))
+			return
+		}
+		defer removeIssueToolExtension(taskLog, issueToolPath)
 	}
 
 	if err = d.client.StartTask(ctx, task.ID, task.RuntimeID, task.DispatchedAt); err != nil {
@@ -717,7 +750,7 @@ func (d *Daemon) handleTask(ctx context.Context, task protocol.ClaimedTask) {
 
 	sessionPath := ""
 	if home, homeErr := homeDir(); homeErr == nil {
-		sessionPath = filepath.Join(home, ".nontica", "pi-sessions", task.ID+".jsonl")
+		sessionPath = sessionPathFor(home, task)
 	}
 
 	session, err := d.backend.Execute(runCtx, task.Prompt, agent.ExecOptions{
@@ -729,6 +762,7 @@ func (d *Daemon) handleTask(ctx context.Context, task protocol.ClaimedTask) {
 		AppendSystemPrompts: promptFiles,
 		Skills:              task.AgentSkills,
 		MCPExtensionPath:    mcpExtPath,
+		ExtensionPaths:      extensionPaths(issueToolPath),
 		InheritPiMCP:        task.AgentMCPInheritPi,
 		ExecutablePath:      d.cfg.PiExecutable,
 		Logger:              taskLog,
@@ -1352,4 +1386,29 @@ func sleepWithContextOrWakeup(ctx context.Context, d time.Duration, wakeups <-ch
 	case <-timer.C:
 		return nil
 	}
+}
+
+// sessionPathFor picks the pi session file a task resumes. A conversation
+// turn resumes the conversation's own file so every later turn sees the
+// earlier ones (D8); anything else gets a per-task file. The server's
+// one-active-task-per-conversation guard is what makes the shared file safe:
+// tryLockPiSessionFile would otherwise reject a second open.
+func sessionPathFor(home string, task protocol.ClaimedTask) string {
+	name := task.ID + ".jsonl"
+	if task.ConversationID != "" {
+		name = "conversation-" + task.ConversationID + ".jsonl"
+	}
+	return filepath.Join(home, ".nontica", "pi-sessions", name)
+}
+
+// extensionPaths lists the extra -e modules for a run; empty entries are
+// dropped so an absent issue-tools file yields no flag.
+func extensionPaths(paths ...string) []string {
+	var out []string
+	for _, p := range paths {
+		if p = strings.TrimSpace(p); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
 }

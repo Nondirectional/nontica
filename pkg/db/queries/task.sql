@@ -6,9 +6,10 @@
 -- cwd is a derived snapshot of project.root_path, and workspace_id the
 -- project's own: the handler reads the project in the same transaction and
 -- fills both. The consistency trigger task_project_workspace_check rejects a
--- mismatched pair at the DB level.
-INSERT INTO task (agent_id, source, priority, prompt, cwd, model, thinking_level, context_files, issue_id, project_id, workspace_id)
-VALUES (@agent_id, @source, @priority, @prompt, @cwd, @model, @thinking_level, sqlc.narg('context_files'), sqlc.narg('issue_id'), @project_id, @workspace_id)
+-- mismatched pair at the DB level. conversation_id is set only for chat turns
+-- (since 009); task_conversation_project_check rejects a cross-project link.
+INSERT INTO task (agent_id, source, priority, prompt, cwd, model, thinking_level, context_files, issue_id, project_id, workspace_id, conversation_id)
+VALUES (@agent_id, @source, @priority, @prompt, @cwd, @model, @thinking_level, sqlc.narg('context_files'), sqlc.narg('issue_id'), @project_id, @workspace_id, sqlc.narg('conversation_id'))
 RETURNING *;
 
 -- name: GetTask :one
@@ -22,12 +23,15 @@ SELECT * FROM task WHERE id = @id AND workspace_id = @workspace_id;
 -- name: ListTasks :many
 -- Workspace-scoped since 008: callers must pass workspace_id; the other
 -- filters stay optional (project_id added for the projects UI).
+-- hide_conversations (since 009) drops the tasks that belong to a chat
+-- conversation, so the task list is not flooded by chat turns.
 SELECT * FROM task
 WHERE workspace_id = @workspace_id
   AND (sqlc.narg('status')::text IS NULL OR status = sqlc.narg('status')::text)
   AND (sqlc.narg('agent_id')::uuid IS NULL OR agent_id = sqlc.narg('agent_id')::uuid)
   AND (sqlc.narg('issue_id')::uuid IS NULL OR issue_id = sqlc.narg('issue_id')::uuid)
   AND (sqlc.narg('project_id')::uuid IS NULL OR project_id = sqlc.narg('project_id')::uuid)
+  AND (sqlc.narg('hide_conversations')::boolean IS NOT TRUE OR conversation_id IS NULL)
 ORDER BY created_at DESC
 LIMIT @lim OFFSET @off;
 
@@ -142,17 +146,18 @@ WHERE id = @id
 RETURNING *;
 
 -- name: CreateRetryTask :one
--- Copies the parent row including project_id / workspace_id / cwd: a retry
--- reruns in the same project directory for the same workspace.
+-- Copies the parent row including project_id / workspace_id / cwd / conversation_id:
+-- a retry reruns in the same project directory for the same workspace, and a
+-- chat turn retries into the same conversation session file.
 INSERT INTO task (
     agent_id, runtime_id, source, status, priority, prompt, cwd,
     model, thinking_level, attempt, max_attempts, parent_task_id, context_files, issue_id,
-    project_id, workspace_id
+    project_id, workspace_id, conversation_id
 )
 SELECT
     parent.agent_id, NULL, parent.source, 'queued', parent.priority, parent.prompt, parent.cwd,
     parent.model, parent.thinking_level, parent.attempt + 1, parent.max_attempts, parent.id,
-    parent.context_files, parent.issue_id, parent.project_id, parent.workspace_id
+    parent.context_files, parent.issue_id, parent.project_id, parent.workspace_id, parent.conversation_id
 FROM task AS parent
 WHERE parent.id = @parent_task_id
   AND parent.cancel_requested_at IS NULL

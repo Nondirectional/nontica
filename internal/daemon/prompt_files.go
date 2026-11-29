@@ -16,6 +16,30 @@ import (
 // context files or whether the cwd is a git repository at all.
 const taskBriefHeader = "You are an agent scheduled by nontica. Work only inside this directory. When the task is complete, report the result in your final message."
 
+// conversationBriefPrefix replaces the scheduled-task preamble for a
+// conversation turn (since 11-29-agent-chat). A turn is one user message in a
+// multi-turn chat: the agent answers in place instead of "completing a task",
+// and the issue tools let it file or run work it discovers while talking.
+// Two variants: the tools line is only true when the issue-tools extension is
+// actually injected (daemon has a human token), so the model never reaches
+// for a tool it does not have — and is told why when it has none.
+const (
+	conversationBriefPrefix = `[对话模式] 你正在和用户进行多轮对话（同一会话的后续消息会沿用本次的 pi session，请保持上下文连贯）。这不是一次性的调度任务：直接回答用户，不要以"任务完成"收尾。`
+	conversationBriefTools  = `
+可用工具：create_issue（把对话中冒出的工作登记为当前项目的 issue）、run_issue（立即派发某个 issue 的一次运行）。用户明确要求「记下来 / 建个 issue / 跑一下」时使用它们；日常问答不要调用。`
+	conversationBriefNoTools = `
+本次对话没有配置 issue 工具（daemon 未设置 human_token）：用户要求建 issue 或运行 issue 时，直接说明你无法操作，请用户在界面里手动创建。`
+)
+
+// briefOptions carries the decisions made before the brief is written that
+// change its text. Zero value = plain scheduled task.
+type briefOptions struct {
+	// conversation is set when the task is a conversation turn.
+	conversation bool
+	// issueTools is set only when the issue-tools extension will be injected.
+	issueTools bool
+}
+
 // writePromptFiles materializes the task brief and the agent instruction as
 // 0600 files under a fresh temp directory, ready to be handed to pi as
 // --append-system-prompt arguments. The brief always exists; the instruction
@@ -25,14 +49,14 @@ const taskBriefHeader = "You are an agent scheduled by nontica. Work only inside
 //
 // The caller owns the returned paths and must call removePromptFiles when the
 // task is done.
-func writePromptFiles(logger *slog.Logger, task protocol.ClaimedTask) ([]string, error) {
+func writePromptFiles(logger *slog.Logger, task protocol.ClaimedTask, opts briefOptions) ([]string, error) {
 	dir, err := os.MkdirTemp("", "nontica-prompt-")
 	if err != nil {
 		return nil, fmt.Errorf("create prompt temp dir: %w", err)
 	}
 
 	files := []string{filepath.Join(dir, "brief.md")}
-	brief := taskBriefHeader + taskContextFilesSection(task) + "\n\n## Task\n\n" + task.Prompt + "\n"
+	brief := taskBrief(task, opts) + taskContextFilesSection(task) + "\n\n## Task\n\n" + task.Prompt + "\n"
 	if err := writeFile0600(files[0], brief); err != nil {
 		cleanupTempPromptDir(logger, dir)
 		return nil, err
@@ -60,6 +84,18 @@ func writePromptFiles(logger *slog.Logger, task protocol.ClaimedTask) ([]string,
 		files = append(files, path)
 	}
 	return files, nil
+}
+
+// taskBrief picks the preamble: the scheduled-task one, or the conversation
+// one when the turn belongs to a conversation.
+func taskBrief(task protocol.ClaimedTask, opts briefOptions) string {
+	if task.ConversationID == "" {
+		return taskBriefHeader
+	}
+	if opts.issueTools {
+		return conversationBriefPrefix + conversationBriefTools
+	}
+	return conversationBriefPrefix + conversationBriefNoTools
 }
 
 // taskContextFilesSection renders the brief section that lists the task's

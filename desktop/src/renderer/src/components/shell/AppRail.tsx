@@ -5,7 +5,7 @@
 import type { ReactNode } from 'react'
 import { IconFileText, IconSliders, IconButton, Tooltip } from '@non/ui'
 
-export type ShellView = 'tasks' | 'issues' | 'projects' | 'agents'
+export type ShellView = 'tasks' | 'issues' | 'projects' | 'agents' | 'conversations'
 
 export interface RailItem {
   view: ShellView

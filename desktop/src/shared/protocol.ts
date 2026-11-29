@@ -139,6 +139,23 @@ export interface Task {
   cancel_requested_at?: string | null
   /** Set when the task is a run under an issue; absent otherwise. */
   issue_id?: string | null
+  /** Set when the task is one turn of a conversation; absent otherwise. */
+  conversation_id?: string | null
+}
+
+/** A conversation: a remembered sequence of turns inside one project. Its
+ * turns are ordinary tasks (conversation_id set) that share a pi session, so
+ * the agent remembers earlier turns. Delete = archive (archived=true). */
+export interface Conversation {
+  id: string
+  workspace_id: string
+  project_id: string
+  /** Fixed at creation: every turn runs as this agent. */
+  agent_id: string
+  title: string
+  archived: boolean
+  created_at: string
+  updated_at: string
 }
 
 export interface Message {
@@ -197,6 +214,7 @@ export const EventUIWorkspace = 'ui:workspace'
 export const EventUIWorkspaceDeleted = 'ui:workspace_deleted'
 export const EventUIProject = 'ui:project'
 export const EventUIProjectDeleted = 'ui:project_deleted'
+export const EventUIConversation = 'ui:conversation'
 export const EventUIPing = 'ui:ping'
 export const EventUIPong = 'ui:pong'
 export const EventUISubscribe = 'ui:subscribe'
@@ -248,6 +266,28 @@ export interface UIMessagesPayload {
   messages: Message[]
 }
 
+/** ui:conversation: upsert the conversation (replace). Broadcast inside the
+ * workspace only; the store keys conversations by id. */
+export interface UIConversationPayload {
+  conversation: Conversation
+}
+
+/** One turn's transcript inside a conversation replay. */
+export interface ConversationTurnMessages {
+  task_id: string
+  status: string
+  messages: Message[]
+}
+
+/** GET /conversations/{id}/messages. Cursor = `<task_id>:<seq>`; pass it back
+ * as ?after= to fetch what is newer than that point. */
+export interface ConversationMessagesResponse {
+  conversation_id: string
+  tasks: ConversationTurnMessages[]
+  truncated: boolean
+  next_after?: string
+}
+
 /** Server → client, upstream only ping/subscribe allowed. */
 export interface UISubscribePayload {
   task_id: string
@@ -267,6 +307,7 @@ export type UIServerFrame =
   | { type: typeof EventUIWorkspaceDeleted; payload: UIWorkspaceDeletedPayload }
   | { type: typeof EventUIProject; payload: UIProjectPayload }
   | { type: typeof EventUIProjectDeleted; payload: UIProjectDeletedPayload }
+  | { type: typeof EventUIConversation; payload: UIConversationPayload }
   | { type: typeof EventUIPing; payload?: unknown }
 
 export type UIClientFrame =

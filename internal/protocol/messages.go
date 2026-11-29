@@ -42,6 +42,7 @@ const (
 	EventUIWorkspaceDel = "ui:workspace_deleted"
 	EventUIProject      = "ui:project"
 	EventUIProjectDel   = "ui:project_deleted"
+	EventUIConversation = "ui:conversation"
 	EventUIPing         = "ui:ping"
 	EventUIPong         = "ui:pong"
 	EventUISubscribe    = "ui:subscribe"
@@ -93,6 +94,13 @@ type UIProjectPayload struct {
 type UIProjectDeletedPayload struct {
 	ID          string `json:"id"`
 	WorkspaceID string `json:"workspace_id"`
+}
+
+// UIConversationPayload carries one conversation row (the human-API DTO shape,
+// including the archived flag). Scoped to the conversation's workspace like the
+// task / issue frames: a conversation belongs to exactly one workspace.
+type UIConversationPayload struct {
+	Conversation json.RawMessage `json:"conversation"`
 }
 
 // UIMessagesPayload carries newly persisted transcript rows for one task, in
@@ -312,8 +320,16 @@ type ClaimedTask struct {
 	// user's ~/.pi/agent/mcp.json and the trusted task directory's .pi/mcp.json
 	// itself. Independent of AgentMCPEnabled / AgentMCPServers, which still go
 	// through the generated extension.
-	AgentMCPInheritPi bool   `json:"agent_mcp_inherit_pi,omitempty"`
-	DispatchedAt      string `json:"dispatched_at"`
+	AgentMCPInheritPi bool `json:"agent_mcp_inherit_pi,omitempty"`
+	// ConversationID is set for a chat turn (11-29-agent-chat): the daemon
+	// derives the pi session file from it so every turn of the conversation
+	// resumes the same context, and injects the issue tools extension.
+	ConversationID string `json:"conversation_id,omitempty"`
+	// WorkspaceID / ProjectID scope the issue tools a conversation turn gets
+	// (they call the human API, which routes by workspace id).
+	WorkspaceID  string `json:"workspace_id,omitempty"`
+	ProjectID    string `json:"project_id,omitempty"`
+	DispatchedAt string `json:"dispatched_at"`
 }
 
 // TaskStatusResponse is the daemon's authoritative cancellation view.

@@ -81,7 +81,9 @@ function EmptyNewTaskButton({ onNewTask }: { onNewTask: () => void }) {
 
 function TaskListTable({ selectedTaskId, onSelect, onNewTask, agentsById, filter }: TaskListInternalProps & { filter: TaskFilter }) {
   const allTasks = useTasks()
-  const tasks = useMemo(() => filterTasks(allTasks, filter), [allTasks, filter])
+  // Conversation turns belong to the chat view; the server already hides them
+  // from the snapshot and the list, this is the defensive twin.
+  const tasks = useMemo(() => filterTasks(allTasks.filter((t) => t.conversation_id == null), filter), [allTasks, filter])
 
   const columns: Column<Task>[] = useMemo(
     () =>

@@ -3,7 +3,7 @@
 import { useSyncExternalStore } from 'react'
 import { realtimeStore } from './realtime'
 import { getLastApiErrorStatus, subscribeApiErrors } from '../api/client'
-import type { Agent, Issue, Message, Project, Runtime, Task, Workspace } from '../../../shared/protocol'
+import type { Agent, Conversation, Issue, Message, Project, Runtime, Task, Workspace } from '../../../shared/protocol'
 import type { AppView, WsState } from './realtime'
 
 export function useTasks(): Task[] {
@@ -14,6 +14,11 @@ export function useTasks(): Task[] {
  *  derived data (e.g. an issue's run list) that is fetched over HTTP. */
 export function useTasksRevision(): number {
   return useSyncExternalStore(realtimeStore.subscribe, realtimeStore.getTasksRevision)
+}
+
+/** Changes whenever a ui:snapshot was applied (connect / reconnect). */
+export function useSnapshotRevision(): number {
+  return useSyncExternalStore(realtimeStore.subscribe, realtimeStore.getSnapshotRevision)
 }
 
 export function useTask(id: string | null): Task | null {
@@ -108,4 +113,25 @@ export function useCurrentProjects(): Project[] {
 
 export function useProject(id: string | null): Project | null {
   return useSyncExternalStore(realtimeStore.subscribe, () => realtimeStore.getProject(id))
+}
+
+// --- conversations -------------------------------------------------------------
+
+/** Conversations of the current workspace, most recently active first. */
+export function useConversations(): Conversation[] {
+  return useSyncExternalStore(realtimeStore.subscribe, realtimeStore.getConversations)
+}
+
+export function useConversation(id: string | null): Conversation | null {
+  return useSyncExternalStore(realtimeStore.subscribe, () => realtimeStore.getConversation(id))
+}
+
+export function useSelectedConversationId(): string | null {
+  return useSyncExternalStore(realtimeStore.subscribe, realtimeStore.getSelectedConversationId)
+}
+
+/** The conversation's queued / running turn, if any (drives the busy state
+ *  and the live-message subscription). */
+export function useActiveConversationTurn(conversationId: string | null): Task | null {
+  return useSyncExternalStore(realtimeStore.subscribe, () => realtimeStore.getActiveConversationTurn(conversationId))
 }
