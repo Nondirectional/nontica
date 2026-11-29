@@ -442,3 +442,47 @@ agent 从「裸 pi」变成可配置：迁移 002 加 instruction TEXT 与 skill
 ### Status
 
 [OK] **Completed**
+
+
+## Session 11: workspace / project 概念落地：派生 cwd、作用域 API/WS、桌面端切换与项目页
+<!-- trellis-session: v=2 fp=43498e22cd19bc33 -->
+
+**Date**: 2026-11-30
+**Task**: workspace / project 概念落地：派生 cwd、作用域 API/WS、桌面端切换与项目页
+**Branch**: `main`
+
+### Summary
+
+引入 workspace（命名空间）与 project（root_path + 默认 agent + 指令/上下文文件）；task.cwd 改为 project 派生快照，human API 与 UI WebSocket 全部按 workspace 作用域化，daemon 注入 project 级指令与上下文文件；CLI 与桌面端补齐切换器 / 引导页 / 项目页
+
+### Main Changes
+
+- 迁移 008 + sqlc：workspace / project，task.issue.agent 挂 workspace，task.issue 挂 project（CASCADE），default_agent 同 workspace 触发器
+- 服务端：/api/workspaces/{wid} 路由 + RequireWorkspace；跨 workspace 404；删除守卫 409；WS 按 wid 广播；旧顶层路由 404 墓碑
+- daemon：project 指令第三段注入、上下文文件合并（task 覆盖 project）、StartTask 前 os.Stat(root_path)
+- CLI：根 --workspace / NONTICA_WORKSPACE、workspace + project 子命令、task create --project、移除 --cwd
+- 桌面端：WorkspaceSwitcher / OnboardingPage / 项目页 / ProjectSelect；store 按 workspace 对账 projects
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `cfbfb42` | feat(workspace): workspace/project entities, derived cwd, workspace-scoped API and WS |
+| `d3aac58` | feat(workspace): CLI workspace/project commands, desktop switcher & project UI, project-level injection |
+
+### Testing
+
+- [OK] Go：go vet + golangci-lint 0 issues；go test -race 全部 10 包通过；CGO_ENABLED=0 darwin/windows vet 通过
+- [OK] 桌面端：tsc 0 错误；vitest 36 文件 461 通过（新增 ProjectDialog 8 例、App 引导/自动选中/不可达 4 例、client 空 body 2 例）
+- [OK] e2e：临时 server 上验证无 workspace 报错、重复 409、单 workspace 自动选中、派生 cwd、懒 Nino、活跃任务删除 409、旧路由 404
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- reviewer 子代理在 30 分钟硬限内未出正式报告但实证了两个真 bug（编辑 project 清空 context_files；server 不可达误显示引导页），已修复并补测试；后续 reviewer 任务需收紧范围
+- PRD W6 可选项 pathExists 提示未做（ProjectDialog 不感知 supervisor mode），如需再做
+- 回到 11-29-agent-chat：按「conversation 属于 project」重写 PRD D3/D4/Q7，再规划实施
+- 本机环境：bili index.db 完整性告警（备份并移走 index.db{,-wal,-shm} 后重启）；桌面 daemon 的 pi 路径 ~/.nvm/versions/node/v24.11.1/bin/pi 不存在；8080 仍跑旧 server 二进制
