@@ -100,10 +100,10 @@ func newConversationCreateCmd() *cobra.Command {
 		Short: "Create a conversation in a project, or at the workspace level without --project",
 		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if len(args) > 1 {
-				return errors.New("accepts at most one positional title")
-			}
 			if len(args) == 1 {
+				if strings.TrimSpace(title) != "" {
+					return errors.New("give the title either as the positional argument or as --title, not both")
+				}
 				title = args[0]
 			}
 			client := newAPIClient(cmd)
@@ -136,9 +136,10 @@ func newConversationCreateCmd() *cobra.Command {
 			if err := client.post(cmd.Context(), wsBase(ws.ID)+"/conversations", body, &c); err != nil {
 				return err
 			}
-			fmt.Printf("conversation %s created at workspace level (agent %s)\n", c.ID, c.AgentID)
 			if projectRef != "" {
 				fmt.Printf("conversation %s created in project %s (agent %s)\n", c.ID, projectName, c.AgentID)
+			} else {
+				fmt.Printf("conversation %s created at workspace level (agent %s)\n", c.ID, c.AgentID)
 			}
 			return nil
 		},

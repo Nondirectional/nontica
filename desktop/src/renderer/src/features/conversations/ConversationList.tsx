@@ -24,7 +24,7 @@ export function ConversationList({ onNewConversation }: { onNewConversation: () 
         {visible.length === 0 ? (
           <EmptyState
             title="还没有对话"
-            description="在一个项目里和 Agent 多轮聊天；Agent 可以顺手创建并运行 issue"
+            description="在一个项目里或工作区层和 Agent 多轮聊天；Agent 可以顺手创建并运行 issue、新建项目"
             action={
               <Button variant="primary" size="sm" onClick={onNewConversation}>
                 <IconPlus size={14} />

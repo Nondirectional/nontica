@@ -5,6 +5,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { ApiError } from '../../api/client'
+import { ConversationList } from './ConversationList'
 import { ConversationView } from './ConversationView'
 import { realtimeStore } from '../../store/realtime'
 import type { Conversation, ConversationMessagesResponse, Message, Task } from '../../../../shared/protocol'
@@ -144,5 +145,22 @@ describe('ConversationView', () => {
     api.sendMessage.mockRejectedValueOnce(new ApiError('workspace not found', 404))
     fireEvent.keyDown(textbox, { key: 'Enter' })
     await waitFor(() => expect(toast.error).toHaveBeenCalledWith('workspace not found'))
+  })
+
+  // Since 11-30-projectless-conversation: a workspace-level conversation is
+  // labelled as such in the header and in the list instead of a project name.
+  it('labels a project-less conversation as 工作区对话 in the header', async () => {
+    render(<ConversationView conversation={{ ...conversation('c1'), project_id: null }} />)
+    await screen.findByText('你好')
+    expect(screen.getByText('工作区对话')).toBeTruthy()
+    expect(screen.queryByText('项目')).toBeNull()
+  })
+
+  it('labels a project-less conversation as 工作区 in the list', () => {
+    realtimeStore.upsertConversation({ ...conversation('c1'), project_id: null })
+    realtimeStore.upsertConversation({ ...conversation('c2'), project_id: 'p1' })
+    render(<ConversationList onNewConversation={() => {}} />)
+    expect(screen.getByText('工作区')).toBeTruthy()
+    expect(screen.getByText('对话')).toBeTruthy()
   })
 })

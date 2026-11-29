@@ -24,6 +24,15 @@ func newConversation(t *testing.T, router http.Handler, env testEnv, title strin
 	return decodeBody[conversationResponse](t, rec)
 }
 
+// newProjectlessConversation creates a workspace-level conversation (no
+// project_id) in env's workspace.
+func newProjectlessConversation(t *testing.T, router http.Handler, env testEnv, title string) conversationResponse {
+	t.Helper()
+	rec := postJSON(t, router, wsPrefix(env)+"/conversations", fmt.Sprintf(`{"title":%q}`, title))
+	requireStatus(t, rec, http.StatusCreated)
+	return decodeBody[conversationResponse](t, rec)
+}
+
 // finishTurn drives one turn through the states a runtime would: claim
 // (dispatched) → start (running) → complete. CompleteTask refuses
 // non-running tasks, so a test cannot shortcut the lifecycle.
@@ -667,5 +676,40 @@ func TestSendMessageProjectlessCwd(t *testing.T) {
 	}
 	if row.ProjectID.Valid || row.Cwd != wantCwd {
 		t.Fatalf("row = project %v cwd %q", row.ProjectID, row.Cwd)
+	}
+}
+
+// TestClaimProjectlessTurnCarriesCwdOnly pins §2.6 of the design: a turn
+// without a project is claimed with the cwd the server derived (the
+// workspace directory) and with no project instruction / context files — the
+// daemon must never be handed a half-filled project for such a task.
+func TestClaimProjectlessTurnCarriesCwdOnly(t *testing.T) {
+	pool := newTestPool(t)
+	notifier := &fakeNotifier{}
+	_, q, router := newUIHandler(t, pool, notifier)
+	env := seedEnv(t, q, 4, 4)
+	ctx := context.Background()
+	daemonID := seededDaemonID(ctx, t, q, env.RuntimeID)
+
+	conv := newProjectlessConversation(t, router, env, "claim me")
+	rec := postJSON(t, router, wsPrefix(env)+"/conversations/"+conv.ID+"/messages", `{"prompt":"你好"}`)
+	requireStatus(t, rec, http.StatusCreated)
+
+	claimed := claimOne(t, router, daemonID, env.RuntimeID)
+	if len(claimed.Tasks) != 1 {
+		t.Fatalf("claimed %d tasks, want 1", len(claimed.Tasks))
+	}
+	got := claimed.Tasks[0]
+	if got.ProjectID != "" {
+		t.Fatalf("project_id = %q, want empty (omitempty) for a project-less turn", got.ProjectID)
+	}
+	if got.Cwd != workspaceCwd(env.WS.ID) {
+		t.Fatalf("cwd = %q, want %q", got.Cwd, workspaceCwd(env.WS.ID))
+	}
+	if got.ConversationID != conv.ID {
+		t.Fatalf("conversation_id = %q, want %q", got.ConversationID, conv.ID)
+	}
+	if got.ProjectInstruction != "" || len(got.ProjectContextFiles) != 0 {
+		t.Fatalf("project fields must stay empty: %q / %+v", got.ProjectInstruction, got.ProjectContextFiles)
 	}
 }

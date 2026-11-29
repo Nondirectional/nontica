@@ -23,7 +23,7 @@ type taskView struct {
 	Prompt         string                `json:"prompt"`
 	Cwd            string                `json:"cwd"`
 	WorkspaceID    string                `json:"workspace_id"`
-	ProjectID      string                `json:"project_id"`
+	ProjectID      *string               `json:"project_id"` // nil = turn of a project-less conversation
 	Model          *string               `json:"model"`
 	ThinkingLevel  *string               `json:"thinking_level"`
 	SessionID      *string               `json:"session_id"`
@@ -277,7 +277,7 @@ func newTaskGetCmd() *cobra.Command {
 			fmt.Printf("id:       %s\n", task.ID)
 			fmt.Printf("status:   %s\n", task.Status)
 			fmt.Printf("agent:    %s\n", task.AgentID)
-			fmt.Printf("project:  %s\n", task.ProjectID)
+			fmt.Printf("project:  %s\n", projectColumn(task.ProjectID))
 			fmt.Printf("cwd:      %s\n", task.Cwd)
 			fmt.Printf("priority: %d\n", task.Priority)
 			if task.IssueID != nil {

@@ -160,11 +160,10 @@ func (h *Handler) CreateTask(w http.ResponseWriter, r *http.Request) {
 // caller's transaction: an explicit agent_id must exist in the workspace
 // (400 when it belongs to another one); otherwise the project's default
 // agent; otherwise the workspace agent (system_key 'nino'), created on first
-// use. The response is written when ok is false.
-// resolveAgentForTask picks the agent a new task / conversation runs with:
+// use. The response is written when ok is false. project is nil for a
+// project-less conversation: the default-agent level is then skipped because
+// there is no project to carry one.
 // explicit id → the project's default agent → the workspace agent (Nino).
-// project is nil for a project-less conversation; the default-agent level is
-// then skipped because there is no project to carry one.
 func (h *Handler) resolveAgentForTask(ctx context.Context, w http.ResponseWriter, workspaceID pgtype.UUID, rawID string, project *db.Project) (db.Agent, bool) {
 	if rawID != "" {
 		id, err := parseUUID(rawID)

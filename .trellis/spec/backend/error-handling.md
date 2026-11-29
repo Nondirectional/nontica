@@ -45,7 +45,7 @@ Conversation routes (since 11-29-agent-chat, `internal/handler/conversation.go`)
 | Status | Message | Trigger |
 |---|---|---|
 | 400 | `title must be a non-empty string of at most 200 characters` | `PATCH …/conversations/{id}` |
-| 404 | `conversation not found` | cross-workspace or unknown id (also `project not found` on create) |
+| 404 | `conversation not found` | cross-workspace or unknown id (also `project not found` on create with a `project_id`; no `project_id` at all is a valid **workspace-level** conversation since 11-30, not an error) |
 | 409 | `conversation is archived` | send to an archived conversation |
 | 409 | `conversation is busy` | a turn is queued/dispatched/running (checked under FOR UPDATE) |
 | 409 | `conversation has active tasks; cancel or wait for them first` | archive while busy |

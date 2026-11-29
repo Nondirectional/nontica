@@ -152,3 +152,41 @@ func TestConversationShowReplaysTurns(t *testing.T) {
 		}
 	}
 }
+
+// TestConversationCreateProjectless pins AC6: without --project the body has
+// no project_id key (the server then creates a workspace-level conversation),
+// a positional title is accepted, and list prints '-' in the PROJECT column
+// for a project-less row.
+func TestConversationCreateProjectless(t *testing.T) {
+	f := &fakeConversationAPI{}
+	out, err := runConversationCmd(t, f, "conversation", "create", "工作区聊天")
+	if err != nil {
+		t.Fatalf("create: err = %v, out = %s", err, out)
+	}
+	if len(f.bodies) != 1 {
+		t.Fatalf("bodies = %+v", f.bodies)
+	}
+	if _, has := f.bodies[0]["project_id"]; has {
+		t.Fatalf("body must omit project_id, got %+v", f.bodies[0])
+	}
+	if f.bodies[0]["title"] != "工作区聊天" {
+		t.Fatalf("title = %+v", f.bodies[0]["title"])
+	}
+	if !strings.Contains(out, "created at workspace level") {
+		t.Fatalf("out = %s", out)
+	}
+	if strings.Contains(out, "created in project") {
+		t.Fatalf("must not print the project line for a project-less conversation: %s", out)
+	}
+}
+
+func TestConversationCreateTitleConflict(t *testing.T) {
+	f := &fakeConversationAPI{}
+	_, err := runConversationCmd(t, f, "conversation", "create", "--title", "a", "b")
+	if err == nil || !strings.Contains(err.Error(), "not both") {
+		t.Fatalf("want a title conflict error, got %v", err)
+	}
+	if len(f.bodies) != 0 {
+		t.Fatalf("no request must be sent on a conflict, got %+v", f.bodies)
+	}
+}
