@@ -12,6 +12,7 @@
 - [ ] Porting code from Multica? Add the attribution header (see Quality §Attribution)
 - [ ] Run `sqlc generate` after editing `pkg/db/queries/*.sql`; commit `pkg/db/generated`
 - [ ] Adding a CLI command or OS-integrating code (service managers, files under `~/.config`, `~/Library`)? Read [Directory Structure](./directory-structure.md) §Platform seams + §Ownership marker — external commands go through `runCommand`, files carry the ownership marker, tests isolate `HOME`
+- [ ] Adding a human-API route or handler? Read [Quality Guidelines](./quality-guidelines.md#workspace-scoping-since-11-29-workspace-project) §Workspace scoping — everything except `GET|POST /api/workspaces` lives under `/api/workspaces/{workspace_id}` behind `RequireWorkspace`; load rows with the `…InWorkspace` queries (cross-workspace → 404), notify with the row's `workspace_id`, and never accept `cwd` in a body
 - [ ] Touching the human API's HTTP surface (routes, methods, headers)? Read [Quality Guidelines](./quality-guidelines.md#human-side-websocket-get-apiws-internaluiws) §Human-side WebSocket → CORS — a route without an OPTIONS answer breaks every dev-mode write
 - [ ] Touching listener / env config (`BIND_ADDR`, `HUMAN_TOKEN`, sweeper knobs)? Read [Quality Guidelines](./quality-guidelines.md#listener-exposure-internalconfigconfiggo-since-11-26-server-expose) §Listener exposure — non-loopback without a token must fail in `Load()`
 

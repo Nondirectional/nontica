@@ -1,9 +1,10 @@
-// New issue dialog (R5): title / description / cwd / default agent / context
-// files — the same fields as `nontica issue create`. Submit goes through the
-// REST API; the new issue enters the list via the WS ui:issue push and is
-// selected so the detail pane is ready for the first run.
+// New issue dialog (R5): title / description / project / default agent /
+// context files — the same fields as `nontica issue create`. The project is
+// required: cwd is derived server-side from its root_path. Submit goes
+// through the REST API; the new issue enters the list via the WS ui:issue
+// push and is selected so the detail pane is ready for the first run.
 
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { KeyboardEvent } from 'react'
 import {
   AppDialog,
@@ -20,13 +21,12 @@ import {
 } from '@non/ui'
 import { useToast } from '@non/ui'
 import { ApiError, getApi } from '../../api/client'
-import { useAgents } from '../../store/hooks'
+import { useAgents, useCurrentProjects } from '../../store/hooks'
 import { realtimeStore } from '../../store/realtime'
 import { formatBytes } from '../tasks/usage-summary'
 import { NO_AGENT, agentIdFromSelect, agentIdToSelect } from '../agent-select'
+import { NO_PROJECT } from '../tasks/NewTaskDialog'
 import { contextFilesPayload, useContextAttachments } from '../tasks/useContextAttachments'
-
-const LAST_CWD_KEY = 'nontica:last-cwd'
 
 interface NewIssueDialogProps {
   open: boolean
@@ -36,19 +36,21 @@ interface NewIssueDialogProps {
 export function NewIssueDialog({ open, onOpenChange }: NewIssueDialogProps) {
   const toast = useToast()
   const agents = useAgents()
+  const projects = useCurrentProjects()
   const [title, setTitle] = useState('')
   const [description, setDescription] = useState('')
-  const [cwd, setCwd] = useState('')
+  const [projectId, setProjectId] = useState('')
   const [agentId, setAgentId] = useState('')
   const [submitting, setSubmitting] = useState(false)
-  const files = useContextAttachments(cwd)
+  const project = useMemo(() => projects.find((p) => p.id === projectId) ?? null, [projects, projectId])
+  const files = useContextAttachments(project?.root_path ?? '')
 
-  // Restore the last successfully submitted cwd (shared with NewTaskDialog).
+  // Default to the first project whenever the dialog opens: the field is
+  // required, so an empty selection only survives while no project exists.
   useEffect(() => {
     if (!open) return
-    const saved = window.localStorage.getItem(LAST_CWD_KEY)
-    if (saved !== null && saved !== '') setCwd(saved)
-  }, [open])
+    if (projectId === '' && projects.length > 0) setProjectId(projects[0].id)
+  }, [open, projectId, projects])
 
   // Default to the workspace agent (Nino) once it appears — the snapshot may
   // land after the dialog opened. Direct setAgentId, no side effects here.
@@ -63,13 +65,8 @@ export function NewIssueDialog({ open, onOpenChange }: NewIssueDialogProps) {
     if (open && !agentTouchedRef.current && agentId === '' && nino) setAgentId(nino.id)
   }, [open, agentId, nino])
 
-  const pickDirectory = (): void => {
-    void window.nontica.selectDirectory(cwd === '' ? undefined : cwd).then((dir: string | null) => {
-      if (dir !== null) setCwd(dir)
-    })
-  }
-
   const pickFiles = (): void => {
+    const cwd = project?.root_path ?? ''
     void window.nontica
       .selectFiles(cwd === '' ? undefined : cwd)
       .then((paths: string[]) => files.addAttachments(paths))
@@ -81,12 +78,16 @@ export function NewIssueDialog({ open, onOpenChange }: NewIssueDialogProps) {
       toast.warning('请填写标题')
       return
     }
+    if (project === null) {
+      toast.warning('请选择项目')
+      return
+    }
     setSubmitting(true)
     getApi()
       .createIssue({
         title: title.trim(),
         description,
-        cwd,
+        project_id: project.id,
         default_agent_id: agentId,
         ...(files.attachments.length > 0
           ? { context_files: contextFilesPayload(files.attachments, files.attachmentBodies) }
@@ -94,7 +95,6 @@ export function NewIssueDialog({ open, onOpenChange }: NewIssueDialogProps) {
       })
       .then((issue) => {
         toast.success('issue 已创建')
-        window.localStorage.setItem(LAST_CWD_KEY, cwd)
         setTitle('')
         setDescription('')
         setAgentId(nino?.id ?? '')
@@ -168,18 +168,24 @@ export function NewIssueDialog({ open, onOpenChange }: NewIssueDialogProps) {
           />
         </FormField>
 
-        <FormField label="工作目录 (cwd)" htmlFor="new-issue-cwd" hint="该 issue 下的 run 默认在此目录执行">
-          <div className="flex items-center gap-2">
-            <Input
-              id="new-issue-cwd"
-              value={cwd}
-              onChange={(e) => setCwd(e.target.value)}
-              placeholder="选择或输入绝对路径"
-            />
-            <Button variant="secondary" size="sm" onClick={pickDirectory}>
-              选择目录
-            </Button>
-          </div>
+        <FormField label="项目" htmlFor="new-issue-project" required hint={project ? `run 默认在 ${project.root_path} 下执行` : '先在「项目」页创建一个项目'}>
+          <Select
+            id="new-issue-project"
+            aria-label="项目"
+            value={projectId === '' ? NO_PROJECT : projectId}
+            onValueChange={(v) => setProjectId(v === NO_PROJECT ? '' : v)}
+            placeholder={projects.length === 0 ? '暂无项目' : '选择项目'}
+          >
+            {projects.length === 0 ? (
+              <SelectItem value={NO_PROJECT}>暂无项目</SelectItem>
+            ) : (
+              projects.map((p) => (
+                <SelectItem key={p.id} value={p.id}>
+                  {p.name}
+                </SelectItem>
+              ))
+            )}
+          </Select>
         </FormField>
 
         <div className="grid grid-cols-2 gap-4">

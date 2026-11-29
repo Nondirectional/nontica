@@ -183,8 +183,12 @@ func newAgentUpdateCmd() *cobra.Command {
 				return err
 			}
 			client := newAPIClient(cmd)
+			ws, err := resolveWorkspaceRef(cmd.Context(), client, workspaceRefFromCmd(cmd))
+			if err != nil {
+				return err
+			}
 			var agent agentView
-			if err := client.patch(cmd.Context(), "/api/agents/"+args[0], body, &agent); err != nil {
+			if err := client.patch(cmd.Context(), wsBase(ws.ID)+"/agents/"+args[0], body, &agent); err != nil {
 				return err
 			}
 			fmt.Printf("agent %s updated (%s)\n", agent.Name, agent.ID)
@@ -245,9 +249,9 @@ func newAgentCreateCmd() *cobra.Command {
 				body["skills"] = resolveAgentSkills(skills)
 			}
 			if len(mcpSpecs) > 0 {
-				servers, err := parseMCPSpecs(mcpSpecs)
-				if err != nil {
-					return err
+				servers, parseErr := parseMCPSpecs(mcpSpecs)
+				if parseErr != nil {
+					return parseErr
 				}
 				body["mcp"] = servers
 			}
@@ -257,8 +261,12 @@ func newAgentCreateCmd() *cobra.Command {
 			if mcpInheritPi {
 				body["mcp_inherit_pi"] = true
 			}
+			ws, err := resolveWorkspaceRef(cmd.Context(), client, workspaceRefFromCmd(cmd))
+			if err != nil {
+				return err
+			}
 			var agent agentView
-			if err := client.post(cmd.Context(), "/api/agents", body, &agent); err != nil {
+			if err := client.post(cmd.Context(), wsBase(ws.ID)+"/agents", body, &agent); err != nil {
 				return err
 			}
 			fmt.Printf("agent %s created (%s)\n", agent.Name, agent.ID)
@@ -288,7 +296,11 @@ func newAgentListCmd() *cobra.Command {
 			var out struct {
 				Agents []agentView `json:"agents"`
 			}
-			if err := client.get(cmd.Context(), "/api/agents", &out); err != nil {
+			ws, err := resolveWorkspaceRef(cmd.Context(), client, workspaceRefFromCmd(cmd))
+			if err != nil {
+				return err
+			}
+			if err := client.get(cmd.Context(), wsBase(ws.ID)+"/agents", &out); err != nil {
 				return err
 			}
 			if len(out.Agents) == 0 {
@@ -370,7 +382,11 @@ afterwards. Cancel them first. Historical tasks keep their agent_id.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			client := newAPIClient(cmd)
-			if err := client.delete(cmd.Context(), "/api/agents/"+args[0]); err != nil {
+			ws, err := resolveWorkspaceRef(cmd.Context(), client, workspaceRefFromCmd(cmd))
+			if err != nil {
+				return err
+			}
+			if err := client.delete(cmd.Context(), wsBase(ws.ID)+"/agents/"+args[0]); err != nil {
 				return err
 			}
 			fmt.Printf("agent %s deleted\n", args[0])

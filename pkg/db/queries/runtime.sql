@@ -51,3 +51,8 @@ WHERE runtime_id = @runtime_id AND status IN ('dispatched', 'running');
 SELECT pg_advisory_xact_lock(
     hashtextextended(sqlc.arg('runtime_id')::uuid::text || ':runtime_claim_capacity', 0)
 );
+
+-- name: DeleteAgentRuntime :exec
+-- Test teardown only (agent_runtime has no FK to workspace); keyed by daemon_id
+-- so a seeded runtime never outlives the test that created it.
+DELETE FROM agent_runtime WHERE daemon_id = $1;

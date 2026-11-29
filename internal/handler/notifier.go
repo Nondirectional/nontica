@@ -46,20 +46,20 @@ type Notifier interface {
 
 type noopNotifier struct{}
 
-func (noopNotifier) NotifyTaskAvailable(string, string)              {}
-func (noopNotifier) NotifyTaskCancelled(string, string)              {}
-func (noopNotifier) NotifyTaskSupplement(string, string)             {}
-func (noopNotifier) NotifyTaskUpserted(string, taskResponse)         {}
+func (noopNotifier) NotifyTaskAvailable(string, string)                   {}
+func (noopNotifier) NotifyTaskCancelled(string, string)                   {}
+func (noopNotifier) NotifyTaskSupplement(string, string)                  {}
+func (noopNotifier) NotifyTaskUpserted(string, taskResponse)              {}
 func (noopNotifier) NotifyTaskMessages(string, string, []messageResponse) {}
-func (noopNotifier) NotifyRuntimeUpserted(runtimeResponse)           {}
-func (noopNotifier) NotifyAgentUpserted(string, agentResponse)       {}
-func (noopNotifier) NotifyAgentDeleted(string, string)               {}
-func (noopNotifier) NotifyIssueUpserted(string, issueResponse)       {}
-func (noopNotifier) NotifyIssueDeleted(string, string)               {}
-func (noopNotifier) NotifyWorkspaceUpserted(workspaceResponse)       {}
-func (noopNotifier) NotifyWorkspaceDeleted(string)                   {}
-func (noopNotifier) NotifyProjectUpserted(projectResponse)           {}
-func (noopNotifier) NotifyProjectDeleted(string, string)             {}
+func (noopNotifier) NotifyRuntimeUpserted(runtimeResponse)                {}
+func (noopNotifier) NotifyAgentUpserted(string, agentResponse)            {}
+func (noopNotifier) NotifyAgentDeleted(string, string)                    {}
+func (noopNotifier) NotifyIssueUpserted(string, issueResponse)            {}
+func (noopNotifier) NotifyIssueDeleted(string, string)                    {}
+func (noopNotifier) NotifyWorkspaceUpserted(workspaceResponse)            {}
+func (noopNotifier) NotifyWorkspaceDeleted(string)                        {}
+func (noopNotifier) NotifyProjectUpserted(projectResponse)                {}
+func (noopNotifier) NotifyProjectDeleted(string, string)                  {}
 
 func orNoop(n Notifier) Notifier {
 	if n == nil {

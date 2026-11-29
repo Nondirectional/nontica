@@ -25,7 +25,7 @@ import {
 import { useConfirm, useToast } from '@non/ui'
 import type { Task } from '../../../../shared/protocol'
 import { getApi } from '../../api/client'
-import { useAgents, useIssue } from '../../store/hooks'
+import { useAgents, useIssue, useProject } from '../../store/hooks'
 import { realtimeStore } from '../../store/realtime'
 import { agentDisplayName } from './prompt-summary'
 import { taskStatusView, isTerminalStatus, isCancelRequested } from './task-status'
@@ -156,6 +156,9 @@ function TaskDetailView({ task, onClose }: { task: Task; onClose?: () => void })
   const agentsById = new Map(agents.map((a) => [a.id, { name: a.name }]))
   // Owning issue, if this task is a run of one (issue_id is null for plain tasks).
   const issue = useIssue(task.issue_id ?? null)
+  // Owning project: the name from the store (global frames carry all
+  // workspaces' rows), falling back to the raw id when the row is unknown.
+  const project = useProject(task.project_id ?? null)
 
   const handleCancel = (): void => {
     void confirm({
@@ -249,6 +252,9 @@ function TaskDetailView({ task, onClose }: { task: Task; onClose?: () => void })
               </button>
             </MetaRow>
           ) : null}
+          <MetaRow label="项目">
+            <span className="font-mono text-xs">{project?.name ?? task.project_id}</span>
+          </MetaRow>
           <MetaRow label="Agent">
             {agentDisplayName(task, agentsById)}
             <span className="ml-2 font-mono text-xs text-fg-subtle">{task.agent_id}</span>

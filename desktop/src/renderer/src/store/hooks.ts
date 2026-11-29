@@ -3,7 +3,7 @@
 import { useSyncExternalStore } from 'react'
 import { realtimeStore } from './realtime'
 import { getLastApiErrorStatus, subscribeApiErrors } from '../api/client'
-import type { Agent, Issue, Message, Runtime, Task } from '../../../shared/protocol'
+import type { Agent, Issue, Message, Project, Runtime, Task, Workspace } from '../../../shared/protocol'
 import type { AppView, WsState } from './realtime'
 
 export function useTasks(): Task[] {
@@ -76,7 +76,36 @@ export function useSelectedTaskId(): string | null {
   return useSyncExternalStore(realtimeStore.subscribe, realtimeStore.getSelectedTaskId)
 }
 
-/** Main view switch (tasks / agents). */
+/** Main view switch (tasks / issues / projects / agents). */
 export function useView(): AppView {
   return useSyncExternalStore(realtimeStore.subscribe, realtimeStore.getView)
+}
+
+/** Every workspace the server has, name-sorted (switcher + onboarding). */
+export function useWorkspaces(): Workspace[] {
+  return useSyncExternalStore(realtimeStore.subscribe, realtimeStore.getWorkspaces)
+}
+
+/** The selected workspace row (null = none yet / not in the list). */
+export function useCurrentWorkspace(): Workspace | null {
+  return useSyncExternalStore(realtimeStore.subscribe, realtimeStore.getCurrentWorkspace)
+}
+
+/** The selected workspace id (persisted; null until the first pick). */
+export function useCurrentWorkspaceId(): string | null {
+  return useSyncExternalStore(realtimeStore.subscribe, realtimeStore.getCurrentWorkspaceId)
+}
+
+/** All projects of all workspaces (global frames); prefer getCurrentProjects. */
+export function useProjects(): Project[] {
+  return useSyncExternalStore(realtimeStore.subscribe, realtimeStore.getProjects)
+}
+
+/** Projects of the current workspace, newest first. */
+export function useCurrentProjects(): Project[] {
+  return useSyncExternalStore(realtimeStore.subscribe, realtimeStore.getCurrentProjects)
+}
+
+export function useProject(id: string | null): Project | null {
+  return useSyncExternalStore(realtimeStore.subscribe, () => realtimeStore.getProject(id))
 }

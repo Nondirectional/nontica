@@ -1,9 +1,10 @@
 // RealtimeClient tests with a fake WebSocket: backoff sequence, subscribe on
-// reconnect, snapshot handling, ping/pong and server-restart reconnect.
+// reconnect, snapshot handling (incl. the foreign-workspace drop), global
+// workspace/project frames, ping/pong and server-restart reconnect.
 
 import { describe, expect, it, beforeEach, vi } from 'vitest'
-import { RealtimeClient, connectRealtime, type WSClientOptions } from './ws'
-import { RealtimeStore } from '../store/realtime'
+import { RealtimeClient, connectRealtime, workspaceWsUrl, type WSClientOptions } from './ws'
+import { RealtimeStore, WORKSPACE_STORAGE_KEY } from '../store/realtime'
 import {
   EventUISnapshot,
   EventUITask,
@@ -14,18 +15,36 @@ import {
   EventUISubscribe,
   EventUIIssue,
   EventUIIssueDeleted,
+  EventUIWorkspace,
+  EventUIWorkspaceDeleted,
+  EventUIProject,
+  EventUIProjectDeleted,
   type Agent,
   type Issue,
+  type Project,
   type Task,
+  type Workspace,
 } from '../../../shared/protocol'
 import type { HumanApi } from '../api/client'
 
-const { bootstrapNinoMock } = vi.hoisted(() => ({ bootstrapNinoMock: vi.fn() }))
+const WID_A = '11111111-1111-4111-8111-111111111111'
+const WID_B = '22222222-2222-4222-8222-222222222222'
+
+const { bootstrapNinoMock, setWorkspaceIdMock, getWorkspaceIdMock } = vi.hoisted(() => ({
+  bootstrapNinoMock: vi.fn(),
+  setWorkspaceIdMock: vi.fn(),
+  getWorkspaceIdMock: vi.fn((): string | null => null),
+}))
 
 // The ws client calls getApi().bootstrapNino() when a snapshot lacks the
-// workspace agent; everything else of HumanApi is unused here.
+// workspace agent (and syncs the workspace id first); everything else of
+// HumanApi is unused here.
 vi.mock('../api/client', () => ({
-  getApi: (): Partial<HumanApi> => ({ bootstrapNino: (input: void) => bootstrapNinoMock(input) }),
+  getApi: (): Partial<HumanApi> => ({
+    bootstrapNino: (input: void) => bootstrapNinoMock(input),
+    getWorkspaceId: (): string | null => getWorkspaceIdMock(),
+    setWorkspaceId: (id: string) => setWorkspaceIdMock(id),
+  }),
   resetApiErrorStatus: (): void => {},
 }))
 
@@ -70,6 +89,7 @@ interface ScheduledCall {
 /** The workspace agent as the server would return it. */
 const ninoAgent = (id = 'a-nino'): Agent => ({
   id,
+  workspace_id: WID_A,
   name: 'Nino',
   system_key: 'nino',
   provider: 'pi',
@@ -82,8 +102,8 @@ const ninoAgent = (id = 'a-nino'): Agent => ({
   updated_at: '2026-11-29T00:00:00Z',
 })
 
-function snapshotWithAgents(agents: Agent[]): { type: string; payload: unknown } {
-  return { type: EventUISnapshot, payload: { tasks: [], runtimes: [], agents } }
+function snapshotWithAgents(agents: Agent[], workspaceId = WID_A): { type: string; payload: unknown } {
+  return { type: EventUISnapshot, payload: { workspace_id: workspaceId, tasks: [], runtimes: [], agents } }
 }
 
 function makeEnv(): {
@@ -121,12 +141,14 @@ function makeEnv(): {
 }
 
 function snapshotFrame(tasks: Task[]): { type: string; payload: unknown } {
-  return { type: EventUISnapshot, payload: { tasks, runtimes: [], agents: [] } }
+  return { type: EventUISnapshot, payload: { workspace_id: WID_A, tasks, runtimes: [], agents: [] } }
 }
 
 const task = (id: string, status = 'queued'): Task => ({
   id,
   agent_id: 'a',
+  workspace_id: WID_A,
+  project_id: 'p1',
   source: 'api',
   status,
   priority: 0,
@@ -137,17 +159,39 @@ const task = (id: string, status = 'queued'): Task => ({
   created_at: '2026-11-26T10:00:00Z',
 })
 
+const workspaceRow = (id: string, name = 'main'): Workspace => ({
+  id,
+  name,
+  created_at: '2026-11-29T00:00:00Z',
+  updated_at: '2026-11-29T00:00:00Z',
+})
+
+const projectRow = (id: string, workspaceId = WID_A): Project => ({
+  id,
+  workspace_id: workspaceId,
+  name: `proj-${id}`,
+  root_path: `/repo/${id}`,
+  default_agent_id: null,
+  instruction: '',
+  created_at: '2026-11-29T01:00:00Z',
+  updated_at: '2026-11-29T01:00:00Z',
+})
+
 beforeEach(() => {
   FakeSocket.instances = []
   bootstrapNinoMock.mockReset()
-  // Default: a resolved POST. Individual tests override with Once/rejection.
+  setWorkspaceIdMock.mockReset()
+  getWorkspaceIdMock.mockReset()
+  // Default: a resolved POST, and the HTTP client starts without a workspace
+  // (so the first snapshot syncs it). Individual tests override.
   bootstrapNinoMock.mockResolvedValue(ninoAgent())
+  getWorkspaceIdMock.mockReturnValue(null)
 })
 
 describe('connection lifecycle', () => {
   it('opens, flips ws state, and resets backoff on success', () => {
     const env = makeEnv()
-    const client = new RealtimeClient(env.opts('ws://x/api/ws'))
+    const client = new RealtimeClient(env.opts(`ws://x/api/workspaces/${WID_A}/ws`))
     client.connect()
     expect(FakeSocket.instances).toHaveLength(1)
     expect(env.store.getWsState()).toBe('connecting')
@@ -165,7 +209,7 @@ describe('connection lifecycle', () => {
 
   it('never reconnects after an intentional close()', () => {
     const env = makeEnv()
-    const client = new RealtimeClient(env.opts('ws://x/api/ws'))
+    const client = new RealtimeClient(env.opts(`ws://x/api/workspaces/${WID_A}/ws`))
     client.connect()
     const socket = FakeSocket.instances[0]
     socket.open()
@@ -173,12 +217,20 @@ describe('connection lifecycle', () => {
     expect(socket.closed).toBe(true)
     expect(env.scheduled).toHaveLength(0)
   })
+
+  it('workspaceWsUrl derives the workspace-scoped socket URL', () => {
+    const env = makeEnv()
+    env.store.setCurrentWorkspace(WID_B)
+    expect(workspaceWsUrl('ws://h:8080/api/ws?token=t', env.store)).toBe(
+      `ws://h:8080/api/workspaces/${WID_B}/ws?token=t`,
+    )
+  })
 })
 
 describe('backoff sequence', () => {
   it('doubles with ±20% jitter and caps at 30s', () => {
     const env = makeEnv()
-    const client = new RealtimeClient(env.opts('ws://x/api/ws'))
+    const client = new RealtimeClient(env.opts(`ws://x/api/workspaces/${WID_A}/ws`))
     client.connect()
     const delays: number[] = []
     for (let i = 0; i < 7; i++) {
@@ -206,14 +258,15 @@ describe('backoff sequence', () => {
 })
 
 describe('frames', () => {
-  it('snapshot replaces store and re-subscribes the open task', () => {
+  it('snapshot replaces the store and re-subscribes the open task', () => {
     const env = makeEnv()
     const store = env.store
+    store.setCurrentWorkspace(WID_A)
     store.selectTask('t-42')
     store.appendMessages('t-42', [
       { id: 'm1', task_id: 't-42', seq: 3, type: 'text', content: 'x', created_at: '2026-11-26T10:00:00Z' },
     ])
-    const client = new RealtimeClient(env.opts('ws://x/api/ws'))
+    const client = new RealtimeClient(env.opts(`ws://x/api/workspaces/${WID_A}/ws`))
     client.connect()
     const socket = FakeSocket.instances[0]
     socket.open()
@@ -228,10 +281,25 @@ describe('frames', () => {
     expect(sent.payload).toEqual({ task_id: 't-42', after_seq: 3 })
   })
 
+  it('drops a snapshot for a foreign workspace without applying it or bootstrapping', () => {
+    const env = makeEnv()
+    const store = env.store
+    store.setCurrentWorkspace(WID_A)
+    const client = new RealtimeClient(env.opts(`ws://x/api/workspaces/${WID_A}/ws`))
+    client.connect()
+    const socket = FakeSocket.instances[0]
+    socket.open()
+
+    socket.receive(snapshotWithAgents([], WID_B))
+    expect(store.getAgents()).toEqual([])
+    expect(bootstrapNinoMock).not.toHaveBeenCalled()
+  })
+
   it('routes task/runtime/messages/agent frames to the store', () => {
     const env = makeEnv()
     const store = env.store
-    const client = new RealtimeClient(env.opts('ws://x/api/ws'))
+    store.setCurrentWorkspace(WID_A)
+    const client = new RealtimeClient(env.opts(`ws://x/api/workspaces/${WID_A}/ws`))
     client.connect()
     const socket = FakeSocket.instances[0]
     socket.open()
@@ -261,13 +329,16 @@ describe('frames', () => {
   it('routes ui:issue / ui:issue_deleted frames to the store', () => {
     const env = makeEnv()
     const store = env.store
-    const client = new RealtimeClient(env.opts('ws://x/api/ws'))
+    store.setCurrentWorkspace(WID_A)
+    const client = new RealtimeClient(env.opts(`ws://x/api/workspaces/${WID_A}/ws`))
     client.connect()
     const socket = FakeSocket.instances[0]
     socket.open()
 
     const issue: Issue = {
       id: 'i1',
+      workspace_id: WID_A,
+      project_id: 'p1',
       title: 'ship it',
       description: '',
       status: 'open',
@@ -283,9 +354,50 @@ describe('frames', () => {
     expect(store.getIssues()).toEqual([])
   })
 
+  it('routes the global workspace/project frames to the store', () => {
+    const env = makeEnv()
+    const store = env.store
+    store.setCurrentWorkspace(WID_A)
+    const client = new RealtimeClient(env.opts(`ws://x/api/workspaces/${WID_A}/ws`))
+    client.connect()
+    const socket = FakeSocket.instances[0]
+    socket.open()
+
+    socket.receive({ type: EventUIWorkspace, payload: { workspace: workspaceRow(WID_B, 'second') } })
+    expect(store.getWorkspaces().map((w) => w.id)).toEqual([WID_B])
+    socket.receive({ type: EventUIWorkspace, payload: { workspace: workspaceRow(WID_B, 'renamed') } })
+    expect(store.getWorkspaces()[0]?.name).toBe('renamed')
+
+    socket.receive({ type: EventUIProject, payload: { project: projectRow('p-1', WID_B) } })
+    expect(store.getProject('p-1')?.name).toBe('proj-p-1')
+    socket.receive({ type: EventUIProjectDeleted, payload: { id: 'p-1', workspace_id: WID_B } })
+    expect(store.getProject('p-1')).toBeNull()
+  })
+
+  it('ui:workspace_deleted clears the persisted selection when the current workspace dies', () => {
+    const env = makeEnv()
+    const store = env.store
+    store.setCurrentWorkspace(WID_A)
+    store.upsertProject(projectRow('p-a', WID_A))
+    const client = new RealtimeClient(env.opts(`ws://x/api/workspaces/${WID_A}/ws`))
+    client.connect()
+    const socket = FakeSocket.instances[0]
+    socket.open()
+
+    socket.receive({ type: EventUIWorkspaceDeleted, payload: { id: WID_B } })
+    // Another workspace's cascade does not touch the selection.
+    expect(store.getCurrentWorkspaceId()).toBe(WID_A)
+    expect(window.localStorage.getItem(WORKSPACE_STORAGE_KEY)).toBe(WID_A)
+
+    socket.receive({ type: EventUIWorkspaceDeleted, payload: { id: WID_A } })
+    expect(store.getCurrentWorkspaceId()).toBeNull()
+    expect(window.localStorage.getItem(WORKSPACE_STORAGE_KEY)).toBeNull()
+    client.close()
+  })
+
   it('answers ui:ping with ui:pong and ignores garbage', () => {
     const env = makeEnv()
-    const client = new RealtimeClient(env.opts('ws://x/api/ws'))
+    const client = new RealtimeClient(env.opts(`ws://x/api/workspaces/${WID_A}/ws`))
     client.connect()
     const socket = FakeSocket.instances[0]
     socket.open()
@@ -301,7 +413,7 @@ describe('frames', () => {
 
   it('subscribe() sends the upstream frame with after_seq', () => {
     const env = makeEnv()
-    const client = new RealtimeClient(env.opts('ws://x/api/ws'))
+    const client = new RealtimeClient(env.opts(`ws://x/api/workspaces/${WID_A}/ws`))
     client.connect()
     const socket = FakeSocket.instances[0]
     socket.open()
@@ -317,7 +429,7 @@ describe('frames', () => {
 describe('server restart', () => {
   it('serverChanged() drops the socket and reconnects without backoff', () => {
     const env = makeEnv()
-    const client = new RealtimeClient(env.opts('ws://x/api/ws'))
+    const client = new RealtimeClient(env.opts(`ws://x/api/workspaces/${WID_A}/ws`))
     client.connect()
     const first = FakeSocket.instances[0]
     first.open()
@@ -335,7 +447,7 @@ describe('server restart', () => {
 
   it('a closed socket while disconnected schedules exactly one reconnect', () => {
     const env = makeEnv()
-    const client = new RealtimeClient(env.opts('ws://x/api/ws'))
+    const client = new RealtimeClient(env.opts(`ws://x/api/workspaces/${WID_A}/ws`))
     client.connect()
     FakeSocket.instances[0].close()
     expect(env.scheduled).toHaveLength(1)
@@ -345,21 +457,21 @@ describe('server restart', () => {
 describe('retarget', () => {
   it('closes the old socket, dials the new URL, and resets ever-opened', () => {
     const env = makeEnv()
-    const client = new RealtimeClient(env.opts('ws://old/api/ws'))
+    const client = new RealtimeClient(env.opts(`ws://old/api/workspaces/${WID_A}/ws`))
     client.connect()
     const first = FakeSocket.instances[0]
     first.open()
     expect(env.store.getWsEverOpened()).toBe(true)
 
-    client.retarget('ws://new/api/ws')
-    expect(client.url).toBe('ws://new/api/ws')
+    client.retarget(`ws://new/api/workspaces/${WID_A}/ws`)
+    expect(client.url).toBe(`ws://new/api/workspaces/${WID_A}/ws`)
     expect(first.closed).toBe(true)
     expect(env.scheduled).toHaveLength(0) // immediate, no backoff timer
     expect(env.store.getWsEverOpened()).toBe(false) // judged against the NEW target
     expect(env.store.getWsState()).toBe('reconnecting')
 
     const second = FakeSocket.instances[1]
-    expect(second.url).toBe('ws://new/api/ws')
+    expect(second.url).toBe(`ws://new/api/workspaces/${WID_A}/ws`)
     second.open()
     expect(env.store.getWsState()).toBe('open')
     expect(env.store.getWsEverOpened()).toBe(true)
@@ -367,15 +479,15 @@ describe('retarget', () => {
 
   it('a pending reconnect timer is cancelled by retarget', () => {
     const env = makeEnv()
-    const client = new RealtimeClient(env.opts('ws://old/api/ws'))
+    const client = new RealtimeClient(env.opts(`ws://old/api/workspaces/${WID_A}/ws`))
     client.connect()
     FakeSocket.instances[0].close() // schedules a backoff reconnect
     expect(env.scheduled).toHaveLength(1)
 
-    client.retarget('ws://new/api/ws')
+    client.retarget(`ws://new/api/workspaces/${WID_A}/ws`)
     env.flushTimers() // the old timer must not fire a dial to the old URL
     expect(FakeSocket.instances).toHaveLength(2)
-    expect(FakeSocket.instances[1].url).toBe('ws://new/api/ws')
+    expect(FakeSocket.instances[1].url).toBe(`ws://new/api/workspaces/${WID_A}/ws`)
   })
 })
 
@@ -395,7 +507,7 @@ describe('status channel lifecycle', () => {
       },
     })
     const env = makeEnv()
-    const client = new RealtimeClient(env.opts('ws://old/api/ws'))
+    const client = new RealtimeClient(env.opts(`ws://old/api/workspaces/${WID_A}/ws`))
     client.connect()
     client.attachStatusChannel(() => {})
     client.attachStatusChannel(() => {}) // replaces, must not double-subscribe
@@ -427,22 +539,25 @@ describe('status channel semantics', () => {
   it('remote re-emit with the same URL redials (manual 重新连接 from the tray)', () => {
     const env = makeEnv()
     const bridge = withBridge()
-    const client = connectRealtime('ws://remote/api/ws', env.store, env.opts('ws://remote/api/ws'))
+    const url = `ws://remote/api/workspaces/${WID_A}/ws`
+    const client = connectRealtime(url, env.store, env.opts(url))
     const first = FakeSocket.instances[0]
-    bridge.push({ state: 'remote', wsUrl: 'ws://remote/api/ws' })
+    bridge.push({ state: 'remote', wsUrl: url })
     expect(first.closed).toBe(true)
-    expect(FakeSocket.instances[1].url).toBe('ws://remote/api/ws')
+    expect(FakeSocket.instances[1].url).toBe(url)
     client.close()
     expect(bridge.unsubscribed()).toBe(1)
   })
 
-  it('a changed wsUrl retargets instead of redialing the old URL', () => {
+  it('a changed base wsUrl retargets to the CURRENT workspace-scoped socket', () => {
     const env = makeEnv()
     const bridge = withBridge()
-    const client = connectRealtime('ws://old/api/ws', env.store, env.opts('ws://old/api/ws'))
-    bridge.push({ state: 'remote', wsUrl: 'ws://new/api/ws?token=t' })
-    expect(FakeSocket.instances[1].url).toBe('ws://new/api/ws?token=t')
-    expect(client.url).toBe('ws://new/api/ws?token=t')
+    env.store.setCurrentWorkspace(WID_B)
+    const client = connectRealtime(`ws://old/api/workspaces/${WID_B}/ws`, env.store, {
+      ...env.opts(`ws://old/api/workspaces/${WID_B}/ws`),
+    })
+    bridge.push({ state: 'remote', wsUrl: `ws://new/api/ws?token=t` })
+    expect(FakeSocket.instances[1].url).toBe(`ws://new/api/workspaces/${WID_B}/ws?token=t`)
     client.close()
   })
 })
@@ -450,7 +565,9 @@ describe('status channel semantics', () => {
 describe('nino bootstrap', () => {
   it('does not bootstrap when the snapshot already has the workspace agent', () => {
     const env = makeEnv()
-    const client = new RealtimeClient(env.opts('ws://x/api/ws'))
+    const store = env.store
+    store.setCurrentWorkspace(WID_A)
+    const client = new RealtimeClient(env.opts(`ws://x/api/workspaces/${WID_A}/ws`))
     client.connect()
     const socket = FakeSocket.instances[0]
     socket.open()
@@ -460,15 +577,18 @@ describe('nino bootstrap', () => {
     expect(bootstrapNinoMock).not.toHaveBeenCalled()
   })
 
-  it('bootstraps once when the snapshot lacks the workspace agent and upserts the answer', async () => {
+  it('syncs the workspace id and bootstraps once when the snapshot lacks the agent', async () => {
     const env = makeEnv()
-    const client = new RealtimeClient(env.opts('ws://x/api/ws'))
+    const store = env.store
+    store.setCurrentWorkspace(WID_A)
+    const client = new RealtimeClient(env.opts(`ws://x/api/workspaces/${WID_A}/ws`))
     client.connect()
     const socket = FakeSocket.instances[0]
     socket.open()
     bootstrapNinoMock.mockResolvedValue(ninoAgent())
 
     socket.receive(snapshotWithAgents([]))
+    expect(setWorkspaceIdMock).toHaveBeenCalledWith(WID_A)
     expect(bootstrapNinoMock).toHaveBeenCalledTimes(1)
     await vi.waitFor(() => {
       expect(env.store.getAgents().some((a) => a.id === 'a-nino')).toBe(true)
@@ -478,7 +598,9 @@ describe('nino bootstrap', () => {
 
   it('sends only one bootstrap POST while the first request is still in flight', () => {
     const env = makeEnv()
-    const client = new RealtimeClient(env.opts('ws://x/api/ws'))
+    const store = env.store
+    store.setCurrentWorkspace(WID_A)
+    const client = new RealtimeClient(env.opts(`ws://x/api/workspaces/${WID_A}/ws`))
     client.connect()
     const socket = FakeSocket.instances[0]
     socket.open()
@@ -493,7 +615,9 @@ describe('nino bootstrap', () => {
 
   it('retries on the next snapshot after a failed bootstrap', async () => {
     const env = makeEnv()
-    const client = new RealtimeClient(env.opts('ws://x/api/ws'))
+    const store = env.store
+    store.setCurrentWorkspace(WID_A)
+    const client = new RealtimeClient(env.opts(`ws://x/api/workspaces/${WID_A}/ws`))
     client.connect()
     const socket = FakeSocket.instances[0]
     socket.open()
@@ -516,7 +640,9 @@ describe('nino bootstrap', () => {
 
   it('a fresh snapshot carrying Nino after bootstrap does not re-POST', () => {
     const env = makeEnv()
-    const client = new RealtimeClient(env.opts('ws://x/api/ws'))
+    const store = env.store
+    store.setCurrentWorkspace(WID_A)
+    const client = new RealtimeClient(env.opts(`ws://x/api/workspaces/${WID_A}/ws`))
     client.connect()
     const socket = FakeSocket.instances[0]
     socket.open()
@@ -529,7 +655,9 @@ describe('nino bootstrap', () => {
 
   it('retarget clears the in-flight guard so the new target can bootstrap', () => {
     const env = makeEnv()
-    const client = new RealtimeClient(env.opts('ws://old/api/ws'))
+    const store = env.store
+    store.setCurrentWorkspace(WID_A)
+    const client = new RealtimeClient(env.opts(`ws://old/api/workspaces/${WID_A}/ws`))
     client.connect()
     const first = FakeSocket.instances[0]
     first.open()
@@ -538,7 +666,7 @@ describe('nino bootstrap', () => {
     first.receive(snapshotWithAgents([]))
     expect(bootstrapNinoMock).toHaveBeenCalledTimes(1)
 
-    client.retarget('ws://new/api/ws')
+    client.retarget(`ws://new/api/workspaces/${WID_A}/ws`)
     const second = FakeSocket.instances[1]
     second.open()
     bootstrapNinoMock.mockResolvedValue(ninoAgent())

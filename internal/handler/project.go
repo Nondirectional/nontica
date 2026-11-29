@@ -131,10 +131,10 @@ func (h *Handler) CreateProject(w http.ResponseWriter, r *http.Request) {
 	}
 
 	params := db.CreateProjectParams{
-		WorkspaceID: ws.ID,
-		Name:        name,
-		RootPath:    rootPath,
-		Instruction: req.Instruction,
+		WorkspaceID:  ws.ID,
+		Name:         name,
+		RootPath:     rootPath,
+		Instruction:  req.Instruction,
 		ContextFiles: nonNilJSONB(encodeContextFiles(files)),
 	}
 	if req.DefaultAgentID != "" {

@@ -1,7 +1,20 @@
 // Human API client: write operations only — reads come from the WS snapshot
 // and incremental frames (D2: zero HTTP polling).
+//
+// Every entity path is workspace-scoped since 11-29-workspace-project: the
+// client carries the current workspace id and prefixes /api/workspaces/<wid>/…
+// via wsPath(). Only /api/workspaces itself (list / create) is unscoped.
 
-import type { Agent, Issue, IssueDetail, IssueStatus, MCPServerConfig, Task } from '../../../shared/protocol'
+import type {
+  Agent,
+  Issue,
+  IssueDetail,
+  IssueStatus,
+  MCPServerConfig,
+  Project,
+  Task,
+  Workspace,
+} from '../../../shared/protocol'
 import { tokenFromWsUrl } from '../../../shared/urls'
 
 // --- last HTTP error tracker (drives the 401 connection banner) ---------------
@@ -45,7 +58,8 @@ export interface CreateTaskContextFile {
 
 export interface CreateTaskInput {
   prompt: string
-  cwd: string
+  /** Required: cwd is derived server-side from the project's root_path. */
+  project_id: string
   agent_id?: string
   model?: string
   thinking_level?: string
@@ -53,23 +67,25 @@ export interface CreateTaskInput {
   context_files?: CreateTaskContextFile[]
 }
 
-/** POST /api/issues. */
+/** POST /api/workspaces/{wid}/issues. */
 export interface CreateIssueInput {
   title: string
   description?: string
-  cwd: string
+  /** Required: cwd is derived server-side from the project's root_path. */
+  project_id: string
   default_agent_id?: string
   context_files?: CreateTaskContextFile[]
 }
 
-/** POST /api/issues/{id}/runs: every field except prompt inherits the issue
- * when left empty; context_files replaces (does not merge with) the issue's. */
+/** POST /api/workspaces/{wid}/issues/{id}/runs: every field except prompt
+ * inherits the issue when left empty; the project is always the issue's own
+ * (sending a different project_id is a 400); context_files replaces (does
+ * not merge with) the issue's. */
 export interface CreateIssueRunInput {
   prompt: string
   agent_id?: string
   model?: string
   thinking_level?: string
-  cwd?: string
   context_files?: CreateTaskContextFile[]
 }
 
@@ -77,7 +93,6 @@ export interface UpdateIssueInput {
   title?: string
   description?: string
   default_agent_id?: string
-  cwd?: string
   /** Only in_review→done|open and done→open are accepted (409 otherwise). */
   status?: IssueStatus
 }
@@ -111,6 +126,27 @@ export interface UpdateAgentInput {
   mcp_inherit_pi?: boolean
 }
 
+export interface CreateProjectInput {
+  name: string
+  /** Absolute; the server normalises it and never stats the filesystem. */
+  root_path: string
+  default_agent_id?: string
+  instruction?: string
+  /** Replaces the whole list; omit (or []) for none. */
+  context_files?: CreateTaskContextFile[]
+}
+
+/** All optional: PATCH sends only what changed. `default_agent_id: ''` clears
+ * (server-side UnsetDefaultAgent); a `context_files` key present = replace
+ * the whole list (`[]` clears). */
+export interface UpdateProjectInput {
+  name?: string
+  root_path?: string
+  default_agent_id?: string
+  instruction?: string
+  context_files?: CreateTaskContextFile[]
+}
+
 export class ApiError extends Error {
   constructor(
     message: string,
@@ -127,7 +163,18 @@ export class HumanApi {
   constructor(
     private readonly baseUrl: () => string | Promise<string>,
     private readonly token: () => string | Promise<string | null> = async () => null,
+    /** Current workspace id: prefixes every entity path. Set at construction
+     * or via setWorkspaceId when the user switches. */
+    private workspaceId: string | null = null,
   ) {}
+
+  setWorkspaceId(workspaceId: string): void {
+    this.workspaceId = workspaceId
+  }
+
+  getWorkspaceId(): string | null {
+    return this.workspaceId
+  }
 
   private async request<T>(path: string, init?: RequestInit): Promise<T> {
     const base = await this.baseUrl()
@@ -146,15 +193,50 @@ export class HumanApi {
       throw new ApiError(body?.error ?? `HTTP ${res.status}`, res.status)
     }
     recordApiStatus(null)
+    if (body === null && res.status !== 204) {
+      // 2xx (other than 204 No Content) with an unparsable / empty body: fail
+      // loudly instead of handing the caller a null it dereferences
+      // (`body.workspaces`).
+      throw new ApiError(`HTTP ${res.status}: 响应为空或不是 JSON`, res.status)
+    }
     return body as T
   }
 
+  /** /api/workspaces/<wid>/… — throws when no workspace is selected yet. */
+  private wsPath(suffix: string): string {
+    if (this.workspaceId === null || this.workspaceId === '') {
+      throw new ApiError('未选择 workspace', 0)
+    }
+    return `/api/workspaces/${this.workspaceId}${suffix}`
+  }
+
+  // --- workspace (unscoped) -----------------------------------------------------
+
+  async listWorkspaces(): Promise<Workspace[]> {
+    const body = await this.request<{ workspaces: Workspace[] }>('/api/workspaces')
+    return body.workspaces
+  }
+
+  async createWorkspace(name: string): Promise<Workspace> {
+    return this.request<Workspace>('/api/workspaces', {
+      method: 'POST',
+      body: JSON.stringify({ name }),
+    })
+  }
+
+  /** 204 on success; 409 while the workspace still has active tasks. */
+  async deleteWorkspace(workspaceId: string): Promise<void> {
+    await this.request(`/api/workspaces/${workspaceId}`, { method: 'DELETE' })
+  }
+
+  // --- workspace-scoped entities ------------------------------------------------
+
   async createTask(input: CreateTaskInput): Promise<{ task_id: string }> {
-    const body = await this.request<{ id: string }>('/api/tasks', {
+    const body = await this.request<{ id: string }>(this.wsPath('/tasks'), {
       method: 'POST',
       body: JSON.stringify({
         prompt: input.prompt,
-        cwd: input.cwd,
+        project_id: input.project_id,
         agent_id: input.agent_id ?? '',
         model: input.model ?? '',
         thinking_level: input.thinking_level ?? '',
@@ -171,34 +253,34 @@ export class HumanApi {
   }
 
   async cancelTask(taskId: string): Promise<void> {
-    await this.request(`/api/tasks/${taskId}/cancel`, { method: 'POST', body: '{}' })
+    await this.request(this.wsPath(`/tasks/${taskId}/cancel`), { method: 'POST', body: '{}' })
   }
 
   async steerTask(taskId: string, message: string): Promise<void> {
-    await this.request(`/api/tasks/${taskId}/steer`, {
+    await this.request(this.wsPath(`/tasks/${taskId}/steer`), {
       method: 'POST',
       body: JSON.stringify({ message }),
     })
   }
 
   async listAgents(): Promise<Agent[]> {
-    const body = await this.request<{ agents: Agent[] }>('/api/agents')
+    const body = await this.request<{ agents: Agent[] }>(this.wsPath('/agents'))
     return body.agents
   }
 
   /** 204 on success; 409 for the workspace agent or an agent with active tasks. */
   async deleteAgent(agentId: string): Promise<void> {
-    await this.request(`/api/agents/${agentId}`, { method: 'DELETE' })
+    await this.request(this.wsPath(`/agents/${agentId}`), { method: 'DELETE' })
   }
 
-  /** Create an issue; it starts 'open'. */
+  /** Create an issue; it starts 'open'. cwd derives from the project. */
   async createIssue(input: CreateIssueInput): Promise<Issue> {
-    return this.request<Issue>('/api/issues', {
+    return this.request<Issue>(this.wsPath('/issues'), {
       method: 'POST',
       body: JSON.stringify({
         title: input.title,
         description: input.description ?? '',
-        cwd: input.cwd,
+        project_id: input.project_id,
         default_agent_id: input.default_agent_id ?? '',
         ...(input.context_files !== undefined && input.context_files.length > 0
           ? { context_files: input.context_files }
@@ -207,16 +289,16 @@ export class HumanApi {
     })
   }
 
-  /** Start a run under an issue; the response is the queued task. */
+  /** Start a run under an issue; the response is the queued task. The project
+   * (and therefore cwd) is always the issue's own. */
   async createIssueRun(issueId: string, input: CreateIssueRunInput): Promise<Task> {
-    return this.request<Task>(`/api/issues/${issueId}/runs`, {
+    return this.request<Task>(this.wsPath(`/issues/${issueId}/runs`), {
       method: 'POST',
       body: JSON.stringify({
         prompt: input.prompt,
         agent_id: input.agent_id ?? '',
         model: input.model ?? '',
         thinking_level: input.thinking_level ?? '',
-        cwd: input.cwd ?? '',
         ...(input.context_files !== undefined && input.context_files.length > 0
           ? { context_files: input.context_files }
           : {}),
@@ -226,12 +308,12 @@ export class HumanApi {
 
   /** Issue plus its runs (oldest first), for the detail panel's timeline. */
   async getIssue(issueId: string): Promise<IssueDetail> {
-    return this.request<IssueDetail>(`/api/issues/${issueId}`)
+    return this.request<IssueDetail>(this.wsPath(`/issues/${issueId}`))
   }
 
   /** Partial update; only the keys present in `patch` are sent. */
   async updateIssue(issueId: string, patch: UpdateIssueInput): Promise<Issue> {
-    return this.request<Issue>(`/api/issues/${issueId}`, {
+    return this.request<Issue>(this.wsPath(`/issues/${issueId}`), {
       method: 'PATCH',
       body: JSON.stringify(patch),
     })
@@ -239,34 +321,73 @@ export class HumanApi {
 
   /** 204 on success; 409 while the issue still has queued / dispatched / running runs. */
   async deleteIssue(issueId: string): Promise<void> {
-    await this.request(`/api/issues/${issueId}`, { method: 'DELETE' })
+    await this.request(this.wsPath(`/issues/${issueId}`), { method: 'DELETE' })
   }
 
   /** Create an agent. Empty-string optional fields are sent as empty strings:
    * the server stores them as NULL (= inherit runtime defaults). */
   async createAgent(input: CreateAgentInput): Promise<Agent> {
-    return this.request<Agent>('/api/agents', { method: 'POST', body: JSON.stringify(input) })
+    return this.request<Agent>(this.wsPath('/agents'), { method: 'POST', body: JSON.stringify(input) })
   }
 
   /** Partial update: only the keys present in `patch` are sent, matching the
    * server's pointer semantics (absent = unchanged, '' = clear / unbind). */
   async updateAgent(agentId: string, patch: UpdateAgentInput): Promise<Agent> {
-    return this.request<Agent>(`/api/agents/${agentId}`, {
+    return this.request<Agent>(this.wsPath(`/agents/${agentId}`), {
       method: 'PATCH',
       body: JSON.stringify(patch),
     })
   }
 
-  /** Idempotent bootstrap of the workspace agent: 200 with the existing row,
-   * 201 after creating it (the server also broadcasts ui:agent then). */
+  /** Idempotent bootstrap of this workspace's agent: 200 with the existing
+   * row, 201 after creating it (the server also broadcasts ui:agent then). */
   async bootstrapNino(): Promise<Agent> {
-    return this.request<Agent>('/api/agents/nino', { method: 'POST', body: '{}' })
+    return this.request<Agent>(this.wsPath('/agents/nino'), { method: 'POST', body: '{}' })
+  }
+
+  // --- projects (workspace-scoped) -----------------------------------------------
+
+  async listProjects(): Promise<Project[]> {
+    const body = await this.request<{ projects: Project[] }>(this.wsPath('/projects'))
+    return body.projects
+  }
+
+  async createProject(input: CreateProjectInput): Promise<Project> {
+    return this.request<Project>(this.wsPath('/projects'), {
+      method: 'POST',
+      body: JSON.stringify({
+        name: input.name,
+        root_path: input.root_path,
+        default_agent_id: input.default_agent_id ?? '',
+        instruction: input.instruction ?? '',
+        ...(input.context_files !== undefined && input.context_files.length > 0
+          ? { context_files: input.context_files }
+          : {}),
+      }),
+    })
+  }
+
+  /** Partial update: only the keys present in `patch` are sent. The server's
+   * pointer semantics: absent = unchanged, default_agent_id '' = clear, a
+   * present context_files key replaces the whole list ([] clears). */
+  async updateProject(projectId: string, patch: UpdateProjectInput): Promise<Project> {
+    return this.request<Project>(this.wsPath(`/projects/${projectId}`), {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    })
+  }
+
+  /** 204 on success; 409 while the project still has active tasks. */
+  async deleteProject(projectId: string): Promise<void> {
+    await this.request(this.wsPath(`/projects/${projectId}`), { method: 'DELETE' })
   }
 }
 
 /** Singleton bound to the supervisor-provided URLs; Bearer token is derived
  * from the wsUrl query (same channel the WS client uses — no new plaintext
- * path). */
+ * path). The workspace id is set by the ws client on every snapshot /
+ * switch; before the first selection entity calls fail fast with a local
+ * ApiError instead of hitting a workspace-less URL. */
 let api: HumanApi | null = null
 
 export function getApi(): HumanApi {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { tokenFromWsUrl, hostLabel } from './urls'
+import { tokenFromWsUrl, hostLabel, wsUrlFor } from './urls'
 
 describe('tokenFromWsUrl', () => {
   it('reads the token query parameter', () => {
@@ -40,5 +40,27 @@ describe('hostLabel', () => {
 
   it('falls back to the raw string when unparseable', () => {
     expect(hostLabel('garbage')).toBe('garbage')
+  })
+})
+
+describe('wsUrlFor', () => {
+  const wid = '11111111-1111-4111-8111-111111111111'
+
+  it('inserts /api/workspaces/<wid> before /ws', () => {
+    expect(wsUrlFor(`ws://127.0.0.1:8080/api/ws?token=t`, wid)).toBe(
+      `ws://127.0.0.1:8080/api/workspaces/${wid}/ws?token=t`,
+    )
+  })
+
+  it('keeps the query string (the token) intact', () => {
+    expect(wsUrlFor('ws://h:1/api/ws?foo=1&token=a+b', wid)).toBe(`ws://h:1/api/workspaces/${wid}/ws?foo=1&token=a+b`)
+  })
+
+  it('handles a wss scheme and trailing params', () => {
+    expect(wsUrlFor('wss://nontica.example.com/api/ws', wid)).toBe(`wss://nontica.example.com/api/workspaces/${wid}/ws`)
+  })
+
+  it('returns the input unchanged when unparseable', () => {
+    expect(wsUrlFor('not a url', wid)).toBe('not a url')
   })
 })

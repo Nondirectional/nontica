@@ -1,16 +1,15 @@
 package main
 
 import (
-	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/spf13/cobra"
 )
 
@@ -23,6 +22,8 @@ type taskView struct {
 	Priority      int32                 `json:"priority"`
 	Prompt        string                `json:"prompt"`
 	Cwd           string                `json:"cwd"`
+	WorkspaceID   string                `json:"workspace_id"`
+	ProjectID     string                `json:"project_id"`
 	Model         *string               `json:"model"`
 	ThinkingLevel *string               `json:"thinking_level"`
 	SessionID     *string               `json:"session_id"`
@@ -69,7 +70,7 @@ func newTaskCmd() *cobra.Command {
 }
 
 func newTaskCreateCmd() *cobra.Command {
-	var cwd string
+	var projectRef string
 	var agentName string
 	var model string
 	var thinking string
@@ -78,58 +79,58 @@ func newTaskCreateCmd() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "create <prompt>",
-		Short: "Enqueue a task",
+		Short: "Enqueue a task in a project",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if projectRef == "" {
+				return errors.New("--project is required (id, name or root_path of a project in the workspace)")
+			}
 			client := newAPIClient(cmd)
-			if cwd == "" {
-				dir, err := os.Getwd()
-				if err != nil {
-					return err
-				}
-				cwd = dir
+			ws, err := resolveWorkspaceRef(cmd.Context(), client, workspaceRefFromCmd(cmd))
+			if err != nil {
+				return err
 			}
-			agentID := ""
-			if agentName != "" {
-				resolved, err := resolveAgentID(cmd.Context(), client, agentName)
-				if err != nil {
-					return err
-				}
-				agentID = resolved
+			project, err := resolveProjectRef(cmd.Context(), client, ws, projectRef)
+			if err != nil {
+				return err
 			}
-
 			body := map[string]any{
 				"prompt":         args[0],
-				"cwd":            cwd,
+				"project_id":     project.ID,
 				"source":         "cli",
 				"priority":       priority,
 				"model":          model,
 				"thinking_level": thinking,
 			}
-			if agentID != "" {
+			if agentName != "" {
+				agentID, err := resolveAgentIDIn(cmd.Context(), client, ws.ID, agentName)
+				if err != nil {
+					return err
+				}
 				body["agent_id"] = agentID
 			}
 			if len(contextPaths) > 0 {
-				files, err := readContextFiles(cwd, contextPaths)
+				// Context files are relative to the project's root_path (= cwd).
+				files, err := readContextFiles(project.RootPath, contextPaths)
 				if err != nil {
 					return err
 				}
 				body["context_files"] = files
 			}
 			var task taskView
-			if err := client.post(cmd.Context(), "/api/tasks", body, &task); err != nil {
+			if err := client.post(cmd.Context(), wsBase(ws.ID)+"/tasks", body, &task); err != nil {
 				return err
 			}
-			fmt.Printf("task %s created (%s)\n", task.ID, task.Status)
+			fmt.Printf("task %s created (%s) in project %s\n", task.ID, task.Status, project.Name)
 			return nil
 		},
 	}
-	cmd.Flags().StringVar(&cwd, "cwd", "", "working directory (default: current directory)")
-	cmd.Flags().StringVar(&agentName, "agent", "", "agent name or id")
+	cmd.Flags().StringVar(&projectRef, "project", "", "project id, name or root_path (required; the task runs in its root_path)")
+	cmd.Flags().StringVar(&agentName, "agent", "", "agent name or id (default: the project's default agent, else the workspace agent)")
 	cmd.Flags().StringVar(&model, "model", "", "model override")
 	cmd.Flags().StringVar(&thinking, "thinking", "", "thinking level override")
 	cmd.Flags().Int32Var(&priority, "priority", 0, "task priority")
-	cmd.Flags().StringArrayVar(&contextPaths, "context", nil, "context file attached to the task, relative to --cwd (repeatable; written to <cwd>/.nontica/context/ before the agent starts)")
+	cmd.Flags().StringArrayVar(&contextPaths, "context", nil, "context file attached to the task, relative to the project's root_path (repeatable; written to <root_path>/.nontica/context/ before the agent starts)")
 	return cmd
 }
 
@@ -187,6 +188,7 @@ func newTaskListCmd() *cobra.Command {
 	var status string
 	var agentName string
 	var issueID string
+	var projectRef string
 
 	cmd := &cobra.Command{
 		Use:   "list",
@@ -194,12 +196,16 @@ func newTaskListCmd() *cobra.Command {
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			client := newAPIClient(cmd)
+			ws, err := resolveWorkspaceRef(cmd.Context(), client, workspaceRefFromCmd(cmd))
+			if err != nil {
+				return err
+			}
 			query := "?"
 			if status != "" {
 				query += "status=" + status + "&"
 			}
 			if agentName != "" {
-				agentID, err := resolveAgentID(cmd.Context(), client, agentName)
+				agentID, err := resolveAgentIDIn(cmd.Context(), client, ws.ID, agentName)
 				if err != nil {
 					return err
 				}
@@ -208,10 +214,17 @@ func newTaskListCmd() *cobra.Command {
 			if issueID != "" {
 				query += "issue_id=" + issueID + "&"
 			}
+			if projectRef != "" {
+				project, err := resolveProjectRef(cmd.Context(), client, ws, projectRef)
+				if err != nil {
+					return err
+				}
+				query += "project_id=" + project.ID + "&"
+			}
 			var out struct {
 				Tasks []taskView `json:"tasks"`
 			}
-			if err := client.get(cmd.Context(), "/api/tasks"+query, &out); err != nil {
+			if err := client.get(cmd.Context(), wsBase(ws.ID)+"/tasks"+query, &out); err != nil {
 				return err
 			}
 			if len(out.Tasks) == 0 {
@@ -233,6 +246,7 @@ func newTaskListCmd() *cobra.Command {
 	cmd.Flags().StringVar(&status, "status", "", "filter by status")
 	cmd.Flags().StringVar(&agentName, "agent", "", "filter by agent name or id")
 	cmd.Flags().StringVar(&issueID, "issue", "", "filter by issue id")
+	cmd.Flags().StringVar(&projectRef, "project", "", "filter by project id, name or root_path")
 	return cmd
 }
 
@@ -243,13 +257,18 @@ func newTaskGetCmd() *cobra.Command {
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			client := newAPIClient(cmd)
+			ws, err := resolveWorkspaceRef(cmd.Context(), client, workspaceRefFromCmd(cmd))
+			if err != nil {
+				return err
+			}
 			var task taskView
-			if err := client.get(cmd.Context(), "/api/tasks/"+args[0], &task); err != nil {
+			if err := client.get(cmd.Context(), wsBase(ws.ID)+"/tasks/"+args[0], &task); err != nil {
 				return err
 			}
 			fmt.Printf("id:       %s\n", task.ID)
 			fmt.Printf("status:   %s\n", task.Status)
 			fmt.Printf("agent:    %s\n", task.AgentID)
+			fmt.Printf("project:  %s\n", task.ProjectID)
 			fmt.Printf("cwd:      %s\n", task.Cwd)
 			fmt.Printf("priority: %d\n", task.Priority)
 			if task.IssueID != nil {
@@ -296,11 +315,15 @@ func newTaskLogsCmd() *cobra.Command {
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			client := newAPIClient(cmd)
+			ws, err := resolveWorkspaceRef(cmd.Context(), client, workspaceRefFromCmd(cmd))
+			if err != nil {
+				return err
+			}
 			taskID := args[0]
 			var afterSeq int32
 
 			printBatch := func() error {
-				path := fmt.Sprintf("/api/tasks/%s/messages?after_seq=%d", taskID, afterSeq)
+				path := fmt.Sprintf("%s/tasks/%s/messages?after_seq=%d", wsBase(ws.ID), taskID, afterSeq)
 				var out struct {
 					Messages []messageView `json:"messages"`
 				}
@@ -371,7 +394,11 @@ func newTaskCancelCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			client := newAPIClient(cmd)
 			var task taskView
-			if err := client.post(cmd.Context(), "/api/tasks/"+args[0]+"/cancel", nil, &task); err != nil {
+			ws, err := resolveWorkspaceRef(cmd.Context(), client, workspaceRefFromCmd(cmd))
+			if err != nil {
+				return err
+			}
+			if err := client.post(cmd.Context(), wsBase(ws.ID)+"/tasks/"+args[0]+"/cancel", nil, &task); err != nil {
 				return err
 			}
 			fmt.Printf("task %s: %s\n", task.ID, task.Status)
@@ -391,8 +418,12 @@ func newTaskSteerCmd() *cobra.Command {
 				ID     string `json:"id"`
 				Status string `json:"status"`
 			}
+			ws, err := resolveWorkspaceRef(cmd.Context(), client, workspaceRefFromCmd(cmd))
+			if err != nil {
+				return err
+			}
 			body := map[string]string{"message": args[1]}
-			if err := client.post(cmd.Context(), "/api/tasks/"+args[0]+"/steer", body, &supplement); err != nil {
+			if err := client.post(cmd.Context(), wsBase(ws.ID)+"/tasks/"+args[0]+"/steer", body, &supplement); err != nil {
 				return err
 			}
 			fmt.Printf("steering message %s queued (%s)\n", supplement.ID, supplement.Status)
@@ -402,8 +433,8 @@ func newTaskSteerCmd() *cobra.Command {
 }
 
 type agentView struct {
-	ID                 string           `json:"id"`
-	Name               string           `json:"name"`
+	ID   string `json:"id"`
+	Name string `json:"name"`
 	// SystemKey is set only for server-owned agents (the workspace agent is
 	// "nino"); empty for user agents.
 	SystemKey          string           `json:"system_key"`
@@ -417,30 +448,6 @@ type agentView struct {
 	MCP                []map[string]any `json:"mcp"`
 	MCPEnabled         bool             `json:"mcp_enabled"`
 	MCPInheritPi       bool             `json:"mcp_inherit_pi"`
-}
-
-// resolveAgentID accepts a UUID or an agent name.
-func resolveAgentID(ctx context.Context, client *apiClient, nameOrID string) (string, error) {
-	if _, err := uuid.Parse(nameOrID); err == nil {
-		return nameOrID, nil
-	}
-	var out struct {
-		Agents []agentView `json:"agents"`
-	}
-	if err := client.get(ctx, "/api/agents", &out); err != nil {
-		return "", err
-	}
-	available := make([]string, 0, len(out.Agents))
-	for _, agent := range out.Agents {
-		if agent.Name == nameOrID {
-			return agent.ID, nil
-		}
-		available = append(available, agent.Name)
-	}
-	if len(available) == 0 {
-		return "", fmt.Errorf("agent %q not found (no agents registered)", nameOrID)
-	}
-	return "", fmt.Errorf("agent %q not found (available: %s)", nameOrID, strings.Join(available, ", "))
 }
 
 func truncate(s string, limit int) string {

@@ -24,7 +24,7 @@ import { useConfirm, useToast } from '@non/ui'
 import type { ReactNode } from 'react'
 import type { Issue, IssueDetail as IssueDetailType, Task } from '../../../../shared/protocol'
 import { ApiError, getApi } from '../../api/client'
-import { useAgents, useTasksRevision } from '../../store/hooks'
+import { useAgents, useProject, useTasksRevision } from '../../store/hooks'
 import { realtimeStore } from '../../store/realtime'
 import { taskStatusView, isCancelRequested } from '../tasks/task-status'
 import { failureReasonView } from '../tasks/failure-reason'
@@ -228,6 +228,8 @@ export function IssueDetail({ issue }: IssueDetailProps) {
     : ninoId !== undefined
       ? agentsById.get(ninoId)?.name
       : undefined
+  // Owning project: the name from the store, falling back to the raw id.
+  const project = useProject(issue.project_id ?? null)
 
   // Default agent for the next run: the issue's default, else the agent of
   // the latest run, else '' (scheduler picks).
@@ -297,6 +299,9 @@ export function IssueDetail({ issue }: IssueDetailProps) {
           <MetaRow label="Agent">
             {defaultAgentName ?? '调度器选择'}
             <span className="ml-2 font-mono text-xs text-fg-subtle">{issue.default_agent_id ?? ''}</span>
+          </MetaRow>
+          <MetaRow label="项目">
+            <span className="font-mono text-xs">{project?.name ?? issue.project_id}</span>
           </MetaRow>
           <MetaRow label="cwd">
             <InlineCode>{issue.cwd}</InlineCode>

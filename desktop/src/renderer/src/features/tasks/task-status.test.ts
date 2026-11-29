@@ -6,6 +6,8 @@ function task(partial: Partial<Task>): Task {
   return {
     id: 't1',
     agent_id: 'a1',
+    workspace_id: 'ws-1',
+    project_id: 'p-1',
     source: 'api',
     status: 'queued',
     priority: 0,

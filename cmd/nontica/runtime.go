@@ -28,10 +28,14 @@ func newRuntimeCmd() *cobra.Command {
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			client := newAPIClient(cmd)
+			ws, err := resolveWorkspaceRef(cmd.Context(), client, workspaceRefFromCmd(cmd))
+			if err != nil {
+				return err
+			}
 			var out struct {
 				Runtimes []runtimeView `json:"runtimes"`
 			}
-			if err := client.get(cmd.Context(), "/api/runtimes", &out); err != nil {
+			if err := client.get(cmd.Context(), wsBase(ws.ID)+"/runtimes", &out); err != nil {
 				return err
 			}
 			if len(out.Runtimes) == 0 {

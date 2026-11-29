@@ -43,6 +43,8 @@ function runningTask(): Task {
   return {
     id: 'task-running-0001',
     agent_id: 'a1',
+    workspace_id: 'ws-1',
+    project_id: 'p-1',
     source: 'api',
     status: 'running',
     priority: 0,

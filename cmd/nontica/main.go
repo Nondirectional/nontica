@@ -30,8 +30,9 @@ func newRootCmd() *cobra.Command {
 	}
 	root.PersistentFlags().String("server", defaultServerURL(), "nontica server URL")
 	root.PersistentFlags().String("token", os.Getenv("NONTICA_DAEMON_TOKEN"), "daemon bearer token")
+	root.PersistentFlags().String("workspace", os.Getenv(workspaceEnvVar), "workspace id or name (default: NONTICA_WORKSPACE, else the only workspace on the server)")
 
-	root.AddCommand(newDaemonCmd(), newTaskCmd(), newIssueCmd(), newAgentCmd(), newRuntimeCmd())
+	root.AddCommand(newDaemonCmd(), newWorkspaceCmd(), newProjectCmd(), newTaskCmd(), newIssueCmd(), newAgentCmd(), newRuntimeCmd())
 	return root
 }
 
@@ -49,4 +50,9 @@ func newAPIClient(cmd *cobra.Command) *apiClient {
 		server = defaultServerURL()
 	}
 	return newAPIClientFor(server, token)
+}
+
+// wsBase is the prefix of every workspace-scoped human API route.
+func wsBase(workspaceID string) string {
+	return "/api/workspaces/" + workspaceID
 }

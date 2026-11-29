@@ -155,6 +155,50 @@ The daemon persists **one row per pi delta** (`internal/agent/pi.go` forwards ev
   pre-selected: the dialog auto-selects the workspace agent, so the user must be able to switch back to
   不指定 (regression test: `NewTaskDialog.test.tsx` "lets the user switch back from Nino to 不指定").
 
+### Workspace & project UI (since 11-29-workspace-project)
+
+- **The project is required; cwd no longer exists as a field.** `NewTaskDialog` / `NewIssueDialog` have a
+  `项目` `Select` (sentinel `NO_PROJECT = '__no_project__'` exported from `features/tasks/NewTaskDialog.tsx`
+  for the "nothing picked" value — same reason as `NO_AGENT`: `@non/ui` `Select` swallows `''`). An effect
+  keyed on `[open, projectId, projects]` auto-picks `projects[0]` while `projectId === ''`, so the only way to
+  reach the「请选择项目」guard is a workspace with **no** project (placeholder「暂无项目」, hint「先在「项目」页创建一个项目」).
+  Tests seed a project through `setCurrentWorkspace` + `upsertProject` (or `projects: [project()]` on the
+  snapshot) — a dialog test without one never reaches submit.
+- **`WorkspaceSwitcher`** (`components/shell/`) is a plain popover list (the kit has no menu): outside click closes
+  it via a `pointerdown` listener on `window` scoped to `open`. Create → `createWorkspace` → `upsertWorkspace`
+  locally **and** `onSwitch(ws.id)` immediately (the server also broadcasts `ui:workspace`, but "create then
+  land in it" must not wait for the frame). Delete goes through `useConfirm` with copy that names the cascade.
+  It receives `onSwitch` from `App` (which calls `switchWorkspace(store, id)`) — the component never touches
+  the socket itself.
+- **`OnboardingPage`** replaces the whole canvas while `workspacesLoaded && workspaces.length === 0`.
+  One input, one button; on success `setCurrentWorkspace` + `getApi().setWorkspaceId` — `App`'s `[workspaceId]`
+  effect dials the socket. There is deliberately no workspace socket before a selection exists (the socket
+  URL carries the id; the server has no implicit workspace, W8), so `showOnboarding` must **not** depend on
+  `wsState === 'open'` — it never would be.
+- **Where the first workspace list comes from**: `App.tsx` has a one-shot effect keyed on `status?.httpUrl`
+  that calls `getApi().listWorkspaces()` (`GET /api/workspaces`) and `upsertWorkspace`s every row. It is a
+  single read per server URL, not polling (D2 holds); afterwards the **global** `ui:workspace` /
+  `ui:workspace_deleted` frames on any workspace socket keep the list current. The same effect reconciles a
+  stale selection: a persisted `currentWorkspaceId` that is not in the list is cleared
+  (`setCurrentWorkspace('')`) so the selection effect picks `workspaces[0]` or the app falls back to
+  onboarding instead of dialling `/api/workspaces/<gone>/ws` forever. The effect runs twice on a cold start
+  (`status` is `null` on the first render, so `httpUrl` is `undefined` then real) — tests assert "every
+  call hits the list route", not an exact call count. `App.test.tsx` stubs `globalThis.fetch` in
+  `beforeEach` for this; tests that want onboarding must `realtime.reset()` (the default `seedWorkspace()`
+  leaves a row in the store, which suppresses onboarding even after `setCurrentWorkspace('')`).
+- **`ProjectDialog`** (`features/projects/`) is the create / edit dialog in one component (`project: null` =
+  create). Edit sends **only the diff** — `diffProjectForm(initial, form)` + `diffProjectContextFiles` — because
+  the server's PATCH is pointer-based: absent = keep, `default_agent_id: ""` = clear, `context_files` key
+  present = replace the whole list (so an unchanged attachment list must never reach the wire). The diff
+  baseline is re-primed on every open (`[open, project?.id]`). `root_path` is free text with an absolute-path
+  hint; existence is **not** checked on the client or the server (W6) — the daemon fails the task with
+  `project root_path does not exist on this runtime` if the directory is missing.
+- **`ProjectList`** (`features/projects/`, AppRail「项目」) lists `useCurrentProjects()` with name / `root_path` /
+  default agent name / context file count; delete uses `useConfirm` and toasts the 409 text as-is. The agent
+  name lookup is `agents.find(…)?.name ?? '—'` — a deleted agent leaves `default_agent_id` NULL server-side
+  (clear-on-delete), so `—` means "none", not "dangling".
+- Copy: 「创建你的第一个 workspace」「请填写 workspace 名称」「请选择项目」「先在「项目」页创建一个项目」.
+
 ### System agents in the UI (since 11-29-workspace-default-agent)
 
 - `Agent.system_key` (optional; `'nino'` = the workspace agent) is the only marker — never the name (an

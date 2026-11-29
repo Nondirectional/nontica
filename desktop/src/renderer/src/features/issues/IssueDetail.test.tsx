@@ -44,8 +44,11 @@ vi.mock('@non/ui', async (importOriginal) => {
   }
 })
 
+const WID = '11111111-1111-4111-8111-111111111111'
+
 const agent: Agent = {
   id: 'a1',
+  workspace_id: WID,
   name: 'coder',
   provider: 'pi',
   max_concurrent_tasks: 1,
@@ -60,6 +63,8 @@ const agent: Agent = {
 function issue(partial: Partial<Issue> = {}): Issue {
   return {
     id: 'i1',
+    workspace_id: WID,
+    project_id: 'p1',
     title: '修复登录崩溃',
     description: '步骤：…',
     status: 'in_progress',
@@ -74,6 +79,8 @@ function issue(partial: Partial<Issue> = {}): Issue {
 function run(partial: Partial<Task> & { id: string }): Task {
   return {
     agent_id: 'a1',
+    workspace_id: WID,
+    project_id: 'p1',
     source: 'api',
     status: 'completed',
     priority: 0,
@@ -91,6 +98,16 @@ function run(partial: Partial<Task> & { id: string }): Task {
 
 function renderDetail(partial: Partial<Issue> = {}): void {
   realtimeStore.upsertAgent(agent)
+  realtimeStore.upsertProject({
+    id: 'p1',
+    workspace_id: WID,
+    name: '主仓库',
+    root_path: '/repo',
+    default_agent_id: null,
+    instruction: '',
+    created_at: '2026-11-28T10:00:00Z',
+    updated_at: '2026-11-28T10:00:00Z',
+  })
   render(
     <ToastProvider>
       <ConfirmProvider>

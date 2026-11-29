@@ -128,10 +128,10 @@ func (h *Handler) CreateTask(w http.ResponseWriter, r *http.Request) {
 	}
 
 	task, err := q.CreateTask(ctx, db.CreateTaskParams{
-		AgentID:       agent.ID,
-		Source:        source,
-		Priority:      req.Priority,
-		Prompt:        prompt,
+		AgentID:  agent.ID,
+		Source:   source,
+		Priority: req.Priority,
+		Prompt:   prompt,
 		// cwd is a derived snapshot of project.root_path (PRD W5); the
 		// redundant workspace_id is the project's own — the DB trigger
 		// task_project_workspace_check rejects a mismatched pair.

@@ -1,10 +1,13 @@
-// Realtime WS client for /api/ws.
+// Realtime WS client for /api/workspaces/{wid}/ws.
 //
 // - reconnect with exponential backoff (1s ×2 → 30s cap, ±20% jitter)
 // - on open: the server's first frame is ui:snapshot → store replacement
+//   (frames for a foreign workspace are dropped by the store)
 // - on reconnect: ui:subscribe{task_id, after_seq} for the currently open
 //   task so its transcript backfills (design §3.2)
 // - a server-status change (restart) forces close + immediate reconnect
+// - a workspace switch closes this client; App opens a new one for the new
+//   workspace id (switchWorkspace helper)
 // - ui:ping is answered with ui:pong; nothing else is sent upstream
 //
 // The WebSocket constructor is injectable so vitest can drive it with a fake.
@@ -17,6 +20,10 @@ import {
   EventUIAgent,
   EventUIIssue,
   EventUIIssueDeleted,
+  EventUIWorkspace,
+  EventUIWorkspaceDeleted,
+  EventUIProject,
+  EventUIProjectDeleted,
   EventUIPing,
   EventUIPong,
   EventUISubscribe,
@@ -24,8 +31,10 @@ import {
   type UIClientFrame,
   EventUIAgentDeleted,
 } from '../../../shared/protocol'
+import { wsUrlFor } from '../../../shared/urls'
 import { backoffDelayMs } from '../../../main/supervisor-logic'
 import type { RealtimeStore } from '../store/realtime'
+import { WORKSPACE_STORAGE_KEY } from '../store/realtime'
 import type { SupervisorStatus } from '../../../shared/types'
 import { getApi, resetApiErrorStatus } from '../api/client'
 
@@ -62,7 +71,7 @@ export class RealtimeClient {
   private readonly schedule: (delayMs: number, fn: () => void) => () => void
   /** Supervisor status subscription (set by connectRealtime); undone on close(). */
   private unsubscribeStatus: (() => void) | null = null
-  /** Guard against double POST /api/agents/nino while a snapshot-triggered
+  /** Guard against double POST /agents/nino while a snapshot-triggered
    *  bootstrap is still in flight (reconnect storms). Reset by retarget/close. */
   private ninoBootstrapping = false
 
@@ -100,7 +109,9 @@ export class RealtimeClient {
 
   /** Target changed (config save / mode switch): drop the old socket and dial
    * the new URL immediately. Also clears the store's ever-opened marker so
-   * "cannot reach <url>" banners judge the NEW target, not the old one. */
+   * "cannot reach <url>" banners judge the NEW target, not the old one.
+   * The workspace id rides inside the URL (…/workspaces/{wid}/ws), so a base
+   * wsUrl change re-dials the current workspace's socket. */
   retarget(url: string): void {
     this.opts.url = url
     this.opts.store.resetWsEverOpened()
@@ -191,11 +202,15 @@ export class RealtimeClient {
   handleFrame(frame: UIServerFrame): void {
     switch (frame.type) {
       case EventUISnapshot:
+        // The store drops snapshots describing a foreign workspace (a stale
+        // frame from around a switch), so bootstrap must not fire either.
+        if (frame.payload.workspace_id !== this.opts.store.getCurrentWorkspaceId()) return
         this.opts.store.applySnapshot(frame.payload)
-        // The workspace agent may not exist yet (fresh server): the server is
-        // the only owner of its identity, so a missing 'nino' row triggers a
-        // single idempotent bootstrap POST. Silent failure: the next snapshot
-        // (after reconnect) retries. ui:agent / upsertAgent are idempotent.
+        // The workspace agent may not exist yet (fresh workspace): the server
+        // is the only owner of its identity, so a missing 'nino' row triggers
+        // a single idempotent bootstrap POST. Silent failure: the next
+        // snapshot (after reconnect) retries. ui:agent / upsertAgent are
+        // idempotent.
         this.maybeBootstrapNino()
         // After a (re)connect, backfill the transcript of the open task.
         const selected = this.opts.store.getSelectedTaskId()
@@ -224,6 +239,26 @@ export class RealtimeClient {
       case EventUIIssueDeleted:
         this.opts.store.removeIssue(frame.payload.id)
         break
+      // The four global frames arrive on every workspace socket: the workspace
+      // list is cross-workspace metadata every switcher needs.
+      case EventUIWorkspace:
+        this.opts.store.upsertWorkspace(frame.payload.workspace)
+        break
+      case EventUIWorkspaceDeleted:
+        this.opts.store.removeWorkspace(frame.payload.id)
+        // The cascade removed the workspace we are connected to: re-enter the
+        // onboarding flow (clears the persisted selection; the next snapshot
+        // would be dropped anyway).
+        if (this.opts.store.getCurrentWorkspaceId() === frame.payload.id) {
+          switchWorkspace(this.opts.store, '')
+        }
+        break
+      case EventUIProject:
+        this.opts.store.upsertProject(frame.payload.project)
+        break
+      case EventUIProjectDeleted:
+        this.opts.store.removeProject(frame.payload.id)
+        break
       case EventUIPing:
         this.send({ type: EventUIPong })
         break
@@ -232,14 +267,17 @@ export class RealtimeClient {
     }
   }
 
-  /** POST /api/agents/nino once when the snapshot lacks the workspace agent. */
+  /** POST /agents/nino once when the snapshot lacks the workspace agent. */
   private maybeBootstrapNino(): void {
     if (this.ninoBootstrapping) return
     const store = this.opts.store
     if (store.getAgents().some((a) => a.system_key === 'nino')) return
+    const api = getApi()
+    if (api.getWorkspaceId() !== store.getCurrentWorkspaceId()) {
+      api.setWorkspaceId(store.getCurrentWorkspaceId() ?? '')
+    }
     this.ninoBootstrapping = true
-    getApi()
-      .bootstrapNino()
+    api.bootstrapNino()
       .then((agent) => store.upsertAgent(agent))
       .catch(() => {})
       .finally(() => {
@@ -268,11 +306,16 @@ export function connectRealtime(url: string, store: RealtimeStore, opts?: Partia
   store.resetWsEverOpened()
   const client = new RealtimeClient({ ...opts, url, store })
   client.connect()
+  // Track the supervisor's BASE wsUrl: the workspace id rides inside the
+  // dialed URL, so retarget comparisons and re-dials must go through
+  // workspaceWsUrl() with the store's current selection.
+  let statusBaseWsUrl = url
   client.attachStatusChannel((status: SupervisorStatus) => {
     // The supervisor retargeted us (remote switch, port change): dial the new
     // URL instead of re-connecting to the old one.
-    if (status.wsUrl !== client.url) {
-      client.retarget(status.wsUrl)
+    if (status.wsUrl !== statusBaseWsUrl) {
+      statusBaseWsUrl = status.wsUrl
+      client.retarget(workspaceWsUrl(status.wsUrl, store))
       return
     }
     // Reconnect eagerly when the server process came back (fresh start), and
@@ -284,4 +327,37 @@ export function connectRealtime(url: string, store: RealtimeStore, opts?: Partia
     }
   })
   return client
+}
+
+/**
+ * Workspace switch: close the old client (if any), point the store (and the
+ * HTTP client) at the new workspace, and open the new socket. `''` clears the
+ * selection (the deleted-workspace path back into onboarding). The HTTP
+ * client's workspaceId is kept in sync here — it is the single choke point
+ * both the ws client and every dialog go through.
+ */
+export function switchWorkspace(store: RealtimeStore, workspaceId: string): RealtimeClient | null {
+  if (workspaceId === '') {
+    try {
+      window.localStorage.removeItem(WORKSPACE_STORAGE_KEY)
+    } catch {
+      // storage unavailable: selection stays in-memory
+    }
+  }
+  store.setCurrentWorkspace(workspaceId)
+  const api = getApi()
+  api.setWorkspaceId(workspaceId)
+  // App owns the client lifecycle; it reacts to the store bump through its
+  // effect and calls connectRealtime with the new workspace-scoped URL. This
+  // function only flips state — returning null keeps the caller's type honest.
+  return null
+}
+
+/**
+ * The workspace-scoped socket URL for the store's current selection: the base
+ * wsUrl with /api/workspaces/{wid} inserted before /ws. Callers guarantee a
+ * non-empty workspace id before connecting.
+ */
+export function workspaceWsUrl(baseUrl: string, store: RealtimeStore): string {
+  return wsUrlFor(baseUrl, store.getCurrentWorkspaceId() ?? '')
 }

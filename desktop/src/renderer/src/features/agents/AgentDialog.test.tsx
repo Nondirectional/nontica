@@ -81,6 +81,7 @@ const runtimeOther: Runtime = {
 
 const loaded: Agent = {
   id: 'ag-1',
+  workspace_id: 'ws-1',
   name: 'reviewer',
   provider: 'pi',
   skills: [],

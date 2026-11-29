@@ -54,15 +54,24 @@ vi.mock('./realtime/ws', () => ({
   // App imports only connectRealtime; other modules import the type only.
 }))
 
+// The app lists workspaces once per server URL on mount (a fresh server has
+// no socket yet, so the list cannot come from a snapshot). Tests that do not
+// care answer with the seeded workspace.
+let fetchMock: ReturnType<typeof vi.fn>
+
 beforeEach(() => {
   window.nontica = bridge as unknown as typeof window.nontica
   realtimeStore.reset()
+  seedWorkspace()
   connectSpies.connectRealtime.mockClear()
+  fetchMock = vi.fn(async () => new Response(JSON.stringify({ workspaces: [] }), { status: 200 }))
+  vi.stubGlobal('fetch', fetchMock)
 })
 
 afterEach(() => {
   cleanup()
   realtimeStore.reset()
+  vi.unstubAllGlobals()
 })
 
 const runtime: Runtime = {
@@ -74,8 +83,11 @@ const runtime: Runtime = {
   created_at: '2026-11-26T10:00:00Z',
 }
 
+const WID = '11111111-1111-4111-8111-111111111111'
+
 const agent: Agent = {
   id: 'a1',
+  workspace_id: WID,
   name: 'coder',
   provider: 'pi',
   max_concurrent_tasks: 4,
@@ -91,6 +103,8 @@ function task(id: string, prompt: string): Task {
   return {
     id,
     agent_id: 'a1',
+    workspace_id: WID,
+    project_id: 'p1',
     source: 'api',
     status: 'queued',
     priority: 0,
@@ -100,6 +114,32 @@ function task(id: string, prompt: string): Task {
     max_attempts: 3,
     created_at: '2026-11-26T10:00:00Z',
   }
+}
+
+/** A workspace row + selection: the app gates the canvas on a workspace. */
+function seedWorkspace(): void {
+  realtimeStore.upsertWorkspace({
+    id: WID,
+    name: 'main',
+    created_at: '2026-11-26T10:00:00Z',
+    updated_at: '2026-11-26T10:00:00Z',
+  })
+  realtimeStore.setCurrentWorkspace(WID)
+}
+
+function snapshot(payload: {
+  tasks?: Task[]
+  runtimes?: Runtime[]
+  agents?: Agent[]
+  issues?: never[]
+}): void {
+  realtimeStore.applySnapshot({
+    workspace_id: WID,
+    tasks: payload.tasks ?? [],
+    runtimes: payload.runtimes ?? [],
+    agents: payload.agents ?? [],
+    ...(payload.issues ? { issues: payload.issues } : {}),
+  })
 }
 
 // Same provider stack as main.tsx (IconButton's tooltip needs TooltipProvider).
@@ -122,11 +162,7 @@ describe('App list → detail wiring', () => {
   })
 
   it('renders the detail pane for the clicked task (reactive selection)', () => {
-    realtimeStore.applySnapshot({
-      tasks: [task('task-aaaa-1111', 'first prompt'), task('task-bbbb-2222', 'second prompt')],
-      runtimes: [runtime],
-      agents: [agent],
-    })
+    snapshot({ tasks: [task('task-aaaa-1111', 'first prompt'), task('task-bbbb-2222', 'second prompt')], runtimes: [runtime], agents: [agent] })
     renderApp()
 
     // Nothing is selected yet; the pane must still show the empty state.
@@ -166,11 +202,7 @@ describe('App list → detail wiring', () => {
       content: '好的，我来检查。',
       created_at: '2026-11-26T10:01:05Z',
     }
-    realtimeStore.applySnapshot({
-      tasks: [task('task-cccc-3333', 'check login')],
-      runtimes: [runtime],
-      agents: [agent],
-    })
+    snapshot({ tasks: [task('task-cccc-3333', 'check login')], runtimes: [runtime], agents: [agent] })
     realtimeStore.appendMessages('task-cccc-3333', [userMessage, textMessage])
     renderApp()
 
@@ -186,7 +218,7 @@ describe('App list → detail wiring', () => {
 
 describe('App view switch (11-28-desktop-agent-settings)', () => {
   it('switches to the Agents page and back without losing the selected task', () => {
-    realtimeStore.applySnapshot({
+    snapshot({
       tasks: [task('task-aaaa-1111', 'first prompt'), task('task-bbbb-2222', 'second prompt')],
       runtimes: [runtime],
       agents: [{ ...agent, id: 'ag-x', name: 'reviewer' }],
@@ -213,7 +245,7 @@ describe('App view switch (11-28-desktop-agent-settings)', () => {
 
 describe('App shell (11-29-desktop-ui-layout)', () => {
   it('renders rail + toolbar + canvas and keeps the selected task when the list is folded', () => {
-    realtimeStore.applySnapshot({
+    snapshot({
       tasks: [task('task-aaaa-1111', 'first prompt'), task('task-bbbb-2222', 'second prompt')],
       runtimes: [runtime],
       agents: [agent],
@@ -248,8 +280,82 @@ describe('App shell (11-29-desktop-ui-layout)', () => {
     expect(screen.getAllByRole('button', { name: '日志' }).length).toBe(2)
     // "新建任务": panel header icon; with no tasks the empty state adds a text one.
     expect(screen.getAllByRole('button', { name: '新建任务' }).length).toBe(2)
-    // Rail tabs are vertical and carry the three views.
+    // Rail tabs are vertical and carry the four views (workspace switcher in
+    // the toolbar, 项目 page between Issues and Agents).
     const tablist = screen.getByRole('tablist', { name: '主导航' })
-    expect(within(tablist).getAllByRole('tab').map((t) => t.textContent)).toEqual(['任务', 'Issues', 'Agents'])
+    expect(within(tablist).getAllByRole('tab').map((t) => t.textContent)).toEqual(['任务', 'Issues', '项目', 'Agents'])
+    expect(screen.getByRole('button', { name: '切换 workspace' })).toBeInTheDocument()
+  })
+})
+
+describe('App workspaces on a fresh server', () => {
+  it('lists workspaces once on mount and shows onboarding when the server has none', async () => {
+    realtimeStore.reset() // fresh install: no row, nothing persisted
+    fetchMock.mockImplementation(async () => new Response(JSON.stringify({ workspaces: [] }), { status: 200 }))
+    renderApp()
+    await vi.waitFor(() => {
+      expect(screen.getByTestId('onboarding-page')).toBeInTheDocument()
+    })
+    // The effect re-runs when `status` lands (httpUrl undefined → real), so
+    // two dials are expected; both must be the one-shot list route.
+    expect(fetchMock.mock.calls.length).toBeGreaterThanOrEqual(1)
+    for (const call of fetchMock.mock.calls) {
+      expect(String(call[0])).toBe('http://127.0.0.1:18080/api/workspaces')
+    }
+    // No socket without a selection: the client is never created.
+    expect(connectSpies.connectRealtime).not.toHaveBeenCalled()
+  })
+
+  it('picks the first listed workspace when nothing is persisted and dials its socket', async () => {
+    realtimeStore.reset()
+    fetchMock.mockImplementation(async () =>
+      new Response(
+        JSON.stringify({
+          workspaces: [
+            { id: 'ws-list-1', name: 'alpha', created_at: '2026-11-29T00:00:00Z', updated_at: '2026-11-29T00:00:00Z' },
+          ],
+        }),
+        { status: 200 },
+      ),
+    )
+    renderApp()
+    await vi.waitFor(() => {
+      expect(realtimeStore.getCurrentWorkspaceId()).toBe('ws-list-1')
+    })
+    await vi.waitFor(() => {
+      expect(connectSpies.connectRealtime).toHaveBeenCalledWith(
+        'ws://127.0.0.1:18080/api/workspaces/ws-list-1/ws',
+        realtimeStore,
+      )
+    })
+    expect(screen.queryByTestId('onboarding-page')).not.toBeInTheDocument()
+  })
+
+  it('does not claim "no workspace" when the server cannot be reached', async () => {
+    realtimeStore.reset()
+    fetchMock.mockImplementation(async () => new Response(JSON.stringify({ error: 'boom' }), { status: 500 }))
+    renderApp()
+    await vi.waitFor(() => {
+      expect(fetchMock).toHaveBeenCalled()
+    })
+    // Let the rejected request settle.
+    await Promise.resolve()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(screen.queryByTestId('onboarding-page')).not.toBeInTheDocument()
+    expect(realtimeStore.getWorkspaces()).toEqual([])
+  })
+
+  it('drops a persisted workspace id that no longer exists', async () => {
+    // Keep the persisted selection for WID but forget the row: that is what
+    // the store looks like on a cold start whose workspace was deleted.
+    realtimeStore.removeWorkspace(WID)
+    expect(realtimeStore.getCurrentWorkspaceId()).toBe(WID)
+    fetchMock.mockImplementation(async () => new Response(JSON.stringify({ workspaces: [] }), { status: 200 }))
+    renderApp()
+    await vi.waitFor(() => {
+      expect(screen.getByTestId('onboarding-page')).toBeInTheDocument()
+    })
+    expect(realtimeStore.getCurrentWorkspaceId()).toBeNull()
+    expect(window.localStorage.getItem('nontica.workspace_id')).toBeNull()
   })
 })

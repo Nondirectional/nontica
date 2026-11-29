@@ -58,6 +58,10 @@ func seedTree(t *testing.T, q *db.Queries, agentCap, runtimeCap int32) (wsID, ag
 	if err != nil {
 		t.Fatalf("create workspace: %v", err)
 	}
+	t.Cleanup(func() {
+		_ = q.DeleteAgentRuntime(context.Background(), daemonID)
+		_ = q.DeleteWorkspace(context.Background(), ws.ID)
+	})
 	project, err := q.CreateProject(ctx, db.CreateProjectParams{
 		WorkspaceID:  ws.ID,
 		Name:         "proj-" + stamp,
@@ -305,6 +309,10 @@ func TestClaimTasksForRuntimes_RuntimeCapAcrossAgents(t *testing.T) {
 	if wsErr != nil {
 		t.Fatal(wsErr)
 	}
+	t.Cleanup(func() {
+		_ = q.DeleteAgentRuntime(context.Background(), daemonID)
+		_ = q.DeleteWorkspace(context.Background(), ws.ID)
+	})
 	var agentIDs []pgtype.UUID
 	for range 3 {
 		agent, agentErr := q.CreateAgent(ctx, db.CreateAgentParams{

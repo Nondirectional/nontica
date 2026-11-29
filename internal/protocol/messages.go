@@ -30,21 +30,21 @@ const (
 // namespace separate from "daemon:" frames: the two channels never share a
 // connection, but the envelope type is one string field.
 const (
-	EventUISnapshot  = "ui:snapshot"
-	EventUITask      = "ui:task"
-	EventUIMessages  = "ui:messages"
-	EventUIRuntime   = "ui:runtime"
-	EventUIAgent     = "ui:agent"
-	EventUIAgentDel  = "ui:agent_deleted"
-	EventUIIssue          = "ui:issue"
-	EventUIIssueDel       = "ui:issue_deleted"
-	EventUIWorkspace      = "ui:workspace"
-	EventUIWorkspaceDel   = "ui:workspace_deleted"
-	EventUIProject        = "ui:project"
-	EventUIProjectDel     = "ui:project_deleted"
-	EventUIPing           = "ui:ping"
-	EventUIPong           = "ui:pong"
-	EventUISubscribe      = "ui:subscribe"
+	EventUISnapshot     = "ui:snapshot"
+	EventUITask         = "ui:task"
+	EventUIMessages     = "ui:messages"
+	EventUIRuntime      = "ui:runtime"
+	EventUIAgent        = "ui:agent"
+	EventUIAgentDel     = "ui:agent_deleted"
+	EventUIIssue        = "ui:issue"
+	EventUIIssueDel     = "ui:issue_deleted"
+	EventUIWorkspace    = "ui:workspace"
+	EventUIWorkspaceDel = "ui:workspace_deleted"
+	EventUIProject      = "ui:project"
+	EventUIProjectDel   = "ui:project_deleted"
+	EventUIPing         = "ui:ping"
+	EventUIPong         = "ui:pong"
+	EventUISubscribe    = "ui:subscribe"
 )
 
 // ServerCapabilityRPCV1 marks a server that understands the RPC-style daemon

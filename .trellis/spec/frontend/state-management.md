@@ -4,7 +4,7 @@
 
 ## The one store: `RealtimeStore` (`store/realtime.ts`)
 
-- Four `Map`s: `tasks`, `runtimes`, `agents`, plus `messagesByTask`; plus a `wsState: 'connecting' | 'open' | 'reconnecting'`.
+- Maps: `tasks`, `runtimes`, `agents`, `issues`, `projects`, `workspaces`, plus `messagesByTask`; plus a `wsState: 'connecting' | 'open' | 'reconnecting'` and `currentWorkspaceId: string | null` (since 11-29-workspace-project).
 - Consumers use `useSyncExternalStore(store.subscribe, store.getSnapshot)` through the hooks in `store/hooks.ts` — never `useState` for server data.
 - **Never read a store field with a bare getter during render** (`realtimeStore.getSelectedTaskId()`, `getLogOpen()`, …). A direct getter is a one-time read: the component captures the first-render value and never re-renders when the field changes, even though the store notified its subscribers. Every field a component renders must come from a `use*` hook in `store/hooks.ts` (`useSelectedTaskId`, `useLogOpen`, `useWsState`, …); bare getters are fine only inside event handlers / effects, where a one-time read is what you want. This bug shipped as "clicking a task row does nothing" (2026-11-27) — `selectTask()` worked, nothing was listening.
 - **Selector results are cached by revision**: the store bumps an internal `rev` on every change and memoises selector output in a `Map<string, {rev, value}>`, so `getTasks()` returns the *same array reference* until the data actually changes. Consequences:
@@ -15,7 +15,7 @@
 
 | Frame | Store method | Semantics |
 |---|---|---|
-| `ui:snapshot` | `applySnapshot({tasks, runtimes, agents, issues})` | **Replaces** the four maps (reconciliation). Always the first frame after connect; it does **not** clear `messagesByTask`. `issues` is optional on the payload (older servers omit it → empty map) |
+| `ui:snapshot` | `applySnapshot({workspace_id, tasks, runtimes, agents, issues, projects})` | **Replaces** the `tasks` / `runtimes` / `agents` / `issues` maps (reconciliation). Always the first frame after connect; it does **not** clear `messagesByTask`. `issues` is optional on the payload (older servers omit it → empty map). **A frame whose `workspace_id` is not the current selection is dropped whole** (the stale packet from around a switch). `projects` is reconciled *per workspace*: rows of the snapshot's workspace are replaced, other workspaces' rows are kept (the map is cross-workspace — see §Workspaces below) |
 | `ui:task` | `upsertTask(task)` | by `id`; the payload is the complete row, no client-side diffing |
 | `ui:runtime` | `upsertRuntime(rt)` | by `id` |
 | `ui:agent` | `upsertAgent(agent)` | by `id` |
@@ -23,6 +23,16 @@
 | `ui:issue` | `upsertIssue(issue)` | by `id`; fired on create / field update / **derived status change** |
 | `ui:issue_deleted` | `removeIssue(id)` | also clears `selectedIssueId` if it pointed at the deleted row |
 | `ui:messages` | `appendMessages(taskId, msgs)` | merge by `seq`, sorted ascending; a later frame with the same `seq` overwrites (idempotent replay) |
+
+| `ui:workspace` / `ui:workspace_deleted` | `upsertWorkspace(ws)` / `removeWorkspace(id)` | **global** frames (arrive on every workspace socket): the workspace list is cross-workspace metadata the switcher needs. `removeWorkspace` also drops that workspace's projects. Deleting the *current* workspace is handled in `realtime/ws.ts` `handleFrame`: `switchWorkspace(store, '')` clears the persisted selection so the app re-enters onboarding |
+| `ui:project` / `ui:project_deleted` | `upsertProject(p)` / `removeProject(id)` | **global** frames. The dialog / selector re-resolves on the next render when the selected project disappears |
+
+### Workspaces (since 11-29-workspace-project)
+
+- `currentWorkspaceId` is **client-held state** persisted in `localStorage['nontica.workspace_id']`; the server never picks a workspace implicitly (PRD W7/W8). `setCurrentWorkspace(id)` writes the storage, replaces `tasks` / `messagesByTask` / `agents` / `issues` / `selectedTaskId` / `selectedIssueId` with empty values and **keeps** `projects` (other workspaces' rows) and `runtimes` (global, W3). `''` normalises to `null` (the deleted-workspace path back into onboarding).
+- The app has **one `RealtimeClient` per workspace selection** (`App.tsx`): the socket URL is `wsUrlFor(status.wsUrl, workspaceId)` → `/api/workspaces/{id}/ws`. The effect keyed on `[workspaceId]` closes the client when the target URL differs (`workspaceWsUrl`) and reconnects; no selection → no socket (onboarding). `switchWorkspace(store, id)` (`realtime/ws.ts`) is the one entry point the switcher / onboarding call: it updates the store **and** `getApi().setWorkspaceId(id)` so every subsequent HTTP write is already prefixed.
+- First snapshot with no persisted selection → `handleSnapshot` picks `workspaces[0]` (`App.tsx`); `showOnboarding = wsState === 'open' && workspaces.length === 0`.
+- Hooks: `useWorkspaces`, `useCurrentWorkspace`, `useCurrentWorkspaceId`, `useCurrentProjects` (filtered by `workspace_id === currentWorkspaceId`, cached getter), `useProject(id)`.
 
 Pure helpers (unit-tested in `store/realtime.test.ts`):
 

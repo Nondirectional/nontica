@@ -1,9 +1,10 @@
 // RealtimeStore: single source of truth for tasks / messages / runtimes /
-// agents / issues, fed by the WS client. Built for useSyncExternalStore: snapshots are
-// cached per-key and only recomputed when the underlying revision changes, so
-// selectors return stable references across unrelated updates (design §3.1).
+// agents / issues / workspaces / projects, fed by the WS client. Built for
+// useSyncExternalStore: snapshots are cached per-key and only recomputed when
+// the underlying revision changes, so selectors return stable references
+// across unrelated updates (design §3.1).
 
-import type { Agent, Issue, Message, Runtime, Task } from '../../../shared/protocol'
+import type { Agent, Issue, Message, Project, Runtime, Task, Workspace } from '../../../shared/protocol'
 
 export type WsState = 'connecting' | 'open' | 'reconnecting'
 
@@ -67,12 +68,52 @@ export function sortIssues(issues: Issue[]): Issue[] {
   })
 }
 
+/** Deterministic project order: newest created_at first (mirrors the server's
+ * ORDER BY), id as the tiebreak. Pure + stable. */
+export function sortProjects(projects: Project[]): Project[] {
+  return [...projects].sort((a, b) => {
+    const t = b.created_at.localeCompare(a.created_at)
+    return t !== 0 ? t : a.id.localeCompare(b.id)
+  })
+}
+
+/**
+ * localStorage key of the selected workspace. The store owns persistence so
+ * every consumer (switcher, ws client) reads one value.
+ */
+export const WORKSPACE_STORAGE_KEY = 'nontica.workspace_id'
+
+function readStoredWorkspaceId(): string | null {
+  try {
+    const raw = window.localStorage.getItem(WORKSPACE_STORAGE_KEY)
+    return raw !== null && raw !== '' ? raw : null
+  } catch {
+    return null
+  }
+}
+
+function writeStoredWorkspaceId(id: string | null): void {
+  try {
+    if (id === null) window.localStorage.removeItem(WORKSPACE_STORAGE_KEY)
+    else window.localStorage.setItem(WORKSPACE_STORAGE_KEY, id)
+  } catch {
+    // storage unavailable (tests / privacy mode): selection stays in-memory
+  }
+}
+
 interface StoreShape {
   tasks: Map<string, Task>
   messagesByTask: Map<string, Message[]>
   runtimes: Map<string, Runtime>
   agents: Map<string, Agent>
   issues: Map<string, Issue>
+  /** Workspace rows across the server (global ui:workspace frames). */
+  workspaces: Map<string, Workspace>
+  /** Projects of all workspaces (global ui:project frames); consumers filter
+   * by currentWorkspaceId. */
+  projects: Map<string, Project>
+  /** The workspace the WS client is connected to; persisted to localStorage. */
+  currentWorkspaceId: string | null
   wsState: WsState
   /** True once a socket reached 'open' since the last target change —
    * distinguishes "server down" (never opened) from "connection dropped". */
@@ -85,11 +126,12 @@ interface StoreShape {
   issueDetailClosed: boolean
   logOpen: boolean
   /** Which main view App renders; 'tasks' keeps the task SplitPane,
-   * 'agents' shows the agent settings page, 'issues' the issue list + detail. */
+   * 'agents' shows the agent settings page, 'issues' the issue list + detail,
+   * 'projects' the project management page. */
   view: AppView
 }
 
-export type AppView = 'tasks' | 'agents' | 'issues'
+export type AppView = 'tasks' | 'issues' | 'projects' | 'agents'
 
 const initialState: StoreShape = {
   tasks: new Map(),
@@ -97,6 +139,9 @@ const initialState: StoreShape = {
   runtimes: new Map(),
   agents: new Map(),
   issues: new Map(),
+  workspaces: new Map(),
+  projects: new Map(),
+  currentWorkspaceId: readStoredWorkspaceId(),
   wsState: 'connecting',
   wsEverOpened: false,
   selectedTaskId: null,
@@ -107,7 +152,10 @@ const initialState: StoreShape = {
 }
 
 export class RealtimeStore {
-  private state: StoreShape = initialState
+  /** The persisted workspace id is read per instance (and per reset), not
+   *  once at module load: a store created after the selection was written
+   *  must still see it. */
+  private state: StoreShape = { ...initialState, currentWorkspaceId: readStoredWorkspaceId() }
   private listeners = new Set<() => void>()
   /**
    * Cached selector results keyed by selector name. Each key records the
@@ -116,7 +164,18 @@ export class RealtimeStore {
    * stable references for unrelated updates).
    */
   private cache = new Map<string, { rev: number; value: unknown }>()
-  private revs = { tasks: 0, task: 0, messages: 0, runtimes: 0, agents: 0, issues: 0, online: 0 }
+  private revs = {
+    tasks: 0,
+    task: 0,
+    messages: 0,
+    runtimes: 0,
+    agents: 0,
+    issues: 0,
+    workspaces: 0,
+    projects: 0,
+    currentWorkspace: 0,
+    online: 0,
+  }
 
   private revisionBump(): void {
     for (const fn of this.listeners) fn()
@@ -188,6 +247,109 @@ export class RealtimeStore {
    *  uses it to know when its locally cached run list may be stale. */
   getTasksRevision = (): number => this.revs.tasks
 
+  // --- workspaces / projects -----------------------------------------------------
+
+  /** Every workspace the server has (sorted by name for the switcher). */
+  getWorkspaces = (): Workspace[] =>
+    this.getSnapshot('workspaces', 'workspaces', () =>
+      [...this.state.workspaces.values()].sort((a, b) => a.name.localeCompare(b.name)),
+    )
+
+  getWorkspace = (id: string | null): Workspace | null => {
+    if (!id) return null
+    return this.getSnapshot(`workspace:${id}`, 'workspaces', () => this.state.workspaces.get(id) ?? null)
+  }
+
+  getProjects = (): Project[] => this.getSnapshot('projects', 'projects', () => sortProjects([...this.state.projects.values()]))
+
+  getProject = (id: string | null): Project | null => {
+    if (!id) return null
+    return this.getSnapshot(`project:${id}`, 'projects', () => this.state.projects.get(id) ?? null)
+  }
+
+  /** Projects of the current workspace only, in list order. */
+  getCurrentProjects = (): Project[] =>
+    this.getSnapshot('currentProjects', 'projects', () =>
+      sortProjects([...this.state.projects.values()].filter((p) => p.workspace_id === this.state.currentWorkspaceId)),
+    )
+
+  getCurrentWorkspaceId = (): string | null => this.state.currentWorkspaceId
+
+  getCurrentWorkspace = (): Workspace | null => {
+    const id = this.state.currentWorkspaceId
+    if (!id) return null
+    return this.getSnapshot('currentWorkspace', 'workspaces', () => this.state.workspaces.get(id) ?? null)
+  }
+
+  /**
+   * Switch the active workspace: persists the id and clears every
+   * workspace-scoped collection (the old socket's snapshot must not leak into
+   * the new workspace's view; the ws layer reconnects right after). `''`
+   * normalises to null (the deleted-workspace path back into onboarding).
+   * Messages go too — transcripts are workspace-scoped via their tasks.
+   */
+  setCurrentWorkspace(workspaceId: string): void {
+    const id = workspaceId === '' ? null : workspaceId
+    writeStoredWorkspaceId(id)
+    if (this.state.currentWorkspaceId === id) return
+    this.state = {
+      ...this.state,
+      currentWorkspaceId: id,
+      tasks: new Map(),
+      messagesByTask: new Map(),
+      agents: new Map(),
+      issues: new Map(),
+      projects: new Map(this.state.projects),
+      selectedTaskId: null,
+      selectedIssueId: null,
+      issueDetailClosed: false,
+    }
+    this.bump('tasks', 'task', 'messages', 'agents', 'issues', 'currentWorkspace', 'projects')
+  }
+
+  /** ui:snapshot replaces the workspace-scoped maps wholesale (对账). A frame
+   * describing another workspace (a stale packet around a switch) is dropped
+   * without touching anything. Runtimes are global (W3) and still apply. */
+  applySnapshot(payload: {
+    workspace_id: string
+    tasks: Task[]
+    runtimes: Runtime[]
+    agents: Agent[]
+    issues?: Issue[]
+    projects?: Project[]
+  }): void {
+    if (payload.workspace_id !== this.state.currentWorkspaceId) return
+    const tasks = new Map<string, Task>()
+    for (const t of payload.tasks) tasks.set(t.id, t)
+    const runtimes = new Map<string, Runtime>()
+    for (const r of payload.runtimes) runtimes.set(r.id, r)
+    const agents = new Map<string, Agent>()
+    for (const a of payload.agents) agents.set(a.id, a)
+    // Issues are absent from servers older than 004_issue → empty map.
+    const issues = new Map<string, Issue>()
+    for (const i of payload.issues ?? []) issues.set(i.id, i)
+    // Projects are the one cross-workspace map (the switcher and the project
+    // page keep other workspaces' rows); reconcile only the snapshot's own
+    // workspace and leave the rest untouched. An absent `projects` key means
+    // an older server → nothing to reconcile.
+    const projects = new Map<string, Project>()
+    for (const [id, p] of this.state.projects) {
+      if (p.workspace_id !== payload.workspace_id) projects.set(id, p)
+    }
+    for (const p of payload.projects ?? []) projects.set(p.id, p)
+    // Messages survive snapshots: the server does not include transcripts,
+    // and replayed history for the open task arrives via subscribe.
+    this.state = {
+      ...this.state,
+      tasks,
+      runtimes,
+      agents,
+      issues,
+      projects,
+    }
+    this.bump('tasks', 'task', 'runtimes', 'agents', 'issues', 'online', 'projects')
+  }
+
   // --- mutations ----------------------------------------------------------------
 
   selectTask(taskId: string | null): void {
@@ -240,29 +402,6 @@ export class RealtimeStore {
     this.revisionBump()
   }
 
-  /** ui:snapshot replaces every map wholesale (对账，design §3.1). */
-  applySnapshot(payload: { tasks: Task[]; runtimes: Runtime[]; agents: Agent[]; issues?: Issue[] }): void {
-    const tasks = new Map<string, Task>()
-    for (const t of payload.tasks) tasks.set(t.id, t)
-    const runtimes = new Map<string, Runtime>()
-    for (const r of payload.runtimes) runtimes.set(r.id, r)
-    const agents = new Map<string, Agent>()
-    for (const a of payload.agents) agents.set(a.id, a)
-    // Issues are absent from servers older than 004_issue → empty map.
-    const issues = new Map<string, Issue>()
-    for (const i of payload.issues ?? []) issues.set(i.id, i)
-    // Messages survive snapshots: the server does not include transcripts,
-    // and replayed history for the open task arrives via subscribe.
-    this.state = {
-      ...this.state,
-      tasks,
-      runtimes,
-      agents,
-      issues,
-    }
-    this.bump('tasks', 'task', 'runtimes', 'agents', 'issues', 'online')
-  }
-
   upsertTask(task: Task): void {
     const tasks = new Map(this.state.tasks)
     tasks.set(task.id, task)
@@ -312,6 +451,45 @@ export class RealtimeStore {
     this.bump('agents')
   }
 
+  /** ui:workspace (global frame): insert / replace one workspace row. */
+  upsertWorkspace(workspace: Workspace): void {
+    const workspaces = new Map(this.state.workspaces)
+    workspaces.set(workspace.id, workspace)
+    this.state = { ...this.state, workspaces }
+    this.bump('workspaces')
+  }
+
+  /** ui:workspace_deleted (global frame): drop the row; a cascade deleting
+   * the current selection is the ws layer's job (it re-enters onboarding). */
+  removeWorkspace(id: string): void {
+    if (!this.state.workspaces.has(id)) return
+    const workspaces = new Map(this.state.workspaces)
+    workspaces.delete(id)
+    // Its projects die with the cascade.
+    const projects = new Map(this.state.projects)
+    for (const [pid, p] of projects) if (p.workspace_id === id) projects.delete(pid)
+    this.state = { ...this.state, workspaces, projects }
+    this.bump('workspaces', 'projects')
+  }
+
+  /** ui:project (global frame): insert / replace one project row. */
+  upsertProject(project: Project): void {
+    const projects = new Map(this.state.projects)
+    projects.set(project.id, project)
+    this.state = { ...this.state, projects }
+    this.bump('projects')
+  }
+
+  /** ui:project_deleted (global frame): drop the row and clear a selection
+   * pointing at it (task / issue creation dialogs re-resolve on next render). */
+  removeProject(id: string): void {
+    if (!this.state.projects.has(id)) return
+    const projects = new Map(this.state.projects)
+    projects.delete(id)
+    this.state = { ...this.state, projects }
+    this.bump('projects')
+  }
+
   /** ui:messages: append + seq dedupe for one task. */
   appendMessages(taskId: string, messages: Message[]): void {
     if (messages.length === 0) return
@@ -329,10 +507,23 @@ export class RealtimeStore {
     return maxSeq(msgs ?? []) ?? 0
   }
 
-  /** Test helper: replace everything. */
+  /** Test helper: replace everything (and clear the persisted selection —
+   * tests must not leak a workspace id between cases). */
   reset(): void {
-    this.state = initialState
-    this.revs = { tasks: 0, task: 0, messages: 0, runtimes: 0, agents: 0, issues: 0, online: 0 }
+    this.state = { ...initialState, currentWorkspaceId: null }
+    writeStoredWorkspaceId(null)
+    this.revs = {
+      tasks: 0,
+      task: 0,
+      messages: 0,
+      runtimes: 0,
+      agents: 0,
+      issues: 0,
+      workspaces: 0,
+      projects: 0,
+      currentWorkspace: 0,
+      online: 0,
+    }
     this.cache.clear()
     this.revisionBump()
   }

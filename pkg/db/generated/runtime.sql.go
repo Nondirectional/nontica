@@ -23,6 +23,17 @@ func (q *Queries) CountActiveTasksByRuntime(ctx context.Context, runtimeID pgtyp
 	return column_1, err
 }
 
+const deleteAgentRuntime = `-- name: DeleteAgentRuntime :exec
+DELETE FROM agent_runtime WHERE daemon_id = $1
+`
+
+// Test teardown only (agent_runtime has no FK to workspace); keyed by daemon_id
+// so a seeded runtime never outlives the test that created it.
+func (q *Queries) DeleteAgentRuntime(ctx context.Context, daemonID string) error {
+	_, err := q.db.Exec(ctx, deleteAgentRuntime, daemonID)
+	return err
+}
+
 const getAgentRuntime = `-- name: GetAgentRuntime :one
 SELECT id, daemon_id, provider, device_name, cli_version, status, last_seen_at, max_concurrent_tasks, created_at, models FROM agent_runtime WHERE id = $1
 `

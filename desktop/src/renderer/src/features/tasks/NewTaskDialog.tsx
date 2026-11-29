@@ -1,4 +1,5 @@
-// New task dialog (3.4): prompt / cwd / agent / model / thinking fields.
+// New task dialog (3.4): prompt / project / agent / model / thinking fields.
+// The project is required: cwd is derived server-side from its root_path.
 // Submit goes through the REST API; the resulting task enters the list via
 // the WS ui:task push (no manual store writes).
 
@@ -10,7 +11,6 @@ import {
   FormField,
   IconButton,
   InlineCode,
-  Input,
   Select,
   SelectItem,
   Textarea,
@@ -19,7 +19,7 @@ import {
 } from '@non/ui'
 import { useToast } from '@non/ui'
 import { getApi, ApiError } from '../../api/client'
-import { useAgents, useRuntimes } from '../../store/hooks'
+import { useAgents, useCurrentProjects, useRuntimes } from '../../store/hooks'
 import { INHERIT_MODEL, modelBelongsTo, modelOptions, toModelValue } from '../agents/model-options'
 import { NO_AGENT, agentIdFromSelect, agentIdToSelect } from '../agent-select'
 import { contextFilesPayload, useContextAttachments } from './useContextAttachments'
@@ -29,7 +29,9 @@ import { formatBytes } from './usage-summary'
 const THINKING_LEVELS = ['off', 'minimal', 'low', 'medium', 'high'] as const
 export type ThinkingLevelChoice = (typeof THINKING_LEVELS)[number]
 
-const LAST_CWD_KEY = 'nontica:last-cwd'
+/** Sentinel for the "not picked yet" state of the required ProjectSelect (the
+ * kit Select swallows '' on the Radix path, like NO_AGENT). */
+export const NO_PROJECT = '__no_project__'
 
 interface NewTaskDialogProps {
   open: boolean
@@ -40,15 +42,17 @@ export function NewTaskDialog({ open, onOpenChange }: NewTaskDialogProps) {
   const toast = useToast()
   const agents = useAgents()
   const runtimes = useRuntimes()
+  const projects = useCurrentProjects()
 
   const [prompt, setPrompt] = useState('')
-  const [cwd, setCwd] = useState('')
+  const [projectId, setProjectId] = useState('')
   const [agentId, setAgentId] = useState('')
   // Select value (INHERIT_MODEL = follow the agent); the payload gets toModelValue(...).
   const [modelValue, setModelValue] = useState(INHERIT_MODEL)
   const [thinking, setThinking] = useState<ThinkingLevelChoice>('medium')
   const [submitting, setSubmitting] = useState(false)
-  const files = useContextAttachments(cwd)
+  const project = useMemo(() => projects.find((p) => p.id === projectId) ?? null, [projects, projectId])
+  const files = useContextAttachments(project?.root_path ?? '')
 
   // Models come from the selected agent's runtime; without an agent (or when
   // the agent is unbound) the union of every online runtime is offered.
@@ -71,13 +75,12 @@ export function NewTaskDialog({ open, onOpenChange }: NewTaskDialogProps) {
     if (!modelBelongsTo(toModelValue(modelValue), runtimes, runtimeId)) setModelValue(INHERIT_MODEL)
   }
 
-  // Restore the last successfully submitted cwd (localStorage), and prime
-  // agent defaults each time the dialog opens.
+  // Default to the first project whenever the dialog opens: the field is
+  // required, so an empty selection only survives while no project exists.
   useEffect(() => {
     if (!open) return
-    const saved = window.localStorage.getItem(LAST_CWD_KEY)
-    if (saved !== null && saved !== '') setCwd(saved)
-  }, [open])
+    if (projectId === '' && projects.length > 0) setProjectId(projects[0].id)
+  }, [open, projectId, projects])
 
   // Default to the workspace agent (Nino) once it appears: usually it is in
   // the snapshot the dialog opens on, but a late ui:agent must also select
@@ -91,13 +94,8 @@ export function NewTaskDialog({ open, onOpenChange }: NewTaskDialogProps) {
     if (open && !agentTouchedRef.current && agentId === '' && nino) setAgentId(nino.id)
   }, [open, agentId, nino])
 
-  const pickDirectory = (): void => {
-    void window.nontica.selectDirectory(cwd === '' ? undefined : cwd).then((dir: string | null) => {
-      if (dir !== null) setCwd(dir)
-    })
-  }
-
   const pickFiles = (): void => {
+    const cwd = project?.root_path ?? ''
     void window.nontica
       .selectFiles(cwd === '' ? undefined : cwd)
       .then((paths: string[]) => files.addAttachments(paths))
@@ -109,11 +107,15 @@ export function NewTaskDialog({ open, onOpenChange }: NewTaskDialogProps) {
       toast.warning('请填写任务描述')
       return
     }
+    if (project === null) {
+      toast.warning('请选择项目')
+      return
+    }
     setSubmitting(true)
     getApi()
       .createTask({
         prompt: prompt,
-        cwd: cwd,
+        project_id: project.id,
         agent_id: agentId,
         model: toModelValue(modelValue),
         thinking_level: thinking,
@@ -123,7 +125,6 @@ export function NewTaskDialog({ open, onOpenChange }: NewTaskDialogProps) {
       })
       .then(() => {
         toast.success('任务已创建')
-        window.localStorage.setItem(LAST_CWD_KEY, cwd)
         setPrompt('')
         setAgentId(nino?.id ?? '')
         setModelValue(INHERIT_MODEL)
@@ -176,18 +177,24 @@ export function NewTaskDialog({ open, onOpenChange }: NewTaskDialogProps) {
           />
         </FormField>
 
-        <FormField label="工作目录 (cwd)" htmlFor="new-task-cwd" hint="agent 将在该目录下执行">
-          <div className="flex items-center gap-2">
-            <Input
-              id="new-task-cwd"
-              value={cwd}
-              onChange={(e) => setCwd(e.target.value)}
-              placeholder="选择或输入绝对路径"
-            />
-            <Button variant="secondary" size="sm" onClick={pickDirectory}>
-              选择目录
-            </Button>
-          </div>
+        <FormField label="项目" htmlFor="new-task-project" required hint={project ? `在 ${project.root_path} 下执行` : '先在「项目」页创建一个项目'}>
+          <Select
+            id="new-task-project"
+            aria-label="项目"
+            value={projectId === '' ? NO_PROJECT : projectId}
+            onValueChange={(v) => setProjectId(v === NO_PROJECT ? '' : v)}
+            placeholder={projects.length === 0 ? '暂无项目' : '选择项目'}
+          >
+            {projects.length === 0 ? (
+              <SelectItem value={NO_PROJECT}>暂无项目</SelectItem>
+            ) : (
+              projects.map((p) => (
+                <SelectItem key={p.id} value={p.id}>
+                  {p.name}
+                </SelectItem>
+              ))
+            )}
+          </Select>
         </FormField>
 
         <div className="grid grid-cols-2 gap-4">

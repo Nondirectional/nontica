@@ -314,9 +314,9 @@ type taskResponse struct {
 	// WorkspaceID / ProjectID are the ownership columns: every task lives in
 	// exactly one workspace under exactly one project, and clients filter by
 	// both instead of joining project rows.
-	WorkspaceID    string                `json:"workspace_id"`
-	ProjectID      string                `json:"project_id"`
-	RuntimeID      *string               `json:"runtime_id,omitempty"`
+	WorkspaceID       string                `json:"workspace_id"`
+	ProjectID         string                `json:"project_id"`
+	RuntimeID         *string               `json:"runtime_id,omitempty"`
 	Source            string                `json:"source"`
 	Status            string                `json:"status"`
 	Priority          int32                 `json:"priority"`

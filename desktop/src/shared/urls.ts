@@ -23,3 +23,18 @@ export function hostLabel(httpUrl: string): string {
     return httpUrl
   }
 }
+
+/**
+ * Workspace-scoped socket URL for a base wsUrl (…/api/ws[?params]): inserts
+ * /api/workspaces/<wid> before /ws and keeps the query (the token lives
+ * there). Returns the input unchanged when it cannot be parsed.
+ */
+export function wsUrlFor(wsUrl: string, workspaceId: string): string {
+  try {
+    const url = new URL(wsUrl)
+    url.pathname = `/api/workspaces/${workspaceId}/ws`
+    return url.toString()
+  } catch {
+    return wsUrl
+  }
+}

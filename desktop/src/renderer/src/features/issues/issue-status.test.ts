@@ -12,6 +12,8 @@ import type { Issue } from '../../../../shared/protocol'
 
 function issue(partial: Partial<Issue> & { id: string }): Issue {
   return {
+    workspace_id: 'ws-1',
+    project_id: 'p-1',
     title: 't',
     description: '',
     status: 'open',

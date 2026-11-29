@@ -221,10 +221,10 @@ func TestClaimCarriesProjectFields(t *testing.T) {
 
 	// Give the project an instruction and a project-level context file.
 	if _, err := q.UpdateProject(ctx, db.UpdateProjectParams{
-		ID:          env.Project.ID,
-		Instruction: pgtype.Text{String: "project rules", Valid: true},
+		ID:              env.Project.ID,
+		Instruction:     pgtype.Text{String: "project rules", Valid: true},
 		SetContextFiles: true,
-		ContextFiles: []byte(`[{"path":"arch.md","content_base64":"YXJjaA=="}]`),
+		ContextFiles:    []byte(`[{"path":"arch.md","content_base64":"YXJjaA=="}]`),
 	}); err != nil {
 		t.Fatalf("update project: %v", err)
 	}

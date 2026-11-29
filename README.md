@@ -61,26 +61,44 @@ mkdir -p ~/.nontica && cp /tmp/nontica.yaml ~/.nontica/config.yaml
 ./bin/nontica daemon autostart status --json                           # present / enabled / managed / mechanism / location / command
 ./bin/nontica daemon autostart disable                                 # 卸载注册；不会停止正在运行的 daemon
 
-# 终端 3：提交任务
+# 终端 3：提交任务（先有 workspace 和 project，任务才有所属的目录）
+./bin/nontica workspace create personal
+./bin/nontica project create --name shop --root-path ~/proj/shop --default-agent reviewer --instruction-file AGENTS.md
 ./bin/nontica runtime list
 ./bin/nontica agent delete <id>                                  # 空闲 agent 才能删；工作区 agent（Nino）/ 有活跃任务 → 409 文案原样报错
-./bin/nontica task create "在当前目录创建 hello.txt，然后只回复 DONE" --cwd /tmp/demo
-./bin/nontica task create "按 notes.md 的要求重构 parser" --context notes.md --context docs/style.md   # 附加上下文文件，agent 启动前落到 <cwd>/.nontica/context/
+./bin/nontica task create "在当前目录创建 hello.txt，然后只回复 DONE" --project shop
+./bin/nontica task create "按 notes.md 的要求重构 parser" --project ~/proj/shop --context notes.md --context docs/style.md   # 附加上下文文件，agent 启动前落到 <root_path>/.nontica/context/
 ./bin/nontica task list
+./bin/nontica task list --project shop                           # 只看某个 project 下的任务
 ./bin/nontica task logs <task-id> --follow
 ./bin/nontica task steer <task-id> "改为创建 world.txt"
 ./bin/nontica task cancel <task-id>
 ./bin/nontica task list --issue <issue-id>                     # 只看某个 issue 下的 run
 
 # issue：人写需求单，一次执行 = issue 下的一个 run（task）。issue 状态由 run 结果推导，不用手动改
-./bin/nontica issue create "给支付模块补单测" --description "覆盖率到 80%，别改业务代码" --cwd ~/proj/shop
-./bin/nontica issue create "修登录偶发 500" --description-file notes.md --agent reviewer --context logs.txt   # description 不进 prompt
-./bin/nontica issue run <issue-id> --prompt "先列出缺口，再逐个补"          # 继承 issue 的 agent / cwd / context 文件，--agent/--model/--cwd 可覆盖
+./bin/nontica issue create "给支付模块补单测" --description "覆盖率到 80%，别改业务代码" --project shop
+./bin/nontica issue create "修登录偶发 500" --description-file notes.md --agent reviewer --context logs.txt --project ~/proj/shop   # description 不进 prompt
+./bin/nontica issue run <issue-id> --prompt "先列出缺口，再逐个补"          # 继承 issue 的 agent / context 文件，run 固定跑在 issue 的 project 目录
 ./bin/nontica issue list [--status open|in_progress|in_review|done]
 ./bin/nontica issue show <issue-id>                                      # 含 run 时间线
 ./bin/nontica issue close <issue-id>                                     # in_review → done
 ./bin/nontica issue reopen <issue-id>                                    # in_review|done → open
+
+# 多个 workspace 时用 --workspace <id|name>（或 NONTICA_WORKSPACE）指定；只有一个时自动选用
+./bin/nontica workspace list
+./bin/nontica project list [--workspace personal]
+./bin/nontica project update shop --default-agent "" --instruction-file docs/CONVENTIONS.md   # --default-agent "" 清除
+./bin/nontica project delete shop                                # 级联删除其 task / issue / 消息；有活跃任务 → 409
+./bin/nontica workspace delete personal                         # 级联删除 project / agent / task / issue / 消息；有活跃任务 → 409
 ```
+
+## 概念：workspace 与 project
+
+- **workspace**：一个人的隔离空间——agent 池、project、task / issue 都归它所有。server 启动**不会**预建 workspace；首次使用先 `workspace create`（桌面端首次打开会引导创建）。MVP 可多开、可切换，但**不是安全边界**：`HUMAN_TOKEN` 仍是 server 级静态 token，没有成员 / 邀请 / 按 workspace 的鉴权。
+- **project**：workspace 下的一个代码目录（`root_path`），承载项目级默认配置：`default_agent_id`、`instruction`（agent 指令之后、任务简报之前注入 pi 的 system prompt）、`context_files`（与任务级上下文文件合并写到 `<root_path>/.nontica/context/`，同路径任务级覆盖）。同一 workspace 内 `root_path` 唯一。
+- **task / issue 必须属于一个 project**，`cwd` 不再由用户填写，恒等于 `project.root_path`（server 端派生；请求体里出现 `cwd` 键一律 400）。agent 的选取顺序：显式 `agent_id` → `project.default_agent_id` → 该 workspace 的 Nino（没有则懒创建）。`root_path` 的**存在性不在创建时校验**（server 与 CLI 都只检查绝对路径），目录不存在时由 daemon 在任务启动前以 `project root_path does not exist on this runtime` 失败。
+- 删除为级联：删 workspace 删掉它的 project / agent（含 Nino）/ task / issue / 消息；删 project 删掉它的 task / issue / 消息。任一处还有 queued / dispatched / running 的任务时 409，先取消。
+- daemon runtime（`agent_runtime`）全局共享，不按 workspace 划分；`/api/daemon/*` 路由不变。
 
 `issue` 的状态流：`open` →（任一 run 被领取）→ `in_progress` →（所有 run 结束且最后一次成功）→ `in_review` →（人工）→ `done`；失败的 run **不会**把 issue 退回 `open`，issue 停在 `in_progress` 等人决定。删 issue 只解除 run 的关联（`issue_id` 置空），run 本身保留。
 
@@ -90,23 +108,31 @@ mkdir -p ~/.nontica && cp /tmp/nontica.yaml ~/.nontica/config.yaml
 
 | 方法/路径 | 说明 |
 |---|---|
-| `POST /api/agents` `{name, model?, thinking_level?, runtime_id?, max_concurrent_tasks?, instruction?}` | 建 agent；`model`/`thinking_level` 留空用 pi 默认；`instruction` 为 agent 指令（system prompt 追加段，随每个任务注入 pi） |
-| `PATCH /api/agents/{id}` `{name?, model?, thinking_level?, runtime_id?, max_concurrent_tasks?, instruction?}` | 部分更新 agent：字段全部可选，不出现 = 不改；`instruction: ""` 清空指令；`runtime_id: ""` 解绑 runtime；成功返回更新后的 agent 并广播 `ui:agent` |
-| `DELETE /api/agents/{id}` | 删除 agent → 204 并广播 `ui:agent_deleted`。只能删「空闲」agent：工作区 agent（`system_key='nino'`，默认名 Nino）不可删 → 409 `workspace agent cannot be deleted`（无 `agent_id` 的任务会自动用到它）；`POST /api/agents/nino` 幂等 bootstrap（首次 201 + 广播 `ui:agent`，已存在 200）；有 queued / dispatched / running 任务时 409（这些任务之后永远不会被领取，先 cancel）。历史任务保留 `agent_id` |
-| `GET /api/agents` / `GET /api/runtimes` | 列表 |
-| `POST /api/tasks` `{prompt, cwd, agent_id?, model?, thinking_level?, priority?, context_files?}` | 入队；`agent_id` 空时自动用/建工作区 agent（Nino）；`context_files: [{path, content_base64}]` 为任务级上下文文件（≤ 20 个、单个 ≤ 1 MiB、合计 ≤ 8 MiB，`path` 相对），daemon 在 agent 启动前写到 `<cwd>/.nontica/context/`，响应只回 `[{path, size}]` |
-| `GET /api/tasks?status=&agent_id=&issue_id=` / `GET /api/tasks/{id}` | 查询；task 响应含 `issue_id`（不在 issue 下时省略） |
-| `POST /api/issues` `{title, cwd, description?, default_agent_id?, context_files?}` | 建 issue（`open`）；`description` 只存在 issue 上，**不会**进任何 run 的 prompt |
-| `POST /api/issues/{id}/runs` `{prompt, agent_id?, model?, thinking_level?, cwd?, context_files?}` | 在 issue 下入队一个 run：缺省字段继承 issue 的 `default_agent_id` / `cwd` / `context_files`；响应即 task |
-| `GET /api/issues?status=` / `GET /api/issues/{id}` | 列表 / 详情（详情含 `runs`，按创建顺序） |
-| `PATCH /api/issues/{id}` `{title?, description?, default_agent_id?, cwd?, status?}` | 改 issue；`status` 只允许人工转移 `in_review→done|open`、`done→open`，其余 409；成功广播 `ui:issue` |
-| `DELETE /api/issues/{id}` | 删除 → 204 并广播 `ui:issue_deleted`；有 queued/dispatched/running 的 run 时 409；已结束的 run 保留，`issue_id` 置空 |
-| `GET /api/tasks/{id}/messages?after_seq=` | 事件流（text / thinking / tool_use / tool_result / status / error） |
-| `POST /api/tasks/{id}/cancel` | 取消 |
-| `POST /api/tasks/{id}/steer` `{message}` | 插话（任务须 running） |
-| `GET /api/ws` | 人类侧实时推送（WebSocket）：连接后先收 `ui:snapshot`，之后收 `ui:task` / `ui:messages` / `ui:runtime` / `ui:agent` / `ui:issue` 增量；上行仅 `ui:subscribe {task_id, after_seq}` 与 `ui:pong` |
+所有 workspace 相关路由都在 `/api/workspaces/{workspace_id}/…` 下（下表记作 `…/`）；`{workspace_id}` 不是 UUID → 400 `invalid workspace id`，不存在 → 404 `workspace not found`，子资源不属于该 workspace → 404（不泄露存在性）。顶层 `/api/tasks` / `/api/issues` / `/api/agents` / `/api/runtimes` / `/api/ws` 已移除（404）。
 
-`/api/ws` 的鉴权同上，但浏览器 `WebSocket` 不能带 header，所以也接受 `?token=`（与 header 等价）。握手前校验 Origin：只放行回环地址、`file://`（打包后的桌面应用）与无 Origin 的非浏览器客户端。桌面应用的全部实时数据都来自这条通道，**不做 HTTP 轮询**。
+| 方法/路径 | 说明 |
+|---|---|
+| `GET /api/workspaces` / `POST /api/workspaces {name}` | 列表 / 创建（`name` 非空、trim、唯一 → 重复 409 `workspace name already exists`）；server 启动不预建 workspace |
+| `GET/PATCH/DELETE /api/workspaces/{id}` | 详情 / 改名 / 删除。删除级联到 project / agent（含 Nino）/ task / issue / 消息，并全局广播 `ui:workspace_deleted`；有 queued / dispatched / running 任务 → 409 `workspace has active tasks` |
+| `GET/POST .../projects` `{name, root_path, default_agent_id?, instruction?, context_files?}` | 列表 / 创建。`root_path` 须为绝对路径（`filepath.Clean`、去尾斜杠）但**不检查目录存在**；同 workspace 重复 → 409 `project root_path already exists`；`default_agent_id` 须属于本 workspace → 否则 400。`context_files` 形状与限制同 task |
+| `GET/PATCH/DELETE .../projects/{id}` | 详情 / 部分更新 / 删除。PATCH：不出现 = 不改；`default_agent_id: ""` 清除；`context_files` 键出现即整体替换（`[]` 清空）。删除级联到 task / issue / 消息，全局广播 `ui:project_deleted`；有活跃任务 → 409 `project has active tasks`。创建 / 更新成功全局广播 `ui:project` |
+| `GET/POST .../agents` `{name, model?, thinking_level?, runtime_id?, max_concurrent_tasks?, instruction?}` | 列表（Nino 置顶）/ 建 agent（归属当前 workspace）；`model`/`thinking_level` 留空用 pi 默认；`instruction` 为 agent 指令（system prompt 追加段，随每个任务注入 pi） |
+| `PATCH/DELETE .../agents/{id}` | `PATCH {name?, model?, thinking_level?, runtime_id?, max_concurrent_tasks?, instruction?}`：字段全部可选，不出现 = 不改；`instruction: ""` 清空指令；`runtime_id: ""` 解绑 runtime；成功返回更新后的 agent 并广播 `ui:agent`。`DELETE` → 204 并广播 `ui:agent_deleted`：只能删「空闲」agent——工作区 agent（`system_key='nino'`，默认名 Nino）不可删 → 409 `workspace agent cannot be deleted`（无 `agent_id` 的任务会自动用到它）；有 queued / dispatched / running 任务时 409（这些任务之后永远不会被领取，先 cancel）。删除同时把它从所有 project 的 `default_agent_id` 上摘掉；历史任务保留 `agent_id` |
+| `POST .../agents/nino` | 幂等 bootstrap 本 workspace 的 Nino（首次 201 + 广播 `ui:agent`，已存在 200）；每个 workspace 各有一个 |
+| `GET .../runtimes` | runtime 列表（runtime 全局共享，挂在 workspace 下只是路径一致） |
+| `POST .../tasks` `{project_id, prompt, agent_id?, model?, thinking_level?, priority?, context_files?}` | 入队。`project_id` 必填；server 派生 `cwd = project.root_path`、`workspace_id`；`agent_id` 缺省取 `project.default_agent_id`，再退回本 workspace 的 Nino（懒创建）；请求体出现 `cwd` 键 → 400 `cwd is derived from project; send project_id instead`。`context_files: [{path, content_base64}]` 为任务级上下文文件（≤ 20 个、单个 ≤ 1 MiB、合计 ≤ 8 MiB，`path` 相对），与 project 的上下文文件合并后由 daemon 在 agent 启动前写到 `<cwd>/.nontica/context/`，响应只回 `[{path, size}]` |
+| `GET .../tasks?status=&agent_id=&issue_id=&project_id=` / `GET .../tasks/{id}` | 查询（只含本 workspace）；task 响应含 `workspace_id` / `project_id` 与 `issue_id`（不在 issue 下时省略） |
+| `POST .../issues` `{title, project_id, description?, default_agent_id?, context_files?}` | 建 issue（`open`）；`project_id` 必填、`cwd` 派生；`description` 只存在 issue 上，**不会**进任何 run 的 prompt |
+| `POST .../issues/{id}/runs` `{prompt, agent_id?, model?, thinking_level?, context_files?}` | 在 issue 下入队一个 run：固定跑在 issue 的 project 目录，缺省字段继承 issue 的 `default_agent_id` / `context_files`；响应即 task |
+| `GET .../issues?status=` / `GET .../issues/{id}` | 列表 / 详情（详情含 `runs`，按创建顺序） |
+| `PATCH .../issues/{id}` `{title?, description?, default_agent_id?, status?}` | 改 issue；`status` 只允许人工转移 `in_review→done|open`、`done→open`，其余 409；成功广播 `ui:issue` |
+| `DELETE .../issues/{id}` | 删除 → 204 并广播 `ui:issue_deleted`；有 queued/dispatched/running 的 run 时 409；已结束的 run 保留，`issue_id` 置空 |
+| `GET .../tasks/{id}/messages?after_seq=` | 事件流（text / thinking / tool_use / tool_result / status / error） |
+| `POST .../tasks/{id}/cancel` | 取消 |
+| `POST .../tasks/{id}/steer` `{message}` | 插话（任务须 running） |
+| `GET .../ws` | 人类侧实时推送（WebSocket，按 workspace）：连接后先收 `ui:snapshot {workspace_id, tasks, runtimes, agents, issues, projects}`，之后收 `ui:task` / `ui:messages` / `ui:runtime` / `ui:agent` / `ui:issue` 增量（只推本 workspace 的事件）；`ui:workspace` / `ui:workspace_deleted` / `ui:project` / `ui:project_deleted` 为全局广播（切换器需要看到别的 workspace 的增删）。上行仅 `ui:subscribe {task_id, after_seq}`（task 不属于本 workspace → 回放为空）与 `ui:pong` |
+
+`…/ws` 的鉴权同上，但浏览器 `WebSocket` 不能带 header，所以也接受 `?token=`（与 header 等价）。握手前校验 Origin：只放行回环地址、`file://`（打包后的桌面应用）与无 Origin 的非浏览器客户端。桌面应用的全部实时数据都来自这条通道，**不做 HTTP 轮询**。
 
 daemon API（`Authorization: Bearer <DAEMON_TOKEN>`）与 WS 协议见 `internal/protocol/messages.go`。
 
@@ -143,7 +169,7 @@ daemon（`~/.nontica/config.yaml`，CLI 可用 `NONTICA_SERVER_URL` / `NONTICA_D
 ## 桌面应用
 
 `desktop/` 是一个 Electron 应用（React 19 + [`@non/ui`](https://github.com/Nondirectional/non-ui-kit) + Tailwind v4），
-所有任务 / 消息 / runtime 状态都经 `GET /api/ws` 推送，界面不做轮询。右上「任务 | Issues | Agents」切换主视图：Issues 页把「人写的需求单」和它下面的多次 run 放在一起（左列表按状态筛选，右侧 run 时间线可展开 transcript、发起 follow-up run、在 `in_review` 时验收 / 打回）；issue 的状态由 server 根据 run 推导（open → in_progress → in_review → done），界面只提供人工转移按钮。Agents 页可新建 / 编辑 agent（名称、指令、默认模型、thinking、绑定 runtime、并发上限、agent 级 skills / MCP 服务器、「启用 MCP」「继承 Pi MCP」开关）并删除空闲 agent，保存后由 `ui:agent` / `ui:agent_deleted` 推送即时刷新。新建任务对话框可附带「上下文文件」（文件选择器多选或拖放；单个 ≤ 1 MiB、最多 20 个），任务开始前写到 `<cwd>/.nontica/context/`，与 CLI `task create --context` 落盘规则一致。两种连接模式（右上「连接设置」随时切换）：
+所有任务 / 消息 / runtime / project 状态都经 `GET /api/workspaces/{id}/ws` 推送，界面不做轮询。首次打开 server 里没有 workspace 时显示「创建你的第一个 workspace」引导页；之后顶栏左侧有 workspace 切换器（列出 / 新建 / 切换，选中的 id 存 `localStorage`，切换即重连 WS 并清空当前选中项）。右上「任务 | Issues | Agents | 项目」切换主视图：「项目」页列出本 workspace 的 project（名称 / 路径 / 默认 agent / 上下文文件数），新建 / 编辑对话框含 `root_path`（本机托管 server 时会对不存在的目录给出提示，但不阻止保存）、默认 agent、instruction 与上下文文件；新建任务 / issue 对话框里是必选的「项目」下拉，不再有 cwd 输入框，task / issue 详情显示所属项目。Issues 页把「人写的需求单」和它下面的多次 run 放在一起（左列表按状态筛选，右侧 run 时间线可展开 transcript、发起 follow-up run、在 `in_review` 时验收 / 打回）；issue 的状态由 server 根据 run 推导（open → in_progress → in_review → done），界面只提供人工转移按钮。Agents 页可新建 / 编辑 agent（名称、指令、默认模型、thinking、绑定 runtime、并发上限、agent 级 skills / MCP 服务器、「启用 MCP」「继承 Pi MCP」开关）并删除空闲 agent，保存后由 `ui:agent` / `ui:agent_deleted` 推送即时刷新。新建任务对话框可附带「上下文文件」（文件选择器多选或拖放；单个 ≤ 1 MiB、最多 20 个），任务开始前写到 `<root_path>/.nontica/context/`，与 CLI `task create --context` 落盘规则一致。两种连接模式（右上「连接设置」随时切换）：
 
 | 模式 | `desktop.json` | 行为 |
 |---|---|---|
@@ -228,7 +254,7 @@ pnpm -C desktop typecheck && pnpm -C desktop test  # 桌面应用质量门
 
 ```
 cmd/server           HTTP server（人类 API + daemon API + WS hub 装配 + runtime sweeper）
-cmd/nontica          CLI：daemon start / daemon autostart / task / agent / runtime
+cmd/nontica          CLI：daemon start / daemon autostart / workspace / project / task / issue / agent / runtime
 cmd/migrate          编号 SQL 迁移执行器
 internal/handler     HTTP handlers（含 /api/daemon/ws）
 internal/service     claim 事务、fail + retry
@@ -252,9 +278,9 @@ deploy/docker-compose.yml
 - 开机即启动（无人登录）需要 `loginctl enable-linger $USER`，enable 只提示不代做。
 - daemon 自身 SIGTERM 导致的 abort 归为 `agent_error`，不自动重试。
 - 插话的 WS 唤醒是「尽力而为」：路由到具体任务时毫秒级拉取；WS 断开或服务端无法路由时退回 30s 轮询兜底。
-- 单 workspace、静态 token；无 JWT / 多租户。
+- workspace 是命名空间而非安全边界：可多开、可切换，但 token 仍是 server 级静态值，无按 workspace 的鉴权 / 成员 / 邀请，无 JWT / 多租户。
 - 仅支持 pi 作为执行后端。
-- 任务在 `cwd` 原地执行：应用不建、不删 git worktree 与分支（v1 的自动 worktree 已移除）。同一仓库并发任务会互相干扰；需要隔离请把 `cwd` 指向已建好的 worktree，或在 agent 指令里让 agent 自己开。
+- 任务在 project 的 `root_path` 原地执行（`cwd` 由 server 派生，不可指定）：应用不建、不删 git worktree 与分支（v1 的自动 worktree 已移除）。同一仓库并发任务会互相干扰；需要隔离请另建一个 `root_path` 指向已建好 worktree 的 project，或在 agent 指令里让 agent 自己开。
 - agent 指令（system prompt 追加段）已支持：建 / 改 agent 时带 `instruction`（`POST /api/agents` / `PATCH /api/agents/{id}`，CLI 对应 `--instruction` / `--instruction-file`），daemon 每个任务以 `--append-system-prompt` 注入。
 - agent 配置变更（含指令）只对新领取的任务生效，运行中任务不受影响。
 - 任务上下文文件写在 `<cwd>/.nontica/context/`，任务结束后不清理；应用不会改 `.gitignore`，请自行把 `.nontica/` 加入 `.gitignore` 或全局 excludes。

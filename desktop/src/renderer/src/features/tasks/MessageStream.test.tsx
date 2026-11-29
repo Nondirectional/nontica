@@ -11,6 +11,8 @@ import { MessageStream } from './MessageStream'
 import type { Message } from '../../../../shared/protocol'
 import { realtimeStore } from '../../store/realtime'
 
+const WID = '11111111-1111-4111-8111-111111111111'
+
 // Hoisted mocks: vi.mock factories run before imports, so any referenced
 // binding must come from vi.hoisted.
 const { toastSpies } = vi.hoisted(() => ({
@@ -31,7 +33,7 @@ vi.mock('@non/ui', async (importOriginal) => {
 })
 
 function pushMessages(taskId: string, messages: Message[]): void {
-  realtimeStore.applySnapshot({ tasks: [], runtimes: [], agents: [] })
+  realtimeStore.applySnapshot({ workspace_id: WID, tasks: [], runtimes: [], agents: [] })
   realtimeStore.appendMessages(taskId, messages)
 }
 
@@ -196,7 +198,7 @@ describe('MessageStream transcript rendering', () => {
   })
 
   it('shows 暂无消息 when the task has no messages', () => {
-    realtimeStore.applySnapshot({ tasks: [], runtimes: [], agents: [] })
+    realtimeStore.applySnapshot({ workspace_id: WID, tasks: [], runtimes: [], agents: [] })
     render(<MessageStream taskId="t-empty" />)
     expect(screen.getByText('暂无消息')).toBeInTheDocument()
   })

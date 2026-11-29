@@ -2,12 +2,26 @@
 // ordering and selector reference stability.
 
 import { describe, expect, it, vi } from 'vitest'
-import { RealtimeStore, mergeMessages, sortTasks, isTaskActive, maxSeq, sortIssues } from './realtime'
-import type { Agent, Issue, Message, Runtime, Task } from '../../../shared/protocol'
+import {
+  RealtimeStore,
+  mergeMessages,
+  sortTasks,
+  isTaskActive,
+  maxSeq,
+  sortIssues,
+  sortProjects,
+  WORKSPACE_STORAGE_KEY,
+} from './realtime'
+import type { Agent, Issue, Message, Project, Runtime, Task, Workspace } from '../../../shared/protocol'
+
+const WID_A = '11111111-1111-4111-8111-111111111111'
+const WID_B = '22222222-2222-4222-8222-222222222222'
 
 function task(partial: Partial<Task> & { id: string }): Task {
   return {
     agent_id: 'agent-1',
+    workspace_id: WID_A,
+    project_id: 'p1',
     source: 'api',
     status: 'queued',
     priority: 0,
@@ -43,6 +57,7 @@ const runtime = (id: string, status: string): Runtime => ({
 
 const agent = (id: string, name = 'coder'): Agent => ({
   id,
+  workspace_id: WID_A,
   name,
   provider: 'pi',
   max_concurrent_tasks: 4,
@@ -56,12 +71,32 @@ const agent = (id: string, name = 'coder'): Agent => ({
 
 const issue = (id: string, status: Issue['status'] = 'open', updatedAt = '2026-11-28T10:00:00Z'): Issue => ({
   id,
+  workspace_id: WID_A,
+  project_id: 'p1',
   title: 'issue',
   description: '',
   status,
   cwd: '/tmp',
   created_at: '2026-11-28T10:00:00Z',
   updated_at: updatedAt,
+})
+
+const workspace = (id: string, name = 'main'): Workspace => ({
+  id,
+  name,
+  created_at: '2026-11-29T00:00:00Z',
+  updated_at: '2026-11-29T00:00:00Z',
+})
+
+const project = (id: string, workspaceId = WID_A, createdAt = '2026-11-29T01:00:00Z'): Project => ({
+  id,
+  workspace_id: workspaceId,
+  name: `proj-${id}`,
+  root_path: `/repo/${id}`,
+  default_agent_id: null,
+  instruction: '',
+  created_at: createdAt,
+  updated_at: createdAt,
 })
 
 describe('issues', () => {
@@ -85,9 +120,16 @@ describe('issues', () => {
   it('snapshot without issues (older server) yields an empty map, with issues replaces it', () => {
     const store = new RealtimeStore()
     store.upsertIssue(issue('i1'))
-    store.applySnapshot({ tasks: [], runtimes: [], agents: [] })
+    store.setCurrentWorkspace(WID_A)
+    store.applySnapshot({ workspace_id: WID_A, tasks: [], runtimes: [], agents: [] })
     expect(store.getIssues()).toEqual([])
-    store.applySnapshot({ tasks: [], runtimes: [], agents: [], issues: [issue('i2'), issue('i3')] })
+    store.applySnapshot({
+      workspace_id: WID_A,
+      tasks: [],
+      runtimes: [],
+      agents: [],
+      issues: [issue('i2'), issue('i3')],
+    })
     expect(store.getIssues().map((i) => i.id).sort()).toEqual(['i2', 'i3'])
   })
 
@@ -126,15 +168,75 @@ describe('issues', () => {
 describe('snapshot replacement', () => {
   it('replaces all maps and keeps messages', () => {
     const store = new RealtimeStore()
+    store.setCurrentWorkspace(WID_A)
     store.upsertTask(task({ id: 'old' }))
     store.appendMessages('t1', [msg(1)])
-    store.applySnapshot({ tasks: [task({ id: 'new' })], runtimes: [runtime('r1', 'online')], agents: [agent('a1')] })
+    store.applySnapshot({
+      workspace_id: WID_A,
+      tasks: [task({ id: 'new' })],
+      runtimes: [runtime('r1', 'online')],
+      agents: [agent('a1')],
+    })
 
     expect([...store.getTasks().map((t) => t.id)]).toEqual(['new'])
     expect(store.getRuntimes().map((r) => r.id)).toEqual(['r1'])
     expect(store.getAgents().map((a) => a.id)).toEqual(['a1'])
     // transcripts survive: they arrive via ui:messages / subscribe
     expect(store.getMessages('t1').map((m) => m.seq)).toEqual([1])
+  })
+
+  it('drops a snapshot whose workspace_id does not match the current selection', () => {
+    const store = new RealtimeStore()
+    store.setCurrentWorkspace(WID_A)
+    store.upsertTask(task({ id: 'mine' }))
+    store.applySnapshot({
+      workspace_id: WID_B,
+      tasks: [task({ id: 'theirs' })],
+      runtimes: [],
+      agents: [agent('a-foreign')],
+    })
+    // Nothing from the foreign frame leaked in.
+    expect(store.getTasks().map((t) => t.id)).toEqual(['mine'])
+    expect(store.getAgents()).toEqual([])
+  })
+
+  it('accepts the workspace_id of the current selection and merges its projects', () => {
+    const store = new RealtimeStore()
+    store.setCurrentWorkspace(WID_A)
+    store.applySnapshot({
+      workspace_id: WID_A,
+      tasks: [],
+      runtimes: [],
+      agents: [],
+      projects: [project('p1')],
+    })
+    expect(store.getProjects().map((p) => p.id)).toEqual(['p1'])
+    // A stale frame for the old workspace must not clobber the new one's rows.
+    store.setCurrentWorkspace(WID_B)
+    store.applySnapshot({
+      workspace_id: WID_A,
+      tasks: [task({ id: 'stale' })],
+      runtimes: [],
+      agents: [],
+      projects: [],
+    })
+    expect(store.getTasks()).toEqual([])
+  })
+
+  it('reconciles the snapshot workspace\'s projects and keeps other workspaces\' rows', () => {
+    const store = new RealtimeStore()
+    store.setCurrentWorkspace(WID_A)
+    store.upsertProject(project('p-gone'))
+    store.upsertProject({ ...project('p-b'), workspace_id: WID_B })
+    store.applySnapshot({
+      workspace_id: WID_A,
+      tasks: [],
+      runtimes: [],
+      agents: [],
+      projects: [project('p-kept')],
+    })
+    expect(store.getProjects().map((p) => p.id).sort()).toEqual(['p-b', 'p-kept'])
+    expect(store.getCurrentProjects().map((p) => p.id)).toEqual(['p-kept'])
   })
 })
 
@@ -162,7 +264,8 @@ describe('upserts', () => {
 
   it('removeAgent drops the row and is a no-op for unknown ids', () => {
     const store = new RealtimeStore()
-    store.applySnapshot({ tasks: [], runtimes: [], agents: [agent('a1', 'reviewer')] })
+    store.setCurrentWorkspace(WID_A)
+    store.applySnapshot({ workspace_id: WID_A, tasks: [], runtimes: [], agents: [agent('a1', 'reviewer')] })
     expect(store.getAgents().map((a) => a.id)).toEqual(['a1'])
     store.removeAgent('missing')
     expect(store.getAgents().map((a) => a.id)).toEqual(['a1'])
@@ -246,6 +349,94 @@ describe('task ordering (activity first, then newest)', () => {
     const out = sortTasks(input)
     expect(out.map((t) => t.id)).toEqual(['a', 'b'])
     expect(input.map((t) => t.id)).toEqual(['b', 'a'])
+  })
+})
+
+describe('workspaces / projects / switching', () => {
+  it('upsertWorkspace keeps rows sorted by name for the switcher', () => {
+    const store = new RealtimeStore()
+    store.upsertWorkspace(workspace(WID_B, 'zeta'))
+    store.upsertWorkspace(workspace(WID_A, 'alpha'))
+    store.upsertWorkspace(workspace(WID_A, 'alpha')) // idempotent upsert
+    expect(store.getWorkspaces().map((w) => w.name)).toEqual(['alpha', 'zeta'])
+    expect(store.getWorkspaces()).toBe(store.getWorkspaces())
+  })
+
+  it('removeWorkspace drops the row and cascades its projects locally', () => {
+    const store = new RealtimeStore()
+    store.upsertWorkspace(workspace(WID_A))
+    store.upsertWorkspace(workspace(WID_B, 'other'))
+    store.upsertProject(project('p-a', WID_A))
+    store.upsertProject(project('p-b', WID_B))
+    store.removeWorkspace(WID_A)
+    expect(store.getWorkspaces().map((w) => w.id)).toEqual([WID_B])
+    expect(store.getProjects().map((p) => p.id)).toEqual(['p-b'])
+    store.removeWorkspace('missing')
+  })
+
+  it('setCurrentWorkspace persists the id and clears workspace-scoped maps', () => {
+    const store = new RealtimeStore()
+    store.setCurrentWorkspace(WID_A)
+    store.upsertTask(task({ id: 't1' }))
+    store.appendMessages('t1', [msg(1)])
+    store.upsertAgent(agent('a1'))
+    store.upsertIssue(issue('i1'))
+    store.selectTask('t1')
+    store.selectIssue('i1')
+    store.upsertProject(project('p-a', WID_A))
+
+    store.setCurrentWorkspace(WID_B)
+    expect(store.getCurrentWorkspaceId()).toBe(WID_B)
+    expect(window.localStorage.getItem(WORKSPACE_STORAGE_KEY)).toBe(WID_B)
+    // Everything scoped to the old workspace is gone…
+    expect(store.getTasks()).toEqual([])
+    expect(store.getAgents()).toEqual([])
+    expect(store.getIssues()).toEqual([])
+    expect(store.getSelectedTaskId()).toBeNull()
+    expect(store.getSelectedIssueId()).toBeNull()
+    expect(store.getMessages('t1')).toEqual([])
+    // Projects are global metadata: the old workspace's row survives in the
+    // full map, but the current workspace now has none.
+    expect(store.getProjects().map((p) => p.id)).toEqual(['p-a'])
+    expect(store.getCurrentProjects()).toEqual([])
+  })
+
+  it('getCurrentProjects filters by the current workspace and stays sorted', () => {
+    const store = new RealtimeStore()
+    store.setCurrentWorkspace(WID_A)
+    store.upsertProject(project('p-old', WID_A, '2026-11-28T00:00:00Z'))
+    store.upsertProject(project('p-new', WID_A, '2026-11-29T00:00:00Z'))
+    store.upsertProject(project('p-other', WID_B, '2026-11-30T00:00:00Z'))
+    expect(store.getCurrentProjects().map((p) => p.id)).toEqual(['p-new', 'p-old'])
+    expect(store.getProjects().map((p) => p.id)).toEqual(['p-other', 'p-new', 'p-old'])
+  })
+
+  it('the workspace id survives a reload from localStorage and reset() clears it', () => {
+    window.localStorage.setItem(WORKSPACE_STORAGE_KEY, WID_B)
+    const store = new RealtimeStore()
+    expect(store.getCurrentWorkspaceId()).toBe(WID_B)
+    store.reset()
+    expect(store.getCurrentWorkspaceId()).toBeNull()
+    expect(window.localStorage.getItem(WORKSPACE_STORAGE_KEY)).toBeNull()
+  })
+
+  it('sortProjects is newest-first and stable', () => {
+    const sorted = sortProjects([
+      project('a', WID_A, '2026-11-28T00:00:00Z'),
+      project('b', WID_A, '2026-11-30T00:00:00Z'),
+      project('c', WID_A, '2026-11-30T00:00:00Z'),
+    ])
+    expect(sorted.map((p) => p.id)).toEqual(['b', 'c', 'a'])
+  })
+
+  it('upsertProject / removeProject keep the map consistent', () => {
+    const store = new RealtimeStore()
+    store.upsertProject(project('p1'))
+    store.upsertProject({ ...project('p1'), name: 'renamed' })
+    expect(store.getProject('p1')?.name).toBe('renamed')
+    store.removeProject('p1')
+    expect(store.getProject('p1')).toBeNull()
+    store.removeProject('missing')
   })
 })
 

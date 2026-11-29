@@ -104,6 +104,7 @@ const runtimeBox: Runtime = {
 }
 const boundAgent: Agent = {
   id: 'ag-1',
+  workspace_id: '11111111-1111-4111-8111-111111111111',
   name: 'coder',
   provider: 'pi',
   skills: [],
@@ -124,8 +125,40 @@ const ninoAgent: Agent = {
   runtime_id: undefined,
 }
 
+const WID = '11111111-1111-4111-8111-111111111111'
+
+const project = (id = 'p1', name = '主仓库', rootPath = '/work/repo') => ({
+  id,
+  workspace_id: WID,
+  name,
+  root_path: rootPath,
+  default_agent_id: null,
+  instruction: '',
+  created_at: '2026-11-29T01:00:00Z',
+  updated_at: '2026-11-29T01:00:00Z',
+})
+
 function emptySnapshot(): void {
-  realtimeStore.applySnapshot({ tasks: [], runtimes: [], agents: [], issues: [] })
+  realtimeStore.applySnapshot({ workspace_id: WID, tasks: [], runtimes: [], agents: [], issues: [] })
+}
+
+/** Snapshot helpers that keep the seeded project (the form requires one). */
+function snapshotWith(agents: Agent[], runtimes: Runtime[] = []): void {
+  realtimeStore.applySnapshot({
+    workspace_id: WID,
+    tasks: [],
+    runtimes,
+    agents,
+    issues: [],
+    projects: [project()],
+  })
+}
+
+/** Every dialog test needs a workspace + at least one project: the form is
+ *  required to pick one before submit. */
+function seedProject(...projects: ReturnType<typeof project>[]): void {
+  realtimeStore.setCurrentWorkspace(WID)
+  for (const p of projects.length > 0 ? projects : [project()]) realtimeStore.upsertProject(p)
 }
 
 /** The model field is a searchable Select (role=combobox); options mount in a
@@ -142,6 +175,7 @@ async function pickModel(label: string | RegExp): Promise<void> {
 beforeEach(() => {
   cleanup()
   emptySnapshot()
+  seedProject()
   createTaskMock.mockReset()
   createTaskMock.mockResolvedValue({ task_id: 't-new' })
   toastError.mockReset()
@@ -179,15 +213,13 @@ describe('NewTaskDialog', () => {
     renderDialog()
     const textarea = screen.getByLabelText(/任务描述/)
     fireEvent.change(textarea, { target: { value: '跑一遍测试' } })
-    const cwd = screen.getByLabelText(/工作目录/)
-    fireEvent.change(cwd, { target: { value: '/tmp/project' } })
     fireEvent.keyDown(textarea, { key: 'Enter', metaKey: true })
     await vi.waitFor(() => {
       expect(createTaskMock).toHaveBeenCalledTimes(1)
     })
     expect(createTaskMock).toHaveBeenCalledWith({
       prompt: '跑一遍测试',
-      cwd: '/tmp/project',
+      project_id: 'p1',
       agent_id: '',
       model: '',
       thinking_level: 'medium',
@@ -195,10 +227,9 @@ describe('NewTaskDialog', () => {
   })
 
   it('defaults the agent to Nino when the store has the workspace agent', async () => {
-    realtimeStore.applySnapshot({ tasks: [], runtimes: [], agents: [ninoAgent, boundAgent], issues: [] })
+    snapshotWith([ninoAgent, boundAgent])
     renderDialog()
     fireEvent.change(screen.getByLabelText(/任务描述/), { target: { value: '交给 Nino' } })
-    fireEvent.change(screen.getByLabelText(/工作目录/), { target: { value: '/w' } })
     fireEvent.click(screen.getByRole('button', { name: '创建' }))
     await vi.waitFor(() => {
       expect(createTaskMock).toHaveBeenCalledTimes(1)
@@ -207,7 +238,7 @@ describe('NewTaskDialog', () => {
   })
 
   it('keeps 不指定 when the store has no workspace agent', () => {
-    realtimeStore.applySnapshot({ tasks: [], runtimes: [], agents: [boundAgent], issues: [] })
+    snapshotWith([boundAgent])
     renderDialog()
     // Only the generic agents appear in the list; no auto-selection happens
     // (the trigger shows the placeholder, not a picked agent).
@@ -229,7 +260,7 @@ describe('NewTaskDialog', () => {
   })
 
   it('does not override a user-picked agent with the auto-selection', async () => {
-    realtimeStore.applySnapshot({ tasks: [], runtimes: [], agents: [ninoAgent, boundAgent], issues: [] })
+    snapshotWith([ninoAgent, boundAgent])
     renderDialog()
     // Nino is auto-selected; the user switches to coder.
     fireEvent.click(screen.getByRole('combobox', { name: 'Agent' }))
@@ -248,7 +279,7 @@ describe('NewTaskDialog', () => {
   })
 
   it('lets the user switch back from Nino to 不指定 and submits agent_id \'\'', async () => {
-    realtimeStore.applySnapshot({ tasks: [], runtimes: [], agents: [ninoAgent, boundAgent], issues: [] })
+    snapshotWith([ninoAgent, boundAgent])
     renderDialog()
     // Nino is auto-selected; the user explicitly picks 不指定 (NO_AGENT sentinel:
     // a bare '' SelectItem is unreachable on the Radix path).
@@ -258,7 +289,6 @@ describe('NewTaskDialog', () => {
       expect(screen.getByRole('combobox', { name: 'Agent' }).textContent).not.toContain('Nino')
     })
     fireEvent.change(screen.getByLabelText(/任务描述/), { target: { value: 'no agent' } })
-    fireEvent.change(screen.getByLabelText(/工作目录/), { target: { value: '/w' } })
     fireEvent.click(screen.getByRole('button', { name: '创建' }))
     await vi.waitFor(() => {
       expect(createTaskMock).toHaveBeenCalledTimes(1)
@@ -267,21 +297,20 @@ describe('NewTaskDialog', () => {
   })
 
   it('carries the model field through submit (picked from the runtime list)', async () => {
-    realtimeStore.applySnapshot({ tasks: [], runtimes: [runtimeWithModels], agents: [], issues: [] })
+    snapshotWith([], [runtimeWithModels])
     renderDialog()
     fireEvent.change(screen.getByLabelText(/任务描述/), { target: { value: 'do it' } })
-    fireEvent.change(screen.getByLabelText(/工作目录/), { target: { value: '/w' } })
     await pickModel('auto · Magpie Auto · 128K')
     expect(modelCombobox()).toHaveTextContent('auto · Magpie Auto · 128K')
     fireEvent.click(screen.getByRole('button', { name: '创建' }))
     await vi.waitFor(() => {
       expect(createTaskMock).toHaveBeenCalledTimes(1)
     })
-    expect(createTaskMock.mock.calls[0][0]).toMatchObject({ prompt: 'do it', cwd: '/w', model: 'magpie/auto' })
+    expect(createTaskMock.mock.calls[0][0]).toMatchObject({ prompt: 'do it', model: 'magpie/auto' })
   })
 
   it('model Select: "跟随 agent" is the default and sends model: ""', () => {
-    realtimeStore.applySnapshot({ tasks: [], runtimes: [runtimeWithModels], agents: [], issues: [] })
+    snapshotWith([], [runtimeWithModels])
     renderDialog()
     expect(modelCombobox()).toHaveTextContent('跟随 agent')
     expect(screen.getByText('provider/id')).toBeTruthy()
@@ -294,10 +323,12 @@ describe('NewTaskDialog', () => {
 
   it('model options follow the selected agent runtime', async () => {
     realtimeStore.applySnapshot({
+      workspace_id: WID,
       tasks: [],
       runtimes: [runtimeWithModels, runtimeBox],
       agents: [boundAgent],
       issues: [],
+      projects: [project()],
     })
     renderDialog()
     // No agent: union of online runtimes, labelled with the source runtime.
@@ -318,10 +349,12 @@ describe('NewTaskDialog', () => {
 
   it('switching to an agent whose runtime lacks the picked model resets to "跟随 agent"', async () => {
     realtimeStore.applySnapshot({
+      workspace_id: WID,
       tasks: [],
       runtimes: [runtimeWithModels, runtimeBox],
       agents: [boundAgent, { ...boundAgent, id: 'ag-2', name: 'boxer', runtime_id: 'rt-2' }],
       issues: [],
+      projects: [project()],
     })
     renderDialog()
     // Pick a model only rt-1 lists while no agent is selected (union list).
@@ -340,10 +373,12 @@ describe('NewTaskDialog', () => {
 
   it('keeps the picked model when the new agent runtime also lists it', async () => {
     realtimeStore.applySnapshot({
+      workspace_id: WID,
       tasks: [],
       runtimes: [runtimeWithModels, runtimeBox],
       agents: [boundAgent, { ...boundAgent, id: 'ag-2', name: 'boxer', runtime_id: 'rt-2' }],
       issues: [],
+      projects: [project()],
     })
     renderDialog()
     // openai/gpt-5 is on both runtimes.
@@ -364,28 +399,51 @@ describe('NewTaskDialog', () => {
     expect(screen.queryByText('provider/id')).toBeNull()
   })
 
-  it('persists cwd to localStorage after a successful submit', async () => {
+  it('requires a project: blocks submit with a warning when the workspace has none', async () => {
+    // Overwrite the beforeEach seed with an empty project list.
+    realtimeStore.applySnapshot({ workspace_id: WID, tasks: [], runtimes: [], agents: [], issues: [], projects: [] })
     renderDialog()
+    expect(screen.getByRole('combobox', { name: '项目' }).textContent).toContain('暂无项目')
     fireEvent.change(screen.getByLabelText(/任务描述/), { target: { value: 'x' } })
-    fireEvent.change(screen.getByLabelText(/工作目录/), { target: { value: '/remember/me' } })
     fireEvent.click(screen.getByRole('button', { name: '创建' }))
     await vi.waitFor(() => {
-      expect(window.localStorage.getItem('nontica:last-cwd')).toBe('/remember/me')
+      expect(toastWarning).toHaveBeenCalledWith('请选择项目')
     })
+    expect(createTaskMock).not.toHaveBeenCalled()
   })
 
-  it('restores the last cwd when reopened', () => {
-    window.localStorage.setItem('nontica:last-cwd', '/last/known')
+  it('defaults to the first project and sends its id (no cwd in the payload)', async () => {
+    seedProject(project('p-a', 'Alpha'), project('p-b', 'Beta'))
     renderDialog()
-    expect(screen.getByLabelText(/工作目录/)).toHaveValue('/last/known')
+    expect(screen.getByRole('combobox', { name: '项目' }).textContent).toContain('Alpha')
+    fireEvent.change(screen.getByLabelText(/任务描述/), { target: { value: 'x' } })
+    fireEvent.click(screen.getByRole('button', { name: '创建' }))
+    await vi.waitFor(() => {
+      expect(createTaskMock).toHaveBeenCalledTimes(1)
+    })
+    expect(createTaskMock.mock.calls[0][0]).toMatchObject({ project_id: 'p-a' })
+    expect(createTaskMock.mock.calls[0][0]).not.toHaveProperty('cwd')
+  })
+
+  it('lets the user pick another project', async () => {
+    seedProject(project('p-a', 'Alpha'), project('p-b', 'Beta'))
+    renderDialog()
+    fireEvent.click(screen.getByRole('combobox', { name: '项目' }))
+    fireEvent.click(screen.getByRole('option', { name: 'Beta' }))
+    fireEvent.change(screen.getByLabelText(/任务描述/), { target: { value: 'x' } })
+    fireEvent.click(screen.getByRole('button', { name: '创建' }))
+    await vi.waitFor(() => {
+      expect(createTaskMock).toHaveBeenCalledTimes(1)
+    })
+    expect(createTaskMock.mock.calls[0][0]).toMatchObject({ project_id: 'p-b' })
   })
 })
 
 describe('NewTaskDialog context files', () => {
-  function fillPrompt(cwd = '/work/repo'): HTMLElement {
+  function fillPrompt(rootPath = '/work/repo'): HTMLElement {
+    seedProject(project('p1', '主仓库', rootPath))
     const textarea = screen.getByLabelText(/任务描述/)
     fireEvent.change(textarea, { target: { value: '用这些文件' } })
-    fireEvent.change(screen.getByLabelText(/工作目录/), { target: { value: cwd } })
     return textarea
   }
 

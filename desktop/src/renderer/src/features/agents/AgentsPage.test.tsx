@@ -41,9 +41,12 @@ vi.mock('@non/ui', async (importOriginal) => {
   }
 })
 
+const WID = '11111111-1111-4111-8111-111111111111'
+
 function agent(over: Partial<Agent> = {}): Agent {
   return {
     id: 'a-1',
+    workspace_id: WID,
     name: 'reviewer',
     provider: 'pi',
     max_concurrent_tasks: 1,
@@ -82,6 +85,7 @@ function renderPage() {
 beforeEach(() => {
   cleanup()
   realtimeStore.reset()
+  realtimeStore.setCurrentWorkspace(WID)
   deleteAgentMock.mockReset()
   deleteAgentMock.mockResolvedValue(undefined)
   toastError.mockReset()
@@ -99,7 +103,7 @@ describe('AgentsPage', () => {
   })
 
   it('renders one row per agent with inherit placeholders for unset model / thinking', () => {
-    realtimeStore.applySnapshot({ tasks: [], runtimes: [], agents: [agent({ id: 'a-1' })] })
+    realtimeStore.applySnapshot({ workspace_id: WID, tasks: [], runtimes: [], agents: [agent({ id: 'a-1' })] })
     renderPage()
     const row = screen.getByRole('row', { name: /reviewer/ })
     expect(row.textContent).toContain('继承 runtime')
@@ -109,6 +113,7 @@ describe('AgentsPage', () => {
 
   it('marks the workspace agent with a badge and shows the bound runtime device name', () => {
     realtimeStore.applySnapshot({
+      workspace_id: WID,
       tasks: [],
       runtimes: [rt],
       agents: [
@@ -125,6 +130,7 @@ describe('AgentsPage', () => {
 
   it('shows capability badges: skills count, MCP count with the enabled state', () => {
     realtimeStore.applySnapshot({
+      workspace_id: WID,
       tasks: [],
       runtimes: [],
       agents: [
@@ -143,6 +149,7 @@ describe('AgentsPage', () => {
 
   it('shows the inherit badge when mcp_inherit_pi is true', () => {
     realtimeStore.applySnapshot({
+      workspace_id: WID,
       tasks: [],
       runtimes: [],
       agents: [agent({ id: 'a-1', mcp_inherit_pi: true })],
@@ -150,12 +157,13 @@ describe('AgentsPage', () => {
     renderPage()
     expect(within(screen.getByRole('row', { name: /reviewer/ })).getByText('继承 Pi MCP')).toBeTruthy()
     // Off by default: no badge.
-    act(() => realtimeStore.applySnapshot({ tasks: [], runtimes: [], agents: [agent({ id: 'a-2', name: 'plain' })] }))
+    act(() => realtimeStore.applySnapshot({ workspace_id: WID, tasks: [], runtimes: [], agents: [agent({ id: 'a-2', name: 'plain' })] }))
     expect(screen.queryByText('继承 Pi MCP')).toBeNull()
   })
 
   it('flags an offline bound runtime', () => {
     realtimeStore.applySnapshot({
+      workspace_id: WID,
       tasks: [],
       runtimes: [{ ...rt, status: 'offline' }],
       agents: [agent({ id: 'a-1', runtime_id: 'rt-1' })],
@@ -165,7 +173,7 @@ describe('AgentsPage', () => {
   })
 
   it('opens the editor with the agent when a row is clicked', () => {
-    realtimeStore.applySnapshot({ tasks: [], runtimes: [], agents: [agent({ id: 'a-1', name: 'reviewer' })] })
+    realtimeStore.applySnapshot({ workspace_id: WID, tasks: [], runtimes: [], agents: [agent({ id: 'a-1', name: 'reviewer' })] })
     renderPage()
     fireEvent.click(screen.getByRole('row', { name: /reviewer/ }))
     expect(screen.getByText('编辑 agent：reviewer')).toBeTruthy()
@@ -182,6 +190,7 @@ describe('AgentsPage', () => {
 
   it('hides the delete button on the workspace agent', () => {
     realtimeStore.applySnapshot({
+      workspace_id: WID,
       tasks: [],
       runtimes: [],
       agents: [agent({ id: 'a-nino', name: 'Nino', system_key: 'nino' })],
@@ -192,6 +201,7 @@ describe('AgentsPage', () => {
 
   it('sorts the workspace agent first, before alphabetical order', () => {
     realtimeStore.applySnapshot({
+      workspace_id: WID,
       tasks: [],
       runtimes: [],
       agents: [
@@ -208,7 +218,7 @@ describe('AgentsPage', () => {
   })
 
   it('asks for confirmation, then calls deleteAgent for the row', async () => {
-    realtimeStore.applySnapshot({ tasks: [], runtimes: [], agents: [agent({ id: 'a-1', name: 'reviewer' })] })
+    realtimeStore.applySnapshot({ workspace_id: WID, tasks: [], runtimes: [], agents: [agent({ id: 'a-1', name: 'reviewer' })] })
     renderPage()
     fireEvent.click(screen.getByRole('button', { name: '删除 agent reviewer' }))
     expect(confirmMock).toHaveBeenCalledTimes(1)
@@ -222,7 +232,7 @@ describe('AgentsPage', () => {
 
   it('does nothing when the confirmation is dismissed', () => {
     confirmMock.mockResolvedValue(false)
-    realtimeStore.applySnapshot({ tasks: [], runtimes: [], agents: [agent({ id: 'a-1' })] })
+    realtimeStore.applySnapshot({ workspace_id: WID, tasks: [], runtimes: [], agents: [agent({ id: 'a-1' })] })
     renderPage()
     fireEvent.click(screen.getByRole('button', { name: '删除 agent reviewer' }))
     expect(deleteAgentMock).not.toHaveBeenCalled()
@@ -230,7 +240,7 @@ describe('AgentsPage', () => {
 
   it('toasts the server message on 409 and keeps the row', async () => {
     deleteAgentMock.mockRejectedValue(new ApiError('agent has 1 active task(s); cancel or wait for them first', 409))
-    realtimeStore.applySnapshot({ tasks: [], runtimes: [], agents: [agent({ id: 'a-1' })] })
+    realtimeStore.applySnapshot({ workspace_id: WID, tasks: [], runtimes: [], agents: [agent({ id: 'a-1' })] })
     renderPage()
     fireEvent.click(screen.getByRole('button', { name: '删除 agent reviewer' }))
     await waitFor(() => expect(toastError).toHaveBeenCalled())
@@ -239,7 +249,7 @@ describe('AgentsPage', () => {
   })
 
   it('removes the row when the ui:agent_deleted frame arrives', () => {
-    realtimeStore.applySnapshot({ tasks: [], runtimes: [], agents: [agent({ id: 'a-1' })] })
+    realtimeStore.applySnapshot({ workspace_id: WID, tasks: [], runtimes: [], agents: [agent({ id: 'a-1' })] })
     renderPage()
     act(() => realtimeStore.removeAgent('a-1'))
     expect(screen.queryByRole('row', { name: /reviewer/ })).toBeNull()

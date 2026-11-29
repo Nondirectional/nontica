@@ -185,6 +185,19 @@ func router(h *handler.Handler, cfg config.Config) http.Handler {
 			r.Delete("/issues/{id}", h.DeleteIssue)
 			r.Post("/issues/{id}/runs", h.CreateIssueRun)
 		})
+
+		// Tombstones for the pre-workspace routes (AC10). The CORS catch-all
+		// (`Options("/*")`) makes chi answer an unknown method/path under /api
+		// with 405; the removed top-level resources must be a plain 404 so an old
+		// client sees "gone", not "wrong method". A chi Group cannot set a custom
+		// NotFound handler, so the prefixes are matched explicitly.
+		gone := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			http.Error(w, "not found; tasks, issues, agents and runtimes live under /api/workspaces/{workspace_id}", http.StatusNotFound)
+		})
+		for _, prefix := range []string{"tasks", "issues", "agents", "runtimes", "ws"} {
+			r.HandleFunc("/api/"+prefix, gone)
+			r.HandleFunc("/api/"+prefix+"/*", gone)
+		}
 	})
 
 	// Daemon API: static bearer token. Claim stays HTTP-only; the WebSocket

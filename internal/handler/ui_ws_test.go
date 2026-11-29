@@ -28,25 +28,25 @@ import (
 // handlers pushed. Entity frames are keyed by the workspace they were routed
 // to (since 11-29-workspace-project).
 type fakeNotifier struct {
-	mu            sync.Mutex
-	tasks         []taskResponse
+	mu             sync.Mutex
+	tasks          []taskResponse
 	taskWorkspaces []string
-	messageCalls []struct {
+	messageCalls   []struct {
 		taskID string
 		msgs   []messageResponse
 	}
-	runtimes        []runtimeResponse
-	agents          []agentResponse
-	agentWorkspaces []string
-	deletedAgents   []string
+	runtimes               []runtimeResponse
+	agents                 []agentResponse
+	agentWorkspaces        []string
+	deletedAgents          []string
 	deletedAgentWorkspaces []string
-	issues          []issueResponse
-	issueWorkspaces []string
-	deletedIssues   []string
-	workspaces      []workspaceResponse
-	deletedWorkspaces []string
-	projects        []projectResponse
-	deletedProjects []string
+	issues                 []issueResponse
+	issueWorkspaces        []string
+	deletedIssues          []string
+	workspaces             []workspaceResponse
+	deletedWorkspaces      []string
+	projects               []projectResponse
+	deletedProjects        []string
 }
 
 func (f *fakeNotifier) NotifyTaskAvailable(string, string)  {}
@@ -179,6 +179,16 @@ func seedEnv(t *testing.T, q *db.Queries, agentCap, runtimeCap int32) testEnv {
 	if err != nil {
 		t.Fatalf("create workspace: %v", err)
 	}
+	// Deleting the workspace cascades to its agents / projects / tasks /
+	// issues / transcripts, so the shared dev database does not accumulate
+	// one row tree per test run. agent_runtime has no FK to workspace, so the
+	// seeded runtime is removed explicitly through DeleteAgentRuntime.
+	t.Cleanup(func() {
+		cctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_ = q.DeleteAgentRuntime(cctx, daemonID)
+		_ = q.DeleteWorkspace(cctx, ws.ID)
+	})
 	runtime, err := q.UpsertAgentRuntime(ctx, db.UpsertAgentRuntimeParams{
 		DaemonID:           daemonID,
 		Provider:           "pi",

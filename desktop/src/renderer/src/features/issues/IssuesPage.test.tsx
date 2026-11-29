@@ -36,8 +36,20 @@ vi.mock('@non/ui', async (importOriginal) => {
   }
 })
 
+const WID = '11111111-1111-4111-8111-111111111111'
+
 function issue(id: string, title: string, status: Issue['status'], updatedAt: string): Issue {
-  return { id, title, description: '', status, cwd: '/repo', created_at: updatedAt, updated_at: updatedAt }
+  return {
+    id,
+    workspace_id: WID,
+    project_id: 'p1',
+    title,
+    description: '',
+    status,
+    cwd: '/repo',
+    created_at: updatedAt,
+    updated_at: updatedAt,
+  }
 }
 
 function run(id: string, issueId: string, status: Task['status'], createdAt: string): Task {
@@ -45,6 +57,8 @@ function run(id: string, issueId: string, status: Task['status'], createdAt: str
     id,
     issue_id: issueId,
     agent_id: 'a1',
+    workspace_id: WID,
+    project_id: 'p1',
     source: 'api',
     status,
     priority: 0,
@@ -77,6 +91,7 @@ function renderPage(): void {
 beforeEach(() => {
   cleanup()
   realtimeStore.reset()
+  realtimeStore.setCurrentWorkspace(WID)
   api.getIssue.mockReset()
   api.getIssue.mockResolvedValue({ runs: [] } as never)
   api.createIssue.mockReset()
@@ -104,6 +119,7 @@ describe('IssuesPage', () => {
 
   it('defaults to the open tab: lists open + in_progress with status badge and latest-run status', () => {
     realtimeStore.applySnapshot({
+      workspace_id: WID,
       tasks: [run('t1', 'i1', 'running', '2026-11-28T10:00:00Z')],
       runtimes: [],
       agents: [],
@@ -128,6 +144,7 @@ describe('IssuesPage', () => {
 
   it('switching to 全部 shows done issues too; 已完成 shows only done', () => {
     realtimeStore.applySnapshot({
+      workspace_id: WID,
       tasks: [],
       runtimes: [],
       agents: [],
@@ -144,6 +161,7 @@ describe('IssuesPage', () => {
 
   it('selects the first issue by default so the detail pane has content, and follows a click', async () => {
     realtimeStore.applySnapshot({
+      workspace_id: WID,
       tasks: [],
       runtimes: [],
       agents: [],
@@ -161,6 +179,7 @@ describe('IssuesPage', () => {
 
   it('the close button on the detail empties the right pane until a row is clicked', async () => {
     realtimeStore.applySnapshot({
+      workspace_id: WID,
       tasks: [],
       runtimes: [],
       agents: [],
@@ -178,7 +197,7 @@ describe('IssuesPage', () => {
   })
 
   it('opens the 新建 issue dialog from the header button', () => {
-    realtimeStore.applySnapshot({ tasks: [], runtimes: [], agents: [], issues: [] })
+    realtimeStore.applySnapshot({ workspace_id: WID, tasks: [], runtimes: [], agents: [], issues: [] })
     renderPage()
     fireEvent.click(screen.getByRole('button', { name: /新建 issue/ }))
     expect(screen.getByRole('dialog')).toBeTruthy()

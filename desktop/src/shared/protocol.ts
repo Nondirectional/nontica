@@ -8,8 +8,33 @@
 
 // --- human API DTOs -----------------------------------------------------------
 
+/** One workspace: the isolation namespace every other entity lives in. */
+export interface Workspace {
+  id: string
+  name: string
+  created_at: string
+  updated_at: string
+}
+
+/** A code directory inside a workspace; tasks / issues attach to one and
+ * derive `cwd` from its `root_path`. */
+export interface Project {
+  id: string
+  workspace_id: string
+  name: string
+  root_path: string
+  default_agent_id?: string | null
+  instruction: string
+  /** Echo view only (path + size); content never leaves the server. */
+  context_files?: TaskContextFileView[]
+  created_at: string
+  updated_at: string
+}
+
 export interface Agent {
   id: string
+  /** Owning workspace; agents are never listed across workspaces. */
+  workspace_id: string
   name: string
   /** 身份：服务端拥有的 agent（目前只有工作区 agent 'nino'），普通 agent 省略。 */
   system_key?: string
@@ -87,6 +112,9 @@ export interface TaskContextFileView {
 export interface Task {
   id: string
   agent_id: string
+  /** Ownership columns: one workspace, one project; cwd derives from the project. */
+  workspace_id: string
+  project_id: string
   runtime_id?: string | null
   source: string
   status: string
@@ -137,6 +165,9 @@ export type IssueStatus = 'open' | 'in_progress' | 'in_review' | 'done'
  */
 export interface Issue {
   id: string
+  /** Ownership columns: one workspace, one project; cwd derives from the project. */
+  workspace_id: string
+  project_id: string
   title: string
   description: string
   status: IssueStatus
@@ -162,16 +193,24 @@ export const EventUIAgent = 'ui:agent'
 export const EventUIAgentDeleted = 'ui:agent_deleted'
 export const EventUIIssue = 'ui:issue'
 export const EventUIIssueDeleted = 'ui:issue_deleted'
+export const EventUIWorkspace = 'ui:workspace'
+export const EventUIWorkspaceDeleted = 'ui:workspace_deleted'
+export const EventUIProject = 'ui:project'
+export const EventUIProjectDeleted = 'ui:project_deleted'
 export const EventUIPing = 'ui:ping'
 export const EventUIPong = 'ui:pong'
 export const EventUISubscribe = 'ui:subscribe'
 
 export interface UISnapshotPayload {
+  /** The workspace this snapshot describes; the store drops foreign frames. */
+  workspace_id: string
   tasks: Task[]
   runtimes: Runtime[]
   agents: Agent[]
   /** Absent from servers older than 004_issue; the store treats it as []. */
   issues?: Issue[]
+  /** Workspace's projects; absent from servers older than 008_workspace_project. */
+  projects?: Project[]
 }
 
 /** ui:agent_deleted: drop the agent from the map. Separate from ui:agent (upsert = replace). */
@@ -182,6 +221,26 @@ export interface UIAgentDeletedPayload {
 /** ui:issue_deleted: drop the issue from the map. */
 export interface UIIssueDeletedPayload {
   id: string
+}
+
+/** ui:workspace / ui:workspace_deleted / ui:project / ui:project_deleted are
+ * broadcast GLOBALLY (the workspace list is cross-workspace metadata every
+ * switcher needs); the client filters projects by workspace_id itself. */
+export interface UIWorkspacePayload {
+  workspace: Workspace
+}
+
+export interface UIWorkspaceDeletedPayload {
+  id: string
+}
+
+export interface UIProjectPayload {
+  project: Project
+}
+
+export interface UIProjectDeletedPayload {
+  id: string
+  workspace_id: string
 }
 
 export interface UIMessagesPayload {
@@ -204,6 +263,10 @@ export type UIServerFrame =
   | { type: typeof EventUIAgentDeleted; payload: UIAgentDeletedPayload }
   | { type: typeof EventUIIssue; payload: Issue }
   | { type: typeof EventUIIssueDeleted; payload: UIIssueDeletedPayload }
+  | { type: typeof EventUIWorkspace; payload: UIWorkspacePayload }
+  | { type: typeof EventUIWorkspaceDeleted; payload: UIWorkspaceDeletedPayload }
+  | { type: typeof EventUIProject; payload: UIProjectPayload }
+  | { type: typeof EventUIProjectDeleted; payload: UIProjectDeletedPayload }
   | { type: typeof EventUIPing; payload?: unknown }
 
 export type UIClientFrame =

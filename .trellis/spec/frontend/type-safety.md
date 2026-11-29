@@ -4,7 +4,7 @@
 
 ## The wire contract: `shared/protocol.ts`
 
-- `Task`, `Message`, `Runtime`, `Agent` and the `ui:*` frame payload types mirror the Go response structs (`internal/handler/handler.go` `taskResponse` / `messageResponse` / `agentResponse` / `runtimeResponse`, `internal/protocol/messages.go` `UISnapshotPayload` / `UIMessagesPayload` / `UISubscribePayload`). JSON tags are the contract — when a Go field changes, update this file in the same commit.
+- `Task`, `Message`, `Runtime`, `Agent`, `Issue`, `Workspace`, `Project` and the `ui:*` frame payload types mirror the Go response structs (`internal/handler/handler.go` `taskResponse` / `messageResponse` / `agentResponse` / `runtimeResponse`, `internal/protocol/messages.go` `UISnapshotPayload` / `UIMessagesPayload` / `UISubscribePayload`). JSON tags are the contract — when a Go field changes, update this file in the same commit.
 - Nullable timestamps and JSON columns arrive as `string | null` / `unknown`; narrow them at the edge (`typeof x === 'string'`, `isToolMessage`), never non-null-assert.
 - `shared/types.ts` holds IPC-facing types (`SupervisorState`, `SupervisorReason`, `SupervisorStatus`, `DesktopConfig`, `PublicDesktopConfig`, `DesktopConfigPatch`, `LogLine`). `PublicDesktopConfig` is the **redacted** shape shown to the renderer (no token plaintext; `has_*` booleans only) — the renderer must never see `daemon_token` / `human_token`.
 
@@ -14,7 +14,7 @@
 |---|---|
 | IPC `saveConfig(patch)` | `config-merge.ts` `patchDesktopConfig(cfg, patch: unknown)` returns `null` on any bad field; `clampPort`, `clampMaxConcurrent` coerce |
 | IPC `readLog(tail)` / `selectDirectory(defaultPath)` | `ipc.ts` type-guards the argument before use |
-| HTTP responses | `api/client.ts` `HumanApi` — `ApiError` carries status + server message |
+| HTTP responses | `api/client.ts` `HumanApi` — `ApiError` carries status + server message. Every workspace-scoped path goes through the private `wsPath(suffix)` helper, which **throws** `ApiError('未选择 workspace', 0)` when `workspaceId` is null (an unscoped call after the selection was cleared is a programming error, not a 404 to swallow); `setWorkspaceId` is called by `switchWorkspace` / onboarding / the first-snapshot effect, never by components. Only `/api/workspaces` (list / create) and the delete by id are unscoped |
 | WS frames | `realtime/ws.ts` switches on `type` and narrows payloads with `typeof` guards |
 | `@non/ui` props | compile-time (kit ships types) |
 

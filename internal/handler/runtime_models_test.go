@@ -41,8 +41,10 @@ func newDaemonHandler(t *testing.T, pool *pgxpool.Pool, notifier Notifier) (*Han
 // parallel runs never share rows.
 func seedRuntime(t *testing.T, q *db.Queries) db.AgentRuntime {
 	t.Helper()
+	daemonID := "test-" + t.Name() + "-" + time.Now().Format("150405.000000000")
+	t.Cleanup(func() { _ = q.DeleteAgentRuntime(context.Background(), daemonID) })
 	runtime, err := q.UpsertAgentRuntime(context.Background(), db.UpsertAgentRuntimeParams{
-		DaemonID:           "test-" + t.Name() + "-" + time.Now().Format("150405.000000000"),
+		DaemonID:           daemonID,
 		Provider:           "pi",
 		DeviceName:         pgtype.Text{String: "test", Valid: true},
 		CliVersion:         pgtype.Text{String: "test", Valid: true},
