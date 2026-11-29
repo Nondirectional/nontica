@@ -16,12 +16,13 @@ import (
 type conversationView struct {
 	ID          string `json:"id"`
 	WorkspaceID string `json:"workspace_id"`
-	ProjectID   string `json:"project_id"`
-	AgentID     string `json:"agent_id"`
-	Title       string `json:"title"`
-	Archived    bool   `json:"archived"`
-	CreatedAt   string `json:"created_at"`
-	UpdatedAt   string `json:"updated_at"`
+	// ProjectID is nil for a project-less (workspace-level) conversation.
+	ProjectID *string `json:"project_id"`
+	AgentID   string  `json:"agent_id"`
+	Title     string  `json:"title"`
+	Archived  bool    `json:"archived"`
+	CreatedAt string  `json:"created_at"`
+	UpdatedAt string  `json:"updated_at"`
 }
 
 type conversationTurnMessagesView struct {
@@ -81,7 +82,7 @@ func newConversationListCmd() *cobra.Command {
 				if title == "" {
 					title = "(untitled)"
 				}
-				fmt.Printf("%-36s %-12s %-36s %s\n", c.ID, shortTime(c.UpdatedAt), c.ProjectID, truncate(title, 60))
+				fmt.Printf("%-36s %-12s %-36s %s\n", c.ID, shortTime(c.UpdatedAt), projectColumn(c.ProjectID), truncate(title, 60))
 			}
 			return nil
 		},
@@ -95,25 +96,34 @@ func newConversationCreateCmd() *cobra.Command {
 	var agentName string
 	var title string
 	cmd := &cobra.Command{
-		Use:   "create",
-		Short: "Create a conversation in a project",
-		Args:  cobra.NoArgs,
+		Use:   "create [title]",
+		Short: "Create a conversation in a project, or at the workspace level without --project",
+		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if projectRef == "" {
-				return errors.New("--project is required (id, name or root_path of a project in the workspace)")
+			if len(args) > 1 {
+				return errors.New("accepts at most one positional title")
+			}
+			if len(args) == 1 {
+				title = args[0]
 			}
 			client := newAPIClient(cmd)
 			ws, err := resolveWorkspaceRef(cmd.Context(), client, workspaceRefFromCmd(cmd))
 			if err != nil {
 				return err
 			}
-			project, err := resolveProjectRef(cmd.Context(), client, ws, projectRef)
-			if err != nil {
-				return err
-			}
+			// No --project: a project-less conversation that runs in the
+			// workspace directory (the server derives cwd itself).
 			body := map[string]any{
-				"project_id": project.ID,
-				"title":      strings.TrimSpace(title),
+				"title": strings.TrimSpace(title),
+			}
+			var projectName string
+			if projectRef != "" {
+				project, projectErr := resolveProjectRef(cmd.Context(), client, ws, projectRef)
+				if projectErr != nil {
+					return projectErr
+				}
+				body["project_id"] = project.ID
+				projectName = project.Name
 			}
 			if agentName != "" {
 				agentID, err := resolveAgentIDIn(cmd.Context(), client, ws.ID, agentName)
@@ -126,14 +136,26 @@ func newConversationCreateCmd() *cobra.Command {
 			if err := client.post(cmd.Context(), wsBase(ws.ID)+"/conversations", body, &c); err != nil {
 				return err
 			}
-			fmt.Printf("conversation %s created in project %s (agent %s)\n", c.ID, project.Name, c.AgentID)
+			fmt.Printf("conversation %s created at workspace level (agent %s)\n", c.ID, c.AgentID)
+			if projectRef != "" {
+				fmt.Printf("conversation %s created in project %s (agent %s)\n", c.ID, projectName, c.AgentID)
+			}
 			return nil
 		},
 	}
-	cmd.Flags().StringVar(&projectRef, "project", "", "project id, name or root_path (required; the conversation runs in its root_path)")
+	cmd.Flags().StringVar(&projectRef, "project", "", "project id, name or root_path (omit for a workspace-level conversation that runs in the workspace directory)")
 	cmd.Flags().StringVar(&agentName, "agent", "", "agent name or id (default: the project's default agent, else the workspace agent); fixed for every turn")
 	cmd.Flags().StringVar(&title, "title", "", "optional title (default: derived from the first message)")
 	return cmd
+}
+
+// projectColumn renders the PROJECT column: '-' for a project-less
+// conversation (its turns run in the workspace directory).
+func projectColumn(id *string) string {
+	if id == nil {
+		return "-"
+	}
+	return *id
 }
 
 func newConversationShowCmd() *cobra.Command {
