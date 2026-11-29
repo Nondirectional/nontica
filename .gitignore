@@ -19,6 +19,7 @@
 # 根目录直接 go build 出来的二进制
 /nontica
 /nontica-server
+/server
 /nontica.exe
 /nontica-server.exe
 # 其它平台的可执行/动态库产物

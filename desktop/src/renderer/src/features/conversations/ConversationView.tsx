@@ -7,7 +7,7 @@
 // while a turn runs; the server answers 409 "conversation is busy" anyway.
 
 import { useEffect, useMemo, useState } from 'react'
-import type { ReactNode } from 'react'
+import type { ReactNode, UIEvent } from 'react'
 import { Badge, ChatComposer, StatusDot, useStickToBottom, useToast } from '@non/ui'
 import { ApiError, getApi } from '../../api/client'
 import type { Conversation, ConversationMessagesResponse } from '../../../../shared/protocol'
@@ -35,6 +35,9 @@ function errorMessage(err: unknown, fallback: string): string {
   return fallback
 }
 
+/** 距底小于该值视为「在底部」，继续跟随新消息；向上滚远即暂停跟随。 */
+const BOTTOM_FOLLOW_THRESHOLD_PX = 80
+
 export function ConversationView({ conversation }: ConversationViewProps) {
   const toast = useToast()
   const active = useActiveConversationTurn(conversation.id)
@@ -43,7 +46,6 @@ export function ConversationView({ conversation }: ConversationViewProps) {
   const [loadError, setLoadError] = useState<string | null>(null)
   const [draft, setDraft] = useState('')
   const [sending, setSending] = useState(false)
-  const stick = useStickToBottom<HTMLDivElement>()
   const activeId = active?.id ?? null
   // Hooks must be called unconditionally; the value is only used when active.
   const liveMessages = useMessages(activeId)
@@ -68,11 +70,6 @@ export function ConversationView({ conversation }: ConversationViewProps) {
       cancelled = true
     }
   }, [conversation.id, activeId])
-
-  // New conversation selected → follow the bottom again.
-  useEffect(() => {
-    stick.stick()
-  }, [conversation.id, stick])
 
   const busy = active !== null
 
@@ -119,6 +116,31 @@ export function ConversationView({ conversation }: ConversationViewProps) {
     return out
   }, [replay, activeId, liveMessages, active?.status, active?.created_at, active?.prompt, active])
 
+  // Identity of the last content: `${lastTaskId}:${row count}`. It changes
+  // when the last turn grows (new message row) or when a different turn
+  // becomes last — the re-stick dep. turns.length alone would miss row
+  // growth inside the last turn, which is exactly the streaming case.
+  const lastNodeKey = turns.length > 0 ? `${turns[turns.length - 1].taskId}:${turns[turns.length - 1].nodes.length}` : ''
+
+  // Follow-the-bottom only while the user is near it (the hook's default
+  // 24px window): scrolling up to re-read older turns must not be yanked
+  // back down on every streamed chunk. The deps change when the last turn
+  // grows (a new message row) or when a different turn becomes last; the
+  // hook then re-sticks only if the user is still at the bottom.
+  const stick = useStickToBottom<HTMLDivElement>({ threshold: BOTTOM_FOLLOW_THRESHOLD_PX, deps: [turns.length, lastNodeKey] })
+  // The hook keeps its stuck state in a ref (no re-render); mirror it here so
+  // the「回到底部」button can appear/disappear.
+  const [stuck, setStuck] = useState(true)
+  const handleScroll = (event: UIEvent<HTMLDivElement>): void => {
+    stick.onScroll(event)
+    setStuck(stick.isStuck())
+  }
+  const jumpToBottom = (): void => {
+    stick.stick()
+    setStuck(true)
+  }
+
+
   const handleSend = (text: string): void => {
     if (sending || busy || conversation.archived) return
     setSending(true)
@@ -162,7 +184,8 @@ export function ConversationView({ conversation }: ConversationViewProps) {
         ) : null}
       </header>
 
-      <div ref={stick.containerRef} onScroll={stick.onScroll} className="min-h-0 flex-1 overflow-y-auto px-4 py-3">
+      <div className="relative flex min-h-0 flex-1 flex-col">
+      <div ref={stick.containerRef} onScroll={handleScroll} className="min-h-0 flex-1 overflow-y-auto px-4 py-3">
         {loadError !== null ? (
           <p className="text-sm text-danger" role="alert">
             {loadError}
@@ -187,6 +210,16 @@ export function ConversationView({ conversation }: ConversationViewProps) {
             ))}
           </ol>
         )}
+      </div>
+      {!stuck ? (
+        <button
+          type="button"
+          onClick={jumpToBottom}
+          className="absolute bottom-3 left-1/2 -translate-x-1/2 rounded-full border border-border bg-surface px-3 py-1 text-xs text-fg-muted shadow-md transition-colors hover:bg-surface-hover hover:text-fg"
+        >
+          回到底部
+        </button>
+      ) : null}
       </div>
 
       <div className="shrink-0 border-t border-border px-4 py-2">

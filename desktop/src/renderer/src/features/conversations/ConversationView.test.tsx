@@ -149,6 +149,60 @@ describe('ConversationView', () => {
 
   // Since 11-30-projectless-conversation: a workspace-level conversation is
   // labelled as such in the header and in the list instead of a project name.
+  // Since the scroll-fight fix (11-30): stick-to-bottom is a near-bottom
+  // behavior — scrolling away pauses following; the floating「回到底部」
+  // button restores it. jsdom has no layout, so the scroller's metrics are
+  // stubbed and the scroll event is dispatched manually.
+  it('stops auto-scrolling while the user is scrolled up, and the floating button restores it', async () => {
+    render(<ConversationView conversation={conversation('c1')} />)
+    await screen.findByText('你好')
+
+    const scroller = screen.getByText('你好').closest('div.overflow-y-auto')
+    if (scroller === null) throw new Error('scroll container not found')
+    const scrollHeight = 1000
+    Object.defineProperty(scroller, 'scrollHeight', { configurable: true, get: () => scrollHeight })
+    Object.defineProperty(scroller, 'clientHeight', { configurable: true, get: () => 200 })
+    const scrollTo = vi.fn()
+    Object.defineProperty(scroller, 'scrollTo', { configurable: true, value: scrollTo })
+
+    // Scrolled 500px up: the scroll handler must mark it detached. jsdom
+    // does not emit a scroll event on scrollTop changes, so drive it via
+    // fireEvent (raw dispatchEvent does not reach React's onScroll).
+    Object.defineProperty(scroller, 'scrollTop', { configurable: true, get: () => 300 })
+    fireEvent.scroll(scroller)
+
+    // New content arrives while detached: the layout effect must NOT stick.
+    realtimeStore.upsertTask(runningTurn('t2', 'c1'))
+    realtimeStore.appendMessages('t2', [msg(1, 'user', '再来', 't2')])
+    await screen.findByText('再来')
+    expect(scrollTo).not.toHaveBeenCalled()
+    expect(screen.getByRole('button', { name: '回到底部' })).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: '回到底部' }))
+    expect(scrollTo).toHaveBeenCalledWith({ top: scrollHeight, behavior: 'smooth' })
+  })
+
+  it('keeps following while the user stays near the bottom', async () => {
+    render(<ConversationView conversation={conversation('c1')} />)
+    await screen.findByText('你好')
+    const scroller = screen.getByText('你好').closest('div.overflow-y-auto')
+    if (scroller === null) throw new Error('scroll container not found')
+    const scrollHeight = 1000
+    Object.defineProperty(scroller, 'scrollHeight', { configurable: true, get: () => scrollHeight })
+    Object.defineProperty(scroller, 'clientHeight', { configurable: true, get: () => 200 })
+    const scrollTo = vi.fn()
+    Object.defineProperty(scroller, 'scrollTo', { configurable: true, value: scrollTo })
+
+    // 10px from the bottom (< 80px threshold): still following.
+    Object.defineProperty(scroller, 'scrollTop', { configurable: true, get: () => 790 })
+    fireEvent.scroll(scroller)
+    realtimeStore.upsertTask(runningTurn('t2', 'c1'))
+    realtimeStore.appendMessages('t2', [msg(1, 'user', '再来', 't2')])
+    await screen.findByText('再来')
+    expect(scrollTo).toHaveBeenCalledWith({ top: scrollHeight, behavior: 'smooth' })
+    expect(screen.queryByRole('button', { name: '回到底部' })).toBeNull()
+  })
+
   it('labels a project-less conversation as 工作区对话 in the header', async () => {
     render(<ConversationView conversation={{ ...conversation('c1'), project_id: null }} />)
     await screen.findByText('你好')
