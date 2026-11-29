@@ -131,6 +131,31 @@ func seedTask(t *testing.T, q *db.Queries, agentID pgtype.UUID, priority int32) 
 	return task
 }
 
+// seedTaskBackdated creates a seeded task and then rewinds its created_at so
+// it is strictly older than any task seeded afterwards. ClaimNextTask orders
+// by (priority DESC, created_at ASC, id ASC); same-microsecond created_at
+// ties make the "oldest queued task wins" assertions in
+// TestClaimTasksForRuntimes_RespectsAgentCap flaky, so the backdating makes
+// the intended order deterministic. Set age to 0 to skip the rewind.
+func seedTaskBackdated(t *testing.T, pool *pgxpool.Pool, q *db.Queries, agentID pgtype.UUID, priority int32, age time.Duration) db.Task {
+	t.Helper()
+	task := seedTask(t, q, agentID, priority)
+	if age <= 0 {
+		return task
+	}
+	_, err := pool.Exec(context.Background(),
+		`UPDATE task SET created_at = now() - make_interval(secs => $1::double precision) WHERE id = $2`,
+		age.Seconds(), task.ID)
+	if err != nil {
+		t.Fatalf("backdate task: %v", err)
+	}
+	got, err := q.GetTask(context.Background(), task.ID)
+	if err != nil {
+		t.Fatalf("reload task: %v", err)
+	}
+	return got
+}
+
 // TestClaimTasksForRuntimes_Concurrent is the double-claim guard: one queued
 // task, two concurrent claimers, exactly one walks away with it. The advisory
 // lock plus FOR UPDATE SKIP LOCKED are what make this hold; if either is
@@ -203,7 +228,10 @@ func TestClaimTasksForRuntimes_RespectsAgentCap(t *testing.T) {
 	q := db.New(pool)
 	svc := New(pool)
 	agentID, runtimeID := seedAgentRuntime(t, q, 1, 4)
-	first := seedTask(t, q, agentID, 0)
+	// The first task is backdated so it sorts strictly before the second one:
+	// ClaimNextTask orders by created_at ASC and same-microsecond ties made
+	// "claimed task is not the oldest queued one" flaky.
+	first := seedTaskBackdated(t, pool, q, agentID, 0, 30*time.Second)
 	second := seedTask(t, q, agentID, 0)
 
 	ctx := context.Background()
