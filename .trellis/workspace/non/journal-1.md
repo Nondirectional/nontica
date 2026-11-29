@@ -420,3 +420,25 @@ agent 从「裸 pi」变成可配置：迁移 002 加 instruction TEXT 与 skill
 ### Next Steps
 
 - 未做：继承服务器的过滤/改名/exposure 覆盖（方案 C：解析 mcp.json 转译为生成扩展）、daemon 级全局开关、OAuth 凭据管理。后续若要让继承服务器也直出工具，需在 agent 配置里允许 exposure 覆盖。
+
+
+## Session 10: 工作区默认 Agent（Nino）：system_key 身份 + 幂等 bootstrap + 桌面端标识/默认选中
+<!-- trellis-session: v=2 fp=a07eb845875ffeb9 -->
+
+**Date**: 2026-11-29
+**Task**: 工作区默认 Agent（Nino）：system_key 身份 + 幂等 bootstrap + 桌面端标识/默认选中
+**Branch**: `main`
+
+### Summary
+
+参考 multica Mika：agent.system_key 身份列（迁移 007，部分唯一索引，回填最早一条 default），Nino 由服务端常量定义并经 POST /api/agents/nino 幂等 bootstrap；resolveAgent 改按 key 懒创建；DELETE 409 / 改名 400；ListAgents 置顶；CLI KEY 列；desktop 协议 system_key、ws 快照后 bootstrap、Agents 页置顶+工作区 badge、编辑器 name 只读、新建任务/issue 默认选中 Nino（NO_AGENT 哨兵迁到 features/agent-select.ts 以便可切回不指定）；spec 四处 + README 同步。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `2ab53d9` | feat(agent): workspace agent — system_key identity, idempotent bootstrap, Nino pinned first |
+
+### Status
+
+[OK] **Completed**

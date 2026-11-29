@@ -8,7 +8,7 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-1.md`
-- **Total Sessions**: 9
+- **Total Sessions**: 10
 - **Last Active**: 2026-11-29
 <!-- @@@/auto:current-status -->
 
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-1.md` | ~422 | Active |
+| `journal-1.md` | ~444 | Active |
 <!-- @@@/auto:active-documents -->
 
 ---
@@ -29,6 +29,7 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 10 | 2026-11-29 | 工作区默认 Agent（Nino）：system_key 身份 + 幂等 bootstrap + 桌面端标识/默认选中 | `2ab53d9` | `main` |
 | 9 | 2026-11-29 | Agent 继承 Pi 用户级 MCP 配置（mcp_inherit_pi） | `d128c0d` | `main` |
 | 8 | 2026-11-28 | no-worktree：删除 execenv，任务一律在 cwd 原地执行 | `c4c5707` | `main` |
 | 7 | 2026-11-27 | pi-auto-discover：--approve + 去 --no-skills；v1.5 父任务 PRD | `b1a0bba` | `main` |
