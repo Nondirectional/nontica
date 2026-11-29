@@ -443,7 +443,13 @@ func (h *Handler) SendMessage(w http.ResponseWriter, r *http.Request) {
 	// A project-bound turn runs in the project's root (FOR SHARE keeps the row
 	// alive until the insert commits); a project-less turn runs in the
 	// workspace directory the server derives itself.
-	cwd := workspaceCwd(ws.ID)
+	cwd, cwdErr := workspaceCwd(ws.ID)
+	if cwdErr != nil {
+		// No HOME and no override: the daemon's own config load fails the same
+		// way, so a turn sent now would run in a cwd that exists nowhere.
+		writeError(w, http.StatusServiceUnavailable, "workspaces root is not configured on this server")
+		return
+	}
 	if conv.ProjectID.Valid {
 		project, shareErr := q.GetProjectForShare(ctx, conv.ProjectID)
 		if errors.Is(shareErr, pgx.ErrNoRows) {

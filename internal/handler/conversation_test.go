@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -648,6 +649,74 @@ func TestCreateConversationProjectless(t *testing.T) {
 	requireStatus(t, rec, http.StatusNotFound)
 }
 
+// mustWorkspaceCwd derives the expected workspace cwd for tests, failing
+// fast when the workspaces root itself cannot be derived.
+func mustWorkspaceCwd(t *testing.T, id pgtype.UUID) string {
+	t.Helper()
+	cwd, err := workspaceCwd(id)
+	if err != nil {
+		t.Fatalf("workspaceCwd: %v", err)
+	}
+	return cwd
+}
+
+// TestWorkspaceCwdNoHome pins the no-home behavior: without HOME and without
+// NONTICA_WORKSPACES_ROOT the derivation fails (ErrNoHomeDir) instead of
+// silently returning a relative path the daemon would reject; the override
+// env still wins when set.
+func TestWorkspaceCwdNoHome(t *testing.T) {
+	t.Setenv("HOME", "")
+	t.Setenv("USER", "") // os.UserHomeDir on darwin consults USER too
+	t.Setenv(workspacesRootEnv, "")
+
+	if _, err := workspaceCwd(pgtype.UUID{}); !errors.Is(err, ErrNoHomeDir) {
+		t.Fatalf("err = %v, want ErrNoHomeDir", err)
+	}
+
+	t.Setenv(workspacesRootEnv, "/srv/nontica/ws")
+	id := parseUUIDMust(t, "00000000-0000-0000-0000-000000000001")
+	cwd, err := workspaceCwd(id)
+	if err != nil {
+		t.Fatalf("workspaceCwd with override: %v", err)
+	}
+	if want := "/srv/nontica/ws/00000000-0000-0000-0000-000000000001"; cwd != want {
+		t.Fatalf("cwd = %q, want %q", cwd, want)
+	}
+}
+
+// TestSendMessageProjectlessNoHome pins the 503: a project-less turn must not
+// be queued with a cwd that exists nowhere when the server cannot derive the
+// workspaces root (no HOME, no NONTICA_WORKSPACES_ROOT). The conversation
+// itself stays usable once an override is configured.
+func TestSendMessageProjectlessNoHome(t *testing.T) {
+	pool := newTestPool(t)
+	_, q, router := newUIHandler(t, pool, &fakeNotifier{})
+	env := seedEnv(t, q, 4, 4)
+
+	conv := newProjectlessConversation(t, router, env, "no project")
+
+	t.Setenv("HOME", "")
+	t.Setenv("USER", "")
+	t.Setenv(workspacesRootEnv, "")
+
+	rec := postJSON(t, router, wsPrefix(env)+"/conversations/"+conv.ID+"/messages", `{"prompt":"你好"}`)
+	requireStatus(t, rec, http.StatusServiceUnavailable)
+
+	// No task row was created for the rejected turn.
+	tasks, err := q.ListTasks(context.Background(), db.ListTasksParams{
+		WorkspaceID:       env.WS.ID,
+		HideConversations: pgtype.Bool{Valid: false},
+	})
+	if err != nil {
+		t.Fatalf("list tasks: %v", err)
+	}
+	for _, task := range tasks {
+		if uuidString(task.ConversationID) == conv.ID {
+			t.Fatalf("task %s was created for the rejected turn", task.ID)
+		}
+	}
+}
+
 // TestSendMessageProjectlessCwd pins AC3: a turn of a project-less
 // conversation is a task with project_id NULL whose cwd is the workspace
 // directory the server derives — not a project root.
@@ -666,7 +735,7 @@ func TestSendMessageProjectlessCwd(t *testing.T) {
 	if task.ProjectID != nil {
 		t.Fatalf("task project_id = %v, want null", task.ProjectID)
 	}
-	wantCwd := workspaceCwd(env.WS.ID)
+	wantCwd := mustWorkspaceCwd(t, env.WS.ID)
 	if task.Cwd != wantCwd {
 		t.Fatalf("task cwd = %q, want workspace dir %q", task.Cwd, wantCwd)
 	}
@@ -703,8 +772,8 @@ func TestClaimProjectlessTurnCarriesCwdOnly(t *testing.T) {
 	if got.ProjectID != "" {
 		t.Fatalf("project_id = %q, want empty (omitempty) for a project-less turn", got.ProjectID)
 	}
-	if got.Cwd != workspaceCwd(env.WS.ID) {
-		t.Fatalf("cwd = %q, want %q", got.Cwd, workspaceCwd(env.WS.ID))
+	if got.Cwd != mustWorkspaceCwd(t, env.WS.ID) {
+		t.Fatalf("cwd = %q, want %q", got.Cwd, mustWorkspaceCwd(t, env.WS.ID))
 	}
 	if got.ConversationID != conv.ID {
 		t.Fatalf("conversation_id = %q, want %q", got.ConversationID, conv.ID)
