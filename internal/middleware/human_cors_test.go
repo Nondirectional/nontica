@@ -3,6 +3,7 @@ package middleware
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -41,6 +42,30 @@ func TestHumanCORSAllowsLoopbackPreflight(t *testing.T) {
 	}
 	if rec.Header().Get("Access-Control-Allow-Headers") == "" || rec.Header().Get("Access-Control-Allow-Methods") == "" {
 		t.Fatal("Allow-Headers / Allow-Methods must be set on preflight")
+	}
+}
+
+// Regression: the dev-mode desktop renderer (http://localhost:5173) is a
+// cross-origin caller, so every PATCH/DELETE the human API exposes needs to
+// pass a preflight. The list once said "GET, POST, OPTIONS" only — saving an
+// agent in `pnpm dev` then failed with a bare "Failed to fetch" while the
+// same request from curl (no preflight) returned 200.
+func TestHumanCORSPreflightAdmitsEveryWriteMethod(t *testing.T) {
+	for _, method := range []string{"POST", "PATCH", "DELETE"} {
+		t.Run(method, func(t *testing.T) {
+			hit := false
+			h := corsHarness(&hit)
+			rec := corsRequest(h, http.MethodOptions, "/api/agents/abc", "http://localhost:5173", map[string]string{
+				"Access-Control-Request-Method": method,
+			})
+			if rec.Code != http.StatusNoContent || hit {
+				t.Fatalf("preflight must short-circuit with 204 and not reach the handler: code=%d hit=%v", rec.Code, hit)
+			}
+			allowed := rec.Header().Get("Access-Control-Allow-Methods")
+			if !strings.Contains(", "+allowed+",", ", "+method+",") {
+				t.Fatalf("Allow-Methods must admit %s, got %q", method, allowed)
+			}
+		})
 	}
 }
 
