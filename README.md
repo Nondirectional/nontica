@@ -88,7 +88,7 @@ mkdir -p ~/.nontica && cp /tmp/nontica.yaml ~/.nontica/config.yaml
 # conversation：在一个 project 里和 agent 多轮聊天；每条消息 = 一个 task 轮次，共用同一个 pi 会话（agent 记得前文）
 ./bin/nontica conversation create --project shop --title "梳理登录流程"   # agent 创建时固定（缺省：project 默认 agent → Nino）
 ./bin/nontica conversation send <conversation-id> "先读 auth/ 目录，总结登录流程"
-./bin/nontica conversation send <conversation-id> "把第二步拆成一个 issue 并运行它"   # agent 有 create_issue / run_issue 工具（需 daemon 配置 human_token）
+./bin/nontica conversation send <conversation-id> "把第二步拆成一个 issue 并运行它"   # agent 有 create_issue / run_issue / create_project 工具（需 daemon 配置 human_token）
 ./bin/nontica conversation show <conversation-id>                # 按轮次回放全部消息
 ./bin/nontica conversation list [--project shop]
 ./bin/nontica conversation archive <conversation-id>             # 删除 = 归档；有活跃轮次 → 409
@@ -111,7 +111,7 @@ mkdir -p ~/.nontica && cp /tmp/nontica.yaml ~/.nontica/config.yaml
 
 `issue` 的状态流：`open` →（任一 run 被领取）→ `in_progress` →（所有 run 结束且最后一次成功）→ `in_review` →（人工）→ `done`；失败的 run **不会**把 issue 退回 `open`，issue 停在 `in_progress` 等人决定。删 issue 只解除 run 的关联（`issue_id` 置空），run 本身保留。
 
-- **conversation（对话）**：project 内的一串被记住的 task 轮次。每条消息 = 一个普通 task（`conversation_id` 指向对话），daemon 让同一对话的所有轮次共用同一个 pi 会话文件（`~/.nontica/pi-sessions/conversation-<id>.jsonl`），所以 agent 记得前面的轮次。agent 在创建时固定；`cwd` 恒为 project 的 `root_path`。同一时刻只允许一个活跃轮次（上一条还在 queued / running 时再发 → 409 `conversation is busy`），不做隐式排队。对话里的轮次默认不出现在 `GET .../tasks` / `ui:snapshot`（`include_conversations=1` / CLI `task list --all` 才显示）。对话 task 的 agent 会额外获得两个工具：`create_issue`（在本 project 建 issue，描述末尾自动附「来源：对话 <id>」）和 `run_issue`（在 issue 下入队一个 run，等同于人点「运行」），通过人类 API 回调 server——因此 daemon 配置里需要有 `human_token`（与 server `HUMAN_TOKEN` 一致；桌面端自动写入；未配置则不注入工具，简报里会说明）。删除 = 归档（`archived=true`，列表隐藏、不能再发消息）；有活跃轮次时 409。
+- **conversation（对话）**：project 内的一串被记住的 task 轮次。每条消息 = 一个普通 task（`conversation_id` 指向对话），daemon 让同一对话的所有轮次共用同一个 pi 会话文件（`~/.nontica/pi-sessions/conversation-<id>.jsonl`），所以 agent 记得前面的轮次。agent 在创建时固定；`cwd` 恒为 project 的 `root_path`。同一时刻只允许一个活跃轮次（上一条还在 queued / running 时再发 → 409 `conversation is busy`），不做隐式排队。对话里的轮次默认不出现在 `GET .../tasks` / `ui:snapshot`（`include_conversations=1` / CLI `task list --all` 才显示）。对话 task 的 agent 会额外获得三个工具：`create_issue`（在本 project 建 issue，描述末尾自动附「来源：对话 <id>」）、`run_issue`（在 issue 下入队一个 run，等同于人点「运行」）和 `create_project`（在本工作区新建项目：`name` + 绝对路径 `root_path`，可选 `instruction`；默认 agent 为当前对话的 agent；目录可以尚不存在；**不会**把当前对话切到新项目，要在新项目下干活请新开对话），通过人类 API 回调 server——因此 daemon 配置里需要有 `human_token`（与 server `HUMAN_TOKEN` 一致；桌面端自动写入；未配置则不注入工具，简报里会说明）。删除 = 归档（`archived=true`，列表隐藏、不能再发消息）；有活跃轮次时 409。
 
 ## API
 
@@ -172,7 +172,7 @@ daemon（`~/.nontica/config.yaml`，CLI 可用 `NONTICA_SERVER_URL` / `NONTICA_D
 |---|---|---|
 | `server_url` | – | server 地址（必填） |
 | `daemon_token` | – | 与 server `DAEMON_TOKEN` 一致（必填） |
-| `human_token` | – | 与 server `HUMAN_TOKEN` 一致；对话 task 的 `create_issue` / `run_issue` 工具用它回调人类 API。server 无鉴权（回环 + 空 `HUMAN_TOKEN`）时留空即可；需要鉴权却未配置时对话里不注入这两个工具 |
+| `human_token` | – | 与 server `HUMAN_TOKEN` 一致；对话 task 的 `create_issue` / `run_issue` / `create_project` 工具用它回调人类 API。server 无鉴权（回环 + 空 `HUMAN_TOKEN`）时留空即可；需要鉴权却未配置时对话里不注入这三个工具 |
 | `max_concurrent` | `4` | runtime 级并发槽位 |
 | `workspaces_root` | `~/.nontica/workspaces` | daemon 本地状态根目录（终态 outbox、日志）；不再承载 worktree |
 | `poll_interval` | `5s` | HTTP claim 兜底轮询间隔 |
@@ -296,7 +296,7 @@ deploy/docker-compose.yml
 - 插话的 WS 唤醒是「尽力而为」：路由到具体任务时毫秒级拉取；WS 断开或服务端无法路由时退回 30s 轮询兜底。
 - workspace 是命名空间而非安全边界：可多开、可切换，但 token 仍是 server 级静态值，无按 workspace 的鉴权 / 成员 / 邀请，无 JWT / 多租户。
 - 仅支持 pi 作为执行后端。
-- 对话（conversation）首期限制：`create_issue` 不带附件 / 上下文文件；`run_issue` 的默认 prompt 为 issue 标题 + 描述（可传 `prompt` 覆盖）；issue 工具依赖 daemon 配置 `human_token`（未配置则不注入工具，简报会告知 agent）；对话的 pi session 文件只增不减，超长对话请归档后新建；归档只隐藏不删除，其 task 行与消息保留；对话轮次不进入任务列表（`task list --all` 可见）。
+- 对话（conversation）首期限制：`create_issue` 不带附件 / 上下文文件；`run_issue` 的默认 prompt 为 issue 标题 + 描述（可传 `prompt` 覆盖）；`create_project` 不带上下文文件、不创建目录（目录由用户自建），`root_path` 重复时为 409；三个工具都依赖 daemon 配置 `human_token`（未配置则不注入工具，简报会告知 agent）；对话的 pi session 文件只增不减，超长对话请归档后新建；归档只隐藏不删除，其 task 行与消息保留；对话轮次不进入任务列表（`task list --all` 可见）。
 - 任务在 project 的 `root_path` 原地执行（`cwd` 由 server 派生，不可指定）：应用不建、不删 git worktree 与分支（v1 的自动 worktree 已移除）。同一仓库并发任务会互相干扰；需要隔离请另建一个 `root_path` 指向已建好 worktree 的 project，或在 agent 指令里让 agent 自己开。
 - agent 指令（system prompt 追加段）已支持：建 / 改 agent 时带 `instruction`（`POST /api/agents` / `PATCH /api/agents/{id}`，CLI 对应 `--instruction` / `--instruction-file`），daemon 每个任务以 `--append-system-prompt` 注入。
 - agent 配置变更（含指令）只对新领取的任务生效，运行中任务不受影响。

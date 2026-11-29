@@ -26,9 +26,9 @@ const taskBriefHeader = "You are an agent scheduled by nontica. Work only inside
 const (
 	conversationBriefPrefix = `[对话模式] 你正在和用户进行多轮对话（同一会话的后续消息会沿用本次的 pi session，请保持上下文连贯）。这不是一次性的调度任务：直接回答用户，不要以"任务完成"收尾。`
 	conversationBriefTools  = `
-可用工具：create_issue（把对话中冒出的工作登记为当前项目的 issue）、run_issue（立即派发某个 issue 的一次运行）。用户明确要求「记下来 / 建个 issue / 跑一下」时使用它们；日常问答不要调用。`
+可用工具：create_issue（把对话中冒出的工作登记为当前项目的 issue）、run_issue（立即派发某个 issue 的一次运行）、create_project（在本工作区新建一个项目：名称 + 绝对路径的代码目录，可附项目指令；新项目不会切换当前对话，要它干活请到新项目下新开对话）。用户明确要求「记下来 / 建个 issue / 跑一下 / 新建项目」时使用它们；日常问答不要调用。`
 	conversationBriefNoTools = `
-本次对话没有配置 issue 工具（daemon 未设置 human_token）：用户要求建 issue 或运行 issue 时，直接说明你无法操作，请用户在界面里手动创建。`
+本次对话没有配置 issue / 项目工具（daemon 未设置 human_token）：用户要求建 issue、运行 issue 或新建项目时，直接说明你无法操作，请用户在界面里手动创建。`
 )
 
 // briefOptions carries the decisions made before the brief is written that

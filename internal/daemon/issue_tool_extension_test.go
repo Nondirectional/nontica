@@ -61,14 +61,23 @@ func TestWriteIssueToolExtension(t *testing.T) {
 		`pi.registerTool({`,
 		`name: 'create_issue',`,
 		`name: 'run_issue',`,
+		`name: 'create_project',`,
 		`project_id: projectId,`,
+		`default_agent_id: agentId,`,
+		`'/api/workspaces/' + workspaceId + '/projects',`,
 		`signal: AbortSignal.timeout(requestTimeoutMs),`,
 		`prompt: { type: 'string'`,
 		`来源：对话 `,
+		// The desktop app has no hash routing: tool results must not point at
+		// URLs that go nowhere.
+		`See it in the Issues page.`,
 	} {
 		if !strings.Contains(src, want) {
 			t.Fatalf("extension missing %q:\n%s", want, src)
 		}
+	}
+	if strings.Contains(src, "/#/") {
+		t.Fatalf("extension must not emit hash-route links:\n%s", src)
 	}
 	if strings.Count(src, "export default function (pi) {") != 1 {
 		t.Fatalf("extension must have exactly one default export:\n%s", src)
