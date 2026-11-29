@@ -39,8 +39,13 @@ type createAgentRequest struct {
 	MCPInheritPi bool `json:"mcp_inherit_pi"`
 }
 
-// CreateAgent creates a reusable agent configuration.
+// CreateAgent creates a reusable agent configuration. The agent joins the
+// workspace named by the route (PRD W3: agent.workspace_id NOT NULL).
 func (h *Handler) CreateAgent(w http.ResponseWriter, r *http.Request) {
+	ws, ok := h.requireWorkspaceValue(w, r)
+	if !ok {
+		return
+	}
 	var req createAgentRequest
 	if !decodeJSON(w, r, &req) {
 		return
@@ -70,6 +75,7 @@ func (h *Handler) CreateAgent(w http.ResponseWriter, r *http.Request) {
 	}
 
 	params := db.CreateAgentParams{
+		WorkspaceID:        ws.ID,
 		McpInheritPi:       req.MCPInheritPi,
 		Name:               name,
 		Provider:           "pi",
@@ -108,7 +114,7 @@ func (h *Handler) CreateAgent(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to create agent")
 		return
 	}
-	h.Notifier.NotifyAgentUpserted(newAgentResponse(agent))
+	h.Notifier.NotifyAgentUpserted(uuidString(ws.ID), newAgentResponse(agent))
 	writeJSON(w, http.StatusCreated, newAgentResponse(agent))
 }
 
@@ -231,9 +237,32 @@ func nullableText(s string, clear *bool) pgtype.Text {
 	return pgtype.Text{String: s, Valid: true}
 }
 
+// loadAgentInWorkspace loads one agent scoped to the workspace: a UUID that
+// exists under another workspace is 404 (no existence leak). The handler
+// writes the response itself when ok is false.
+func (h *Handler) loadAgentInWorkspace(w http.ResponseWriter, r *http.Request, workspaceID, id pgtype.UUID) (db.Agent, bool) {
+	agent, err := h.DB.GetAgentInWorkspace(r.Context(), db.GetAgentInWorkspaceParams{
+		ID:          id,
+		WorkspaceID: workspaceID,
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		writeError(w, http.StatusNotFound, "agent not found")
+		return db.Agent{}, false
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to load agent")
+		return db.Agent{}, false
+	}
+	return agent, true
+}
+
 // UpdateAgent partially updates an agent configuration. Only fields present
 // in the JSON body change; an absent field keeps its current value.
 func (h *Handler) UpdateAgent(w http.ResponseWriter, r *http.Request) {
+	ws, ok := h.requireWorkspaceValue(w, r)
+	if !ok {
+		return
+	}
 	id, ok := pathUUID(w, r, "id")
 	if !ok {
 		return
@@ -250,14 +279,10 @@ func (h *Handler) UpdateAgent(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Every PATCH needs the current row: the rename guard for the workspace
-	// agent (below) and the model/runtime validation both read from it.
-	current, err := h.DB.GetAgent(r.Context(), id)
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			writeError(w, http.StatusNotFound, "agent not found")
-			return
-		}
-		writeError(w, http.StatusInternalServerError, "failed to load agent")
+	// agent (below) and the model/runtime validation both read from it. The
+	// workspace-scoped fetch is also the existence check.
+	current, ok := h.loadAgentInWorkspace(w, r, ws.ID, id)
+	if !ok {
 		return
 	}
 	// The workspace agent's identity is its system_key; the display name may
@@ -325,13 +350,18 @@ func (h *Handler) UpdateAgent(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to update agent")
 		return
 	}
-	h.Notifier.NotifyAgentUpserted(newAgentResponse(agent))
+	h.Notifier.NotifyAgentUpserted(uuidString(ws.ID), newAgentResponse(agent))
 	writeJSON(w, http.StatusOK, newAgentResponse(agent))
 }
 
-// ListAgents lists agent configurations, newest first.
+// ListAgents lists the workspace's agent configurations: the workspace agent
+// (system_key 'nino') first, user agents after it by created_at descending.
 func (h *Handler) ListAgents(w http.ResponseWriter, r *http.Request) {
-	agents, err := h.DB.ListAgents(r.Context())
+	ws, ok := h.requireWorkspaceValue(w, r)
+	if !ok {
+		return
+	}
+	agents, err := h.DB.ListAgents(r.Context(), ws.ID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to list agents")
 		return

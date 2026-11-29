@@ -36,11 +36,15 @@ const (
 	EventUIRuntime   = "ui:runtime"
 	EventUIAgent     = "ui:agent"
 	EventUIAgentDel  = "ui:agent_deleted"
-	EventUIIssue     = "ui:issue"
-	EventUIIssueDel  = "ui:issue_deleted"
-	EventUIPing      = "ui:ping"
-	EventUIPong      = "ui:pong"
-	EventUISubscribe = "ui:subscribe"
+	EventUIIssue          = "ui:issue"
+	EventUIIssueDel       = "ui:issue_deleted"
+	EventUIWorkspace      = "ui:workspace"
+	EventUIWorkspaceDel   = "ui:workspace_deleted"
+	EventUIProject        = "ui:project"
+	EventUIProjectDel     = "ui:project_deleted"
+	EventUIPing           = "ui:ping"
+	EventUIPong           = "ui:pong"
+	EventUISubscribe      = "ui:subscribe"
 )
 
 // ServerCapabilityRPCV1 marks a server that understands the RPC-style daemon
@@ -55,10 +59,40 @@ const ServerCapabilityRPCV1 = "rpc-v1"
 // the /api/tasks endpoint returns, so the client needs one parser per shape,
 // not per channel.
 type UISnapshotPayload struct {
-	Tasks    []json.RawMessage `json:"tasks"`
-	Runtimes []json.RawMessage `json:"runtimes"`
-	Agents   []json.RawMessage `json:"agents"`
-	Issues   []json.RawMessage `json:"issues"`
+	// WorkspaceID scopes the four entity lists: the snapshot of one
+	// workspace must never be applied to another (the desktop drops frames
+	// whose workspace does not match its current selection).
+	WorkspaceID string            `json:"workspace_id"`
+	Tasks       []json.RawMessage `json:"tasks"`
+	Runtimes    []json.RawMessage `json:"runtimes"`
+	Agents      []json.RawMessage `json:"agents"`
+	Issues      []json.RawMessage `json:"issues"`
+	Projects    []json.RawMessage `json:"projects,omitempty"`
+}
+
+// UIWorkspacePayload carries one workspace row (the human-API DTO shape).
+// Workspace frames are broadcast globally: the workspace list is cross-
+// workspace metadata every switcher needs.
+type UIWorkspacePayload struct {
+	Workspace json.RawMessage `json:"workspace"`
+}
+
+// UIWorkspaceDeletedPayload announces a workspace cascade. Global.
+type UIWorkspaceDeletedPayload struct {
+	ID string `json:"id"`
+}
+
+// UIProjectPayload carries one project row (the human-API DTO shape).
+// Global like the workspace frames: projects of all workspaces are switcher
+// metadata, filtered per workspace by the client.
+type UIProjectPayload struct {
+	Project json.RawMessage `json:"project"`
+}
+
+// UIProjectDeletedPayload announces a project cascade. Global.
+type UIProjectDeletedPayload struct {
+	ID          string `json:"id"`
+	WorkspaceID string `json:"workspace_id"`
 }
 
 // UIMessagesPayload carries newly persisted transcript rows for one task, in
@@ -257,9 +291,15 @@ type ClaimedTask struct {
 	// AgentInstruction is the agent's instruction (system prompt appendage).
 	// Empty when the agent has none.
 	AgentInstruction string `json:"agent_instruction,omitempty"`
+	// ProjectInstruction is the project's instruction, appended after
+	// AgentInstruction. Empty when the project has none.
+	ProjectInstruction string `json:"project_instruction,omitempty"`
 	// ContextFiles are materialised under <cwd>/.nontica/context/ before the
 	// agent starts. Empty when the task carries none.
 	ContextFiles []TaskContextFile `json:"context_files,omitempty"`
+	// ProjectContextFiles are merged with ContextFiles (task-level wins on
+	// the same path) before they are materialised under <cwd>/.nontica/context/.
+	ProjectContextFiles []TaskContextFile `json:"project_context_files,omitempty"`
 	// AgentSkills are extra skill paths handed to pi as --skill <path>. They
 	// add to the auto-discovered user and repo skills; empty when the agent
 	// has none.

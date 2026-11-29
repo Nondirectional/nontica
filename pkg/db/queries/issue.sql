@@ -3,27 +3,39 @@
 -- internal/service/issue.go, in the same transaction as the task transition.
 
 -- name: CreateIssue :one
-INSERT INTO issue (title, description, status, default_agent_id, cwd, context_files)
-VALUES (@title, @description, @status, @default_agent_id, @cwd, @context_files::jsonb)
+-- cwd stays a NOT NULL column but is a derived snapshot of
+-- project.root_path since 008; the handler reads the project in the same
+-- transaction and fills cwd / workspace_id. The consistency trigger
+-- issue_project_workspace_check rejects a mismatched pair.
+INSERT INTO issue (title, description, status, default_agent_id, cwd, context_files, project_id, workspace_id)
+VALUES (@title, @description, @status, @default_agent_id, @cwd, @context_files::jsonb, @project_id, @workspace_id)
 RETURNING *;
 
 -- name: GetIssue :one
 SELECT * FROM issue WHERE id = @id;
 
+-- name: GetIssueInWorkspace :one
+-- Workspace-scoped fetch for the human API: a UUID that exists but belongs to
+-- another workspace is indistinguishable from a missing one (404, no leak).
+SELECT * FROM issue WHERE id = @id AND workspace_id = @workspace_id;
+
 -- name: ListIssues :many
+-- Workspace-scoped since 008: callers must pass workspace_id.
 SELECT * FROM issue
-WHERE (sqlc.narg('status')::text IS NULL OR status = sqlc.narg('status')::text)
+WHERE workspace_id = @workspace_id
+  AND (sqlc.narg('status')::text IS NULL OR status = sqlc.narg('status')::text)
 ORDER BY updated_at DESC
 LIMIT @lim OFFSET @off;
 
 -- name: UpdateIssue :one
 -- Same shape as UpdateAgent: narg for "absent or set", a flag for the one
 -- value whose cleared state ('' description) is indistinguishable from absent.
+-- No cwd parameter since 008: the column is a derived snapshot of
+-- project.root_path and is only written at creation.
 UPDATE issue
 SET title = COALESCE(sqlc.narg('title'), title),
     description = CASE WHEN sqlc.arg('clear_description')::boolean THEN '' ELSE COALESCE(sqlc.narg('description'), description) END,
     default_agent_id = CASE WHEN sqlc.arg('unset_default_agent')::boolean THEN NULL ELSE COALESCE(sqlc.narg('default_agent_id'), default_agent_id) END,
-    cwd = COALESCE(sqlc.narg('cwd'), cwd),
     status = COALESCE(sqlc.narg('status'), status),
     updated_at = now()
 WHERE id = @id

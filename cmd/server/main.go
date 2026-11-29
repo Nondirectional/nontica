@@ -109,8 +109,9 @@ func router(h *handler.Handler, cfg config.Config) http.Handler {
 	// Human-side WebSocket. HumanAuthWS instead of HumanAuth: browser
 	// WebSocket clients cannot set the Authorization header, so a configured
 	// token may arrive as ?token=. Lives outside the human group because chi
-	// middleware is per-group.
-	r.With(appmw.HumanAuthWS(cfg.HumanToken)).Get("/api/ws", h.UIWebSocket)
+	// middleware is per-group. The route moved under /api/workspaces/{wid}
+	// (11-29-workspace-project): the socket receives only that workspace's
+	// entity frames.
 
 	// Human API. HUMAN_TOKEN is optional (empty disables the check) only while
 	// the listener is loopback — config.Load rejects any other BIND_ADDR without
@@ -130,25 +131,60 @@ func router(h *handler.Handler, cfg config.Config) http.Handler {
 			w.WriteHeader(http.StatusNoContent)
 		})
 
-		r.Post("/api/agents", h.CreateAgent)
-		r.Post("/api/agents/nino", h.BootstrapNino)
-		r.Patch("/api/agents/{id}", h.UpdateAgent)
-		r.Delete("/api/agents/{id}", h.DeleteAgent)
-		r.Get("/api/agents", h.ListAgents)
-		r.Get("/api/runtimes", h.ListRuntimes)
+		// Workspace CRUD. No workspace is auto-created at startup (PRD W8);
+		// clients bootstrap their first one here.
+		r.Get("/api/workspaces", h.ListWorkspaces)
+		r.Post("/api/workspaces", h.CreateWorkspace)
 
-		r.Post("/api/tasks", h.CreateTask)
-		r.Get("/api/tasks", h.ListTasks)
-		r.Post("/api/issues", h.CreateIssue)
-		r.Get("/api/issues", h.ListIssues)
-		r.Get("/api/issues/{id}", h.GetIssue)
-		r.Patch("/api/issues/{id}", h.UpdateIssue)
-		r.Delete("/api/issues/{id}", h.DeleteIssue)
-		r.Post("/api/issues/{id}/runs", h.CreateIssueRun)
-		r.Get("/api/tasks/{id}", h.GetTask)
-		r.Get("/api/tasks/{id}/messages", h.ListTaskMessages)
-		r.Post("/api/tasks/{id}/cancel", h.CancelTask)
-		r.Post("/api/tasks/{id}/steer", h.SteerTask)
+		// Everything below is scoped to one workspace: requireWorkspace
+		// resolves {workspace_id} (400 on a bad UUID, 404 on an unknown one)
+		// and stores the row in the request context for every handler.
+		r.Route("/api/workspaces/{workspace_id}", func(r chi.Router) {
+			r.Use(h.RequireWorkspace)
+
+			// The workspace socket: entity frames scoped to this workspace.
+			r.With(appmw.HumanAuthWS(cfg.HumanToken)).Get("/ws", h.UIWebSocket)
+
+			r.Get("/", h.GetWorkspaceHandler)
+			r.Patch("/", h.UpdateWorkspace)
+			r.Delete("/", h.DeleteWorkspace)
+
+			// Projects.
+			r.Get("/projects", h.ListProjects)
+			r.Post("/projects", h.CreateProject)
+			r.Get("/projects/{id}", h.GetProjectHandler)
+			r.Patch("/projects/{id}", h.UpdateProject)
+			r.Delete("/projects/{id}", h.DeleteProject)
+
+			// Agents (the workspace agent bootstrap included; Nino is
+			// per-workspace since 008).
+			r.Post("/agents", h.CreateAgent)
+			r.Post("/agents/nino", h.BootstrapNino)
+			r.Patch("/agents/{id}", h.UpdateAgent)
+			r.Delete("/agents/{id}", h.DeleteAgent)
+			r.Get("/agents", h.ListAgents)
+
+			// Runtimes are server-wide (W3); mounted here only so the
+			// path stays consistent for clients already scoped to a
+			// workspace. The response is the same for every workspace.
+			r.Get("/runtimes", h.ListRuntimes)
+
+			// Tasks. project_id is required on create; cwd is derived.
+			r.Post("/tasks", h.CreateTask)
+			r.Get("/tasks", h.ListTasks)
+			r.Get("/tasks/{id}", h.GetTask)
+			r.Get("/tasks/{id}/messages", h.ListTaskMessages)
+			r.Post("/tasks/{id}/cancel", h.CancelTask)
+			r.Post("/tasks/{id}/steer", h.SteerTask)
+
+			// Issues and their runs.
+			r.Post("/issues", h.CreateIssue)
+			r.Get("/issues", h.ListIssues)
+			r.Get("/issues/{id}", h.GetIssue)
+			r.Patch("/issues/{id}", h.UpdateIssue)
+			r.Delete("/issues/{id}", h.DeleteIssue)
+			r.Post("/issues/{id}/runs", h.CreateIssueRun)
+		})
 	})
 
 	// Daemon API: static bearer token. Claim stays HTTP-only; the WebSocket

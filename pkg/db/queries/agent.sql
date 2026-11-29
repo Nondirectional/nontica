@@ -1,20 +1,29 @@
 -- name: CreateAgent :one
-INSERT INTO agent (name, provider, model, thinking_level, runtime_id, max_concurrent_tasks, instruction, skills, mcp, mcp_enabled, mcp_inherit_pi, system_key)
-VALUES (@name, @provider, @model, @thinking_level, @runtime_id, @max_concurrent_tasks, @instruction, @skills::jsonb, @mcp::jsonb, @mcp_enabled, @mcp_inherit_pi, @system_key)
+INSERT INTO agent (workspace_id, name, provider, model, thinking_level, runtime_id, max_concurrent_tasks, instruction, skills, mcp, mcp_enabled, mcp_inherit_pi, system_key)
+VALUES (@workspace_id, @name, @provider, @model, @thinking_level, @runtime_id, @max_concurrent_tasks, @instruction, @skills::jsonb, @mcp::jsonb, @mcp_enabled, @mcp_inherit_pi, @system_key)
 RETURNING *;
 
 -- name: GetAgent :one
 SELECT * FROM agent WHERE id = @id;
 
+-- name: GetAgentInWorkspace :one
+-- Workspace-scoped fetch for the human API: a UUID that exists but belongs to
+-- another workspace is indistinguishable from a missing one (404, no leak).
+SELECT * FROM agent WHERE id = @id AND workspace_id = @workspace_id;
+
 -- name: GetAgentBySystemKey :one
--- Identity of a server-owned agent (e.g. the workspace agent 'nino'). The
--- partial unique index guarantees at most one row; ErrNoRows = not created yet.
-SELECT * FROM agent WHERE system_key = @system_key;
+-- Identity of a server-owned agent (e.g. the workspace agent 'nino'), scoped
+-- to one workspace: Nino is per-workspace since 008. The (workspace_id,
+-- system_key) partial unique index guarantees at most one row; ErrNoRows =
+-- not created yet.
+SELECT * FROM agent WHERE workspace_id = @workspace_id AND system_key = @system_key;
 
 -- name: ListAgents :many
 -- The workspace agent (system_key set) always sorts first, user agents after
--- it by created_at descending.
-SELECT * FROM agent ORDER BY (system_key IS NULL), created_at DESC;
+-- it by created_at descending. Scoped to one workspace — agents are never
+-- listed across workspaces.
+SELECT * FROM agent WHERE workspace_id = @workspace_id
+ORDER BY (system_key IS NULL), created_at DESC;
 
 -- name: UpdateAgent :one
 UPDATE agent

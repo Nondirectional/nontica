@@ -36,13 +36,38 @@ func newTestPool(t *testing.T) *pgxpool.Pool {
 	return pool
 }
 
-// seedAgentRuntime creates one agent bound to one online runtime with the given
-// caps and returns their ids. Everything is namespaced by a unique daemon id so
-// parallel runs never share rows.
+// seedAgentRuntime creates one workspace, one agent bound to one online
+// runtime, and one project under the workspace, with the given caps. Returns
+// the workspace / agent / runtime / project ids. Everything is namespaced by
+// a unique daemon id so parallel runs never share rows. agent.workspace_id
+// and task.project_id / workspace_id are NOT NULL since migration 008, so
+// every seed must create the ownership tree first.
 func seedAgentRuntime(t *testing.T, q *db.Queries, agentCap, runtimeCap int32) (agentID, runtimeID pgtype.UUID) {
+	_, agentID, runtimeID, _ = seedTree(t, q, agentCap, runtimeCap)
+	return agentID, runtimeID
+}
+
+// seedTree is seedAgentRuntime plus the workspace and project ids the task
+// seeds need. The root_path is a scratch path: existence is not a DB concern.
+func seedTree(t *testing.T, q *db.Queries, agentCap, runtimeCap int32) (wsID, agentID, runtimeID, projectID pgtype.UUID) {
 	t.Helper()
 	ctx := context.Background()
-	daemonID := "test-" + t.Name() + "-" + time.Now().Format("150405.000000000")
+	stamp := time.Now().Format("150405.000000000")
+	daemonID := "test-" + t.Name() + "-" + stamp
+	ws, err := q.CreateWorkspace(ctx, "ws-"+daemonID)
+	if err != nil {
+		t.Fatalf("create workspace: %v", err)
+	}
+	project, err := q.CreateProject(ctx, db.CreateProjectParams{
+		WorkspaceID:  ws.ID,
+		Name:         "proj-" + stamp,
+		RootPath:     "/tmp/nontica-svc-test-" + stamp,
+		Instruction:  "",
+		ContextFiles: []byte("[]"),
+	})
+	if err != nil {
+		t.Fatalf("create project: %v", err)
+	}
 	runtime, err := q.UpsertAgentRuntime(ctx, db.UpsertAgentRuntimeParams{
 		DaemonID:           daemonID,
 		Provider:           "pi",
@@ -54,6 +79,7 @@ func seedAgentRuntime(t *testing.T, q *db.Queries, agentCap, runtimeCap int32) (
 		t.Fatalf("upsert runtime: %v", err)
 	}
 	agent, err := q.CreateAgent(ctx, db.CreateAgentParams{
+		WorkspaceID:        ws.ID,
 		Name:               "test-agent-" + daemonID,
 		Provider:           "pi",
 		RuntimeID:          runtime.ID,
@@ -62,17 +88,38 @@ func seedAgentRuntime(t *testing.T, q *db.Queries, agentCap, runtimeCap int32) (
 	if err != nil {
 		t.Fatalf("create agent: %v", err)
 	}
-	return agent.ID, runtime.ID
+	return ws.ID, agent.ID, runtime.ID, project.ID
 }
 
 func seedTask(t *testing.T, q *db.Queries, agentID pgtype.UUID, priority int32) db.Task {
 	t.Helper()
-	task, err := q.CreateTask(context.Background(), db.CreateTaskParams{
-		AgentID:  agentID,
-		Source:   "api",
-		Priority: priority,
-		Prompt:   "test prompt",
-		Cwd:      "/tmp",
+	ctx := context.Background()
+	// The task must belong to the same workspace as the agent (NOT NULL
+	// columns + consistency trigger since 008). A per-task project keeps the
+	// (workspace_id, root_path) unique index happy without callers having to
+	// thread the tree through.
+	agent, err := q.GetAgent(ctx, agentID)
+	if err != nil {
+		t.Fatalf("get agent: %v", err)
+	}
+	project, err := q.CreateProject(ctx, db.CreateProjectParams{
+		WorkspaceID:  agent.WorkspaceID,
+		Name:         "proj-task-" + time.Now().Format("150405.000000000") + "-" + agent.Name,
+		RootPath:     "/tmp/nontica-svc-task-" + uuid.NewString(),
+		Instruction:  "",
+		ContextFiles: []byte("[]"),
+	})
+	if err != nil {
+		t.Fatalf("create project: %v", err)
+	}
+	task, err := q.CreateTask(ctx, db.CreateTaskParams{
+		AgentID:     agentID,
+		Source:      "api",
+		Priority:    priority,
+		Prompt:      "test prompt",
+		Cwd:         project.RootPath,
+		ProjectID:   project.ID,
+		WorkspaceID: agent.WorkspaceID,
 	})
 	if err != nil {
 		t.Fatalf("create task: %v", err)
@@ -118,10 +165,15 @@ func TestClaimTasksForRuntimes_Concurrent(t *testing.T) {
 	}
 
 	ctx := context.Background()
+	agent, err := q.GetAgent(ctx, agentID)
+	if err != nil {
+		t.Fatal(err)
+	}
 	dispatched, err := q.ListTasks(ctx, db.ListTasksParams{
-		Status: pgtype.Text{String: "dispatched", Valid: true},
-		Lim:    10,
-		Off:    0,
+		WorkspaceID: agent.WorkspaceID,
+		Status:      pgtype.Text{String: "dispatched", Valid: true},
+		Lim:         10,
+		Off:         0,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -249,9 +301,14 @@ func TestClaimTasksForRuntimes_RuntimeCapAcrossAgents(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	ws, wsErr := q.CreateWorkspace(ctx, "ws-"+daemonID)
+	if wsErr != nil {
+		t.Fatal(wsErr)
+	}
 	var agentIDs []pgtype.UUID
 	for range 3 {
 		agent, agentErr := q.CreateAgent(ctx, db.CreateAgentParams{
+			WorkspaceID:        ws.ID,
 			Name:               "a-" + daemonID,
 			Provider:           "pi",
 			RuntimeID:          runtime.ID,
@@ -434,5 +491,58 @@ func TestFailActiveTasksForRuntime(t *testing.T) {
 	}
 	if retry != nil {
 		t.Fatalf("cancelled task queued a retry %s", uuidString(retry.ID))
+	}
+}
+
+// TestCreateRetryTaskCarriesProject pins the retry-child derivation (AC1):
+// the child copies project_id / workspace_id / cwd from the parent, so a
+// retry reruns in the same project directory for the same workspace.
+func TestCreateRetryTaskCarriesProject(t *testing.T) {
+	pool := newTestPool(t)
+	q := db.New(pool)
+	svc := New(pool)
+	ctx := context.Background()
+
+	_, agentID, _, projectID := seedTree(t, q, 4, 4)
+	project, err := q.GetProject(ctx, projectID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parent, err := q.CreateTask(ctx, db.CreateTaskParams{
+		AgentID:     agentID,
+		Source:      "api",
+		Prompt:      "retry carries project",
+		Cwd:         project.RootPath,
+		ProjectID:   project.ID,
+		WorkspaceID: project.WorkspaceID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Make the parent a retryable failure.
+	if _, errExec := pool.Exec(ctx,
+		`UPDATE task SET status = 'failed', completed_at = now(), error = 'boom', failure_reason = 'timeout'
+		 WHERE id = $1`, parent.ID); errExec != nil {
+		t.Fatal(errExec)
+	}
+	failed, err := q.GetTask(ctx, parent.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	child, err := svc.RetryFailedTask(ctx, failed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if child == nil {
+		t.Fatal("no retry child queued for a timeout failure")
+	}
+	if child.ProjectID != parent.ProjectID || child.WorkspaceID != parent.WorkspaceID {
+		t.Fatalf("retry child project/workspace = %s/%s, want %s/%s",
+			uuidString(child.ProjectID), uuidString(child.WorkspaceID),
+			uuidString(parent.ProjectID), uuidString(parent.WorkspaceID))
+	}
+	if child.Cwd != parent.Cwd {
+		t.Fatalf("retry child cwd = %q, want %q", child.Cwd, parent.Cwd)
 	}
 }

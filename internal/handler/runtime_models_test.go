@@ -22,14 +22,19 @@ import (
 
 // newDaemonHandler builds a Handler with the real daemon endpoints mounted,
 // the same paths cmd/server registers, for heartbeat tests.
-func newDaemonHandler(pool *pgxpool.Pool, notifier Notifier) (*Handler, http.Handler) {
+func newDaemonHandler(t *testing.T, pool *pgxpool.Pool, notifier Notifier) (*Handler, http.Handler, string) {
 	cfg := config.Config{RuntimeStaleSeconds: 150, RuntimeReconnectGraceSeconds: 150, RunningStaleSeconds: 150}
 	h := &Handler{DB: db.New(pool), Svc: service.New(pool), Cfg: cfg, Notifier: notifier}
+	env := seedEnv(t, h.DB, 4, 4)
+	agentsPath := "/api/workspaces/" + uuidString(env.WS.ID) + "/agents"
 	r := chi.NewRouter()
 	r.Post("/api/daemon/heartbeat", h.DaemonHeartbeat)
-	r.Post("/api/agents", h.CreateAgent)
-	r.Patch("/api/agents/{id}", h.UpdateAgent)
-	return h, r
+	r.Route("/api/workspaces/{workspace_id}", func(r chi.Router) {
+		r.Use(h.RequireWorkspace)
+		r.Post("/agents", h.CreateAgent)
+		r.Patch("/agents/{id}", h.UpdateAgent)
+	})
+	return h, r, agentsPath
 }
 
 // seedRuntime inserts one online runtime owned by a unique daemon id so
@@ -63,7 +68,7 @@ func patchBody(t *testing.T, router http.Handler, path string, body any) *httpte
 
 func TestDaemonHeartbeatUpdatesModels(t *testing.T) {
 	pool := newTestPool(t)
-	h, router := newDaemonHandler(pool, noopNotifier{})
+	h, router, _ := newDaemonHandler(t, pool, noopNotifier{})
 	q := h.DB
 	runtime := seedRuntime(t, q)
 
@@ -144,7 +149,7 @@ func TestDaemonHeartbeatModelsAlwaysInJSON(t *testing.T) {
 
 func TestDaemonHeartbeatGoneDoesNotUpdateModels(t *testing.T) {
 	pool := newTestPool(t)
-	_, router := newDaemonHandler(pool, noopNotifier{})
+	_, router, _ := newDaemonHandler(t, pool, noopNotifier{})
 
 	rec := postBody(t, router, "/api/daemon/heartbeat", protocol.DaemonHeartbeatRequestPayload{
 		RuntimeID: uuid.NewString(),
@@ -164,7 +169,7 @@ func TestDaemonHeartbeatGoneDoesNotUpdateModels(t *testing.T) {
 
 func TestCreateAgentRejectsUnknownModel(t *testing.T) {
 	pool := newTestPool(t)
-	h, router := newDaemonHandler(pool, noopNotifier{})
+	h, router, wsPathAgents := newDaemonHandler(t, pool, noopNotifier{})
 	runtime := seedRuntime(t, h.DB)
 	if err := h.DB.UpdateRuntimeModels(context.Background(), db.UpdateRuntimeModelsParams{
 		Models: []byte(`[{"id":"a","provider":"p"}]`),
@@ -174,20 +179,20 @@ func TestCreateAgentRejectsUnknownModel(t *testing.T) {
 	}
 
 	body := map[string]any{"name": "ag", "runtime_id": uuidString(runtime.ID), "model": "p/zzz"}
-	rec := postBody(t, router, "/api/agents", body)
+	rec := postBody(t, router, wsPathAgents, body)
 	if rec.Code != http.StatusBadRequest || !bytes.Contains(rec.Body.Bytes(), []byte("model must be one of the runtime's available models")) {
 		t.Fatalf("status = %d, body %s", rec.Code, rec.Body.String())
 	}
 
 	body["model"] = "p/a"
-	rec = postBody(t, router, "/api/agents", body)
+	rec = postBody(t, router, wsPathAgents, body)
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("valid model status = %d, body %s", rec.Code, rec.Body.String())
 	}
 
 	// Empty model is allowed even with a populated list.
 	body["model"] = ""
-	rec = postBody(t, router, "/api/agents", body)
+	rec = postBody(t, router, wsPathAgents, body)
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("empty model status = %d, body %s", rec.Code, rec.Body.String())
 	}
@@ -195,7 +200,7 @@ func TestCreateAgentRejectsUnknownModel(t *testing.T) {
 
 func TestUpdateAgentValidatesEffectiveModel(t *testing.T) {
 	pool := newTestPool(t)
-	h, router := newDaemonHandler(pool, noopNotifier{})
+	h, router, wsPathAgents := newDaemonHandler(t, pool, noopNotifier{})
 	runtimeA := seedRuntime(t, h.DB)
 	if err := h.DB.UpdateRuntimeModels(context.Background(), db.UpdateRuntimeModelsParams{
 		Models: []byte(`[{"id":"a","provider":"p"}]`),
@@ -212,7 +217,7 @@ func TestUpdateAgentValidatesEffectiveModel(t *testing.T) {
 	}
 
 	// Agent on runtimeA with model p/a (valid).
-	created := postBody(t, router, "/api/agents", map[string]any{
+	created := postBody(t, router, wsPathAgents, map[string]any{
 		"name": "ag", "runtime_id": uuidString(runtimeA.ID), "model": "p/a",
 	})
 	if created.Code != http.StatusCreated {
@@ -224,7 +229,7 @@ func TestUpdateAgentValidatesEffectiveModel(t *testing.T) {
 	if err := json.Unmarshal(created.Body.Bytes(), &createdResp); err != nil {
 		t.Fatal(err)
 	}
-	patchPath := "/api/agents/" + createdResp.ID
+	patchPath := wsPathAgents + "/" + createdResp.ID
 
 	// Only the runtime changes -> effective model is the current p/a, which
 	// runtimeB does not offer.
@@ -264,7 +269,7 @@ func TestDaemonHeartbeatModelsPushesImmediately(t *testing.T) {
 	// after registration normally lands inside the throttle window, and the
 	// UI must not wait up to runtimeHeartbeatPushInterval for the list.
 	pool := newTestPool(t)
-	h, router := newDaemonHandler(pool, noopNotifier{})
+	h, router, _ := newDaemonHandler(t, pool, noopNotifier{})
 	runtime := seedRuntime(t, h.DB)
 
 	// Mark the runtime as recently pushed (status online), as registration does.

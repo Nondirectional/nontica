@@ -46,22 +46,41 @@ func writePromptFiles(logger *slog.Logger, task protocol.ClaimedTask) ([]string,
 		}
 		files = append(files, path)
 	}
+
+	// The project instruction is appended after the agent instruction: pi
+	// concatenates every --append-system-prompt file in argv order, and the
+	// later text sits closer to the user message, so the project (more
+	// specific than the agent's defaults) wins on conflict (design §3.4).
+	if task.ProjectInstruction != "" {
+		path := filepath.Join(dir, "project-instruction.md")
+		if err := writeFile0600(path, task.ProjectInstruction); err != nil {
+			cleanupTempPromptDir(logger, dir)
+			return nil, err
+		}
+		files = append(files, path)
+	}
 	return files, nil
 }
 
 // taskContextFilesSection renders the brief section that lists the task's
 // context files by absolute path. The daemon materialised them under
 // <cwd>/.nontica/context before pi started; the brief only needs to tell the
-// agent where they are. Empty when the task carries no files.
+// agent where they are. Project-level files (since 11-29-workspace-project)
+// come first and are tagged "(project)"; task-level files are tagged
+// "(task)" and win when both carry the same path (mergeContextFiles). Empty
+// when neither level carries files.
 func taskContextFilesSection(task protocol.ClaimedTask) string {
-	if len(task.ContextFiles) == 0 {
+	if len(task.ContextFiles) == 0 && len(task.ProjectContextFiles) == 0 {
 		return ""
 	}
 	var b strings.Builder
 	b.WriteString("\n\n## Context files\n\n")
 	b.WriteString("The following reference files were attached to this task and written under this directory. Read them when relevant; do not modify or delete them.\n")
+	for _, f := range task.ProjectContextFiles {
+		b.WriteString("- " + filepath.Join(task.Cwd, contextDirName, f.Path) + " (project)\n")
+	}
 	for _, f := range task.ContextFiles {
-		b.WriteString("- " + filepath.Join(task.Cwd, contextDirName, f.Path) + "\n")
+		b.WriteString("- " + filepath.Join(task.Cwd, contextDirName, f.Path) + " (task)\n")
 	}
 	return b.String()
 }

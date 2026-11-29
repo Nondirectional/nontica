@@ -191,8 +191,10 @@ func boolPtr(b pgtype.Bool) *bool {
 // rows into these snake_case shapes explicitly.
 
 type agentResponse struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
+	ID string `json:"id"`
+	// WorkspaceID scopes the agent; agents are never listed across workspaces.
+	WorkspaceID string `json:"workspace_id"`
+	Name        string `json:"name"`
 	// SystemKey is the identity of a server-owned agent (currently only the
 	// workspace agent 'nino'); omitted for ordinary user agents.
 	SystemKey          string  `json:"system_key,omitempty"`
@@ -251,6 +253,7 @@ func decodeAgentMCP(raw []byte) []protocol.MCPServerConfig {
 func newAgentResponse(a db.Agent) agentResponse {
 	return agentResponse{
 		ID:                 uuidString(a.ID),
+		WorkspaceID:        uuidString(a.WorkspaceID),
 		Name:               a.Name,
 		SystemKey:          a.SystemKey.String,
 		Provider:           a.Provider,
@@ -306,9 +309,14 @@ type taskContextFileView struct {
 }
 
 type taskResponse struct {
-	ID                string                `json:"id"`
-	AgentID           string                `json:"agent_id"`
-	RuntimeID         *string               `json:"runtime_id,omitempty"`
+	ID      string `json:"id"`
+	AgentID string `json:"agent_id"`
+	// WorkspaceID / ProjectID are the ownership columns: every task lives in
+	// exactly one workspace under exactly one project, and clients filter by
+	// both instead of joining project rows.
+	WorkspaceID    string                `json:"workspace_id"`
+	ProjectID      string                `json:"project_id"`
+	RuntimeID      *string               `json:"runtime_id,omitempty"`
 	Source            string                `json:"source"`
 	Status            string                `json:"status"`
 	Priority          int32                 `json:"priority"`
@@ -337,6 +345,8 @@ func newTaskResponse(t db.Task) taskResponse {
 	resp := taskResponse{
 		ID:                uuidString(t.ID),
 		AgentID:           uuidString(t.AgentID),
+		WorkspaceID:       uuidString(t.WorkspaceID),
+		ProjectID:         uuidString(t.ProjectID),
 		RuntimeID:         uuidPtr(t.RuntimeID),
 		Source:            t.Source,
 		Status:            t.Status,

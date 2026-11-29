@@ -6,6 +6,8 @@ import (
 	"errors"
 	"net/http"
 
+	"github.com/jackc/pgx/v5"
+
 	"nontica/internal/protocol"
 	"nontica/internal/uiws"
 	db "nontica/pkg/db/generated"
@@ -21,9 +23,13 @@ const snapshotTaskLimit = 500
 const snapshotIssueLimit = 200
 
 // UIWebSocket upgrades a human client after HumanAuthWS has authenticated the
-// request. The hub registers the connection, then renders the snapshot (tasks,
-// runtimes, agents) and queues it ahead of any incremental frame before the
-// pumps start; see uiws.Hub.HandleWebSocket for the ordering guarantee.
+// request. The workspace comes from the {workspace_id} route parameter via
+// the requireWorkspace middleware: the connection receives only that
+// workspace's entity frames (plus the global runtime / workspace / project
+// events). The hub registers the connection, then renders the snapshot (the
+// workspace's tasks, projects, agents, issues; runtimes global) and queues it
+// ahead of any incremental frame before the pumps start; see
+// uiws.Hub.HandleWebSocket for the ordering guarantee.
 //
 // Push delivery is at-most-once; a client heals through reconnect + snapshot
 // and ui:subscribe (transcript replay after a seq).
@@ -32,13 +38,25 @@ func (h *Handler) UIWebSocket(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "websocket hub unavailable")
 		return
 	}
+	ws, ok := h.requireWorkspaceValue(w, r)
+	if !ok {
+		return
+	}
 
-	h.UIHub.HandleWebSocket(w, r)
+	h.UIHub.HandleWebSocket(w, r.WithContext(uiws.WithWorkspaceID(r.Context(), uuidString(ws.ID))))
 }
 
-// buildSnapshot renders the current full state as one ui:snapshot frame.
-func (h *Handler) buildSnapshot(ctx context.Context) ([]byte, error) {
-	tasks, err := h.DB.ListTasks(ctx, db.ListTasksParams{Lim: snapshotTaskLimit, Off: 0})
+// buildSnapshot renders the current state of one workspace as a ui:snapshot
+// frame. Runtimes stay global (W3); tasks / agents / issues / projects are
+// the workspace's rows only, so a workspace B client never receives
+// workspace A data — not even in the first frame.
+func (h *Handler) buildSnapshot(ctx context.Context, workspaceID string) ([]byte, error) {
+	workspaceUUID, err := parseUUID(workspaceID)
+	if err != nil {
+		return nil, errors.New("snapshot requires a workspace id")
+	}
+
+	tasks, err := h.DB.ListTasks(ctx, db.ListTasksParams{WorkspaceID: workspaceUUID, Lim: snapshotTaskLimit, Off: 0})
 	if err != nil {
 		return nil, err
 	}
@@ -46,11 +64,15 @@ func (h *Handler) buildSnapshot(ctx context.Context) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	agents, err := h.DB.ListAgents(ctx)
+	agents, err := h.DB.ListAgents(ctx, workspaceUUID)
 	if err != nil {
 		return nil, err
 	}
-	issues, err := h.DB.ListIssues(ctx, db.ListIssuesParams{Lim: snapshotIssueLimit, Off: 0})
+	issues, err := h.DB.ListIssues(ctx, db.ListIssuesParams{WorkspaceID: workspaceUUID, Lim: snapshotIssueLimit, Off: 0})
+	if err != nil {
+		return nil, err
+	}
+	projects, err := h.DB.ListProjects(ctx, workspaceUUID)
 	if err != nil {
 		return nil, err
 	}
@@ -84,14 +106,23 @@ func (h *Handler) buildSnapshot(ctx context.Context) ([]byte, error) {
 		}
 		issueRows = append(issueRows, raw)
 	}
+	projectRows := make([]json.RawMessage, 0, len(projects))
+	for _, p := range projects {
+		if raw, err = json.Marshal(newProjectResponse(p)); err != nil {
+			return nil, err
+		}
+		projectRows = append(projectRows, raw)
+	}
 
 	frame, err := json.Marshal(protocol.Message{
 		Type: protocol.EventUISnapshot,
 		Payload: mustMarshalRaw(protocol.UISnapshotPayload{
-			Tasks:    taskRows,
-			Runtimes: runtimeRows,
-			Agents:   agentRows,
-			Issues:   issueRows,
+			WorkspaceID: workspaceID,
+			Tasks:       taskRows,
+			Runtimes:    runtimeRows,
+			Agents:      agentRows,
+			Issues:      issueRows,
+			Projects:    projectRows,
 		}),
 	})
 	if err != nil {
@@ -110,16 +141,34 @@ func (h *Handler) BindUIHub(hub *uiws.Hub) {
 }
 
 // handleUISubscribe serves one ui:subscribe frame: load the transcript rows
-// with seq > afterSeq for the task, ascending. Validation errors return an
-// error (the hub drops the frame); missing tasks return no rows, matching the
-// HTTP messages endpoint's empty-list behavior for a pruned transcript.
-func (h *Handler) handleUISubscribe(ctx context.Context, rawTaskID string, afterSeq int32) ([]json.RawMessage, error) {
+// with seq > afterSeq for the task, ascending. The task must belong to the
+// subscribing client's workspace — anything else returns no rows exactly
+// like a pruned transcript, never an error (no existence leak). Validation
+// errors on the frame itself return an error (the hub drops the frame).
+func (h *Handler) handleUISubscribe(ctx context.Context, workspaceID, rawTaskID string, afterSeq int32) ([]json.RawMessage, error) {
 	taskID, err := parseUUID(rawTaskID)
 	if err != nil {
 		return nil, err
 	}
 	if afterSeq < 0 {
 		return nil, ErrInvalidAfterSeq
+	}
+	workspaceUUID, err := parseUUID(workspaceID)
+	if err != nil {
+		// A workspace-less socket gets no entity rows at all.
+		return []json.RawMessage{}, nil
+	}
+	_, err = h.DB.GetTaskInWorkspace(ctx, db.GetTaskInWorkspaceParams{
+		ID:          taskID,
+		WorkspaceID: workspaceUUID,
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		// "No such task" and "another workspace's task" are the same
+		// "no rows" answer (design §3.6.4) — never an error, no leak.
+		return []json.RawMessage{}, nil
+	}
+	if err != nil {
+		return nil, err
 	}
 
 	messages, err := h.DB.ListTaskMessages(ctx, db.ListTaskMessagesParams{

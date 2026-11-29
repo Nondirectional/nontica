@@ -318,10 +318,39 @@ func (h *Handler) ClaimTasks(w http.ResponseWriter, r *http.Request) {
 }
 
 // buildClaimedTasks resolves the effective model / thinking level (task
-// override wins over the agent default) and serializes the claim generation.
+// override wins over the agent default), serializes the claim generation, and
+// attaches the project-level instruction / context files (design §3.7): one
+// batched query for every distinct project among the claimed tasks.
 func (h *Handler) buildClaimedTasks(ctx context.Context, tasks []db.Task) ([]protocol.ClaimedTask, error) {
 	agents := make(map[string]db.Agent, len(tasks))
+	projects := make(map[string]db.Project, len(tasks))
 	out := make([]protocol.ClaimedTask, 0, len(tasks))
+
+	// Collect distinct project ids first so the claim path stays at one
+	// project query regardless of batch size.
+	projectIDs := make([]pgtype.UUID, 0, len(tasks))
+	seen := make(map[string]struct{}, len(tasks))
+	for _, task := range tasks {
+		if !task.ProjectID.Valid {
+			continue
+		}
+		key := uuidString(task.ProjectID)
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		seen[key] = struct{}{}
+		projectIDs = append(projectIDs, task.ProjectID)
+	}
+	if len(projectIDs) > 0 {
+		rows, err := h.DB.ListProjectsByIDs(ctx, projectIDs)
+		if err != nil {
+			return nil, err
+		}
+		for _, p := range rows {
+			projects[uuidString(p.ID)] = p
+		}
+	}
+
 	for _, task := range tasks {
 		key := uuidString(task.AgentID)
 		agent, ok := agents[key]
@@ -343,23 +372,32 @@ func (h *Handler) buildClaimedTasks(ctx context.Context, tasks []db.Task) ([]pro
 			thinking = task.ThinkingLevel.String
 		}
 
+		var projectInstruction string
+		var projectContextFiles []protocol.TaskContextFile
+		if project, ok := projects[uuidString(task.ProjectID)]; ok {
+			projectInstruction = project.Instruction
+			projectContextFiles = decodeContextFiles(project.ContextFiles)
+		}
+
 		out = append(out, protocol.ClaimedTask{
-			ID:                uuidString(task.ID),
-			AgentID:           key,
-			RuntimeID:         uuidString(task.RuntimeID),
-			Status:            task.Status,
-			Priority:          task.Priority,
-			Prompt:            task.Prompt,
-			Cwd:               task.Cwd,
-			Model:             model,
-			ThinkingLevel:     thinking,
-			AgentInstruction:  agent.Instruction.String,
-			ContextFiles:      decodeContextFiles(task.ContextFiles),
-			AgentSkills:       decodeAgentSkills(agent.Skills),
-			AgentMCPServers:   decodeAgentMCP(agent.Mcp),
-			AgentMCPEnabled:   agent.McpEnabled,
-			AgentMCPInheritPi: agent.McpInheritPi,
-			DispatchedAt:      timestamp(task.DispatchedAt),
+			ID:                  uuidString(task.ID),
+			AgentID:             key,
+			RuntimeID:           uuidString(task.RuntimeID),
+			Status:              task.Status,
+			Priority:            task.Priority,
+			Prompt:              task.Prompt,
+			Cwd:                 task.Cwd,
+			Model:               model,
+			ThinkingLevel:       thinking,
+			AgentInstruction:    agent.Instruction.String,
+			ProjectInstruction:  projectInstruction,
+			ContextFiles:        decodeContextFiles(task.ContextFiles),
+			ProjectContextFiles: projectContextFiles,
+			AgentSkills:         decodeAgentSkills(agent.Skills),
+			AgentMCPServers:     decodeAgentMCP(agent.Mcp),
+			AgentMCPEnabled:     agent.McpEnabled,
+			AgentMCPInheritPi:   agent.McpInheritPi,
+			DispatchedAt:        timestamp(task.DispatchedAt),
 		})
 	}
 	return out, nil
@@ -480,7 +518,20 @@ func (h *Handler) ReportTaskMessages(w http.ResponseWriter, r *http.Request) {
 		for _, row := range rows {
 			msgs = append(msgs, newMessageResponse(row))
 		}
-		h.Notifier.NotifyTaskMessages(uuidString(taskID), msgs)
+		task, err := h.DB.GetTask(r.Context(), taskID)
+		workspaceID := ""
+		if err == nil {
+			workspaceID = uuidString(task.WorkspaceID)
+		} else {
+			// The batch belongs to a live task; a missing row here means it was
+			// cascade-deleted mid-report. No workspace, no targeted push — but
+			// the insert already happened, so fall back to a global broadcast
+			// rather than dropping freshly committed transcript rows.
+			slog.Warn("workspace lookup for message push failed; broadcasting globally",
+				"err", err, "task_id", uuidString(taskID))
+			workspaceID = uuid.Nil.String()
+		}
+		h.Notifier.NotifyTaskMessages(workspaceID, uuidString(taskID), msgs)
 	}
 	writeJSON(w, http.StatusOK, protocol.ReportTaskMessagesResponse{Created: int64(len(rows))})
 }

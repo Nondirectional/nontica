@@ -1,0 +1,6 @@
+{"file":".trellis/tasks/11-29-workspace-project/prd.md","reason":"Verify every R1-R20 is implemented and AC1-AC11 can be checked"}
+{"file":".trellis/tasks/11-29-workspace-project/design.md","reason":"Schema, route table, error codes §2.4, layering §3.4, merge §3.5, WS filtering §3.6 are the contract to check against"}
+{"file":".trellis/spec/backend/quality-guidelines.md","reason":"Testing gates (-race, DATABASE_URL skip), daemon API status codes, notify-after-commit, WS hook rule"}
+{"file":".trellis/spec/backend/database-guidelines.md","reason":"sqlc conventions, CAS transitions, PATCH pattern"}
+{"file":".trellis/spec/frontend/quality-guidelines.md","reason":"tsc/vitest gates and component rules"}
+{"file":".trellis/spec/frontend/type-safety.md","reason":"protocol.ts ↔ Go DTO mirror check"}

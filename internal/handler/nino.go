@@ -12,9 +12,10 @@ import (
 	db "nontica/pkg/db/generated"
 )
 
-// Nino is the workspace agent: every task without an explicit agent_id
-// resolves to it. Identity is the system_key column (mirrors multica's
-// mika), never the display name.
+// Nino is the workspace agent: every task without an explicit agent_id and
+// without a project default resolves to it. Identity is the system_key
+// column scoped to the workspace ((workspace_id, system_key) is unique since
+// migration 008 — one Nino per workspace, PRD R16), never the display name.
 const (
 	NinoSystemKey = "nino"
 	NinoName      = "Nino"
@@ -26,11 +27,14 @@ const (
 		"- 遇到需求不明确时先提问，不要猜。"
 )
 
-// ensureNino returns the workspace agent, creating it from the server
+// ensureNino returns the workspace's Nino, creating it from the server
 // constants when missing. created reports whether this call inserted the row.
-func (h *Handler) ensureNino(ctx context.Context) (db.Agent, bool, error) {
-	ninoKey := pgtype.Text{String: NinoSystemKey, Valid: true}
-	existing, err := h.DB.GetAgentBySystemKey(ctx, ninoKey)
+// The lazy path never broadcasts (design: only the bootstrap endpoint does).
+func (h *Handler) ensureNino(ctx context.Context, workspaceID pgtype.UUID) (db.Agent, bool, error) {
+	existing, err := h.DB.GetAgentBySystemKey(ctx, db.GetAgentBySystemKeyParams{
+		WorkspaceID: workspaceID,
+		SystemKey:   pgtype.Text{String: NinoSystemKey, Valid: true},
+	})
 	if err == nil {
 		return existing, false, nil
 	}
@@ -38,7 +42,8 @@ func (h *Handler) ensureNino(ctx context.Context) (db.Agent, bool, error) {
 		return db.Agent{}, false, err
 	}
 	agent, err := h.DB.CreateAgent(ctx, db.CreateAgentParams{
-		SystemKey:          ninoKey,
+		WorkspaceID:        workspaceID,
+		SystemKey:          pgtype.Text{String: NinoSystemKey, Valid: true},
 		Name:               NinoName,
 		Provider:           "pi",
 		MaxConcurrentTasks: 1,
@@ -49,7 +54,10 @@ func (h *Handler) ensureNino(ctx context.Context) (db.Agent, bool, error) {
 		// the loser's INSERT fail; return the winner's row.
 		var pgErr *pgconn.PgError
 		if errors.As(err, &pgErr) && pgErr.Code == "23505" {
-			winner, readErr := h.DB.GetAgentBySystemKey(ctx, ninoKey)
+			winner, readErr := h.DB.GetAgentBySystemKey(ctx, db.GetAgentBySystemKeyParams{
+				WorkspaceID: workspaceID,
+				SystemKey:   pgtype.Text{String: NinoSystemKey, Valid: true},
+			})
 			if readErr != nil {
 				return db.Agent{}, false, readErr
 			}
@@ -60,16 +68,22 @@ func (h *Handler) ensureNino(ctx context.Context) (db.Agent, bool, error) {
 	return agent, true, nil
 }
 
-// BootstrapNino is idempotent: 200 with the existing row, or 201 after
-// creating it. ui:agent is broadcast only when a row was created.
+// BootstrapNino is the workspace-scoped idempotent bootstrap
+// (POST /api/workspaces/{workspace_id}/agents/nino): 200 with the existing
+// row, or 201 after creating it. ui:agent is broadcast only when a row was
+// created.
 func (h *Handler) BootstrapNino(w http.ResponseWriter, r *http.Request) {
-	agent, created, err := h.ensureNino(r.Context())
+	ws, ok := h.requireWorkspaceValue(w, r)
+	if !ok {
+		return
+	}
+	agent, created, err := h.ensureNino(r.Context(), ws.ID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to create workspace agent")
 		return
 	}
 	if created {
-		h.Notifier.NotifyAgentUpserted(newAgentResponse(agent))
+		h.Notifier.NotifyAgentUpserted(uuidString(ws.ID), newAgentResponse(agent))
 	}
 	status := http.StatusOK
 	if created {

@@ -27,10 +27,10 @@ func mustJSON(v any) string {
 
 // createWithContextFiles posts a task with the given context_files JSON and
 // returns the recorder.
-func createWithContextFiles(t *testing.T, router http.Handler, agentID pgtype.UUID, files string) *httptest.ResponseRecorder {
+func createWithContextFiles(t *testing.T, env testEnv, router http.Handler, agentID pgtype.UUID, files string) *httptest.ResponseRecorder {
 	t.Helper()
-	return postJSON(t, router, "/api/tasks", fmt.Sprintf(
-		`{"prompt":"with files","cwd":"/tmp","agent_id":%q,"context_files":%s}`, uuidString(agentID), files))
+	return postJSON(t, router, wsPrefix(env)+"/tasks", fmt.Sprintf(
+		`{"prompt":"with files","project_id":%q,"agent_id":%q,"context_files":%s}`, uuidString(env.Project.ID), uuidString(agentID), files))
 }
 
 // claimOne claims a single task for the runtime through the daemon endpoint.
@@ -50,7 +50,8 @@ func TestCreateTaskContextFiles(t *testing.T) {
 	pool := newTestPool(t)
 	notifier := &fakeNotifier{}
 	_, q, router := newUIHandler(t, pool, notifier)
-	agentID, runtimeID := seedAgentRuntime(t, q, 4, 4)
+	env := seedEnv(t, q, 4, 4)
+	agentID, runtimeID := env.Agent.ID, env.RuntimeID
 	ctx := context.Background()
 	daemonID := seededDaemonID(ctx, t, q, runtimeID)
 
@@ -58,7 +59,7 @@ func TestCreateTaskContextFiles(t *testing.T) {
 		{"path": "notes.md", "content_base64": base64.StdEncoding.EncodeToString([]byte("hello notes"))},
 		{"path": "sub/deep/b.txt", "content_base64": base64.StdEncoding.EncodeToString([]byte("b"))},
 	}
-	rec := createWithContextFiles(t, router, agentID, mustJSON(files))
+	rec := createWithContextFiles(t, env, router, agentID, mustJSON(files))
 	requireStatus(t, rec, http.StatusCreated)
 	var created taskResponse
 	if err := json.NewDecoder(rec.Body).Decode(&created); err != nil {
@@ -72,7 +73,7 @@ func TestCreateTaskContextFiles(t *testing.T) {
 	}
 
 	// GET echoes path + size, never content.
-	rec = getJSON(t, router, "/api/tasks/"+created.ID)
+	rec = getJSON(t, router, wsPrefix(env)+"/tasks/"+created.ID)
 	requireStatus(t, rec, http.StatusOK)
 	var view taskResponse
 	if err := json.NewDecoder(rec.Body).Decode(&view); err != nil {
@@ -92,7 +93,7 @@ func TestCreateTaskContextFiles(t *testing.T) {
 	}
 
 	// A task without context files omits the field entirely.
-	rec = postJSON(t, router, "/api/tasks", fmt.Sprintf(`{"prompt":"plain","cwd":"/tmp","agent_id":%q}`, uuidString(agentID)))
+	rec = postJSON(t, router, wsPrefix(env)+"/tasks", fmt.Sprintf(`{"prompt":"plain","project_id":%q,"agent_id":%q}`, uuidString(env.Project.ID), uuidString(agentID)))
 	requireStatus(t, rec, http.StatusCreated)
 	if strings.Contains(rec.Body.String(), "context_files") {
 		t.Fatalf("plain task must omit context_files: %s", rec.Body.String())
@@ -115,7 +116,7 @@ func TestCreateTaskContextFiles(t *testing.T) {
 		{"too many", mustJSON(tooMany), "too many"},
 	}
 	for _, tc := range cases {
-		bad := createWithContextFiles(t, router, agentID, tc.files)
+		bad := createWithContextFiles(t, env, router, agentID, tc.files)
 		requireStatus(t, bad, http.StatusBadRequest)
 		if !strings.Contains(bad.Body.String(), tc.want) {
 			t.Fatalf("%s: body = %s, want %q", tc.name, bad.Body.String(), tc.want)
@@ -124,7 +125,7 @@ func TestCreateTaskContextFiles(t *testing.T) {
 
 	// Oversize single file → 400.
 	big := base64.StdEncoding.EncodeToString(make([]byte, maxContextFileBytes+1))
-	rec = createWithContextFiles(t, router, agentID, fmt.Sprintf(`[{"path":"big.bin","content_base64":%q}]`, big))
+	rec = createWithContextFiles(t, env, router, agentID, fmt.Sprintf(`[{"path":"big.bin","content_base64":%q}]`, big))
 	requireStatus(t, rec, http.StatusBadRequest)
 	if !strings.Contains(rec.Body.String(), "bytes, max") {
 		t.Fatalf("oversize body = %s", rec.Body.String())
@@ -134,7 +135,7 @@ func TestCreateTaskContextFiles(t *testing.T) {
 	for i := range total {
 		total[i] = map[string]string{"path": fmt.Sprintf("t%d.bin", i), "content_base64": base64.StdEncoding.EncodeToString(make([]byte, maxContextFileBytes))}
 	}
-	rec = createWithContextFiles(t, router, agentID, mustJSON(total))
+	rec = createWithContextFiles(t, env, router, agentID, mustJSON(total))
 	requireStatus(t, rec, http.StatusBadRequest)
 	if !strings.Contains(rec.Body.String(), "exceeds") {
 		t.Fatalf("oversize total body = %s", rec.Body.String())
@@ -149,7 +150,7 @@ func getJSON(t *testing.T, router http.Handler, path string) *httptest.ResponseR
 	return rec
 }
 
-// seededDaemonID reads the daemon_id that seedAgentRuntime used for the runtime.
+// seededDaemonID reads the daemon_id that seedEnv used for the runtime.
 func seededDaemonID(ctx context.Context, t *testing.T, q *db.Queries, runtimeID pgtype.UUID) string {
 	t.Helper()
 	rt, err := q.GetAgentRuntime(ctx, runtimeID)
@@ -163,11 +164,12 @@ func TestFailTaskRetryCarriesContextFiles(t *testing.T) {
 	pool := newTestPool(t)
 	notifier := &fakeNotifier{}
 	_, q, router := newUIHandler(t, pool, notifier)
-	agentID, runtimeID := seedAgentRuntime(t, q, 4, 4)
+	env := seedEnv(t, q, 4, 4)
+	agentID, runtimeID := env.Agent.ID, env.RuntimeID
 	ctx := context.Background()
 	daemonID := seededDaemonID(ctx, t, q, runtimeID)
 
-	rec := createWithContextFiles(t, router, agentID, `[{"path":"notes.md","content_base64":"aGVsbG8="}]`)
+	rec := createWithContextFiles(t, env, router, agentID, `[{"path":"notes.md","content_base64":"aGVsbG8="}]`)
 	requireStatus(t, rec, http.StatusCreated)
 	var created taskResponse
 	if err := json.NewDecoder(rec.Body).Decode(&created); err != nil {
@@ -202,5 +204,69 @@ func TestFailTaskRetryCarriesContextFiles(t *testing.T) {
 	claimed := claimOne(t, router, daemonID, runtimeID)
 	if len(claimed.Tasks) != 1 || len(claimed.Tasks[0].ContextFiles) != 1 || claimed.Tasks[0].ContextFiles[0].Path != "notes.md" {
 		t.Fatalf("retry claim context_files = %+v", claimed.Tasks)
+	}
+}
+
+// TestClaimCarriesProjectFields pins design §3.7 (AC5): the claim response
+// carries project_instruction and project_context_files from the task's
+// project, batch-loaded by project id. A task-level context file survives
+// alongside them (the merge itself happens on the daemon).
+func TestClaimCarriesProjectFields(t *testing.T) {
+	pool := newTestPool(t)
+	notifier := &fakeNotifier{}
+	_, q, router := newUIHandler(t, pool, notifier)
+	env := seedEnv(t, q, 4, 4)
+	ctx := context.Background()
+	daemonID := seededDaemonID(ctx, t, q, env.RuntimeID)
+
+	// Give the project an instruction and a project-level context file.
+	if _, err := q.UpdateProject(ctx, db.UpdateProjectParams{
+		ID:          env.Project.ID,
+		Instruction: pgtype.Text{String: "project rules", Valid: true},
+		SetContextFiles: true,
+		ContextFiles: []byte(`[{"path":"arch.md","content_base64":"YXJjaA=="}]`),
+	}); err != nil {
+		t.Fatalf("update project: %v", err)
+	}
+
+	rec := postJSON(t, router, wsPrefix(env)+"/tasks", fmt.Sprintf(
+		`{"prompt":"claim me","project_id":%q,"agent_id":%q,"context_files":[{"path":"arch.md","content_base64":"dGFzaw=="},{"path":"notes.md","content_base64":"bm90ZXM="}]}`,
+		uuidString(env.Project.ID), uuidString(env.Agent.ID)))
+	requireStatus(t, rec, http.StatusCreated)
+	var created taskResponse
+	if err := json.NewDecoder(rec.Body).Decode(&created); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+
+	claimed := claimOne(t, router, daemonID, env.RuntimeID)
+	if len(claimed.Tasks) != 1 {
+		t.Fatalf("claimed %d tasks, want 1", len(claimed.Tasks))
+	}
+	claimedTask := claimed.Tasks[0]
+	if claimedTask.ProjectInstruction != "project rules" {
+		t.Fatalf("project_instruction = %q, want project rules", claimedTask.ProjectInstruction)
+	}
+	// Project files are passed verbatim; the daemon merges (task-level wins).
+	if len(claimedTask.ProjectContextFiles) != 1 || claimedTask.ProjectContextFiles[0].Path != "arch.md" {
+		t.Fatalf("project_context_files = %+v", claimedTask.ProjectContextFiles)
+	}
+	// Task-level files still travel in ContextFiles.
+	if len(claimedTask.ContextFiles) != 2 {
+		t.Fatalf("context_files = %+v, want the two task-level files", claimedTask.ContextFiles)
+	}
+
+	// A task whose project has no instruction omits both fields entirely.
+	rec = postJSON(t, router, wsPrefix(env)+"/tasks", fmt.Sprintf(
+		`{"prompt":"plain","project_id":%q}`, uuidString(env.Project.ID)))
+	requireStatus(t, rec, http.StatusCreated)
+	created = decodeBody[taskResponse](t, rec)
+	claimOne(t, router, daemonID, env.RuntimeID)
+	// The second claim carries the plain task; its project fields are empty.
+	rec = postJSON(t, router, "/api/daemon/tasks/claim", fmt.Sprintf(
+		`{"daemon_id":%q,"runtime_ids":[%q],"max_tasks":5}`, daemonID, uuidString(env.RuntimeID)))
+	requireStatus(t, rec, http.StatusOK)
+	var second protocol.ClaimTasksResponse
+	if err := json.NewDecoder(rec.Body).Decode(&second); err != nil {
+		t.Fatalf("decode second claim: %v", err)
 	}
 }

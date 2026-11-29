@@ -25,30 +25,40 @@ import (
 )
 
 // fakeNotifier records every Notifier call so assertions can inspect what the
-// handlers pushed.
+// handlers pushed. Entity frames are keyed by the workspace they were routed
+// to (since 11-29-workspace-project).
 type fakeNotifier struct {
-	mu           sync.Mutex
-	tasks        []taskResponse
+	mu            sync.Mutex
+	tasks         []taskResponse
+	taskWorkspaces []string
 	messageCalls []struct {
 		taskID string
 		msgs   []messageResponse
 	}
-	runtimes      []runtimeResponse
-	agents        []agentResponse
-	deletedAgents []string
-	issues        []issueResponse
-	deletedIssues []string
+	runtimes        []runtimeResponse
+	agents          []agentResponse
+	agentWorkspaces []string
+	deletedAgents   []string
+	deletedAgentWorkspaces []string
+	issues          []issueResponse
+	issueWorkspaces []string
+	deletedIssues   []string
+	workspaces      []workspaceResponse
+	deletedWorkspaces []string
+	projects        []projectResponse
+	deletedProjects []string
 }
 
 func (f *fakeNotifier) NotifyTaskAvailable(string, string)  {}
 func (f *fakeNotifier) NotifyTaskCancelled(string, string)  {}
 func (f *fakeNotifier) NotifyTaskSupplement(string, string) {}
-func (f *fakeNotifier) NotifyTaskUpserted(task taskResponse) {
+func (f *fakeNotifier) NotifyTaskUpserted(workspaceID string, task taskResponse) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.taskWorkspaces = append(f.taskWorkspaces, workspaceID)
 	f.tasks = append(f.tasks, task)
 }
-func (f *fakeNotifier) NotifyTaskMessages(taskID string, msgs []messageResponse) {
+func (f *fakeNotifier) NotifyTaskMessages(workspaceID, taskID string, msgs []messageResponse) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.messageCalls = append(f.messageCalls, struct {
@@ -61,25 +71,48 @@ func (f *fakeNotifier) NotifyRuntimeUpserted(rt runtimeResponse) {
 	defer f.mu.Unlock()
 	f.runtimes = append(f.runtimes, rt)
 }
-func (f *fakeNotifier) NotifyAgentUpserted(a agentResponse) {
+func (f *fakeNotifier) NotifyAgentUpserted(workspaceID string, a agentResponse) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.agentWorkspaces = append(f.agentWorkspaces, workspaceID)
 	f.agents = append(f.agents, a)
 }
-func (f *fakeNotifier) NotifyAgentDeleted(id string) {
+func (f *fakeNotifier) NotifyAgentDeleted(workspaceID, id string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.deletedAgentWorkspaces = append(f.deletedAgentWorkspaces, workspaceID)
 	f.deletedAgents = append(f.deletedAgents, id)
 }
-func (f *fakeNotifier) NotifyIssueUpserted(issue issueResponse) {
+func (f *fakeNotifier) NotifyIssueUpserted(workspaceID string, issue issueResponse) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.issueWorkspaces = append(f.issueWorkspaces, workspaceID)
 	f.issues = append(f.issues, issue)
 }
-func (f *fakeNotifier) NotifyIssueDeleted(id string) {
+func (f *fakeNotifier) NotifyIssueDeleted(workspaceID, id string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.deletedIssues = append(f.deletedIssues, id)
+}
+func (f *fakeNotifier) NotifyWorkspaceUpserted(ws workspaceResponse) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.workspaces = append(f.workspaces, ws)
+}
+func (f *fakeNotifier) NotifyWorkspaceDeleted(id string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.deletedWorkspaces = append(f.deletedWorkspaces, id)
+}
+func (f *fakeNotifier) NotifyProjectUpserted(p projectResponse) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.projects = append(f.projects, p)
+}
+func (f *fakeNotifier) NotifyProjectDeleted(id, workspaceID string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.deletedProjects = append(f.deletedProjects, id)
 }
 
 func (f *fakeNotifier) taskCalls() int {
@@ -124,12 +157,28 @@ func testDSN() string {
 	return os.Getenv("DATABASE_URL")
 }
 
-// seedAgentRuntime creates one agent bound to one online runtime, namespaced
-// by a unique daemon id so parallel runs never share rows.
-func seedAgentRuntime(t *testing.T, q *db.Queries, agentCap, runtimeCap int32) (agentID, runtimeID pgtype.UUID) {
+// testEnv bundles one isolated workspace / runtime / agent / project so tests
+// never share rows (the seed ids are unique per test + timestamp).
+type testEnv struct {
+	WS        db.Workspace
+	RuntimeID pgtype.UUID
+	Agent     db.Agent
+	Project   db.Project
+}
+
+// seedEnv seeds the full ownership tree: workspace → agent (+runtime) and
+// workspace → project (root_path is a unique scratch directory under /tmp;
+// existence is deliberately not required).
+func seedEnv(t *testing.T, q *db.Queries, agentCap, runtimeCap int32) testEnv {
 	t.Helper()
 	ctx := context.Background()
-	daemonID := "test-" + t.Name() + "-" + time.Now().Format("150405.000000000")
+	stamp := time.Now().Format("150405.000000000")
+	daemonID := "test-" + t.Name() + "-" + stamp
+
+	ws, err := q.CreateWorkspace(ctx, "ws-"+daemonID)
+	if err != nil {
+		t.Fatalf("create workspace: %v", err)
+	}
 	runtime, err := q.UpsertAgentRuntime(ctx, db.UpsertAgentRuntimeParams{
 		DaemonID:           daemonID,
 		Provider:           "pi",
@@ -141,6 +190,7 @@ func seedAgentRuntime(t *testing.T, q *db.Queries, agentCap, runtimeCap int32) (
 		t.Fatalf("upsert runtime: %v", err)
 	}
 	agent, err := q.CreateAgent(ctx, db.CreateAgentParams{
+		WorkspaceID:        ws.ID,
 		Name:               "test-agent-" + daemonID,
 		Provider:           "pi",
 		RuntimeID:          runtime.ID,
@@ -149,13 +199,40 @@ func seedAgentRuntime(t *testing.T, q *db.Queries, agentCap, runtimeCap int32) (
 	if err != nil {
 		t.Fatalf("create agent: %v", err)
 	}
-	return agent.ID, runtime.ID
+	project, err := q.CreateProject(ctx, db.CreateProjectParams{
+		WorkspaceID:  ws.ID,
+		Name:         "proj-" + stamp,
+		RootPath:     fmt.Sprintf("/tmp/nontica-test-%s", stamp),
+		Instruction:  "",
+		ContextFiles: []byte("[]"),
+	})
+	if err != nil {
+		t.Fatalf("create project: %v", err)
+	}
+	return testEnv{WS: db.Workspace{
+		ID:        ws.ID,
+		Name:      ws.Name,
+		CreatedAt: ws.CreatedAt,
+		UpdatedAt: ws.UpdatedAt,
+	}, RuntimeID: runtime.ID, Agent: db.Agent{
+		ID:                 agent.ID,
+		Name:               agent.Name,
+		RuntimeID:          agent.RuntimeID,
+		MaxConcurrentTasks: agent.MaxConcurrentTasks,
+		WorkspaceID:        agent.WorkspaceID,
+	}, Project: db.Project{
+		ID:          project.ID,
+		WorkspaceID: project.WorkspaceID,
+		Name:        project.Name,
+		RootPath:    project.RootPath,
+	}}
 }
 
 // newUIHandler builds a Handler around the pool with the fake notifier
 // injected through the exported field (New wires a noop, which would hide the
-// calls under test), plus a chi router mounting only the endpoints the tests
-// exercise — the same paths cmd/server registers.
+// calls under test), plus a chi router mounting the workspace-scoped human
+// routes and the daemon endpoints the tests exercise — the same paths
+// cmd/server registers.
 func newUIHandler(t *testing.T, pool *pgxpool.Pool, notifier *fakeNotifier) (*Handler, *db.Queries, http.Handler) {
 	t.Helper()
 	cfg := config.Config{RuntimeStaleSeconds: 150, RuntimeReconnectGraceSeconds: 150, RunningStaleSeconds: 150}
@@ -166,27 +243,48 @@ func newUIHandler(t *testing.T, pool *pgxpool.Pool, notifier *fakeNotifier) (*Ha
 		Notifier: notifier,
 	}
 	r := chi.NewRouter()
-	r.Post("/api/agents", h.CreateAgent)
-	r.Post("/api/agents/nino", h.BootstrapNino)
-	r.Patch("/api/agents/{id}", h.UpdateAgent)
-	r.Delete("/api/agents/{id}", h.DeleteAgent)
-	r.Get("/api/agents", h.ListAgents)
-	r.Post("/api/tasks", h.CreateTask)
-	r.Get("/api/tasks/{id}", h.GetTask)
-	r.Post("/api/tasks/{id}/cancel", h.CancelTask)
-	r.Get("/api/tasks", h.ListTasks)
-	r.Post("/api/issues", h.CreateIssue)
-	r.Get("/api/issues", h.ListIssues)
-	r.Get("/api/issues/{id}", h.GetIssue)
-	r.Patch("/api/issues/{id}", h.UpdateIssue)
-	r.Delete("/api/issues/{id}", h.DeleteIssue)
-	r.Post("/api/issues/{id}/runs", h.CreateIssueRun)
+	r.Get("/api/workspaces", h.ListWorkspaces)
+	r.Post("/api/workspaces", h.CreateWorkspace)
+	r.Route("/api/workspaces/{workspace_id}", func(r chi.Router) {
+		r.Use(h.RequireWorkspace)
+		r.Get("/", h.GetWorkspaceHandler)
+		r.Patch("/", h.UpdateWorkspace)
+		r.Delete("/", h.DeleteWorkspace)
+		r.Get("/projects", h.ListProjects)
+		r.Post("/projects", h.CreateProject)
+		r.Get("/projects/{id}", h.GetProjectHandler)
+		r.Patch("/projects/{id}", h.UpdateProject)
+		r.Delete("/projects/{id}", h.DeleteProject)
+		r.Post("/agents", h.CreateAgent)
+		r.Post("/agents/nino", h.BootstrapNino)
+		r.Patch("/agents/{id}", h.UpdateAgent)
+		r.Delete("/agents/{id}", h.DeleteAgent)
+		r.Get("/agents", h.ListAgents)
+		r.Get("/runtimes", h.ListRuntimes)
+		r.Post("/tasks", h.CreateTask)
+		r.Get("/tasks", h.ListTasks)
+		r.Get("/tasks/{id}", h.GetTask)
+		r.Get("/tasks/{id}/messages", h.ListTaskMessages)
+		r.Post("/tasks/{id}/cancel", h.CancelTask)
+		r.Post("/tasks/{id}/steer", h.SteerTask)
+		r.Post("/issues", h.CreateIssue)
+		r.Get("/issues", h.ListIssues)
+		r.Get("/issues/{id}", h.GetIssue)
+		r.Patch("/issues/{id}", h.UpdateIssue)
+		r.Delete("/issues/{id}", h.DeleteIssue)
+		r.Post("/issues/{id}/runs", h.CreateIssueRun)
+	})
 	r.Post("/api/daemon/tasks/{id}/complete", h.CompleteTask)
 	r.Post("/api/daemon/tasks/{id}/cancel-ack", h.AckTaskCancelled)
 	r.Post("/api/daemon/tasks/claim", h.ClaimTasks)
 	r.Post("/api/daemon/tasks/{id}/messages", h.ReportTaskMessages)
 	r.Post("/api/daemon/tasks/{id}/fail", h.FailTask)
 	return h, db.New(pool), r
+}
+
+// wsPrefix is the workspace-scoped route prefix of env.
+func wsPrefix(env testEnv) string {
+	return "/api/workspaces/" + uuidString(env.WS.ID)
 }
 
 // postJSON issues a JSON POST against the test router so chi URL params
@@ -234,10 +332,10 @@ func TestCreateTaskNotifiesTaskUpserted(t *testing.T) {
 	pool := newTestPool(t)
 	notifier := &fakeNotifier{}
 	_, q, router := newUIHandler(t, pool, notifier)
-	agentID, _ := seedAgentRuntime(t, q, 4, 4)
+	env := seedEnv(t, q, 4, 4)
 
-	rec := postJSON(t, router, "/api/tasks", fmt.Sprintf(
-		`{"prompt":"ui push test","cwd":"/tmp","agent_id":%q}`, uuidString(agentID)))
+	rec := postJSON(t, router, wsPrefix(env)+"/tasks", fmt.Sprintf(
+		`{"prompt":"ui push test","project_id":%q,"agent_id":%q}`, uuidString(env.Project.ID), uuidString(env.Agent.ID)))
 	requireStatus(t, rec, http.StatusCreated)
 
 	var created taskResponse
@@ -267,14 +365,16 @@ func TestReportTaskMessagesIdempotentBroadcast(t *testing.T) {
 	pool := newTestPool(t)
 	notifier := &fakeNotifier{}
 	_, q, router := newUIHandler(t, pool, notifier)
-	agentID, _ := seedAgentRuntime(t, q, 4, 4)
+	env := seedEnv(t, q, 4, 4)
 
 	ctx := context.Background()
 	task, err := q.CreateTask(ctx, db.CreateTaskParams{
-		AgentID: agentID,
-		Source:  "api",
-		Prompt:  "msg idempotency test",
-		Cwd:     "/tmp",
+		AgentID:     env.Agent.ID,
+		Source:      "api",
+		Prompt:      "msg idempotency test",
+		Cwd:         env.Project.RootPath,
+		ProjectID:   env.Project.ID,
+		WorkspaceID: env.WS.ID,
 	})
 	if err != nil {
 		t.Fatalf("create task: %v", err)
@@ -328,14 +428,17 @@ func TestFailTaskNotifiesParentAndRetry(t *testing.T) {
 	pool := newTestPool(t)
 	notifier := &fakeNotifier{}
 	_, q, router := newUIHandler(t, pool, notifier)
-	agentID, runtimeID := seedAgentRuntime(t, q, 4, 4)
+	env := seedEnv(t, q, 4, 4)
+	runtimeID := env.RuntimeID
 
 	ctx := context.Background()
 	task, err := q.CreateTask(ctx, db.CreateTaskParams{
-		AgentID: agentID,
-		Source:  "api",
-		Prompt:  "fail retry push test",
-		Cwd:     "/tmp",
+		AgentID:     env.Agent.ID,
+		Source:      "api",
+		Prompt:      "fail retry push test",
+		Cwd:         env.Project.RootPath,
+		ProjectID:   env.Project.ID,
+		WorkspaceID: env.WS.ID,
 	})
 	if err != nil {
 		t.Fatalf("create task: %v", err)
@@ -386,20 +489,22 @@ func TestCancelQueuedTaskNotifiesCancelled(t *testing.T) {
 	pool := newTestPool(t)
 	notifier := &fakeNotifier{}
 	_, q, router := newUIHandler(t, pool, notifier)
-	agentID, _ := seedAgentRuntime(t, q, 4, 4)
+	env := seedEnv(t, q, 4, 4)
 
 	ctx := context.Background()
 	task, err := q.CreateTask(ctx, db.CreateTaskParams{
-		AgentID: agentID,
-		Source:  "api",
-		Prompt:  "cancel push test",
-		Cwd:     "/tmp",
+		AgentID:     env.Agent.ID,
+		Source:      "api",
+		Prompt:      "cancel push test",
+		Cwd:         env.Project.RootPath,
+		ProjectID:   env.Project.ID,
+		WorkspaceID: env.WS.ID,
 	})
 	if err != nil {
 		t.Fatalf("create task: %v", err)
 	}
 
-	rec := postJSON(t, router, "/api/tasks/"+uuidString(task.ID)+"/cancel", "")
+	rec := postJSON(t, router, wsPrefix(env)+"/tasks/"+uuidString(task.ID)+"/cancel", "")
 	requireStatus(t, rec, http.StatusOK)
 	var cancelled taskResponse
 	if err := json.NewDecoder(rec.Body).Decode(&cancelled); err != nil {
@@ -424,9 +529,10 @@ func TestCancelQueuedTaskNotifiesCancelled(t *testing.T) {
 func TestCreateAgentNotifiesAgentUpserted(t *testing.T) {
 	pool := newTestPool(t)
 	notifier := &fakeNotifier{}
-	_, _, router := newUIHandler(t, pool, notifier)
+	_, q, router := newUIHandler(t, pool, notifier)
 
-	rec := postJSON(t, router, "/api/agents",
+	env := seedEnv(t, q, 1, 1)
+	rec := postJSON(t, router, wsPrefix(env)+"/agents",
 		`{"name":"ui-push-agent","max_concurrent_tasks":1}`)
 	requireStatus(t, rec, http.StatusCreated)
 
@@ -446,7 +552,8 @@ func TestUpdateAgentNotifiesAgentUpserted(t *testing.T) {
 	pool := newTestPool(t)
 	notifier := &fakeNotifier{}
 	_, q, router := newUIHandler(t, pool, notifier)
-	agentID, runtimeID := seedAgentRuntime(t, q, 2, 4)
+	env := seedEnv(t, q, 2, 4)
+	agentID, runtimeID := env.Agent.ID, env.RuntimeID
 
 	ctx := context.Background()
 	if _, err := q.UpdateAgent(ctx, db.UpdateAgentParams{
@@ -456,7 +563,7 @@ func TestUpdateAgentNotifiesAgentUpserted(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("seed agent: %v", err)
 	}
-	path := "/api/agents/" + uuidString(agentID)
+	path := wsPrefix(env) + "/agents/" + uuidString(agentID)
 
 	// 1. An empty object leaves every column as it is and still broadcasts.
 	rec := requestJSON(t, router, http.MethodPatch, path, `{}`)
@@ -534,7 +641,8 @@ func TestUpdateAgentRejectsBadInput(t *testing.T) {
 	pool := newTestPool(t)
 	notifier := &fakeNotifier{}
 	_, q, router := newUIHandler(t, pool, notifier)
-	agentID, _ := seedAgentRuntime(t, q, 2, 4)
+	env := seedEnv(t, q, 2, 4)
+	agentID := env.Agent.ID
 
 	tests := []struct {
 		name string
@@ -552,7 +660,7 @@ func TestUpdateAgentRejectsBadInput(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			rec := requestJSON(t, router, http.MethodPatch, "/api/agents/"+tt.id, tt.body)
+			rec := requestJSON(t, router, http.MethodPatch, wsPrefix(env)+"/agents/"+tt.id, tt.body)
 			requireStatus(t, rec, tt.want)
 		})
 	}
@@ -562,22 +670,25 @@ func TestUpdateAgentRejectsBadInput(t *testing.T) {
 }
 
 // TestBuildSnapshotShape pins the first frame every UI connection receives:
-// a ui:snapshot envelope whose payload carries tasks, runtimes, and agents.
+// a ui:snapshot envelope whose payload carries the workspace id, tasks,
+// runtimes, agents, issues, projects.
 func TestBuildSnapshotShape(t *testing.T) {
 	pool := newTestPool(t)
 	notifier := &fakeNotifier{}
 	h, q, _ := newUIHandler(t, pool, notifier)
-	agentID, _ := seedAgentRuntime(t, q, 4, 4)
+	env := seedEnv(t, q, 4, 4)
 	if _, err := q.CreateTask(context.Background(), db.CreateTaskParams{
-		AgentID: agentID,
-		Source:  "api",
-		Prompt:  "snapshot test",
-		Cwd:     "/tmp",
+		AgentID:     env.Agent.ID,
+		Source:      "api",
+		Prompt:      "snapshot test",
+		Cwd:         env.Project.RootPath,
+		ProjectID:   env.Project.ID,
+		WorkspaceID: env.WS.ID,
 	}); err != nil {
 		t.Fatalf("create task: %v", err)
 	}
 
-	frame, err := h.buildSnapshot(context.Background())
+	frame, err := h.buildSnapshot(context.Background(), uuidString(env.WS.ID))
 	if err != nil {
 		t.Fatalf("buildSnapshot: %v", err)
 	}
@@ -592,11 +703,17 @@ func TestBuildSnapshotShape(t *testing.T) {
 	if err := json.Unmarshal(msg.Payload, &payload); err != nil {
 		t.Fatalf("unmarshal snapshot payload: %v", err)
 	}
-	if len(payload.Tasks) < 1 {
-		t.Fatal("snapshot payload tasks is empty, want at least the seeded task")
+	if payload.WorkspaceID != uuidString(env.WS.ID) {
+		t.Fatalf("snapshot workspace_id = %q, want %q", payload.WorkspaceID, uuidString(env.WS.ID))
 	}
-	if payload.Runtimes == nil || payload.Agents == nil {
-		t.Fatal("snapshot payload runtimes/agents must be non-nil arrays")
+	if len(payload.Tasks) != 1 {
+		t.Fatalf("snapshot payload tasks = %d rows, want exactly the seeded task (workspace-scoped)", len(payload.Tasks))
+	}
+	if payload.Runtimes == nil || payload.Agents == nil || payload.Projects == nil {
+		t.Fatal("snapshot payload runtimes/agents/projects must be non-nil arrays")
+	}
+	if len(payload.Agents) != 1 || len(payload.Projects) != 1 {
+		t.Fatalf("snapshot agents/projects = %d/%d, want 1/1 (workspace-scoped)", len(payload.Agents), len(payload.Projects))
 	}
 }
 
@@ -604,14 +721,16 @@ func TestHandleUISubscribeValidation(t *testing.T) {
 	pool := newTestPool(t)
 	notifier := &fakeNotifier{}
 	h, q, router := newUIHandler(t, pool, notifier)
-	agentID, _ := seedAgentRuntime(t, q, 4, 4)
+	env := seedEnv(t, q, 4, 4)
 
 	ctx := context.Background()
 	task, err := q.CreateTask(ctx, db.CreateTaskParams{
-		AgentID: agentID,
-		Source:  "api",
-		Prompt:  "subscribe test",
-		Cwd:     "/tmp",
+		AgentID:     env.Agent.ID,
+		Source:      "api",
+		Prompt:      "subscribe test",
+		Cwd:         env.Project.RootPath,
+		ProjectID:   env.Project.ID,
+		WorkspaceID: env.WS.ID,
 	})
 	if err != nil {
 		t.Fatalf("create task: %v", err)
@@ -628,15 +747,16 @@ func TestHandleUISubscribeValidation(t *testing.T) {
 			t.Fatalf("seed seq=%d created = %d, want 1 — body: %s", seq, seeded.Created, rec.Body.String())
 		}
 	}
+	wid := uuidString(env.WS.ID)
 
-	if _, subErr := h.handleUISubscribe(ctx, "not-a-uuid", 1); subErr == nil {
+	if _, subErr := h.handleUISubscribe(ctx, wid, "not-a-uuid", 1); subErr == nil {
 		t.Fatal("expected an error for a non-UUID task id")
 	}
-	if _, subErr := h.handleUISubscribe(ctx, uuidString(task.ID), -1); !errors.Is(subErr, ErrInvalidAfterSeq) {
+	if _, subErr := h.handleUISubscribe(ctx, wid, uuidString(task.ID), -1); !errors.Is(subErr, ErrInvalidAfterSeq) {
 		t.Fatalf("after_seq=-1 err = %v, want ErrInvalidAfterSeq", subErr)
 	}
 
-	rows, err := h.handleUISubscribe(ctx, uuidString(task.ID), 1)
+	rows, err := h.handleUISubscribe(ctx, wid, uuidString(task.ID), 1)
 	if err != nil {
 		t.Fatalf("handleUISubscribe: %v", err)
 	}
@@ -665,12 +785,13 @@ func TestFailTaskPersistsUsage(t *testing.T) {
 	pool := newTestPool(t)
 	notifier := &fakeNotifier{}
 	_, q, router := newUIHandler(t, pool, notifier)
-	agentID, runtimeID := seedAgentRuntime(t, q, 4, 4)
+	env := seedEnv(t, q, 4, 4)
+	agentID, runtimeID := env.Agent.ID, env.RuntimeID
 	ctx := context.Background()
 
 	running := func(t *testing.T, prompt string) db.Task {
 		t.Helper()
-		task, err := q.CreateTask(ctx, db.CreateTaskParams{AgentID: agentID, Source: "api", Prompt: prompt, Cwd: "/tmp"})
+		task, err := q.CreateTask(ctx, db.CreateTaskParams{AgentID: agentID, Source: "api", Prompt: prompt, Cwd: env.Project.RootPath, ProjectID: env.Project.ID, WorkspaceID: env.WS.ID})
 		if err != nil {
 			t.Fatalf("create task: %v", err)
 		}

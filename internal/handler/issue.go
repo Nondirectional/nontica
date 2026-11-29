@@ -6,8 +6,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -34,6 +32,8 @@ var validIssueStatuses = map[string]bool{
 
 type issueResponse struct {
 	ID             string                `json:"id"`
+	WorkspaceID    string                `json:"workspace_id"`
+	ProjectID      string                `json:"project_id"`
 	Title          string                `json:"title"`
 	Description    string                `json:"description"`
 	Status         string                `json:"status"`
@@ -47,6 +47,8 @@ type issueResponse struct {
 func newIssueResponse(i db.Issue) issueResponse {
 	return issueResponse{
 		ID:             uuidString(i.ID),
+		WorkspaceID:    uuidString(i.WorkspaceID),
+		ProjectID:      uuidString(i.ProjectID),
 		Title:          i.Title,
 		Description:    i.Description,
 		Status:         i.Status,
@@ -61,10 +63,13 @@ func newIssueResponse(i db.Issue) issueResponse {
 }
 
 type createIssueRequest struct {
-	Title          string                     `json:"title"`
+	Title string `json:"title"`
+	// Cwd is rejected when present: cwd is derived from the project's
+	// root_path since 008, same as tasks (design §2.2).
+	Cwd            *string                    `json:"cwd"`
+	ProjectID      string                     `json:"project_id"`
 	Description    string                     `json:"description"`
 	DefaultAgentID string                     `json:"default_agent_id"`
-	Cwd            string                     `json:"cwd"`
 	ContextFiles   []protocol.TaskContextFile `json:"context_files"`
 }
 
@@ -72,41 +77,42 @@ type updateIssueRequest struct {
 	Title          *string `json:"title"`
 	Description    *string `json:"description"`
 	DefaultAgentID *string `json:"default_agent_id"`
-	Cwd            *string `json:"cwd"`
-	Status         *string `json:"status"`
+	// Cwd is rejected when present (derived field, see createIssueRequest).
+	Cwd    *string `json:"cwd"`
+	Status *string `json:"status"`
 }
 
-// validateIssueCwd is the issue counterpart of CreateTask's cwd check.
-func validateIssueCwd(cwd string) (string, error) {
-	if cwd == "" {
-		return "", errors.New("cwd is required")
-	}
-	if !filepath.IsAbs(cwd) {
-		return "", errors.New("cwd must be an absolute path")
-	}
-	info, err := os.Stat(cwd)
-	if err != nil || !info.IsDir() {
-		return "", errors.New("cwd must be an existing directory")
-	}
-	return cwd, nil
-}
-
-// CreateIssue handles POST /api/issues. The issue starts as open; it moves to
-// in_progress on its first run and to in_review when the latest run completes.
+// CreateIssue handles POST /api/workspaces/{workspace_id}/issues. The issue
+// starts as open; it moves to in_progress on its first run and to in_review
+// when the latest run completes. cwd is a derived snapshot of the project's
+// root_path, the workspace the project's own — both filled in the insert
+// transaction, never taken from the request.
 func (h *Handler) CreateIssue(w http.ResponseWriter, r *http.Request) {
 	var req createIssueRequest
 	if !decodeJSONLimit(w, r, &req, maxCreateTaskBodyBytes) {
 		return
 	}
+	if req.Cwd != nil {
+		writeError(w, http.StatusBadRequest, cwdIsDerived)
+		return
+	}
 
+	ws, ok := h.requireWorkspaceValue(w, r)
+	if !ok {
+		return
+	}
 	title := strings.TrimSpace(req.Title)
 	if title == "" {
 		writeError(w, http.StatusBadRequest, "title is required")
 		return
 	}
-	cwd, err := validateIssueCwd(req.Cwd)
+	if req.ProjectID == "" {
+		writeError(w, http.StatusBadRequest, "project_id is required")
+		return
+	}
+	projectID, err := parseUUID(req.ProjectID)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
+		writeError(w, http.StatusBadRequest, "project_id must be a UUID")
 		return
 	}
 	files, _, err := validateContextFiles(req.ContextFiles)
@@ -114,53 +120,68 @@ func (h *Handler) CreateIssue(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+
+	// Same single-transaction shape as CreateTask: the FOR SHARE read keeps
+	// the project alive until the issue insert commits.
+	ctx := r.Context()
+	tx, err := h.Svc.Pool.Begin(ctx)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to create issue")
+		return
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	q := db.New(tx)
+
+	project, err := q.GetProjectForShare(ctx, projectID)
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && project.WorkspaceID != ws.ID) {
+		writeError(w, http.StatusNotFound, "project not found")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to load project")
+		return
+	}
+
 	agentID := pgtype.UUID{}
 	if req.DefaultAgentID != "" {
-		id, ok := h.lookupAgentID(w, r, req.DefaultAgentID)
+		id, ok := h.workspaceAgentID(w, r, ws.ID, req.DefaultAgentID)
 		if !ok {
 			return
 		}
 		agentID = id
 	}
 
-	issue, err := h.DB.CreateIssue(r.Context(), db.CreateIssueParams{
+	issue, err := q.CreateIssue(ctx, db.CreateIssueParams{
 		Title:          title,
 		Description:    strings.TrimSpace(req.Description),
 		Status:         service.IssueStatusOpen,
 		DefaultAgentID: agentID,
-		Cwd:            cwd,
+		Cwd:            project.RootPath,
 		ContextFiles:   nonNilJSONB(encodeContextFiles(files)),
+		ProjectID:      project.ID,
+		WorkspaceID:    project.WorkspaceID,
 	})
 	if err != nil {
 		slog.Error("create issue", "error", err)
 		writeError(w, http.StatusInternalServerError, "failed to create issue")
 		return
 	}
-	h.Notifier.NotifyIssueUpserted(newIssueResponse(issue))
+	if err := tx.Commit(ctx); err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to create issue")
+		return
+	}
+	h.Notifier.NotifyIssueUpserted(uuidString(ws.ID), newIssueResponse(issue))
 	writeJSON(w, http.StatusCreated, newIssueResponse(issue))
 }
 
-// lookupAgentID validates an agent reference that is allowed to be absent.
-func (h *Handler) lookupAgentID(w http.ResponseWriter, r *http.Request, rawID string) (pgtype.UUID, bool) {
-	id, err := parseUUID(rawID)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "agent_id must be a UUID")
-		return pgtype.UUID{}, false
-	}
-	if _, err := h.DB.GetAgent(r.Context(), id); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			writeError(w, http.StatusBadRequest, "agent not found")
-			return pgtype.UUID{}, false
-		}
-		writeError(w, http.StatusInternalServerError, "failed to load agent")
-		return pgtype.UUID{}, false
-	}
-	return id, true
-}
-
-// ListIssues handles GET /api/issues, optionally filtered by status.
+// ListIssues handles GET /api/workspaces/{workspace_id}/issues, optionally
+// filtered by status.
 func (h *Handler) ListIssues(w http.ResponseWriter, r *http.Request) {
-	params := db.ListIssuesParams{Lim: 100, Off: 0}
+	ws, ok := h.requireWorkspaceValue(w, r)
+	if !ok {
+		return
+	}
+	params := db.ListIssuesParams{WorkspaceID: ws.ID, Lim: 100, Off: 0}
 	if raw := r.URL.Query().Get("status"); raw != "" {
 		if !validIssueStatuses[raw] {
 			writeError(w, http.StatusBadRequest, "unknown status")
@@ -200,20 +221,38 @@ func (h *Handler) ListIssues(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"issues": out})
 }
 
-// GetIssue handles GET /api/issues/{id}; the response embeds the issue's runs
-// oldest first.
+// loadIssueInWorkspace loads one issue scoped to the workspace: a UUID that
+// exists under another workspace is 404 (no existence leak). The handler
+// writes the response itself when ok is false.
+func (h *Handler) loadIssueInWorkspace(w http.ResponseWriter, r *http.Request, workspaceID, id pgtype.UUID) (db.Issue, bool) {
+	issue, err := h.DB.GetIssueInWorkspace(r.Context(), db.GetIssueInWorkspaceParams{
+		ID:          id,
+		WorkspaceID: workspaceID,
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		writeError(w, http.StatusNotFound, "issue not found")
+		return db.Issue{}, false
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to load issue")
+		return db.Issue{}, false
+	}
+	return issue, true
+}
+
+// GetIssue handles GET /api/workspaces/{workspace_id}/issues/{id}; the
+// response embeds the issue's runs oldest first.
 func (h *Handler) GetIssue(w http.ResponseWriter, r *http.Request) {
+	ws, ok := h.requireWorkspaceValue(w, r)
+	if !ok {
+		return
+	}
 	id, ok := pathUUID(w, r, "id")
 	if !ok {
 		return
 	}
-	issue, err := h.DB.GetIssue(r.Context(), id)
-	if errors.Is(err, pgx.ErrNoRows) {
-		writeError(w, http.StatusNotFound, "issue not found")
-		return
-	}
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to load issue")
+	issue, ok := h.loadIssueInWorkspace(w, r, ws.ID, id)
+	if !ok {
 		return
 	}
 	runs, err := h.DB.ListTasksByIssue(r.Context(), id)
@@ -231,15 +270,28 @@ func (h *Handler) GetIssue(w http.ResponseWriter, r *http.Request) {
 	}{newIssueResponse(issue), runViews})
 }
 
-// UpdateIssue handles PATCH /api/issues/{id}. Status changes are restricted to
-// the human transitions: in_review → done|open and done → open.
+// UpdateIssue handles PATCH /api/workspaces/{workspace_id}/issues/{id}.
+// Status changes are restricted to the human transitions: in_review →
+// done|open and done → open. A body carrying cwd is rejected (derived field).
 func (h *Handler) UpdateIssue(w http.ResponseWriter, r *http.Request) {
+	ws, ok := h.requireWorkspaceValue(w, r)
+	if !ok {
+		return
+	}
 	id, ok := pathUUID(w, r, "id")
 	if !ok {
 		return
 	}
 	var req updateIssueRequest
 	if !decodeJSON(w, r, &req) {
+		return
+	}
+	if req.Cwd != nil {
+		writeError(w, http.StatusBadRequest, cwdIsDerived)
+		return
+	}
+	current, ok := h.loadIssueInWorkspace(w, r, ws.ID, id)
+	if !ok {
 		return
 	}
 
@@ -263,7 +315,7 @@ func (h *Handler) UpdateIssue(w http.ResponseWriter, r *http.Request) {
 		if raw == "" {
 			params.UnsetDefaultAgent = true
 		} else {
-			agentID, ok := h.lookupAgentID(w, r, raw)
+			agentID, ok := h.workspaceAgentID(w, r, ws.ID, raw)
 			if !ok {
 				return
 			}
@@ -272,54 +324,41 @@ func (h *Handler) UpdateIssue(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.Status != nil {
 		to := strings.TrimSpace(*req.Status)
-		current, err := h.DB.GetIssue(r.Context(), id)
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, "failed to load issue")
-			return
-		}
 		if !service.CanTransitionIssue(current.Status, to) {
 			writeError(w, http.StatusConflict, fmt.Sprintf("cannot move issue from %s to %s", current.Status, to))
 			return
 		}
 		params.Status = pgtype.Text{String: to, Valid: true}
 	}
-	if req.Cwd != nil {
-		cwd, err := validateIssueCwd(*req.Cwd)
-		if err != nil {
-			writeError(w, http.StatusBadRequest, err.Error())
-			return
-		}
-		params.Cwd = pgtype.Text{String: cwd, Valid: true}
-	}
 
-	params.ID = id
 	issue, err := h.DB.UpdateIssue(r.Context(), params)
+	if errors.Is(err, pgx.ErrNoRows) {
+		// The workspace check above passed; this is a concurrent delete.
+		writeError(w, http.StatusNotFound, "issue not found")
+		return
+	}
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			writeError(w, http.StatusNotFound, "issue not found")
-			return
-		}
 		writeError(w, http.StatusInternalServerError, "failed to update issue")
 		return
 	}
-	h.Notifier.NotifyIssueUpserted(newIssueResponse(issue))
+	h.Notifier.NotifyIssueUpserted(issue.WorkspaceID.String(), newIssueResponse(issue))
 	writeJSON(w, http.StatusOK, newIssueResponse(issue))
 }
 
-// DeleteIssue handles DELETE /api/issues/{id}. Runs are never deleted: their
-// issue_id is nulled so they stay browsable as ordinary tasks. An issue with
-// active runs is refused (409) like an agent with active tasks.
+// DeleteIssue handles DELETE /api/workspaces/{workspace_id}/issues/{id}.
+// Runs are never deleted: their issue_id is nulled so they stay browsable as
+// ordinary tasks. An issue with active runs is refused (409) like an agent
+// with active tasks.
 func (h *Handler) DeleteIssue(w http.ResponseWriter, r *http.Request) {
+	ws, ok := h.requireWorkspaceValue(w, r)
+	if !ok {
+		return
+	}
 	id, ok := pathUUID(w, r, "id")
 	if !ok {
 		return
 	}
-	if _, err := h.DB.GetIssue(r.Context(), id); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			writeError(w, http.StatusNotFound, "issue not found")
-			return
-		}
-		writeError(w, http.StatusInternalServerError, "failed to load issue")
+	if _, ok := h.loadIssueInWorkspace(w, r, ws.ID, id); !ok {
 		return
 	}
 	active, err := h.DB.CountActiveRuns(r.Context(), id)
@@ -358,7 +397,7 @@ func (h *Handler) DeleteIssue(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to delete issue")
 		return
 	}
-	h.Notifier.NotifyIssueDeleted(uuidString(id))
+	h.Notifier.NotifyIssueDeleted(uuidString(ws.ID), uuidString(id))
 	// Push the detached rows ourselves (NotifyTasksChanged is gated on
 	// UIHub, which is only bound on the live server) — same path as every
 	// other task transition in the handlers.
@@ -369,25 +408,35 @@ func (h *Handler) DeleteIssue(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// CreateIssueRun handles POST /api/issues/{id}/runs. It creates a task under
-// the issue, inheriting default_agent_id / cwd / context_files from the issue
-// unless the request overrides them.
+// CreateIssueRun handles POST /api/workspaces/{workspace_id}/issues/{id}/runs.
+// It creates a task under the issue: cwd and workspace always come from the
+// issue's project (the request cannot override them, PRD R12); agent and
+// context files inherit the issue's values when the request omits them.
 func (h *Handler) CreateIssueRun(w http.ResponseWriter, r *http.Request) {
+	ws, ok := h.requireWorkspaceValue(w, r)
+	if !ok {
+		return
+	}
 	id, ok := pathUUID(w, r, "id")
 	if !ok {
 		return
 	}
-	issue, err := h.DB.GetIssue(r.Context(), id)
-	if errors.Is(err, pgx.ErrNoRows) {
-		writeError(w, http.StatusNotFound, "issue not found")
-		return
-	}
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to load issue")
+	issue, ok := h.loadIssueInWorkspace(w, r, ws.ID, id)
+	if !ok {
 		return
 	}
 	var req createTaskRequest
 	if !decodeJSONLimit(w, r, &req, maxCreateTaskBodyBytes) {
+		return
+	}
+	if req.Cwd != nil {
+		writeError(w, http.StatusBadRequest, cwdIsDerived)
+		return
+	}
+	if req.ProjectID != "" && req.ProjectID != uuidString(issue.ProjectID) {
+		// A run's project is the issue's project; naming a different one is a
+		// caller bug, not an override.
+		writeError(w, http.StatusBadRequest, "project_id is inherited from the issue")
 		return
 	}
 	prompt := strings.TrimSpace(req.Prompt)
@@ -396,15 +445,6 @@ func (h *Handler) CreateIssueRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Inheritance: the issue's defaults fill in whatever the request omits.
-	cwd := req.Cwd
-	if cwd == "" {
-		cwd = issue.Cwd
-	}
-	agentRaw := req.AgentID
-	if agentRaw == "" && issue.DefaultAgentID.Valid {
-		agentRaw = uuidString(issue.DefaultAgentID)
-	}
 	files := req.ContextFiles
 	if len(files) == 0 {
 		files = decodeContextFiles(issue.ContextFiles)
@@ -414,52 +454,64 @@ func (h *Handler) CreateIssueRun(w http.ResponseWriter, r *http.Request) {
 		source = "api"
 	}
 
-	cwd, err = validateIssueCwd(cwd)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	agent, ok := h.resolveAgent(w, r, agentRaw)
-	if !ok {
-		return
-	}
-	// The issue's context files were validated when the issue was created; the
-	// request's own files have not been checked yet, and the merged list could
-	// collide on a path, so the whole list is validated together.
+	// The issue's context files were validated when the issue was created;
+	// the request's own files have not been checked yet, and the merged list
+	// could collide on a path, so the whole list is validated together.
 	normalised, _, err := validateContextFiles(files)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	h.insertIssueRun(w, r, issue, prompt, cwd, agent, source, req, normalised)
-}
 
-func (h *Handler) insertIssueRun(
-	w http.ResponseWriter,
-	r *http.Request,
-	issue db.Issue,
-	prompt, cwd string,
-	agent db.Agent,
-	source string,
-	req createTaskRequest,
-	files []protocol.TaskContextFile,
-) {
-	task, err := h.DB.CreateTask(r.Context(), db.CreateTaskParams{
+	// Agent priority for a run: explicit agent_id, then the issue's default,
+	// then the project's default, then the workspace agent (design §2.3
+	// extended with the issue level, which sits between the request and the
+	// project).
+	ctx := r.Context()
+	tx, err := h.Svc.Pool.Begin(ctx)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to create run")
+		return
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	q := db.New(tx)
+
+	project, err := q.GetProjectForShare(ctx, issue.ProjectID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to load project")
+		return
+	}
+	agentRaw := req.AgentID
+	if agentRaw == "" && issue.DefaultAgentID.Valid {
+		agentRaw = uuidString(issue.DefaultAgentID)
+	}
+	agent, ok := h.resolveAgentForTask(ctx, w, ws.ID, agentRaw, project)
+	if !ok {
+		return
+	}
+
+	task, err := q.CreateTask(ctx, db.CreateTaskParams{
 		AgentID:       agent.ID,
 		Source:        source,
 		Priority:      req.Priority,
 		Prompt:        prompt,
-		Cwd:           cwd,
+		Cwd:           issue.Cwd,
+		ProjectID:     issue.ProjectID,
+		WorkspaceID:   issue.WorkspaceID,
+		IssueID:       issue.ID,
 		Model:         pgtype.Text{String: req.Model, Valid: req.Model != ""},
 		ThinkingLevel: pgtype.Text{String: req.ThinkingLevel, Valid: req.ThinkingLevel != ""},
-		ContextFiles:  encodeContextFiles(files),
-		IssueID:       issue.ID,
+		ContextFiles:  encodeContextFiles(normalised),
 	})
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to create run")
 		return
 	}
-	h.notifyTaskQueued(r.Context(), uuidString(agent.RuntimeID), uuidString(task.ID))
+	if err := tx.Commit(ctx); err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to create run")
+		return
+	}
+	h.notifyTaskQueued(ctx, uuidString(agent.RuntimeID), uuidString(task.ID))
 	h.notifyTaskUpserted(newTaskResponse(task))
 	writeJSON(w, http.StatusCreated, newTaskResponse(task))
 }
@@ -478,13 +530,14 @@ func (h *Handler) advanceIssueAndNotify(ctx context.Context, task db.Task) {
 	h.notifyIssueChangedByTask(ctx, task)
 }
 
-// notifyIssueChanged reloads one issue and broadcasts it.
+// notifyIssueChanged reloads one issue and broadcasts it to the issue's
+// workspace (the row carries its own workspace_id).
 func (h *Handler) notifyIssueChanged(ctx context.Context, id pgtype.UUID) {
 	issue, err := h.DB.GetIssue(ctx, id)
 	if err != nil {
 		return
 	}
-	h.Notifier.NotifyIssueUpserted(newIssueResponse(issue))
+	h.Notifier.NotifyIssueUpserted(uuidString(issue.WorkspaceID), newIssueResponse(issue))
 }
 
 // notifyIssueChangedByTask reloads the issue a task belongs to, if any, and

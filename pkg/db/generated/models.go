@@ -24,6 +24,7 @@ type Agent struct {
 	McpEnabled         bool
 	McpInheritPi       bool
 	SystemKey          pgtype.Text
+	WorkspaceID        pgtype.UUID
 }
 
 type AgentRuntime struct {
@@ -46,6 +47,20 @@ type Issue struct {
 	Status         string
 	DefaultAgentID pgtype.UUID
 	Cwd            string
+	ContextFiles   []byte
+	CreatedAt      pgtype.Timestamptz
+	UpdatedAt      pgtype.Timestamptz
+	ProjectID      pgtype.UUID
+	WorkspaceID    pgtype.UUID
+}
+
+type Project struct {
+	ID             pgtype.UUID
+	WorkspaceID    pgtype.UUID
+	Name           string
+	RootPath       string
+	DefaultAgentID pgtype.UUID
+	Instruction    string
 	ContextFiles   []byte
 	CreatedAt      pgtype.Timestamptz
 	UpdatedAt      pgtype.Timestamptz
@@ -77,6 +92,8 @@ type Task struct {
 	CancelRequestedAt pgtype.Timestamptz
 	ContextFiles      []byte
 	IssueID           pgtype.UUID
+	ProjectID         pgtype.UUID
+	WorkspaceID       pgtype.UUID
 }
 
 type TaskMessage struct {
@@ -100,4 +117,11 @@ type TaskSupplement struct {
 	Status      string
 	CreatedAt   pgtype.Timestamptz
 	DeliveredAt pgtype.Timestamptz
+}
+
+type Workspace struct {
+	ID        pgtype.UUID
+	Name      string
+	CreatedAt pgtype.Timestamptz
+	UpdatedAt pgtype.Timestamptz
 }

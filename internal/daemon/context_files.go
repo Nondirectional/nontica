@@ -23,7 +23,12 @@ const contextDirName = ".nontica/context"
 // the server already rejected escaping paths: the daemon must not trust the
 // wire shape with filesystem writes. An empty list is a no-op and leaves any
 // existing directory alone.
-func writeContextFiles(logger *slog.Logger, workDir string, files []protocol.TaskContextFile) error {
+//
+// Since 11-29-workspace-project the list is the merge of the project-level
+// and task-level files (mergeContextFiles): project files first, task files
+// overriding the same path.
+func writeContextFiles(logger *slog.Logger, workDir string, task protocol.ClaimedTask) error {
+	files := mergeContextFiles(task.ProjectContextFiles, task.ContextFiles)
 	if len(files) == 0 {
 		return nil
 	}
@@ -53,4 +58,36 @@ func writeContextFiles(logger *slog.Logger, workDir string, files []protocol.Tas
 	}
 	logger.Info("context files written", "dir", root, "count", len(files))
 	return nil
+}
+
+// mergeContextFiles merges project-level context files with task-level ones.
+// Project files come first in their given order; a task file whose path
+// (after Clean) equals a project file's path replaces it in place, so the
+// merged list keeps a stable order and the task-level content wins. Paths
+// are compared after filepath.Clean so "./a.txt" and "a.txt" collide as
+// intended. The inputs are not mutated.
+func mergeContextFiles(project, task []protocol.TaskContextFile) []protocol.TaskContextFile {
+	if len(project) == 0 {
+		return task
+	}
+	if len(task) == 0 {
+		return project
+	}
+	out := make([]protocol.TaskContextFile, 0, len(project)+len(task))
+	out = append(out, project...)
+	for _, tf := range task {
+		replaced := false
+		key := filepath.Clean(strings.TrimSpace(tf.Path))
+		for i := range out {
+			if filepath.Clean(strings.TrimSpace(out[i].Path)) == key {
+				out[i] = tf
+				replaced = true
+				break
+			}
+		}
+		if !replaced {
+			out = append(out, tf)
+		}
+	}
+	return out
 }

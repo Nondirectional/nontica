@@ -20,32 +20,46 @@ import (
 // methods wake pollers; the UI-side methods push committed state to human
 // clients. UI notifications are best-effort: a failure is logged and never
 // changes the HTTP response.
+//
+// Since 11-29-workspace-project the entity frames (task / messages / agent /
+// issue) are workspace-scoped: only subscribers of the owning workspace see
+// them. Runtime and workspace / project frames are broadcast globally
+// (design §3.6): runtimes are server-wide, and the workspace / project lists
+// are cross-workspace metadata every switcher needs.
 type Notifier interface {
 	NotifyTaskAvailable(runtimeID, taskID string)
 	NotifyTaskCancelled(taskID, runtimeID string)
 	NotifyTaskSupplement(taskID, runtimeID string)
 
-	NotifyTaskUpserted(task taskResponse)
-	NotifyTaskMessages(taskID string, msgs []messageResponse)
+	NotifyTaskUpserted(workspaceID string, task taskResponse)
+	NotifyTaskMessages(workspaceID, taskID string, msgs []messageResponse)
 	NotifyRuntimeUpserted(rt runtimeResponse)
-	NotifyAgentUpserted(a agentResponse)
-	NotifyAgentDeleted(id string)
-	NotifyIssueUpserted(issue issueResponse)
-	NotifyIssueDeleted(id string)
+	NotifyAgentUpserted(workspaceID string, a agentResponse)
+	NotifyAgentDeleted(workspaceID, id string)
+	NotifyIssueUpserted(workspaceID string, issue issueResponse)
+	NotifyIssueDeleted(workspaceID, id string)
+	NotifyWorkspaceUpserted(ws workspaceResponse)
+	NotifyWorkspaceDeleted(id string)
+	NotifyProjectUpserted(p projectResponse)
+	NotifyProjectDeleted(id, workspaceID string)
 }
 
 type noopNotifier struct{}
 
-func (noopNotifier) NotifyTaskAvailable(string, string)           {}
-func (noopNotifier) NotifyTaskCancelled(string, string)           {}
-func (noopNotifier) NotifyTaskSupplement(string, string)          {}
-func (noopNotifier) NotifyTaskUpserted(taskResponse)              {}
-func (noopNotifier) NotifyTaskMessages(string, []messageResponse) {}
-func (noopNotifier) NotifyRuntimeUpserted(runtimeResponse)        {}
-func (noopNotifier) NotifyAgentUpserted(agentResponse)            {}
-func (noopNotifier) NotifyAgentDeleted(string)                    {}
-func (noopNotifier) NotifyIssueUpserted(issueResponse)            {}
-func (noopNotifier) NotifyIssueDeleted(string)                    {}
+func (noopNotifier) NotifyTaskAvailable(string, string)              {}
+func (noopNotifier) NotifyTaskCancelled(string, string)              {}
+func (noopNotifier) NotifyTaskSupplement(string, string)             {}
+func (noopNotifier) NotifyTaskUpserted(string, taskResponse)         {}
+func (noopNotifier) NotifyTaskMessages(string, string, []messageResponse) {}
+func (noopNotifier) NotifyRuntimeUpserted(runtimeResponse)           {}
+func (noopNotifier) NotifyAgentUpserted(string, agentResponse)       {}
+func (noopNotifier) NotifyAgentDeleted(string, string)               {}
+func (noopNotifier) NotifyIssueUpserted(string, issueResponse)       {}
+func (noopNotifier) NotifyIssueDeleted(string, string)               {}
+func (noopNotifier) NotifyWorkspaceUpserted(workspaceResponse)       {}
+func (noopNotifier) NotifyWorkspaceDeleted(string)                   {}
+func (noopNotifier) NotifyProjectUpserted(projectResponse)           {}
+func (noopNotifier) NotifyProjectDeleted(string, string)             {}
 
 func orNoop(n Notifier) Notifier {
 	if n == nil {
@@ -102,10 +116,14 @@ func (h *Handler) notifyTaskQueued(ctx context.Context, agentRuntimeID, taskID s
 }
 
 // --- UI-side pushes (best-effort, after commit) ------------------------------
+//
+// Entity rows carry their workspace_id; every helper below routes the frame
+// to that workspace's subscribers only. Callers pass the row's workspace id —
+// task / issue / agent responses all carry it as WorkspaceID.
 
-// notifyTaskUpserted broadcasts a task row change to every UI client.
+// notifyTaskUpserted broadcasts a task row change to the task's workspace.
 func (h *Handler) notifyTaskUpserted(task taskResponse) {
-	h.Notifier.NotifyTaskUpserted(task)
+	h.Notifier.NotifyTaskUpserted(task.WorkspaceID, task)
 }
 
 // notifyTaskUpsertedByID reloads one task and broadcasts it. DB errors are
@@ -249,16 +267,16 @@ func (n *HubNotifier) NotifyTaskSupplement(taskID, runtimeID string) {
 	}
 }
 
-func (n *HubNotifier) NotifyTaskUpserted(task taskResponse) {
+func (n *HubNotifier) NotifyTaskUpserted(workspaceID string, task taskResponse) {
 	if n.ui == nil {
 		return
 	}
 	if frame, ok := uiFrame(protocol.EventUITask, task); ok {
-		n.ui.Broadcast(frame)
+		n.ui.BroadcastToWorkspace(workspaceID, frame)
 	}
 }
 
-func (n *HubNotifier) NotifyTaskMessages(taskID string, msgs []messageResponse) {
+func (n *HubNotifier) NotifyTaskMessages(workspaceID, taskID string, msgs []messageResponse) {
 	if n.ui == nil || len(msgs) == 0 {
 		return
 	}
@@ -266,7 +284,7 @@ func (n *HubNotifier) NotifyTaskMessages(taskID string, msgs []messageResponse) 
 		TaskID:   taskID,
 		Messages: rawMessages(msgs),
 	}); ok {
-		n.ui.Broadcast(frame)
+		n.ui.BroadcastToWorkspace(workspaceID, frame)
 	}
 }
 
@@ -274,43 +292,80 @@ func (n *HubNotifier) NotifyRuntimeUpserted(rt runtimeResponse) {
 	if n.ui == nil {
 		return
 	}
+	// Runtimes are server-wide (W3): every subscriber sees every runtime.
 	if frame, ok := uiFrame(protocol.EventUIRuntime, rt); ok {
 		n.ui.Broadcast(frame)
 	}
 }
 
-func (n *HubNotifier) NotifyAgentUpserted(a agentResponse) {
+func (n *HubNotifier) NotifyAgentUpserted(workspaceID string, a agentResponse) {
 	if n.ui == nil {
 		return
 	}
 	if frame, ok := uiFrame(protocol.EventUIAgent, a); ok {
-		n.ui.Broadcast(frame)
+		n.ui.BroadcastToWorkspace(workspaceID, frame)
 	}
 }
 
-func (n *HubNotifier) NotifyAgentDeleted(id string) {
+func (n *HubNotifier) NotifyAgentDeleted(workspaceID, id string) {
 	if n.ui == nil {
 		return
 	}
 	if frame, ok := uiFrame(protocol.EventUIAgentDel, protocol.AgentDeletedPayload{ID: id}); ok {
-		n.ui.Broadcast(frame)
+		n.ui.BroadcastToWorkspace(workspaceID, frame)
 	}
 }
 
-func (n *HubNotifier) NotifyIssueUpserted(issue issueResponse) {
+func (n *HubNotifier) NotifyIssueUpserted(workspaceID string, issue issueResponse) {
 	if n.ui == nil {
 		return
 	}
 	if frame, ok := uiFrame(protocol.EventUIIssue, issue); ok {
-		n.ui.Broadcast(frame)
+		n.ui.BroadcastToWorkspace(workspaceID, frame)
 	}
 }
 
-func (n *HubNotifier) NotifyIssueDeleted(id string) {
+func (n *HubNotifier) NotifyIssueDeleted(workspaceID, id string) {
 	if n.ui == nil {
 		return
 	}
 	if frame, ok := uiFrame(protocol.EventUIIssueDel, protocol.IssueDeletedPayload{ID: id}); ok {
+		n.ui.BroadcastToWorkspace(workspaceID, frame)
+	}
+}
+
+func (n *HubNotifier) NotifyWorkspaceUpserted(ws workspaceResponse) {
+	if n.ui == nil {
+		return
+	}
+	if frame, ok := uiFrame(protocol.EventUIWorkspace, protocol.UIWorkspacePayload{Workspace: mustMarshalRaw(ws)}); ok {
+		n.ui.Broadcast(frame)
+	}
+}
+
+func (n *HubNotifier) NotifyWorkspaceDeleted(id string) {
+	if n.ui == nil {
+		return
+	}
+	if frame, ok := uiFrame(protocol.EventUIWorkspaceDel, protocol.UIWorkspaceDeletedPayload{ID: id}); ok {
+		n.ui.Broadcast(frame)
+	}
+}
+
+func (n *HubNotifier) NotifyProjectUpserted(p projectResponse) {
+	if n.ui == nil {
+		return
+	}
+	if frame, ok := uiFrame(protocol.EventUIProject, protocol.UIProjectPayload{Project: mustMarshalRaw(p)}); ok {
+		n.ui.Broadcast(frame)
+	}
+}
+
+func (n *HubNotifier) NotifyProjectDeleted(id, workspaceID string) {
+	if n.ui == nil {
+		return
+	}
+	if frame, ok := uiFrame(protocol.EventUIProjectDel, protocol.UIProjectDeletedPayload{ID: id, WorkspaceID: workspaceID}); ok {
 		n.ui.Broadcast(frame)
 	}
 }

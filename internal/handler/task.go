@@ -1,10 +1,10 @@
 package handler
 
 import (
+	"context"
 	"errors"
+	"log/slog"
 	"net/http"
-	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -26,8 +26,13 @@ var validTaskStatuses = map[string]bool{
 }
 
 type createTaskRequest struct {
-	Prompt        string                     `json:"prompt"`
-	Cwd           string                     `json:"cwd"`
+	Prompt string `json:"prompt"`
+	// Cwd is rejected when present (design §2.2): cwd is derived from the
+	// project's root_path since 008, and silently ignoring the key would make
+	// callers believe an override took effect. The field exists only so the
+	// handler can tell "key sent" from "key absent".
+	Cwd           *string                    `json:"cwd"`
+	ProjectID     string                     `json:"project_id"`
 	AgentID       string                     `json:"agent_id"`
 	Model         string                     `json:"model"`
 	ThinkingLevel string                     `json:"thinking_level"`
@@ -36,36 +41,37 @@ type createTaskRequest struct {
 	ContextFiles  []protocol.TaskContextFile `json:"context_files"`
 }
 
-// CreateTask enqueues a task. The cwd must be an absolute, existing directory:
-// it is the working directory the daemon will run pi in.
+// cwdIsDerived is the error answer for any create body that still carries a
+// cwd key (design §2.4).
+const cwdIsDerived = "cwd is derived from project; send project_id instead"
+
+// CreateTask enqueues a task under a project. The project is required: the
+// task's cwd is a snapshot of project.root_path and its workspace the
+// project's own — both are filled by the server in the insert transaction,
+// never taken from the request.
 //
-// With no agent_id the task goes to the workspace agent (system_key 'nino'),
-// created on first use. Model / thinking_level are optional overrides; when
-// empty the agent's values apply at claim time.
+// Agent resolution (design §2.3): an explicit agent_id must exist in the
+// workspace; otherwise the project's default agent; otherwise the workspace
+// agent (system_key 'nino'), created on first use. Model / thinking_level
+// are optional overrides; when empty the agent's values apply at claim time.
 func (h *Handler) CreateTask(w http.ResponseWriter, r *http.Request) {
 	var req createTaskRequest
 	if !decodeJSONLimit(w, r, &req, maxCreateTaskBodyBytes) {
+		return
+	}
+	if req.Cwd != nil {
+		writeError(w, http.StatusBadRequest, cwdIsDerived)
+		return
+	}
+
+	ws, ok := h.requireWorkspaceValue(w, r)
+	if !ok {
 		return
 	}
 
 	prompt := strings.TrimSpace(req.Prompt)
 	if prompt == "" {
 		writeError(w, http.StatusBadRequest, "prompt is required")
-		return
-	}
-
-	cwd := strings.TrimSpace(req.Cwd)
-	if cwd == "" {
-		writeError(w, http.StatusBadRequest, "cwd is required")
-		return
-	}
-	if !filepath.IsAbs(cwd) {
-		writeError(w, http.StatusBadRequest, "cwd must be an absolute path")
-		return
-	}
-	info, err := os.Stat(cwd)
-	if err != nil || !info.IsDir() {
-		writeError(w, http.StatusBadRequest, "cwd must be an existing directory")
 		return
 	}
 
@@ -84,17 +90,54 @@ func (h *Handler) CreateTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	agent, ok := h.resolveAgent(w, r, req.AgentID)
+	if req.ProjectID == "" {
+		writeError(w, http.StatusBadRequest, "project_id is required")
+		return
+	}
+	projectID, err := parseUUID(req.ProjectID)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "project_id must be a UUID")
+		return
+	}
+
+	// One transaction: read the project FOR SHARE (a concurrent delete
+	// serialises instead of cascading the row out from under the insert),
+	// resolve the agent (may lazy-create the workspace agent), insert.
+	ctx := r.Context()
+	tx, err := h.Svc.Pool.Begin(ctx)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to create task")
+		return
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	q := db.New(tx)
+
+	project, err := q.GetProjectForShare(ctx, projectID)
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && project.WorkspaceID != ws.ID) {
+		writeError(w, http.StatusNotFound, "project not found")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to load project")
+		return
+	}
+
+	agent, ok := h.resolveAgentForTask(ctx, w, ws.ID, req.AgentID, project)
 	if !ok {
 		return
 	}
 
-	task, err := h.DB.CreateTask(r.Context(), db.CreateTaskParams{
+	task, err := q.CreateTask(ctx, db.CreateTaskParams{
 		AgentID:       agent.ID,
 		Source:        source,
 		Priority:      req.Priority,
 		Prompt:        prompt,
-		Cwd:           cwd,
+		// cwd is a derived snapshot of project.root_path (PRD W5); the
+		// redundant workspace_id is the project's own — the DB trigger
+		// task_project_workspace_check rejects a mismatched pair.
+		Cwd:           project.RootPath,
+		ProjectID:     project.ID,
+		WorkspaceID:   project.WorkspaceID,
 		Model:         pgtype.Text{String: req.Model, Valid: req.Model != ""},
 		ThinkingLevel: pgtype.Text{String: req.ThinkingLevel, Valid: req.ThinkingLevel != ""},
 		ContextFiles:  encodeContextFiles(contextFiles),
@@ -103,26 +146,31 @@ func (h *Handler) CreateTask(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to create task")
 		return
 	}
+	if err := tx.Commit(ctx); err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to create task")
+		return
+	}
 
-	h.notifyTaskQueued(r.Context(), uuidString(agent.RuntimeID), uuidString(task.ID))
+	h.notifyTaskQueued(ctx, uuidString(agent.RuntimeID), uuidString(task.ID))
 	h.notifyTaskUpserted(newTaskResponse(task))
 	writeJSON(w, http.StatusCreated, newTaskResponse(task))
 }
 
-// resolveAgent returns the requested agent, or the workspace agent
-// (system_key 'nino'), creating it from the server constants when the
-// database has none yet.
-func (h *Handler) resolveAgent(w http.ResponseWriter, r *http.Request, rawID string) (db.Agent, bool) {
-	ctx := r.Context()
+// resolveAgentForTask implements the agent priority (design §2.3) inside the
+// caller's transaction: an explicit agent_id must exist in the workspace
+// (400 when it belongs to another one); otherwise the project's default
+// agent; otherwise the workspace agent (system_key 'nino'), created on first
+// use. The response is written when ok is false.
+func (h *Handler) resolveAgentForTask(ctx context.Context, w http.ResponseWriter, workspaceID pgtype.UUID, rawID string, project db.Project) (db.Agent, bool) {
 	if rawID != "" {
 		id, err := parseUUID(rawID)
 		if err != nil {
 			writeError(w, http.StatusBadRequest, "agent_id must be a UUID")
 			return db.Agent{}, false
 		}
-		agent, err := h.DB.GetAgent(ctx, id)
+		agent, err := h.DB.GetAgentInWorkspace(ctx, db.GetAgentInWorkspaceParams{ID: id, WorkspaceID: workspaceID})
 		if errors.Is(err, pgx.ErrNoRows) {
-			writeError(w, http.StatusNotFound, "agent not found")
+			writeError(w, http.StatusBadRequest, "agent belongs to another workspace")
 			return db.Agent{}, false
 		}
 		if err != nil {
@@ -131,8 +179,22 @@ func (h *Handler) resolveAgent(w http.ResponseWriter, r *http.Request, rawID str
 		}
 		return agent, true
 	}
-
-	agent, _, err := h.ensureNino(ctx)
+	if project.DefaultAgentID.Valid {
+		agent, err := h.DB.GetAgent(ctx, project.DefaultAgentID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			// The default agent was deleted after the project was written;
+			// ClearDefaultAgent keeps this rare. Fall through to Nino rather
+			// than 500: the task is still perfectly runnable.
+			slog.Warn("project default agent missing; falling back to workspace agent",
+				"project_id", uuidString(project.ID), "agent_id", uuidString(project.DefaultAgentID))
+		} else if err != nil {
+			writeError(w, http.StatusInternalServerError, "failed to load agent")
+			return db.Agent{}, false
+		} else {
+			return agent, true
+		}
+	}
+	agent, _, err := h.ensureNino(ctx, workspaceID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to create workspace agent")
 		return db.Agent{}, false
@@ -140,9 +202,14 @@ func (h *Handler) resolveAgent(w http.ResponseWriter, r *http.Request, rawID str
 	return agent, true
 }
 
-// ListTasks lists tasks newest first, optionally filtered by status and agent.
+// ListTasks lists the workspace's tasks newest first, optionally filtered by
+// status, agent, issue or project.
 func (h *Handler) ListTasks(w http.ResponseWriter, r *http.Request) {
-	params := db.ListTasksParams{Lim: 100, Off: 0}
+	ws, ok := h.requireWorkspaceValue(w, r)
+	if !ok {
+		return
+	}
+	params := db.ListTasksParams{WorkspaceID: ws.ID, Lim: 100, Off: 0}
 
 	if raw := r.URL.Query().Get("status"); raw != "" {
 		if !validTaskStatuses[raw] {
@@ -166,6 +233,14 @@ func (h *Handler) ListTasks(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		params.IssueID = id
+	}
+	if raw := r.URL.Query().Get("project_id"); raw != "" {
+		id, err := parseUUID(raw)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "project_id must be a UUID")
+			return
+		}
+		params.ProjectID = id
 	}
 	if raw := r.URL.Query().Get("limit"); raw != "" {
 		limit, err := strconv.Atoi(raw)
@@ -199,17 +274,39 @@ func (h *Handler) ListTasks(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"tasks": out})
 }
 
+// loadTaskInWorkspace loads one task scoped to the workspace: a UUID that
+// exists under another workspace is 404 (no existence leak). The handler
+// writes the response itself when ok is false.
+func (h *Handler) loadTaskInWorkspace(w http.ResponseWriter, r *http.Request, workspaceID pgtype.UUID, id pgtype.UUID) (db.Task, bool) {
+	task, err := h.DB.GetTaskInWorkspace(r.Context(), db.GetTaskInWorkspaceParams{
+		ID:          id,
+		WorkspaceID: workspaceID,
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		writeError(w, http.StatusNotFound, "task not found")
+		return db.Task{}, false
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to load task")
+		return db.Task{}, false
+	}
+	return task, true
+}
+
 // GetTask returns one task.
 func (h *Handler) GetTask(w http.ResponseWriter, r *http.Request) {
+	ws, ok := h.requireWorkspaceValue(w, r)
+	if !ok {
+		return
+	}
 	id, ok := pathUUID(w, r, "id")
 	if !ok {
 		return
 	}
-	task, err := h.DB.GetTask(r.Context(), id)
-	if errors.Is(err, pgx.ErrNoRows) {
-		writeError(w, http.StatusNotFound, "task not found")
+	if _, ok := h.loadTaskInWorkspace(w, r, ws.ID, id); !ok {
 		return
 	}
+	task, err := h.DB.GetTask(r.Context(), id)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to load task")
 		return
@@ -219,8 +316,15 @@ func (h *Handler) GetTask(w http.ResponseWriter, r *http.Request) {
 
 // ListTaskMessages returns the transcript entries after after_seq, in order.
 func (h *Handler) ListTaskMessages(w http.ResponseWriter, r *http.Request) {
+	ws, ok := h.requireWorkspaceValue(w, r)
+	if !ok {
+		return
+	}
 	id, ok := pathUUID(w, r, "id")
 	if !ok {
+		return
+	}
+	if _, ok := h.loadTaskInWorkspace(w, r, ws.ID, id); !ok {
 		return
 	}
 
@@ -253,19 +357,18 @@ func (h *Handler) ListTaskMessages(w http.ResponseWriter, r *http.Request) {
 // dispatched/running task. The latter only sets cancel_requested_at: the task
 // becomes cancelled when the daemon confirms the process is gone.
 func (h *Handler) CancelTask(w http.ResponseWriter, r *http.Request) {
+	ws, ok := h.requireWorkspaceValue(w, r)
+	if !ok {
+		return
+	}
 	id, ok := pathUUID(w, r, "id")
 	if !ok {
 		return
 	}
 
 	ctx := r.Context()
-	task, err := h.DB.GetTask(ctx, id)
-	if errors.Is(err, pgx.ErrNoRows) {
-		writeError(w, http.StatusNotFound, "task not found")
-		return
-	}
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to load task")
+	task, ok := h.loadTaskInWorkspace(w, r, ws.ID, id)
+	if !ok {
 		return
 	}
 
@@ -308,6 +411,10 @@ func (h *Handler) CancelTask(w http.ResponseWriter, r *http.Request) {
 // SteerTask appends a steering message to a running task. The daemon picks it
 // up and forwards it to pi as a steer command.
 func (h *Handler) SteerTask(w http.ResponseWriter, r *http.Request) {
+	ws, ok := h.requireWorkspaceValue(w, r)
+	if !ok {
+		return
+	}
 	id, ok := pathUUID(w, r, "id")
 	if !ok {
 		return
@@ -326,13 +433,8 @@ func (h *Handler) SteerTask(w http.ResponseWriter, r *http.Request) {
 	}
 
 	ctx := r.Context()
-	task, err := h.DB.GetTask(ctx, id)
-	if errors.Is(err, pgx.ErrNoRows) {
-		writeError(w, http.StatusNotFound, "task not found")
-		return
-	}
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to load task")
+	task, ok := h.loadTaskInWorkspace(w, r, ws.ID, id)
+	if !ok {
 		return
 	}
 	if task.Status != "running" {

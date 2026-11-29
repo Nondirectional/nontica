@@ -3,6 +3,7 @@ package handler
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -20,22 +21,36 @@ func ninoKeyForTest() pgtype.Text {
 	return pgtype.Text{String: NinoSystemKey, Valid: true}
 }
 
+// ninoLookupParams is the workspace-scoped GetAgentBySystemKey params.
+func ninoLookupParams(workspaceID pgtype.UUID) db.GetAgentBySystemKeyParams {
+	return db.GetAgentBySystemKeyParams{
+		WorkspaceID: workspaceID,
+		SystemKey:   ninoKeyForTest(),
+	}
+}
+
 // mkUserAgentParams creates params for an ordinary (no system_key) agent.
 func mkUserAgentParams(name string) db.CreateAgentParams {
 	return db.CreateAgentParams{Name: name, Provider: "pi", MaxConcurrentTasks: 1}
 }
 
-// resetNinoForTest restores the shared workspace-agent row to the server
+// mkUserAgentParamsFor creates params for an ordinary agent in one workspace.
+func mkUserAgentParamsFor(workspaceID pgtype.UUID, name string) db.CreateAgentParams {
+	p := mkUserAgentParams(name)
+	p.WorkspaceID = workspaceID
+	return p
+}
+
+// resetNinoForTest restores the workspace agent of env to the server
 // constants when the test finishes.
 //
-// The handler suite runs against one migrated database and system_key is
-// globally unique, so every test that touches "Nino" touches the same row.
-// Tests may rename or re-instruct it; without this cleanup that state would
-// leak into the next test (and into the developer's running instance).
-// The row itself is kept: deleting it would orphan tasks that reference it.
-func resetNinoForTest(t *testing.T, q *db.Queries) {
+// Tests may rename or re-instruct the shared rows; without this cleanup that
+// state would leak into the next test (and into the developer's running
+// instance). The row itself is kept: deleting it would orphan tasks that
+// reference it.
+func resetNinoForTest(t *testing.T, q *db.Queries, workspaceID pgtype.UUID) {
 	t.Helper()
-	row, err := q.GetAgentBySystemKey(context.Background(), ninoKeyForTest())
+	row, err := q.GetAgentBySystemKey(context.Background(), ninoLookupParams(workspaceID))
 	if err != nil {
 		if !errors.Is(err, pgx.ErrNoRows) {
 			t.Fatalf("load workspace agent: %v", err)
@@ -55,24 +70,25 @@ func resetNinoForTest(t *testing.T, q *db.Queries) {
 	})
 }
 
-// bootstrapNinoOnce POSTs /api/agents/nino and returns (status, agent id).
-func bootstrapNinoOnce(t *testing.T, router http.Handler) (int, string) {
+// bootstrapNinoForWS POSTs the workspace's nino endpoint and returns
+// (status, agent id).
+func bootstrapNinoForWS(t *testing.T, router http.Handler, workspaceID string) (int, string) {
 	t.Helper()
-	rec := postJSON(t, router, "/api/agents/nino", "")
+	rec := postJSON(t, router, "/api/workspaces/"+workspaceID+"/agents/nino", "")
 	out := decodeBody[struct {
 		ID string `json:"id"`
 	}](t, rec)
 	return rec.Code, out.ID
 }
 
-// removeNinoForTest deletes the workspace-agent row so a test can observe
-// its creation from scratch. Only rows without tasks can go: a task still
-// referencing the agent would otherwise never be claimed (ClaimNextTask's
-// EXISTS needs the agent row).
-func removeNinoForTest(t *testing.T, q *db.Queries) {
+// removeNinoForTest deletes the workspace-agent row of one workspace so a
+// test can observe its creation from scratch. Only rows without tasks can go:
+// a task still referencing the agent would otherwise never be claimed
+// (ClaimNextTask's EXISTS needs the agent row).
+func removeNinoForTest(t *testing.T, q *db.Queries, workspaceID pgtype.UUID) {
 	t.Helper()
 	ctx := context.Background()
-	row, err := q.GetAgentBySystemKey(ctx, ninoKeyForTest())
+	row, err := q.GetAgentBySystemKey(ctx, ninoLookupParams(workspaceID))
 	if err != nil {
 		if !errors.Is(err, pgx.ErrNoRows) {
 			t.Fatalf("load workspace agent: %v", err)
@@ -98,16 +114,18 @@ func TestBootstrapNinoIdempotent(t *testing.T) {
 	pool := newTestPool(t)
 	notifier := &fakeNotifier{}
 	_, q, router := newUIHandler(t, pool, notifier)
+	env := seedEnv(t, q, 1, 1)
+	wsID := uuidString(env.WS.ID)
 
 	// The row is shared with the rest of the suite; start from empty so the
 	// 201 branch is really exercised.
-	removeNinoForTest(t, q)
+	removeNinoForTest(t, q, env.WS.ID)
 
-	code1, id1 := bootstrapNinoOnce(t, router)
+	code1, id1 := bootstrapNinoForWS(t, router, wsID)
 	if code1 != http.StatusCreated {
 		t.Fatalf("first bootstrap status = %d, want 201", code1)
 	}
-	code2, id2 := bootstrapNinoOnce(t, router)
+	code2, id2 := bootstrapNinoForWS(t, router, wsID)
 	if code2 != http.StatusOK {
 		t.Fatalf("second bootstrap status = %d, want 200", code2)
 	}
@@ -115,7 +133,7 @@ func TestBootstrapNinoIdempotent(t *testing.T) {
 		t.Fatalf("bootstrap ids differ: %q vs %q", id1, id2)
 	}
 
-	row, err := q.GetAgentBySystemKey(context.Background(), ninoKeyForTest())
+	row, err := q.GetAgentBySystemKey(context.Background(), ninoLookupParams(env.WS.ID))
 	if err != nil {
 		t.Fatalf("get agent by system key: %v", err)
 	}
@@ -131,20 +149,65 @@ func TestBootstrapNinoIdempotent(t *testing.T) {
 	if got := notifier.agents[0].SystemKey; got != NinoSystemKey {
 		t.Fatalf("pushed system_key = %q, want %q", got, NinoSystemKey)
 	}
+	if got := notifier.agentWorkspaces[0]; got != wsID {
+		t.Fatalf("pushed workspace_id = %q, want %q", got, wsID)
+	}
 }
 
-// TestCreateTaskWithoutAgentFallsToNino: a task created without agent_id is
-// assigned to the workspace agent, which the server materialises from the
-// constants on first use (AC1).
+// TestNinoPerWorkspace: two workspaces each lazy-create their own Nino; the
+// (workspace_id, system_key) partial unique index allows both (AC6). The
+// top-level /api/agents/nino route is gone — the unscoped path is 404.
+func TestNinoPerWorkspace(t *testing.T) {
+	pool := newTestPool(t)
+	notifier := &fakeNotifier{}
+	_, q, router := newUIHandler(t, pool, notifier)
+	envA := seedEnv(t, q, 1, 1)
+	envB := seedEnv(t, q, 1, 1)
+	removeNinoForTest(t, q, envA.WS.ID)
+	removeNinoForTest(t, q, envB.WS.ID)
+
+	_, ninoA := bootstrapNinoForWS(t, router, uuidString(envA.WS.ID))
+	_, ninoB := bootstrapNinoForWS(t, router, uuidString(envB.WS.ID))
+	if ninoA == "" || ninoB == "" || ninoA == ninoB {
+		t.Fatalf("workspace ninos must be distinct rows: %q vs %q", ninoA, ninoB)
+	}
+	rowA, err := q.GetAgentBySystemKey(context.Background(), ninoLookupParams(envA.WS.ID))
+	if err != nil {
+		t.Fatalf("nino A: %v", err)
+	}
+	rowB, err := q.GetAgentBySystemKey(context.Background(), ninoLookupParams(envB.WS.ID))
+	if err != nil {
+		t.Fatalf("nino B: %v", err)
+	}
+	if uuidString(rowA.WorkspaceID) != uuidString(envA.WS.ID) || uuidString(rowB.WorkspaceID) != uuidString(envB.WS.ID) {
+		t.Fatalf("nino rows are not scoped to their workspaces: %s / %s", rowA.WorkspaceID, rowB.WorkspaceID)
+	}
+
+	// Deleting workspace B cascades its Nino; A's Nino survives.
+	rec := requestJSON(t, router, http.MethodDelete, "/api/workspaces/"+uuidString(envB.WS.ID), "")
+	requireStatus(t, rec, http.StatusNoContent)
+	if _, err := q.GetAgentBySystemKey(context.Background(), ninoLookupParams(envB.WS.ID)); !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatalf("nino B must be cascade-deleted, got %v", err)
+	}
+	if _, err := q.GetAgentBySystemKey(context.Background(), ninoLookupParams(envA.WS.ID)); err != nil {
+		t.Fatalf("nino A must survive: %v", err)
+	}
+}
+
+// TestCreateTaskWithoutAgentFallsToNino: a task created without agent_id and
+// without a project default is assigned to the workspace's Nino, which the
+// server materialises from the constants on first use.
 func TestCreateTaskWithoutAgentFallsToNino(t *testing.T) {
 	pool := newTestPool(t)
 	notifier := &fakeNotifier{}
 	_, q, router := newUIHandler(t, pool, notifier)
+	env := seedEnv(t, q, 1, 1)
+	wsPath := "/api/workspaces/" + uuidString(env.WS.ID)
 
 	// Start from a pristine row so the constants are what gets compared.
-	removeNinoForTest(t, q)
+	removeNinoForTest(t, q, env.WS.ID)
 
-	rec := postJSON(t, router, "/api/tasks", `{"prompt":"nino fallback","cwd":"/tmp"}`)
+	rec := postJSON(t, router, wsPath+"/tasks", fmt.Sprintf(`{"prompt":"nino fallback","project_id":%q}`, uuidString(env.Project.ID)))
 	requireStatus(t, rec, http.StatusCreated)
 	task := decodeBody[struct {
 		ID      string `json:"id"`
@@ -165,12 +228,12 @@ func TestCreateTaskWithoutAgentFallsToNino(t *testing.T) {
 		}
 	})
 
-	_, ninoID := bootstrapNinoOnce(t, router)
+	_, ninoID := bootstrapNinoForWS(t, router, uuidString(env.WS.ID))
 	if task.AgentID != ninoID {
 		t.Fatalf("task agent_id = %q, want workspace agent %q", task.AgentID, ninoID)
 	}
 
-	row, err := q.GetAgentBySystemKey(context.Background(), ninoKeyForTest())
+	row, err := q.GetAgentBySystemKey(context.Background(), ninoLookupParams(env.WS.ID))
 	if err != nil {
 		t.Fatalf("get agent by system key: %v", err)
 	}
@@ -180,27 +243,35 @@ func TestCreateTaskWithoutAgentFallsToNino(t *testing.T) {
 }
 
 // TestListAgentsPutsNinoFirst: the workspace agent sorts before every user
-// agent regardless of created_at (AC5).
+// agent regardless of created_at, and the list only contains the workspace's
+// rows (AC5/AC7).
 func TestListAgentsPutsNinoFirst(t *testing.T) {
 	pool := newTestPool(t)
 	notifier := &fakeNotifier{}
 	_, q, router := newUIHandler(t, pool, notifier)
+	env := seedEnv(t, q, 1, 1)
+	envOther := seedEnv(t, q, 1, 1)
 	ctx := context.Background()
 
-	_, ninoID := bootstrapNinoOnce(t, router)
+	_, ninoID := bootstrapNinoForWS(t, router, uuidString(env.WS.ID))
 	// Two user agents created after Nino, with names that sort before it.
 	for _, name := range []string{"aaa-agent", "zzz-agent"} {
-		if _, err := q.CreateAgent(ctx, mkUserAgentParams(name)); err != nil {
+		if _, err := q.CreateAgent(ctx, mkUserAgentParamsFor(env.WS.ID, name)); err != nil {
 			t.Fatalf("create %s: %v", name, err)
 		}
 	}
+	// An agent in another workspace must not appear.
+	if _, err := q.CreateAgent(ctx, mkUserAgentParamsFor(envOther.WS.ID, "other-ws-agent")); err != nil {
+		t.Fatalf("create other-ws agent: %v", err)
+	}
 
-	rec := requestJSON(t, router, http.MethodGet, "/api/agents", "")
+	rec := requestJSON(t, router, http.MethodGet, "/api/workspaces/"+uuidString(env.WS.ID)+"/agents", "")
 	requireStatus(t, rec, http.StatusOK)
 	out := decodeBody[struct {
 		Agents []struct {
-			ID        string `json:"id"`
-			SystemKey string `json:"system_key"`
+			ID          string `json:"id"`
+			SystemKey   string `json:"system_key"`
+			WorkspaceID string `json:"workspace_id"`
 		} `json:"agents"`
 	}](t, rec)
 	if len(out.Agents) < 3 {
@@ -209,9 +280,12 @@ func TestListAgentsPutsNinoFirst(t *testing.T) {
 	if out.Agents[0].ID != ninoID || out.Agents[0].SystemKey != NinoSystemKey {
 		t.Fatalf("first agent = %s (key %q), want workspace agent %s", out.Agents[0].ID, out.Agents[0].SystemKey, ninoID)
 	}
-	for _, a := range out.Agents[1:] {
-		if a.SystemKey == NinoSystemKey {
-			t.Fatal("second nino row in list; partial unique index broken")
+	for _, a := range out.Agents {
+		if a.WorkspaceID != uuidString(env.WS.ID) {
+			t.Fatalf("agent %s leaked from another workspace (%s)", a.ID, a.WorkspaceID)
+		}
+		if a.ID == ninoID && a.SystemKey != NinoSystemKey {
+			t.Fatal("duplicate nino row in list; partial unique index broken")
 		}
 	}
 }
@@ -222,13 +296,15 @@ func TestNinoGuards(t *testing.T) {
 	pool := newTestPool(t)
 	notifier := &fakeNotifier{}
 	_, q, router := newUIHandler(t, pool, notifier)
+	env := seedEnv(t, q, 1, 1)
+	agentPath := "/api/workspaces/" + uuidString(env.WS.ID) + "/agents"
 
-	_, ninoID := bootstrapNinoOnce(t, router)
+	_, ninoID := bootstrapNinoForWS(t, router, uuidString(env.WS.ID))
 	// The sub-tests below edit the shared row; put it back afterwards.
-	resetNinoForTest(t, q)
+	resetNinoForTest(t, q, env.WS.ID)
 
 	t.Run("delete is refused", func(t *testing.T) {
-		rec := requestJSON(t, router, http.MethodDelete, "/api/agents/"+ninoID, "")
+		rec := requestJSON(t, router, http.MethodDelete, agentPath+"/"+ninoID, "")
 		requireStatus(t, rec, http.StatusConflict)
 		if body := rec.Body.String(); !strings.Contains(body, "workspace agent cannot be deleted") {
 			t.Fatalf("body = %s", body)
@@ -236,7 +312,7 @@ func TestNinoGuards(t *testing.T) {
 	})
 
 	t.Run("rename is refused", func(t *testing.T) {
-		rec := requestJSON(t, router, http.MethodPatch, "/api/agents/"+ninoID, `{"name":"x"}`)
+		rec := requestJSON(t, router, http.MethodPatch, agentPath+"/"+ninoID, `{"name":"x"}`)
 		requireStatus(t, rec, http.StatusBadRequest)
 		if body := rec.Body.String(); !strings.Contains(body, "cannot be renamed") {
 			t.Fatalf("body = %s", body)
@@ -244,16 +320,16 @@ func TestNinoGuards(t *testing.T) {
 	})
 
 	t.Run("same-name patch is a no-op 200", func(t *testing.T) {
-		current, err := q.GetAgentBySystemKey(context.Background(), ninoKeyForTest())
+		current, err := q.GetAgentBySystemKey(context.Background(), ninoLookupParams(env.WS.ID))
 		if err != nil {
 			t.Fatalf("load workspace agent: %v", err)
 		}
-		rec := requestJSON(t, router, http.MethodPatch, "/api/agents/"+ninoID, `{"name":`+strconv.Quote(current.Name)+`}`)
+		rec := requestJSON(t, router, http.MethodPatch, agentPath+"/"+ninoID, `{"name":`+strconv.Quote(current.Name)+`}`)
 		requireStatus(t, rec, http.StatusOK)
 	})
 
 	t.Run("instruction edit is allowed", func(t *testing.T) {
-		rec := requestJSON(t, router, http.MethodPatch, "/api/agents/"+ninoID, `{"instruction":"y"}`)
+		rec := requestJSON(t, router, http.MethodPatch, agentPath+"/"+ninoID, `{"instruction":"y"}`)
 		requireStatus(t, rec, http.StatusOK)
 		out := decodeBody[struct {
 			Instruction *string `json:"instruction"`

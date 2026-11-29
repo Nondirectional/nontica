@@ -115,16 +115,20 @@ func TestSnapshotPrecedesFramesBroadcastDuringRender(t *testing.T) {
 	snapshotFrame, err := json.Marshal(protocol.Message{
 		Type: protocol.EventUISnapshot,
 		Payload: mustMarshalRaw(protocol.UISnapshotPayload{
-			Tasks:    []json.RawMessage{json.RawMessage(`{"id":"task-snap"}`)},
-			Runtimes: []json.RawMessage{},
-			Agents:   []json.RawMessage{},
+			WorkspaceID: "ws-1",
+			Tasks:       []json.RawMessage{json.RawMessage(`{"id":"task-snap"}`)},
+			Runtimes:    []json.RawMessage{},
+			Agents:      []json.RawMessage{},
 		}),
 	})
 	if err != nil {
 		t.Fatalf("marshal snapshot frame: %v", err)
 	}
 
-	hub.SetSnapshotFunc(func(context.Context) ([]byte, error) {
+	hub.SetSnapshotFunc(func(_ context.Context, workspaceID string) ([]byte, error) {
+		if workspaceID != "" {
+			t.Errorf("snapshot workspaceID = %q, want empty (no WithWorkspaceID in ctx)", workspaceID)
+		}
 		// A task commits while the snapshot query runs: the broadcast lands
 		// after registration but before the snapshot is enqueued.
 		broadcastTask(hub, "task-race")
@@ -176,7 +180,10 @@ func TestSubscribeBackfillChunksAtLimit(t *testing.T) {
 	hub, srv, _ := newTestHub(t)
 
 	const totalRows = 2000 + 500
-	hub.SetSubscribeHandler(func(_ context.Context, taskID string, afterSeq int32) ([]json.RawMessage, error) {
+	hub.SetSubscribeHandler(func(_ context.Context, workspaceID, taskID string, afterSeq int32) ([]json.RawMessage, error) {
+		if workspaceID != "" {
+			t.Errorf("subscribe handler workspaceID = %q, want empty", workspaceID)
+		}
 		if taskID != "task-1" {
 			t.Errorf("subscribe handler task_id = %q, want task-1", taskID)
 		}
@@ -244,7 +251,7 @@ func TestSubscribeBackfillChunksAtLimit(t *testing.T) {
 func TestSubscribeRejectsInvalidFrames(t *testing.T) {
 	hub, srv, _ := newTestHub(t)
 	var calls atomic.Int32
-	hub.SetSubscribeHandler(func(context.Context, string, int32) ([]json.RawMessage, error) {
+	hub.SetSubscribeHandler(func(context.Context, string, string, int32) ([]json.RawMessage, error) {
 		calls.Add(1)
 		return []json.RawMessage{json.RawMessage(`{"seq":1}`)}, nil
 	})
@@ -286,7 +293,7 @@ func TestSubscribeRejectsInvalidFrames(t *testing.T) {
 // connection stays registered and keeps processing later frames.
 func TestUnknownUpstreamFrameKeepsConnectionOpen(t *testing.T) {
 	hub, srv, _ := newTestHub(t)
-	hub.SetSubscribeHandler(func(context.Context, string, int32) ([]json.RawMessage, error) {
+	hub.SetSubscribeHandler(func(context.Context, string, string, int32) ([]json.RawMessage, error) {
 		return []json.RawMessage{json.RawMessage(`{"seq":1}`)}, nil
 	})
 
@@ -332,7 +339,7 @@ func TestCloseTearsDownClientsAndIsIdempotent(t *testing.T) {
 // the connection before any pump starts, not leave a half-registered client.
 func TestSnapshotErrorClosesConnection(t *testing.T) {
 	hub, srv, upgraded := newTestHub(t)
-	hub.SetSnapshotFunc(func(context.Context) ([]byte, error) {
+	hub.SetSnapshotFunc(func(context.Context, string) ([]byte, error) {
 		return nil, errors.New("snapshot boom")
 	})
 
@@ -457,14 +464,14 @@ func TestSnapshotFirstUnderConcurrentBroadcast(t *testing.T) {
 
 	snapshotFrame, err := json.Marshal(protocol.Message{
 		Type:    protocol.EventUISnapshot,
-		Payload: mustMarshalRaw(protocol.UISnapshotPayload{Tasks: []json.RawMessage{}, Runtimes: []json.RawMessage{}, Agents: []json.RawMessage{}}),
+		Payload: mustMarshalRaw(protocol.UISnapshotPayload{WorkspaceID: "ws-1", Tasks: []json.RawMessage{}, Runtimes: []json.RawMessage{}, Agents: []json.RawMessage{}}),
 	})
 	if err != nil {
 		t.Fatalf("marshal snapshot: %v", err)
 	}
 	// Hold the snapshot long enough for the broadcaster to land several
 	// frames inside the registration → flush window.
-	hub.SetSnapshotFunc(func(context.Context) ([]byte, error) {
+	hub.SetSnapshotFunc(func(_ context.Context, _ string) ([]byte, error) {
 		time.Sleep(3 * time.Millisecond)
 		return snapshotFrame, nil
 	})
@@ -538,5 +545,169 @@ func TestAllowLocalOrigin(t *testing.T) {
 		if got := allowLocalOrigin(r); got != tc.want {
 			t.Errorf("allowLocalOrigin(Origin=%q) = %v, want %v", tc.origin, got, tc.want)
 		}
+	}
+}
+
+// TestBroadcastToWorkspaceFiltersOtherWorkspaces pins the workspace scoping
+// of entity frames (design §3.6): a frame routed to workspace A never reaches
+// a client subscribed to workspace B, while Broadcast (global) reaches both.
+func TestBroadcastToWorkspaceFiltersOtherWorkspaces(t *testing.T) {
+	hub, srv, _ := newTestHub(t)
+
+	clientA := dial(t, srv)
+	clientB := dial(t, srv)
+	waitForClientCount(t, hub, 2)
+
+	// Re-subscribe is not needed: the workspace is a handshake property, and
+	// the test server's handler does not inject one. Register the clients'
+	// workspaces directly through the exported broadcast path by dialing
+	// through a context-carrying server instead.
+	//
+	// Simpler: both clients above have no workspace, so a workspace-scoped
+	// broadcast must reach neither; a global one reaches both.
+	hub.BroadcastToWorkspace("ws-a", protocol.Message{
+		Type:    protocol.EventUITask,
+		Payload: json.RawMessage(`{"id":"scoped"}`),
+	})
+	hub.Broadcast(protocol.Message{
+		Type:    protocol.EventUIRuntime,
+		Payload: json.RawMessage(`{"id":"global"}`),
+	})
+	for _, conn := range []*websocket.Conn{clientA, clientB} {
+		msg := readFrame(t, conn)
+		if msg.Type != protocol.EventUIRuntime {
+			t.Fatalf("workspace-less client got %q first, want the global runtime frame", msg.Type)
+		}
+	}
+}
+
+// TestBroadcastToWorkspaceReachesOnlyItsClients uses a server whose handshake
+// injects a workspace id, mirroring the /api/workspaces/{wid}/ws route.
+func TestBroadcastToWorkspaceReachesOnlyItsClients(t *testing.T) {
+	hub := NewHub(discardLogger())
+	var upgraded atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// /ws/a → workspace ws-a, /ws/b → ws-b, plain /ws → none.
+		switch r.URL.Path {
+		case "/ws/a":
+			r = r.WithContext(WithWorkspaceID(r.Context(), "ws-a"))
+		case "/ws/b":
+			r = r.WithContext(WithWorkspaceID(r.Context(), "ws-b"))
+		}
+		upgraded.Store(hub.HandleWebSocket(w, r))
+	}))
+	t.Cleanup(func() {
+		hub.Close()
+		srv.Close()
+	})
+
+	dialPath := func(t *testing.T, path string) *websocket.Conn {
+		t.Helper()
+		wsURL := "ws" + strings.TrimPrefix(srv.URL, "http") + path
+		conn, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+		if err != nil {
+			t.Fatalf("dial %s: %v", wsURL, err)
+		}
+		t.Cleanup(func() { _ = conn.Close() })
+		return conn
+	}
+
+	// Snapshot funcs receive the client's workspace; install before dialing
+	// so every connection gets one as its first frame.
+	hub.SetSnapshotFunc(func(_ context.Context, workspaceID string) ([]byte, error) {
+		frame, err := json.Marshal(protocol.Message{
+			Type: protocol.EventUISnapshot,
+			Payload: mustMarshalRaw(protocol.UISnapshotPayload{
+				WorkspaceID: workspaceID,
+				Tasks:       []json.RawMessage{},
+				Runtimes:    []json.RawMessage{},
+				Agents:      []json.RawMessage{},
+			}),
+		})
+		if err != nil {
+			return nil, err
+		}
+		return frame, nil
+	})
+
+	clientA := dialPath(t, "/ws/a")
+	clientB := dialPath(t, "/ws/b")
+	waitForClientCount(t, hub, 2)
+
+	hub.BroadcastToWorkspace("ws-a", protocol.Message{
+		Type:    protocol.EventUITask,
+		Payload: json.RawMessage(`{"id":"only-a"}`),
+	})
+
+	// ws-a: snapshot first, then the scoped task frame.
+	msg := readFrame(t, clientA)
+	if msg.Type != protocol.EventUISnapshot {
+		t.Fatalf("ws-a first frame = %q, want the snapshot", msg.Type)
+	}
+	msg = readFrame(t, clientA)
+	if msg.Type != protocol.EventUITask {
+		t.Fatalf("ws-a second frame = %q, want the scoped task frame", msg.Type)
+	}
+	var payload struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(msg.Payload, &payload); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if payload.ID != "only-a" {
+		t.Fatalf("payload id = %q, want only-a", payload.ID)
+	}
+
+	// ws-b sees only its snapshot (workspace mismatch filtered the frame out).
+	msg = readFrame(t, clientB)
+	if msg.Type != protocol.EventUISnapshot {
+		t.Fatalf("ws-b client frame = %q, want only the snapshot (scoped frame must not leak)", msg.Type)
+	}
+	var snap protocol.UISnapshotPayload
+	if err := json.Unmarshal(msg.Payload, &snap); err != nil {
+		t.Fatalf("unmarshal snapshot: %v", err)
+	}
+	if snap.WorkspaceID != "ws-b" {
+		t.Fatalf("snapshot workspace_id = %q, want ws-b", snap.WorkspaceID)
+	}
+}
+
+// TestSubscribeHandlerReceivesWorkspace pins the handshake → subscribe
+// plumbing: the injected handler receives the client's workspace id so it can
+// scope transcript rows.
+func TestSubscribeHandlerReceivesWorkspace(t *testing.T) {
+	hub := NewHub(discardLogger())
+	workspaceSeen := make(chan string, 1)
+	hub.SetSubscribeHandler(func(_ context.Context, workspaceID, _ string, _ int32) ([]json.RawMessage, error) {
+		workspaceSeen <- workspaceID
+		return []json.RawMessage{json.RawMessage(`{"seq":1}`)}, nil
+	})
+	mux := http.NewServeMux()
+	mux.HandleFunc("/ws", func(w http.ResponseWriter, r *http.Request) {
+		hub.HandleWebSocket(w, r.WithContext(WithWorkspaceID(r.Context(), "ws-sub")))
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(func() {
+		hub.Close()
+		srv.Close()
+	})
+
+	conn := dial(t, srv)
+	waitForClientCount(t, hub, 1)
+	writeFrame(t, conn, protocol.Message{
+		Type:    protocol.EventUISubscribe,
+		Payload: json.RawMessage(`{"task_id":"task-1","after_seq":0}`),
+	})
+	msg := readFrame(t, conn)
+	if msg.Type != protocol.EventUIMessages {
+		t.Fatalf("frame type = %q, want ui:messages", msg.Type)
+	}
+	select {
+	case ws := <-workspaceSeen:
+		if ws != "ws-sub" {
+			t.Fatalf("subscribe handler workspaceID = %q, want ws-sub", ws)
+		}
+	default:
+		t.Fatal("subscribe handler was not called")
 	}
 }

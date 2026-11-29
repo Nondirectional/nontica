@@ -27,9 +27,9 @@ func (q *Queries) CountActiveRuns(ctx context.Context, issueID pgtype.UUID) (int
 
 const createIssue = `-- name: CreateIssue :one
 
-INSERT INTO issue (title, description, status, default_agent_id, cwd, context_files)
-VALUES ($1, $2, $3, $4, $5, $6::jsonb)
-RETURNING id, title, description, status, default_agent_id, cwd, context_files, created_at, updated_at
+INSERT INTO issue (title, description, status, default_agent_id, cwd, context_files, project_id, workspace_id)
+VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8)
+RETURNING id, title, description, status, default_agent_id, cwd, context_files, created_at, updated_at, project_id, workspace_id
 `
 
 type CreateIssueParams struct {
@@ -39,11 +39,17 @@ type CreateIssueParams struct {
 	DefaultAgentID pgtype.UUID
 	Cwd            string
 	ContextFiles   []byte
+	ProjectID      pgtype.UUID
+	WorkspaceID    pgtype.UUID
 }
 
 // Issue queries (11-28-issue-layer). The issue row carries the human-facing
 // status; the task rows under it are the runs. Status advancement lives in
 // internal/service/issue.go, in the same transaction as the task transition.
+// cwd stays a NOT NULL column but is a derived snapshot of
+// project.root_path since 008; the handler reads the project in the same
+// transaction and fills cwd / workspace_id. The consistency trigger
+// issue_project_workspace_check rejects a mismatched pair.
 func (q *Queries) CreateIssue(ctx context.Context, arg CreateIssueParams) (Issue, error) {
 	row := q.db.QueryRow(ctx, createIssue,
 		arg.Title,
@@ -52,6 +58,8 @@ func (q *Queries) CreateIssue(ctx context.Context, arg CreateIssueParams) (Issue
 		arg.DefaultAgentID,
 		arg.Cwd,
 		arg.ContextFiles,
+		arg.ProjectID,
+		arg.WorkspaceID,
 	)
 	var i Issue
 	err := row.Scan(
@@ -64,6 +72,8 @@ func (q *Queries) CreateIssue(ctx context.Context, arg CreateIssueParams) (Issue
 		&i.ContextFiles,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.ProjectID,
+		&i.WorkspaceID,
 	)
 	return i, err
 }
@@ -89,7 +99,7 @@ func (q *Queries) DetachTasksFromIssue(ctx context.Context, issueID pgtype.UUID)
 }
 
 const getIssue = `-- name: GetIssue :one
-SELECT id, title, description, status, default_agent_id, cwd, context_files, created_at, updated_at FROM issue WHERE id = $1
+SELECT id, title, description, status, default_agent_id, cwd, context_files, created_at, updated_at, project_id, workspace_id FROM issue WHERE id = $1
 `
 
 func (q *Queries) GetIssue(ctx context.Context, id pgtype.UUID) (Issue, error) {
@@ -105,6 +115,38 @@ func (q *Queries) GetIssue(ctx context.Context, id pgtype.UUID) (Issue, error) {
 		&i.ContextFiles,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.ProjectID,
+		&i.WorkspaceID,
+	)
+	return i, err
+}
+
+const getIssueInWorkspace = `-- name: GetIssueInWorkspace :one
+SELECT id, title, description, status, default_agent_id, cwd, context_files, created_at, updated_at, project_id, workspace_id FROM issue WHERE id = $1 AND workspace_id = $2
+`
+
+type GetIssueInWorkspaceParams struct {
+	ID          pgtype.UUID
+	WorkspaceID pgtype.UUID
+}
+
+// Workspace-scoped fetch for the human API: a UUID that exists but belongs to
+// another workspace is indistinguishable from a missing one (404, no leak).
+func (q *Queries) GetIssueInWorkspace(ctx context.Context, arg GetIssueInWorkspaceParams) (Issue, error) {
+	row := q.db.QueryRow(ctx, getIssueInWorkspace, arg.ID, arg.WorkspaceID)
+	var i Issue
+	err := row.Scan(
+		&i.ID,
+		&i.Title,
+		&i.Description,
+		&i.Status,
+		&i.DefaultAgentID,
+		&i.Cwd,
+		&i.ContextFiles,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.ProjectID,
+		&i.WorkspaceID,
 	)
 	return i, err
 }
@@ -127,20 +169,28 @@ func (q *Queries) LatestTerminalRun(ctx context.Context, issueID pgtype.UUID) (s
 }
 
 const listIssues = `-- name: ListIssues :many
-SELECT id, title, description, status, default_agent_id, cwd, context_files, created_at, updated_at FROM issue
-WHERE ($1::text IS NULL OR status = $1::text)
+SELECT id, title, description, status, default_agent_id, cwd, context_files, created_at, updated_at, project_id, workspace_id FROM issue
+WHERE workspace_id = $1
+  AND ($2::text IS NULL OR status = $2::text)
 ORDER BY updated_at DESC
-LIMIT $3 OFFSET $2
+LIMIT $4 OFFSET $3
 `
 
 type ListIssuesParams struct {
-	Status pgtype.Text
-	Off    int32
-	Lim    int32
+	WorkspaceID pgtype.UUID
+	Status      pgtype.Text
+	Off         int32
+	Lim         int32
 }
 
+// Workspace-scoped since 008: callers must pass workspace_id.
 func (q *Queries) ListIssues(ctx context.Context, arg ListIssuesParams) ([]Issue, error) {
-	rows, err := q.db.Query(ctx, listIssues, arg.Status, arg.Off, arg.Lim)
+	rows, err := q.db.Query(ctx, listIssues,
+		arg.WorkspaceID,
+		arg.Status,
+		arg.Off,
+		arg.Lim,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -158,6 +208,8 @@ func (q *Queries) ListIssues(ctx context.Context, arg ListIssuesParams) ([]Issue
 			&i.ContextFiles,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.ProjectID,
+			&i.WorkspaceID,
 		); err != nil {
 			return nil, err
 		}
@@ -170,7 +222,7 @@ func (q *Queries) ListIssues(ctx context.Context, arg ListIssuesParams) ([]Issue
 }
 
 const listTasksByIssue = `-- name: ListTasksByIssue :many
-SELECT id, agent_id, runtime_id, source, status, priority, prompt, cwd, model, thinking_level, session_id, work_dir, attempt, max_attempts, parent_task_id, failure_reason, result, error, created_at, dispatched_at, started_at, completed_at, cancel_requested_at, context_files, issue_id FROM task WHERE issue_id = $1 ORDER BY created_at ASC, id ASC
+SELECT id, agent_id, runtime_id, source, status, priority, prompt, cwd, model, thinking_level, session_id, work_dir, attempt, max_attempts, parent_task_id, failure_reason, result, error, created_at, dispatched_at, started_at, completed_at, cancel_requested_at, context_files, issue_id, project_id, workspace_id FROM task WHERE issue_id = $1 ORDER BY created_at ASC, id ASC
 `
 
 func (q *Queries) ListTasksByIssue(ctx context.Context, issueID pgtype.UUID) ([]Task, error) {
@@ -208,6 +260,8 @@ func (q *Queries) ListTasksByIssue(ctx context.Context, issueID pgtype.UUID) ([]
 			&i.CancelRequestedAt,
 			&i.ContextFiles,
 			&i.IssueID,
+			&i.ProjectID,
+			&i.WorkspaceID,
 		); err != nil {
 			return nil, err
 		}
@@ -224,11 +278,10 @@ UPDATE issue
 SET title = COALESCE($1, title),
     description = CASE WHEN $2::boolean THEN '' ELSE COALESCE($3, description) END,
     default_agent_id = CASE WHEN $4::boolean THEN NULL ELSE COALESCE($5, default_agent_id) END,
-    cwd = COALESCE($6, cwd),
-    status = COALESCE($7, status),
+    status = COALESCE($6, status),
     updated_at = now()
-WHERE id = $8
-RETURNING id, title, description, status, default_agent_id, cwd, context_files, created_at, updated_at
+WHERE id = $7
+RETURNING id, title, description, status, default_agent_id, cwd, context_files, created_at, updated_at, project_id, workspace_id
 `
 
 type UpdateIssueParams struct {
@@ -237,13 +290,14 @@ type UpdateIssueParams struct {
 	Description       pgtype.Text
 	UnsetDefaultAgent bool
 	DefaultAgentID    pgtype.UUID
-	Cwd               pgtype.Text
 	Status            pgtype.Text
 	ID                pgtype.UUID
 }
 
 // Same shape as UpdateAgent: narg for "absent or set", a flag for the one
 // value whose cleared state (” description) is indistinguishable from absent.
+// No cwd parameter since 008: the column is a derived snapshot of
+// project.root_path and is only written at creation.
 func (q *Queries) UpdateIssue(ctx context.Context, arg UpdateIssueParams) (Issue, error) {
 	row := q.db.QueryRow(ctx, updateIssue,
 		arg.Title,
@@ -251,7 +305,6 @@ func (q *Queries) UpdateIssue(ctx context.Context, arg UpdateIssueParams) (Issue
 		arg.Description,
 		arg.UnsetDefaultAgent,
 		arg.DefaultAgentID,
-		arg.Cwd,
 		arg.Status,
 		arg.ID,
 	)
@@ -266,6 +319,8 @@ func (q *Queries) UpdateIssue(ctx context.Context, arg UpdateIssueParams) (Issue
 		&i.ContextFiles,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.ProjectID,
+		&i.WorkspaceID,
 	)
 	return i, err
 }

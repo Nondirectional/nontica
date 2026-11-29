@@ -50,18 +50,44 @@ const (
 // SnapshotFunc renders the initial ui:snapshot frame for a freshly upgraded
 // connection. The hub calls it after registering the client and before any
 // pump starts, so every frame broadcast in between queues up behind the
-// snapshot instead of being lost to the pre-registration gap. It is injected
-// by the handler layer so the hub stays free of database dependencies.
-type SnapshotFunc func(ctx context.Context) ([]byte, error)
+// snapshot instead of being lost to the pre-registration gap. The second
+// argument is the workspace the socket subscribed to (see WithWorkspaceID):
+// the snapshot carries only that workspace's entities. It is injected by the
+// handler layer so the hub stays free of database dependencies.
+type SnapshotFunc func(ctx context.Context, workspaceID string) ([]byte, error)
 
 // SubscribeHandler serves a ui:subscribe frame: load the transcript rows with
-// seq > afterSeq for one task and return them in ascending seq order. It is
+// seq > afterSeq for one task and return them in ascending seq order. The
+// workspaceID is the subscribing client's: the handler must refuse rows of a
+// task from another workspace (an empty result, never an error, so the
+// client cannot distinguish "pruned transcript" from "not yours"). It is
 // injected by the handler layer so the hub stays free of database
 // dependencies. Returning an error drops the frame (the client can retry).
-type SubscribeHandler func(ctx context.Context, taskID string, afterSeq int32) ([]json.RawMessage, error)
+type SubscribeHandler func(ctx context.Context, workspaceID, taskID string, afterSeq int32) ([]json.RawMessage, error)
 
-// Hub keeps UI WebSocket connections. Unlike the daemon hub there is no
-// per-runtime routing: every UI sees every task.
+// wsIDCtxKey carries the workspace a UI socket is subscribed to. The HTTP
+// handler stores it (from the {workspace_id} route parameter) before calling
+// HandleWebSocket; the hub reads it once during the handshake.
+type wsIDCtxKey struct{}
+
+// WithWorkspaceID returns a context carrying the workspace subscription for
+// a UI WebSocket handshake. An empty id means "no workspace": the client
+// receives only global frames (runtime / workspace / project events).
+func WithWorkspaceID(ctx context.Context, workspaceID string) context.Context {
+	return context.WithValue(ctx, wsIDCtxKey{}, workspaceID)
+}
+
+// WorkspaceIDFromContext returns the workspace subscription stored by
+// WithWorkspaceID, or "" when absent.
+func WorkspaceIDFromContext(ctx context.Context) string {
+	id, _ := ctx.Value(wsIDCtxKey{}).(string)
+	return id
+}
+
+// Hub keeps UI WebSocket connections. Each client is subscribed to one
+// workspace (set at handshake from the route parameter): entity frames are
+// delivered only to that workspace's clients, global frames (runtime,
+// workspace / project metadata) to everyone.
 type Hub struct {
 	upgrader websocket.Upgrader
 
@@ -158,6 +184,10 @@ type client struct {
 	conn *websocket.Conn
 	send chan []byte
 
+	// workspaceID is the workspace this socket subscribed to (handshake
+	// constant, read-only after creation; empty = global frames only).
+	workspaceID string
+
 	// done is closed exactly once by unregister. It wakes the write pump and
 	// makes late trySend calls harmless without ever closing send.
 	done chan struct{}
@@ -205,10 +235,11 @@ func (h *Hub) HandleWebSocket(w http.ResponseWriter, r *http.Request) bool {
 	}
 
 	c := &client{
-		hub:  h,
-		conn: conn,
-		send: make(chan []byte, sendBuffer),
-		done: make(chan struct{}),
+		hub:         h,
+		conn:        conn,
+		send:        make(chan []byte, sendBuffer),
+		done:        make(chan struct{}),
+		workspaceID: WorkspaceIDFromContext(r.Context()),
 	}
 	h.register(c)
 
@@ -216,7 +247,7 @@ func (h *Hub) HandleWebSocket(w http.ResponseWriter, r *http.Request) bool {
 	// broadcast during this read accumulate in c.pending and are flushed
 	// behind the snapshot below, so they can neither be lost nor overtake it.
 	if snapshot := h.snapshotFnLoad(); snapshot != nil {
-		frame, serr := snapshot(r.Context())
+		frame, serr := snapshot(r.Context(), c.workspaceID)
 		if serr != nil {
 			h.logger.Warn("ui websocket snapshot failed; closing", "err", serr)
 			h.unregister(c)
@@ -242,11 +273,28 @@ func (h *Hub) HandleWebSocket(w http.ResponseWriter, r *http.Request) bool {
 	return true
 }
 
-// Broadcast queues a frame for every connected UI client and evicts any client
-// whose buffer is full. Eviction keeps the happy path non-blocking: a stale
-// tab reconnects and re-aligns via snapshot + subscribe instead of stalling
-// live delivery for everyone else.
+// Broadcast queues a global frame for every connected UI client regardless
+// of workspace, evicting any client whose buffer is full. Used for frames
+// that are not workspace-scoped: runtime upserts and workspace / project
+// metadata events (design §3.6).
 func (h *Hub) Broadcast(msg protocol.Message) {
+	h.broadcast(msg, nil)
+}
+
+// BroadcastToWorkspace queues a frame for every UI client subscribed to the
+// given workspace and evicts any client whose buffer is full. An empty
+// workspace id degrades to a global broadcast: a caller that could not
+// resolve the row's workspace still gets its committed state out.
+func (h *Hub) BroadcastToWorkspace(workspaceID string, msg protocol.Message) {
+	if workspaceID == "" {
+		h.Broadcast(msg)
+		return
+	}
+	h.broadcast(msg, &workspaceID)
+}
+
+// broadcast is the shared fan-out; workspace == nil means every client.
+func (h *Hub) broadcast(msg protocol.Message, workspace *string) {
 	if h == nil {
 		return
 	}
@@ -259,6 +307,9 @@ func (h *Hub) Broadcast(msg protocol.Message) {
 	h.mu.RLock()
 	clients := make([]*client, 0, len(h.clients))
 	for c := range h.clients {
+		if workspace != nil && c.workspaceID != *workspace {
+			continue
+		}
 		clients = append(clients, c)
 	}
 	var slow []*client
@@ -435,7 +486,7 @@ func (c *client) handleSubscribeFrame(raw json.RawMessage) {
 	// must not wedge the read pump forever.
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	rows, err := handler(ctx, payload.TaskID, payload.AfterSeq)
+	rows, err := handler(ctx, c.workspaceID, payload.TaskID, payload.AfterSeq)
 	if err != nil {
 		c.hub.logger.Warn("ui websocket subscribe failed", "err", err, "task_id", payload.TaskID)
 		return

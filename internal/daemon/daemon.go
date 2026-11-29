@@ -15,6 +15,7 @@ import (
 	"log/slog"
 	"math/rand"
 	"net/http"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime/debug"
@@ -620,6 +621,23 @@ func (d *Daemon) handleTask(ctx context.Context, task protocol.ClaimedTask) {
 		return
 	}
 
+	// Since 11-29-workspace-project the cwd is a project's root_path, whose
+	// existence the server deliberately does not check (it may run on another
+	// machine than the runtime). Fail here with a message that names the
+	// project path instead of letting os.StartProcess surface a bare
+	// "chdir …: no such file or directory" from inside the pi backend.
+	if info, statErr := os.Stat(workDir); statErr != nil || !info.IsDir() {
+		taskLog.Error("project root_path does not exist on this runtime", "cwd", workDir, "error", statErr)
+		d.reportTerminal(ctx, terminalReportKindFail, task.ID, d.interruptedFailure(
+			ctx, task.ID, taskLog,
+			"project root_path does not exist on this runtime: "+workDir,
+			"agent_error",
+			workDir,
+			"",
+		))
+		return
+	}
+
 	promptFiles, err := writePromptFiles(taskLog, task)
 	if err != nil {
 		taskLog.Error("write task prompt files failed", "error", err)
@@ -681,7 +699,7 @@ func (d *Daemon) handleTask(ctx context.Context, task protocol.ClaimedTask) {
 		return
 	}
 
-	if err = writeContextFiles(taskLog, workDir, task.ContextFiles); err != nil {
+	if err = writeContextFiles(taskLog, workDir, task); err != nil {
 		taskLog.Error("write context files failed", "error", err)
 		d.reportTerminal(ctx, terminalReportKindFail, task.ID, d.interruptedFailure(
 			ctx, task.ID, taskLog,

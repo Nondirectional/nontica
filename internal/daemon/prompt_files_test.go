@@ -94,3 +94,44 @@ func TestWritePromptFilesWithInstruction(t *testing.T) {
 func TestRemovePromptFilesNoop(t *testing.T) {
 	removePromptFiles(slog.Default(), nil) // must not panic
 }
+
+// Since 11-29-workspace-project: the project instruction is a third
+// --append-system-prompt file placed after the agent instruction (pi
+// concatenates them in argv order, so the later, more specific text wins).
+func TestWritePromptFilesProjectInstructionAfterAgent(t *testing.T) {
+	task := protocol.ClaimedTask{
+		ID:                 "task-3",
+		Prompt:             "ship it",
+		AgentInstruction:   "agent rules",
+		ProjectInstruction: "project rules",
+	}
+	files, err := writePromptFiles(slog.Default(), task)
+	if err != nil {
+		t.Fatalf("writePromptFiles: %v", err)
+	}
+	defer removePromptFiles(slog.Default(), files)
+	want := []string{"brief.md", "agent-instruction.md", "project-instruction.md"}
+	if len(files) != len(want) {
+		t.Fatalf("got %d files, want %d: %v", len(files), len(want), files)
+	}
+	for i, base := range want {
+		if filepath.Base(files[i]) != base {
+			t.Fatalf("files[%d] = %s, want %s (order is the concatenation order)", i, files[i], base)
+		}
+	}
+	agent, _ := os.ReadFile(files[1])
+	project, _ := os.ReadFile(files[2])
+	if string(agent) != "agent rules" || string(project) != "project rules" {
+		t.Fatalf("agent=%q project=%q", agent, project)
+	}
+
+	// Project-only (no agent instruction) is still appended after the brief.
+	files, err = writePromptFiles(slog.Default(), protocol.ClaimedTask{Prompt: "p", ProjectInstruction: "only project"})
+	if err != nil {
+		t.Fatalf("writePromptFiles(project only): %v", err)
+	}
+	defer removePromptFiles(slog.Default(), files)
+	if len(files) != 2 || filepath.Base(files[1]) != "project-instruction.md" {
+		t.Fatalf("project-only: got %v, want [brief.md project-instruction.md]", files)
+	}
+}
