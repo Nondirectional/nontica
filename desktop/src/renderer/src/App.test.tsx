@@ -390,9 +390,12 @@ describe('App workspaces on a fresh server', () => {
   })
 
   it('drops a persisted workspace id that no longer exists', async () => {
-    // Keep the persisted selection for WID but forget the row: that is what
-    // the store looks like on a cold start whose workspace was deleted.
+    // What a cold start looks like when the selected workspace was deleted:
+    // the row is gone but the persisted id still points at it. (The store's
+    // own removeWorkspace now clears the selection, so re-select afterwards.)
     realtimeStore.removeWorkspace(WID)
+    realtimeStore.setCurrentWorkspace(WID)
+    expect(realtimeStore.getWorkspaces()).toEqual([])
     expect(realtimeStore.getCurrentWorkspaceId()).toBe(WID)
     fetchMock.mockImplementation(async () => new Response(JSON.stringify({ workspaces: [] }), { status: 200 }))
     renderApp()

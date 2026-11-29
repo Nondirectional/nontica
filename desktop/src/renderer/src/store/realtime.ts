@@ -560,8 +560,11 @@ export class RealtimeStore {
     this.bump('workspaces')
   }
 
-  /** ui:workspace_deleted (global frame): drop the row; a cascade deleting
-   * the current selection is the ws layer's job (it re-enters onboarding). */
+  /** ui:workspace_deleted (global frame): drop the row and everything that
+   * belonged to it (the server's cascade also removes its projects, tasks,
+   * issues and conversations but broadcasts only this one frame). If the
+   * deleted workspace was the current one, clear the selection: App then
+   * shows the 「选择 workspace」 state, or onboarding when it was the last. */
   removeWorkspace(id: string): void {
     if (!this.state.workspaces.has(id)) return
     const workspaces = new Map(this.state.workspaces)
@@ -573,6 +576,7 @@ export class RealtimeStore {
     for (const [cid, c] of conversations) if (c.workspace_id === id) conversations.delete(cid)
     this.state = { ...this.state, workspaces, projects, conversations }
     this.bump('workspaces', 'projects', 'conversations', 'conversation')
+    if (this.state.currentWorkspaceId === id) this.setCurrentWorkspace('')
   }
 
   /** ui:project (global frame): insert / replace one project row. */
@@ -583,14 +587,40 @@ export class RealtimeStore {
     this.bump('projects')
   }
 
-  /** ui:project_deleted (global frame): drop the row and clear a selection
-   * pointing at it (task / issue creation dialogs re-resolve on next render). */
+  /** ui:project_deleted (workspace frame): drop the row AND the rows that
+   * the server's ON DELETE CASCADE removed with it (tasks, issues,
+   * conversations) — only this one frame is broadcast. A selection that
+   * pointed at one of them is cleared; a conversation selection falls back
+   * the same way. */
   removeProject(id: string): void {
     if (!this.state.projects.has(id)) return
     const projects = new Map(this.state.projects)
     projects.delete(id)
-    this.state = { ...this.state, projects }
-    this.bump('projects')
+    const tasks = new Map(this.state.tasks)
+    for (const [tid, t] of tasks) if (t.project_id === id) tasks.delete(tid)
+    const issues = new Map(this.state.issues)
+    for (const [iid, i] of issues) if (i.project_id === id) issues.delete(iid)
+    const conversations = new Map(this.state.conversations)
+    for (const [cid, c] of conversations) if (c.project_id === id) conversations.delete(cid)
+    const selectedTaskId =
+      this.state.selectedTaskId !== null && !tasks.has(this.state.selectedTaskId) ? null : this.state.selectedTaskId
+    const selectedIssueId =
+      this.state.selectedIssueId !== null && !issues.has(this.state.selectedIssueId) ? null : this.state.selectedIssueId
+    const selectedConversationId =
+      this.state.selectedConversationId !== null && !conversations.has(this.state.selectedConversationId)
+        ? null
+        : this.state.selectedConversationId
+    this.state = {
+      ...this.state,
+      projects,
+      tasks,
+      issues,
+      conversations,
+      selectedTaskId,
+      selectedIssueId,
+      selectedConversationId,
+    }
+    this.bump('projects', 'tasks', 'task', 'issues', 'conversations', 'conversation')
   }
 
   /** ui:messages: append + seq dedupe for one task. */

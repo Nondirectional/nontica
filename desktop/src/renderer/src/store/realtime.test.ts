@@ -12,7 +12,7 @@ import {
   sortProjects,
   WORKSPACE_STORAGE_KEY,
 } from './realtime'
-import type { Agent, Issue, Message, Project, Runtime, Task, Workspace } from '../../../shared/protocol'
+import type { Agent, Conversation, Issue, Message, Project, Runtime, Task, Workspace } from '../../../shared/protocol'
 
 const WID_A = '11111111-1111-4111-8111-111111111111'
 const WID_B = '22222222-2222-4222-8222-222222222222'
@@ -97,6 +97,17 @@ const project = (id: string, workspaceId = WID_A, createdAt = '2026-11-29T01:00:
   instruction: '',
   created_at: createdAt,
   updated_at: createdAt,
+})
+
+const conversation = (id: string, projectId = 'p1', workspaceId = WID_A): Conversation => ({
+  id,
+  workspace_id: workspaceId,
+  project_id: projectId,
+  agent_id: 'agent-1',
+  title: `conv-${id}`,
+  archived: false,
+  created_at: '2026-11-30T00:00:00Z',
+  updated_at: '2026-11-30T00:00:00Z',
 })
 
 describe('issues', () => {
@@ -374,6 +385,30 @@ describe('workspaces / projects / switching', () => {
     store.removeWorkspace('missing')
   })
 
+  // Regression: deleting the CURRENT workspace left the selection on a id
+  // that no longer existed — no onboarding (other workspaces left), no
+  // 「选择 workspace」 state either (selection not null), socket gone.
+  it('removeWorkspace clears the selection when it was the current one', () => {
+    const store = new RealtimeStore()
+    store.upsertWorkspace(workspace(WID_A))
+    store.upsertWorkspace(workspace(WID_B, 'other'))
+    store.setCurrentWorkspace(WID_A)
+    store.upsertTask(task({ id: 't1' }))
+    store.selectTask('t1')
+
+    store.removeWorkspace(WID_A)
+
+    expect(store.getCurrentWorkspaceId()).toBeNull()
+    expect(store.getCurrentWorkspace()).toBeNull()
+    expect(window.localStorage.getItem(WORKSPACE_STORAGE_KEY)).toBeNull()
+    expect(store.getTasks()).toEqual([])
+    expect(store.getSelectedTaskId()).toBeNull()
+    // Deleting a non-current workspace leaves the selection alone.
+    store.setCurrentWorkspace(WID_B)
+    store.removeWorkspace('missing')
+    expect(store.getCurrentWorkspaceId()).toBe(WID_B)
+  })
+
   it('setCurrentWorkspace persists the id and clears workspace-scoped maps', () => {
     const store = new RealtimeStore()
     store.setCurrentWorkspace(WID_A)
@@ -437,6 +472,43 @@ describe('workspaces / projects / switching', () => {
     store.removeProject('p1')
     expect(store.getProject('p1')).toBeNull()
     store.removeProject('missing')
+  })
+
+  // Regression: the server broadcasts ONE ui:project_deleted frame for the
+  // cascade; rows under the project used to linger as ghosts (click → 404)
+  // and a selection pointing at one kept rendering a deleted row.
+  it('removeProject also drops the cascaded tasks / issues / conversations and their selections', () => {
+    const store = new RealtimeStore()
+    store.setCurrentWorkspace(WID_A)
+    store.upsertProject(project('p1'))
+    store.upsertProject(project('p2'))
+    store.upsertTask(task({ id: 't-gone', project_id: 'p1' }))
+    store.upsertTask(task({ id: 't-keep', project_id: 'p2' }))
+    store.upsertIssue({ ...issue('i-gone'), project_id: 'p1' })
+    store.upsertIssue({ ...issue('i-keep'), project_id: 'p2' })
+    store.upsertConversation(conversation('c-gone', 'p1'))
+    store.upsertConversation(conversation('c-keep', 'p2'))
+    store.selectTask('t-gone')
+    store.selectIssue('i-gone')
+    store.selectConversation('c-gone')
+
+    store.removeProject('p1')
+
+    expect(store.getTasks().map((t) => t.id)).toEqual(['t-keep'])
+    expect(store.getIssues().map((i) => i.id)).toEqual(['i-keep'])
+    expect(store.getConversations().map((c) => c.id)).toEqual(['c-keep'])
+    expect(store.getSelectedTaskId()).toBeNull()
+    expect(store.getSelectedIssueId()).toBeNull()
+    expect(store.getSelectedConversationId()).toBeNull()
+    // Other selections survive.
+    const other = new RealtimeStore()
+    other.setCurrentWorkspace(WID_A)
+    other.upsertProject(project('p1'))
+    other.upsertTask(task({ id: 't1', project_id: 'p1' }))
+    other.upsertTask(task({ id: 't2', project_id: 'p2' }))
+    other.selectTask('t2')
+    other.removeProject('p1')
+    expect(other.getSelectedTaskId()).toBe('t2')
   })
 })
 
