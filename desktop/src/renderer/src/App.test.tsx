@@ -45,12 +45,19 @@ const { bridge, connectSpies } = vi.hoisted(() => {
     },
     connectSpies: {
       connectRealtime: vi.fn(() => ({ close: vi.fn() })),
+      switchWorkspace: vi.fn((store: { setCurrentWorkspace: (id: string) => void }, id: string) => {
+        store.setCurrentWorkspace(id)
+        return null
+      }),
     },
   }
 })
 
 vi.mock('./realtime/ws', () => ({
   connectRealtime: connectSpies.connectRealtime,
+  // The switcher calls switchWorkspace (store + api client + App effect);
+  // keep it a spy so the test can assert the id that was switched to.
+  switchWorkspace: connectSpies.switchWorkspace,
   // App imports only connectRealtime; other modules import the type only.
 }))
 
@@ -64,6 +71,7 @@ beforeEach(() => {
   realtimeStore.reset()
   seedWorkspace()
   connectSpies.connectRealtime.mockClear()
+  connectSpies.switchWorkspace.mockClear()
   fetchMock = vi.fn(async () => new Response(JSON.stringify({ workspaces: [] }), { status: 200 }))
   vi.stubGlobal('fetch', fetchMock)
 })
@@ -311,9 +319,7 @@ describe('App workspaces on a fresh server', () => {
     fetchMock.mockImplementation(async () =>
       new Response(
         JSON.stringify({
-          workspaces: [
-            { id: 'ws-list-1', name: 'alpha', created_at: '2026-11-29T00:00:00Z', updated_at: '2026-11-29T00:00:00Z' },
-          ],
+          workspaces: [{ id: 'ws-list-1', name: 'alpha', created_at: '2026-11-29T00:00:00Z', updated_at: '2026-11-29T00:00:00Z' }],
         }),
         { status: 200 },
       ),
@@ -395,5 +401,51 @@ describe('App workspaces on a fresh server', () => {
     })
     expect(realtimeStore.getCurrentWorkspaceId()).toBeNull()
     expect(window.localStorage.getItem('nontica.workspace_id')).toBeNull()
+  })
+
+  it('switches workspace from the top-bar switcher: label, socket and persisted id follow', async () => {
+    // Regression: getCurrentWorkspace cached its row against the `workspaces`
+    // revision, which setCurrentWorkspace does not bump — after a switch the
+    // hook returned the previous row, useSyncExternalStore saw no change and
+    // the switcher label / pages stayed on the old workspace.
+    const other = { id: 'ws-other', name: '个人', created_at: '2026-11-29T00:00:00Z', updated_at: '2026-11-29T00:00:00Z' }
+    realtimeStore.upsertWorkspace(other)
+    fetchMock.mockImplementation(async () =>
+      new Response(
+        JSON.stringify({
+          workspaces: [
+            { id: WID, name: 'main', created_at: '2026-11-26T10:00:00Z', updated_at: '2026-11-26T10:00:00Z' },
+            other,
+          ],
+        }),
+        { status: 200 },
+      ),
+    )
+    renderApp()
+    const trigger = screen.getByRole('button', { name: '切换 workspace' })
+    await vi.waitFor(() => {
+      expect(trigger.textContent).toContain('main')
+    })
+
+    fireEvent.click(trigger)
+    const list = await screen.findByRole('list', { name: 'workspace 列表' })
+    // The row also carries a 「删除 workspace …」 button; pick by data attribute.
+    const item = list.querySelector<HTMLButtonElement>('button[data-workspace-id="ws-other"]')
+    if (!item) throw new Error('workspace item not found')
+    expect(item).not.toHaveAttribute('aria-current')
+    fireEvent.click(item)
+
+    expect(realtimeStore.getCurrentWorkspaceId()).toBe('ws-other')
+    expect(realtimeStore.getCurrentWorkspace()?.name).toBe('个人')
+    await vi.waitFor(() => {
+      expect(screen.getByRole('button', { name: '切换 workspace' }).textContent).toContain('个人')
+    })
+    await vi.waitFor(() => {
+      expect(connectSpies.connectRealtime).toHaveBeenCalledWith(
+        'ws://127.0.0.1:18080/api/workspaces/ws-other/ws',
+        realtimeStore,
+      )
+    })
+    expect(window.localStorage.getItem('nontica.workspace_id')).toBe('ws-other')
   })
 })

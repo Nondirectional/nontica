@@ -323,10 +323,16 @@ export class RealtimeStore {
 
   getCurrentWorkspaceId = (): string | null => this.state.currentWorkspaceId
 
+  // Cached against the `currentWorkspace` revision, NOT `workspaces`: the row
+  // object is looked up by id, and setCurrentWorkspace bumps only
+  // `currentWorkspace`. With the `workspaces` key the cache hit returned the
+  // previous workspace after a switch, so useSyncExternalStore saw an
+  // unchanged snapshot and nothing re-rendered (switcher label, pages, all
+  // stuck on the old workspace).
   getCurrentWorkspace = (): Workspace | null => {
     const id = this.state.currentWorkspaceId
     if (!id) return null
-    return this.getSnapshot('currentWorkspace', 'workspaces', () => this.state.workspaces.get(id) ?? null)
+    return this.getSnapshot('currentWorkspace', 'currentWorkspace', () => this.state.workspaces.get(id) ?? null)
   }
 
   /**
@@ -354,7 +360,7 @@ export class RealtimeStore {
       selectedConversationId: null,
       issueDetailClosed: false,
     }
-    this.bump('tasks', 'task', 'messages', 'agents', 'issues', 'conversations', 'conversation', 'currentWorkspace', 'projects')
+    this.bump('tasks', 'task', 'messages', 'agents', 'issues', 'conversations', 'conversation', 'currentWorkspace', 'projects', 'workspaces')
   }
 
   /** ui:snapshot replaces the workspace-scoped maps wholesale (对账). A frame
