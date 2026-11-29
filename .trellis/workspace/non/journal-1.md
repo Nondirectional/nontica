@@ -386,3 +386,37 @@ agent 从「裸 pi」变成可配置：迁移 002 加 instruction TEXT 与 skill
 ### Status
 
 [OK] **Completed**
+
+
+## Session 9: Agent 继承 Pi 用户级 MCP 配置（mcp_inherit_pi）
+<!-- trellis-session: v=2 fp=e9b88cd12bc73675 -->
+
+**Date**: 2026-11-29
+**Task**: Agent 继承 Pi 用户级 MCP 配置（mcp_inherit_pi）
+**Branch**: `main`
+
+### Summary
+
+为 agent 新增 mcp_inherit_pi 布尔列（迁移 006，默认关）。开启且无已启用的自定义 MCP 服务器时，daemon 启动 pi 省略 --no-mcp，pi 自动加载 runtime 用户 ~/.pi/agent/mcp.json 与受信任任务目录 .pi/mcp.json（exposure 按各条目声明，nontica 不读取不过滤）；自定义服务器仍走 -e builtin:mcp -e <生成扩展> 通道，两种模式可共存。buildPiArgs 改为三分支（--no-mcp / 无标志 / -e），ExecOptions 新增 InheritPiMCP，ClaimedTask 新增 agent_mcp_inherit_pi；API POST/PATCH mcp_inherit_pi（PATCH 指针语义），CLI --mcp-inherit-pi / --mcp-inherit-pi-disabled，agent list MCP 列显示 继承 / N+继承；桌面端 Agent 协议类型、MCPInheritSwitch（启用 MCP 之下）、列表徽标、diff-only PATCH。README 三处、backend quality-guidelines（ExecOptions 块、buildPiArgs 顺序修正为 skill 在 model 之前、继承条目）、frontend component-guidelines 同步更新。
+
+### Main Changes
+
+- pkg/db/migrations/006_agent_inherit_pi_mcp.{up,down}.sql; pkg/db/queries/agent.sql + generated; internal/agent/{agent,pi,pi_test}.go; internal/protocol/messages.go; internal/daemon/{daemon,mcp_extension}.go; internal/handler/{agent,agent_test,daemon,handler}.go; cmd/nontica/{agent,agent_test,task}.go; desktop/src/shared/protocol.ts, api/client.ts, features/agents/{AgentCapabilities,AgentDialog,AgentsPage}.tsx + tests, 5 个 fixture; README.md; .trellis/spec/backend/quality-guidelines.md; .trellis/spec/frontend/component-guidelines.md
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `d128c0d` | feat(agent): inherit Pi MCP — per-agent flag drops --no-mcp so pi loads the runtime user's mcp.json |
+
+### Testing
+
+- [OK] go test -race ./... 217 通过 / 14 包；go vet + golangci-lint（仅 5 条预存 shadow）；迁移 006 up→down→up 实测；pnpm tsc --noEmit 0 错误；vitest 405 通过 / 35 文件；reviewer 子代理 AC1–AC7 逐条核对，无 CRITICAL
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- 未做：继承服务器的过滤/改名/exposure 覆盖（方案 C：解析 mcp.json 转译为生成扩展）、daemon 级全局开关、OAuth 凭据管理。后续若要让继承服务器也直出工具，需在 agent 配置里允许 exposure 覆盖。

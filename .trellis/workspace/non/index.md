@@ -8,8 +8,8 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-1.md`
-- **Total Sessions**: 8
-- **Last Active**: 2026-11-28
+- **Total Sessions**: 9
+- **Last Active**: 2026-11-29
 <!-- @@@/auto:current-status -->
 
 ---
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-1.md` | ~388 | Active |
+| `journal-1.md` | ~422 | Active |
 <!-- @@@/auto:active-documents -->
 
 ---
@@ -29,6 +29,7 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 9 | 2026-11-29 | Agent 继承 Pi 用户级 MCP 配置（mcp_inherit_pi） | `d128c0d` | `main` |
 | 8 | 2026-11-28 | no-worktree：删除 execenv，任务一律在 cwd 原地执行 | `c4c5707` | `main` |
 | 7 | 2026-11-27 | pi-auto-discover：--approve + 去 --no-skills；v1.5 父任务 PRD | `b1a0bba` | `main` |
 | 5 | 2026-11-27 | chat-transcript：消息流按回合归并 + @non/ui 0.6.0 + daemon 上报 user 消息 | `9c63d64`, `5707205`, `591c7f8`, `3423e7c`, `ead429b` | `main` |
