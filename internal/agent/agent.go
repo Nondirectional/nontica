@@ -107,6 +107,12 @@ type ExecOptions struct {
 	// registers the agent's servers through pi.registerMcpServer; the daemon
 	// owns it and removes it after the run.
 	MCPExtensionPath string
+	// InheritPiMCP, when true and MCPExtensionPath is empty, also drops
+	// --no-mcp: pi then connects whatever its builtin MCP extension finds in the
+	// daemon user's ~/.pi/agent/mcp.json and the trusted task directory's
+	// .pi/mcp.json, with the exposure those entries declare. Nontica neither
+	// reads nor filters that list.
+	InheritPiMCP bool
 	// ExecutablePath overrides the pi binary. Empty means "pi" from PATH.
 	ExecutablePath string
 	Logger         *slog.Logger

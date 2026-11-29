@@ -121,6 +121,10 @@ func runContext(ctx context.Context, timeout time.Duration) (context.Context, co
 //	                    carries MCP servers: -e builtin:mcp -e <generated> then
 //	                    connects exactly those and nothing from mcp.json, because
 //	                    --no-extensions still excludes every discovered extension.
+//	                    Also dropped when InheritPiMCP is set and no extension is
+//	                    generated: pi then loads the daemon user's
+//	                    ~/.pi/agent/mcp.json and the trusted task directory's
+//	                    .pi/mcp.json on its own.
 //	--model <selector>  model selector, passed through verbatim
 //	--thinking <level>  per-agent reasoning level override
 //	--append-system-prompt <file>  prompt files (task brief, agent
@@ -137,9 +141,9 @@ func buildPiArgs(opts ExecOptions) []string {
 		args = append(args, "--no-session")
 	}
 	args = append(args, "--no-extensions", "--approve")
-	if opts.MCPExtensionPath == "" {
+	if opts.MCPExtensionPath == "" && !opts.InheritPiMCP {
 		args = append(args, "--no-mcp")
-	} else {
+	} else if opts.MCPExtensionPath != "" {
 		args = append(args, "-e", "builtin:mcp", "-e", opts.MCPExtensionPath)
 	}
 	for _, skill := range opts.Skills {

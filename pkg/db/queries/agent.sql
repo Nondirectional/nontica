@@ -1,6 +1,6 @@
 -- name: CreateAgent :one
-INSERT INTO agent (name, provider, model, thinking_level, runtime_id, max_concurrent_tasks, instruction, skills, mcp, mcp_enabled)
-VALUES (@name, @provider, @model, @thinking_level, @runtime_id, @max_concurrent_tasks, @instruction, @skills::jsonb, @mcp::jsonb, @mcp_enabled)
+INSERT INTO agent (name, provider, model, thinking_level, runtime_id, max_concurrent_tasks, instruction, skills, mcp, mcp_enabled, mcp_inherit_pi)
+VALUES (@name, @provider, @model, @thinking_level, @runtime_id, @max_concurrent_tasks, @instruction, @skills::jsonb, @mcp::jsonb, @mcp_enabled, @mcp_inherit_pi)
 RETURNING *;
 
 -- name: GetAgent :one
@@ -27,6 +27,7 @@ SET name = COALESCE(sqlc.narg('name'), name),
     skills = CASE WHEN sqlc.arg('set_skills')::boolean THEN sqlc.narg('skills')::jsonb ELSE skills END,
     mcp = CASE WHEN sqlc.arg('set_mcp')::boolean THEN sqlc.narg('mcp')::jsonb ELSE mcp END,
     mcp_enabled = COALESCE(sqlc.narg('mcp_enabled'), mcp_enabled),
+    mcp_inherit_pi = COALESCE(sqlc.narg('mcp_inherit_pi'), mcp_inherit_pi),
     updated_at = now()
 WHERE id = @id
 RETURNING *;

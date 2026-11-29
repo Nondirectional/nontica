@@ -180,6 +180,11 @@ func TestUpdateAgentParams(t *testing.T) {
 			want: db.UpdateAgentParams{McpEnabled: pgtype.Bool{Bool: true, Valid: true}},
 		},
 		{
+			name: "mcp_inherit_pi is passed through",
+			req:  updateAgentRequest{MCPInheritPi: &mcpEnabledTrue},
+			want: db.UpdateAgentParams{McpInheritPi: pgtype.Bool{Bool: true, Valid: true}},
+		},
+		{
 			name: "absent skills / mcp keys leave the columns unchanged",
 			req:  updateAgentRequest{Name: strPtr("renamed")},
 			want: db.UpdateAgentParams{Name: pgtype.Text{String: "renamed", Valid: true}},

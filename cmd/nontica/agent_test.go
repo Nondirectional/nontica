@@ -26,6 +26,8 @@ func newUpdateFlagSetForTest(t *testing.T, args ...string) (*pflag.FlagSet, agen
 	fs.StringArrayVar(&flags.mcp, "mcp", nil, "")
 	fs.BoolVar(&flags.mcpEnabled, "mcp-enabled", false, "")
 	fs.BoolVar(&flags.mcpDisabled, "mcp-disabled", false, "")
+	fs.BoolVar(&flags.mcpInheritPi, "mcp-inherit-pi", false, "")
+	fs.BoolVar(&flags.mcpInheritPiDisabled, "mcp-inherit-pi-disabled", false, "")
 	if err := fs.Parse(args); err != nil {
 		t.Fatalf("parse flags: %v", err)
 	}
@@ -84,6 +86,49 @@ func TestBuildAgentUpdateBodyMCPDisabledAndConflict(t *testing.T) {
 	fs, flags = newUpdateFlagSetForTest(t, "--mcp-enabled", "--mcp-disabled")
 	if _, err := buildAgentUpdateBody(fs, flags); err == nil {
 		t.Fatal("want an error when both gate flags are set")
+	}
+}
+
+func TestBuildAgentUpdateBodyMCPInheritPi(t *testing.T) {
+	fs, flags := newUpdateFlagSetForTest(t, "--mcp-inherit-pi")
+	body, err := buildAgentUpdateBody(fs, flags)
+	if err != nil {
+		t.Fatalf("buildAgentUpdateBody: %v", err)
+	}
+	if body["mcp_inherit_pi"] != true {
+		t.Fatalf("mcp_inherit_pi = %v, want true", body["mcp_inherit_pi"])
+	}
+	fs, flags = newUpdateFlagSetForTest(t, "--mcp-inherit-pi-disabled")
+	body, err = buildAgentUpdateBody(fs, flags)
+	if err != nil {
+		t.Fatalf("buildAgentUpdateBody: %v", err)
+	}
+	if body["mcp_inherit_pi"] != false {
+		t.Fatalf("mcp_inherit_pi = %v, want false", body["mcp_inherit_pi"])
+	}
+	fs, flags = newUpdateFlagSetForTest(t, "--mcp-inherit-pi", "--mcp-inherit-pi-disabled")
+	if _, err := buildAgentUpdateBody(fs, flags); err == nil {
+		t.Fatal("want an error when both inherit flags are set")
+	}
+}
+
+func TestMCPMark(t *testing.T) {
+	tests := []struct {
+		name  string
+		agent agentView
+		want  string
+	}{
+		{name: "nothing", agent: agentView{}, want: "-"},
+		{name: "inherit only", agent: agentView{MCPInheritPi: true}, want: "继承"},
+		{name: "custom gated off", agent: agentView{MCP: []map[string]any{{"name": "a"}}}, want: "1*"},
+		{name: "custom enabled plus inherit", agent: agentView{MCP: []map[string]any{{"name": "a"}, {"name": "b"}}, MCPEnabled: true, MCPInheritPi: true}, want: "2+继承"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := mcpMark(tt.agent); got != tt.want {
+				t.Fatalf("mcpMark = %q, want %q", got, tt.want)
+			}
+		})
 	}
 }
 

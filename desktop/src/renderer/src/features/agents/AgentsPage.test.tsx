@@ -50,6 +50,7 @@ function agent(over: Partial<Agent> = {}): Agent {
     skills: [],
     mcp: [],
     mcp_enabled: false,
+    mcp_inherit_pi: false,
     created_at: '2026-11-28T00:00:00Z',
     updated_at: '2026-11-28T00:00:00Z',
     ...over,
@@ -138,6 +139,19 @@ describe('AgentsPage', () => {
     const on = screen.getByRole('row', { name: /on/ })
     expect(within(on).getByText('MCP 1')).toBeTruthy()
     expect(within(on).queryByText(/skills/)).toBeNull()
+  })
+
+  it('shows the inherit badge when mcp_inherit_pi is true', () => {
+    realtimeStore.applySnapshot({
+      tasks: [],
+      runtimes: [],
+      agents: [agent({ id: 'a-1', mcp_inherit_pi: true })],
+    })
+    renderPage()
+    expect(within(screen.getByRole('row', { name: /reviewer/ })).getByText('继承 Pi MCP')).toBeTruthy()
+    // Off by default: no badge.
+    act(() => realtimeStore.applySnapshot({ tasks: [], runtimes: [], agents: [agent({ id: 'a-2', name: 'plain' })] }))
+    expect(screen.queryByText('继承 Pi MCP')).toBeNull()
   })
 
   it('flags an offline bound runtime', () => {

@@ -94,17 +94,19 @@ func parseMCPSpecs(specs []string) ([]map[string]any, error) {
 // land in the request body is decided by buildAgentUpdateBody via
 // flags.Changed (an unset flag leaves the stored value untouched).
 type agentUpdateFlags struct {
-	name            string
-	model           string
-	thinking        string
-	runtimeID       string
-	maxConcurrent   int32
-	instruction     string
-	instructionFile string
-	skills          []string
-	mcp             []string
-	mcpEnabled      bool
-	mcpDisabled     bool
+	name                 string
+	model                string
+	thinking             string
+	runtimeID            string
+	maxConcurrent        int32
+	instruction          string
+	instructionFile      string
+	skills               []string
+	mcp                  []string
+	mcpEnabled           bool
+	mcpDisabled          bool
+	mcpInheritPi         bool
+	mcpInheritPiDisabled bool
 }
 
 // buildAgentUpdateBody maps changed CLI flags onto the PATCH request body:
@@ -149,6 +151,14 @@ func buildAgentUpdateBody(flags *pflag.FlagSet, f agentUpdateFlags) (map[string]
 	if f.mcpEnabled && f.mcpDisabled {
 		return nil, errors.New("--mcp-enabled 与 --mcp-disabled 不能同时使用")
 	}
+	if f.mcpInheritPi && f.mcpInheritPiDisabled {
+		return nil, errors.New("--mcp-inherit-pi 与 --mcp-inherit-pi-disabled 不能同时使用")
+	}
+	if flags.Changed("mcp-inherit-pi") {
+		body["mcp_inherit_pi"] = true
+	} else if flags.Changed("mcp-inherit-pi-disabled") {
+		body["mcp_inherit_pi"] = false
+	}
 	if flags.Changed("mcp-enabled") {
 		body["mcp_enabled"] = true
 	} else if flags.Changed("mcp-disabled") {
@@ -192,6 +202,8 @@ func newAgentUpdateCmd() *cobra.Command {
 	cmd.Flags().StringArrayVar(&flags.mcp, "mcp", nil, "MCP server as JSON or a path to a JSON file (repeatable; replaces the list)")
 	cmd.Flags().BoolVar(&flags.mcpEnabled, "mcp-enabled", false, "connect the agent's MCP servers at task start")
 	cmd.Flags().BoolVar(&flags.mcpDisabled, "mcp-disabled", false, "do not connect the agent's MCP servers")
+	cmd.Flags().BoolVar(&flags.mcpInheritPi, "mcp-inherit-pi", false, "let pi load the runtime user's ~/.pi/agent/mcp.json (drops --no-mcp)")
+	cmd.Flags().BoolVar(&flags.mcpInheritPiDisabled, "mcp-inherit-pi-disabled", false, "do not inherit the runtime user's Pi MCP config")
 	return cmd
 }
 
@@ -205,6 +217,7 @@ func newAgentCreateCmd() *cobra.Command {
 	var skills []string
 	var mcpSpecs []string
 	var mcpEnabled bool
+	var mcpInheritPi bool
 
 	cmd := &cobra.Command{
 		Use:   "create <name>",
@@ -241,6 +254,9 @@ func newAgentCreateCmd() *cobra.Command {
 			if mcpEnabled {
 				body["mcp_enabled"] = true
 			}
+			if mcpInheritPi {
+				body["mcp_inherit_pi"] = true
+			}
 			var agent agentView
 			if err := client.post(cmd.Context(), "/api/agents", body, &agent); err != nil {
 				return err
@@ -258,6 +274,7 @@ func newAgentCreateCmd() *cobra.Command {
 	cmd.Flags().StringArrayVar(&skills, "skill", nil, "extra pi skill path on the runtime (repeatable; absolute paths only)")
 	cmd.Flags().StringArrayVar(&mcpSpecs, "mcp", nil, "MCP server as JSON or a path to a JSON file (repeatable)")
 	cmd.Flags().BoolVar(&mcpEnabled, "mcp-enabled", false, "connect the agent's MCP servers at task start (off by default)")
+	cmd.Flags().BoolVar(&mcpInheritPi, "mcp-inherit-pi", false, "let pi load the runtime user's ~/.pi/agent/mcp.json instead of --no-mcp (off by default)")
 	return cmd
 }
 
@@ -278,9 +295,9 @@ func newAgentListCmd() *cobra.Command {
 				fmt.Println("no agents")
 				return nil
 			}
-			fmt.Printf("%-36s %-16s %-8s %-8s %-12s %-4s %-3s %-6s %s\n", "ID", "NAME", "MODEL", "THINK", "RUNTIME", "INSTR", "SK", "MCP", "MAX")
+			fmt.Printf("%-36s %-16s %-8s %-8s %-12s %-4s %-3s %-8s %s\n", "ID", "NAME", "MODEL", "THINK", "RUNTIME", "INSTR", "SK", "MCP", "MAX")
 			for _, agent := range out.Agents {
-				fmt.Printf("%-36s %-16s %-8s %-8s %-12s %-4s %-3d %-6s %d\n",
+				fmt.Printf("%-36s %-16s %-8s %-8s %-12s %-4s %-3d %-8s %d\n",
 					agent.ID, agent.Name, valueOr(agent.Model, "-"), valueOr(agent.ThinkingLevel, "-"),
 					shortID(agent.RuntimeID), instructionMark(agent.Instruction), len(agent.Skills), mcpMark(agent), agent.MaxConcurrentTasks)
 			}
@@ -289,15 +306,26 @@ func newAgentListCmd() *cobra.Command {
 	}
 }
 
-// mcpMark renders the MCP column: "-" with no servers, otherwise the count
-// with a * when the gate is off (servers stored but never connected).
+// mcpMark renders the MCP column: "-" when neither custom servers nor Pi
+// inheritance are configured, "继承" when only inheriting, otherwise the
+// custom server count with a * when the gate is off (servers stored but never
+// connected) and a + when Pi MCP is also inherited.
 func mcpMark(agent agentView) string {
-	if len(agent.MCP) == 0 {
-		return "-"
+	mark := ""
+	if len(agent.MCP) > 0 {
+		mark = fmt.Sprintf("%d", len(agent.MCP))
+		if !agent.MCPEnabled {
+			mark += "*"
+		}
 	}
-	mark := fmt.Sprintf("%d", len(agent.MCP))
-	if !agent.MCPEnabled {
-		mark += "*"
+	if agent.MCPInheritPi {
+		if mark != "" {
+			mark += "+"
+		}
+		mark += "继承"
+	}
+	if mark == "" {
+		return "-"
 	}
 	return mark
 }

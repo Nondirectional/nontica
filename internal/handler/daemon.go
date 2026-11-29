@@ -344,21 +344,22 @@ func (h *Handler) buildClaimedTasks(ctx context.Context, tasks []db.Task) ([]pro
 		}
 
 		out = append(out, protocol.ClaimedTask{
-			ID:               uuidString(task.ID),
-			AgentID:          key,
-			RuntimeID:        uuidString(task.RuntimeID),
-			Status:           task.Status,
-			Priority:         task.Priority,
-			Prompt:           task.Prompt,
-			Cwd:              task.Cwd,
-			Model:            model,
-			ThinkingLevel:    thinking,
-			AgentInstruction: agent.Instruction.String,
-			ContextFiles:     decodeContextFiles(task.ContextFiles),
-			AgentSkills:      decodeAgentSkills(agent.Skills),
-			AgentMCPServers:  decodeAgentMCP(agent.Mcp),
-			AgentMCPEnabled:  agent.McpEnabled,
-			DispatchedAt:     timestamp(task.DispatchedAt),
+			ID:                uuidString(task.ID),
+			AgentID:           key,
+			RuntimeID:         uuidString(task.RuntimeID),
+			Status:            task.Status,
+			Priority:          task.Priority,
+			Prompt:            task.Prompt,
+			Cwd:               task.Cwd,
+			Model:             model,
+			ThinkingLevel:     thinking,
+			AgentInstruction:  agent.Instruction.String,
+			ContextFiles:      decodeContextFiles(task.ContextFiles),
+			AgentSkills:       decodeAgentSkills(agent.Skills),
+			AgentMCPServers:   decodeAgentMCP(agent.Mcp),
+			AgentMCPEnabled:   agent.McpEnabled,
+			AgentMCPInheritPi: agent.McpInheritPi,
+			DispatchedAt:      timestamp(task.DispatchedAt),
 		})
 	}
 	return out, nil

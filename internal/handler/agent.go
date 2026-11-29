@@ -33,6 +33,10 @@ type createAgentRequest struct {
 	// default: MCP servers run arbitrary commands on the runtime, so enabling
 	// is an explicit operator decision per agent.
 	MCPEnabled bool `json:"mcp_enabled"`
+	// MCPInheritPi drops --no-mcp so pi loads the daemon user's own
+	// ~/.pi/agent/mcp.json. Off by default for the same reason: every server in
+	// that file becomes reachable from the agent.
+	MCPInheritPi bool `json:"mcp_inherit_pi"`
 }
 
 // CreateAgent creates a reusable agent configuration.
@@ -66,6 +70,7 @@ func (h *Handler) CreateAgent(w http.ResponseWriter, r *http.Request) {
 	}
 
 	params := db.CreateAgentParams{
+		McpInheritPi:       req.MCPInheritPi,
 		Name:               name,
 		Provider:           "pi",
 		Model:              pgtype.Text{String: req.Model, Valid: req.Model != ""},
@@ -124,6 +129,8 @@ type updateAgentRequest struct {
 	MCPServers *[]protocol.MCPServerConfig `json:"mcp"`
 	// MCPEnabled flips the gate when present.
 	MCPEnabled *bool `json:"mcp_enabled"`
+	// MCPInheritPi flips the inherit gate when present.
+	MCPInheritPi *bool `json:"mcp_inherit_pi"`
 }
 
 // updateAgentParams turns a PATCH body into sqlc params. A nil request field
@@ -176,6 +183,9 @@ func updateAgentParams(req updateAgentRequest) (db.UpdateAgentParams, error) {
 	}
 	if req.MCPEnabled != nil {
 		params.McpEnabled = pgtype.Bool{Bool: *req.MCPEnabled, Valid: true}
+	}
+	if req.MCPInheritPi != nil {
+		params.McpInheritPi = pgtype.Bool{Bool: *req.MCPInheritPi, Valid: true}
 	}
 	// runtime_id is resolved by the caller: the empty string unbinds, a real
 	// id must be checked against the DB first.

@@ -92,6 +92,7 @@ export interface CreateAgentInput {
   skills?: string[]
   mcp?: MCPServerConfig[]
   mcp_enabled?: boolean
+  mcp_inherit_pi?: boolean
 }
 
 /** All optional: PATCH sends only what changed. Empty string clears a text
@@ -107,6 +108,7 @@ export interface UpdateAgentInput {
   skills?: string[]
   mcp?: MCPServerConfig[]
   mcp_enabled?: boolean
+  mcp_inherit_pi?: boolean
 }
 
 export class ApiError extends Error {

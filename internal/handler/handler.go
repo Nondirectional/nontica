@@ -204,9 +204,12 @@ type agentResponse struct {
 	// MCPServers is the agent's MCP server list; [] when it has none.
 	MCPServers []protocol.MCPServerConfig `json:"mcp"`
 	// MCPEnabled gates whether the daemon connects MCPServers at all.
-	MCPEnabled bool   `json:"mcp_enabled"`
-	CreatedAt  string `json:"created_at"`
-	UpdatedAt  string `json:"updated_at"`
+	MCPEnabled bool `json:"mcp_enabled"`
+	// MCPInheritPi drops --no-mcp so pi loads the daemon user's own
+	// ~/.pi/agent/mcp.json (and the trusted task directory's .pi/mcp.json).
+	MCPInheritPi bool   `json:"mcp_inherit_pi"`
+	CreatedAt    string `json:"created_at"`
+	UpdatedAt    string `json:"updated_at"`
 }
 
 // decodeAgentSkills reads the skills JSONB column ([] when NULL).
@@ -255,6 +258,7 @@ func newAgentResponse(a db.Agent) agentResponse {
 		Skills:             decodeAgentSkills(a.Skills),
 		MCPServers:         decodeAgentMCP(a.Mcp),
 		MCPEnabled:         a.McpEnabled,
+		MCPInheritPi:       a.McpInheritPi,
 		CreatedAt:          timestamp(a.CreatedAt),
 		UpdatedAt:          timestamp(a.UpdatedAt),
 	}

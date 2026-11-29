@@ -24,6 +24,11 @@ export interface Agent {
   mcp: MCPServerConfig[]
   /** Gate for `mcp`: the daemon only connects servers when this is true. */
   mcp_enabled: boolean
+  /** Inherit the runtime user's Pi MCP config: the daemon starts pi without
+   * `--no-mcp`, so pi loads ~/.pi/agent/mcp.json and the trusted task dir's
+   * .pi/mcp.json itself. Independent of `mcp` / `mcp_enabled` and can
+   * coexist with them. */
+  mcp_inherit_pi: boolean
   created_at: string
   updated_at: string
 }

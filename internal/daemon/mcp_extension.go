@@ -31,8 +31,8 @@ const mcpExtensionFooter = "}\n"
 // PI_CODING_AGENT_DIR elsewhere would also relocate auth.json and the model
 // credentials. A -e extension is the one channel that reaches the builtin
 // MCP support without touching either; --no-extensions leaves -e paths
-// loaded, and `-e builtin:mcp` re-enables just the builtin connector that
-// --no-mcp would otherwise have kept off.
+// loaded, and `-e builtin:mcp` re-enables just the builtin connector, which
+// is off by default (--no-mcp on every task that has no extension).
 //
 // Each server is emitted as a JSON literal handed to registerMcpServer
 // verbatim (same shape as an mcpServers entry). "name" is not a pi field and

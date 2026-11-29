@@ -264,11 +264,16 @@ type ClaimedTask struct {
 	// add to the auto-discovered user and repo skills; empty when the agent
 	// has none.
 	AgentSkills []string `json:"agent_skills,omitempty"`
-	// AgentMCPServers are rendered into a task-local mcp.json and connected
-	// only when AgentMCPEnabled is true.
+	// AgentMCPServers are rendered into a generated pi extension
+	// (writeMCPExtension) and connected only when AgentMCPEnabled is true.
 	AgentMCPServers []MCPServerConfig `json:"agent_mcp_servers,omitempty"`
 	AgentMCPEnabled bool              `json:"agent_mcp_enabled,omitempty"`
-	DispatchedAt    string            `json:"dispatched_at"`
+	// AgentMCPInheritPi drops --no-mcp from the pi argv so pi loads the runtime
+	// user's ~/.pi/agent/mcp.json and the trusted task directory's .pi/mcp.json
+	// itself. Independent of AgentMCPEnabled / AgentMCPServers, which still go
+	// through the generated extension.
+	AgentMCPInheritPi bool   `json:"agent_mcp_inherit_pi,omitempty"`
+	DispatchedAt      string `json:"dispatched_at"`
 }
 
 // TaskStatusResponse is the daemon's authoritative cancellation view.

@@ -332,6 +332,28 @@ func TestPiArgs(t *testing.T) {
 			},
 		},
 		{
+			name: "inherit pi mcp drops --no-mcp without loading any extension",
+			opts: ExecOptions{SessionPath: "/tmp/s.jsonl", InheritPiMCP: true, Skills: []string{"/skills/a"}},
+			want: []string{
+				"--mode", "rpc",
+				"--session", "/tmp/s.jsonl",
+				"--no-extensions",
+				"--approve",
+				"--skill", "/skills/a",
+			},
+		},
+		{
+			name: "mcp extension wins over inherit: same argv as without the flag",
+			opts: ExecOptions{SessionPath: "/tmp/s.jsonl", InheritPiMCP: true, MCPExtensionPath: "/tmp/nontica-mcp-x/mcp.js"},
+			want: []string{
+				"--mode", "rpc",
+				"--session", "/tmp/s.jsonl",
+				"--no-extensions",
+				"--approve",
+				"-e", "builtin:mcp", "-e", "/tmp/nontica-mcp-x/mcp.js",
+			},
+		},
+		{
 			name: "append system prompts keep order and skip empty entries",
 			opts: ExecOptions{
 				SessionPath:         "/tmp/s.jsonl",

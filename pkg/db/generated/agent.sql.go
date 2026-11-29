@@ -28,9 +28,9 @@ func (q *Queries) CountActiveTasksByAgent(ctx context.Context, agentID pgtype.UU
 }
 
 const createAgent = `-- name: CreateAgent :one
-INSERT INTO agent (name, provider, model, thinking_level, runtime_id, max_concurrent_tasks, instruction, skills, mcp, mcp_enabled)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9::jsonb, $10)
-RETURNING id, name, provider, model, thinking_level, runtime_id, max_concurrent_tasks, created_at, updated_at, instruction, skills, mcp, mcp_enabled
+INSERT INTO agent (name, provider, model, thinking_level, runtime_id, max_concurrent_tasks, instruction, skills, mcp, mcp_enabled, mcp_inherit_pi)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9::jsonb, $10, $11)
+RETURNING id, name, provider, model, thinking_level, runtime_id, max_concurrent_tasks, created_at, updated_at, instruction, skills, mcp, mcp_enabled, mcp_inherit_pi
 `
 
 type CreateAgentParams struct {
@@ -44,6 +44,7 @@ type CreateAgentParams struct {
 	Skills             []byte
 	Mcp                []byte
 	McpEnabled         bool
+	McpInheritPi       bool
 }
 
 func (q *Queries) CreateAgent(ctx context.Context, arg CreateAgentParams) (Agent, error) {
@@ -58,6 +59,7 @@ func (q *Queries) CreateAgent(ctx context.Context, arg CreateAgentParams) (Agent
 		arg.Skills,
 		arg.Mcp,
 		arg.McpEnabled,
+		arg.McpInheritPi,
 	)
 	var i Agent
 	err := row.Scan(
@@ -74,6 +76,7 @@ func (q *Queries) CreateAgent(ctx context.Context, arg CreateAgentParams) (Agent
 		&i.Skills,
 		&i.Mcp,
 		&i.McpEnabled,
+		&i.McpInheritPi,
 	)
 	return i, err
 }
@@ -92,7 +95,7 @@ func (q *Queries) DeleteAgent(ctx context.Context, id pgtype.UUID) error {
 }
 
 const getAgent = `-- name: GetAgent :one
-SELECT id, name, provider, model, thinking_level, runtime_id, max_concurrent_tasks, created_at, updated_at, instruction, skills, mcp, mcp_enabled FROM agent WHERE id = $1
+SELECT id, name, provider, model, thinking_level, runtime_id, max_concurrent_tasks, created_at, updated_at, instruction, skills, mcp, mcp_enabled, mcp_inherit_pi FROM agent WHERE id = $1
 `
 
 func (q *Queries) GetAgent(ctx context.Context, id pgtype.UUID) (Agent, error) {
@@ -112,12 +115,13 @@ func (q *Queries) GetAgent(ctx context.Context, id pgtype.UUID) (Agent, error) {
 		&i.Skills,
 		&i.Mcp,
 		&i.McpEnabled,
+		&i.McpInheritPi,
 	)
 	return i, err
 }
 
 const getAgentByName = `-- name: GetAgentByName :one
-SELECT id, name, provider, model, thinking_level, runtime_id, max_concurrent_tasks, created_at, updated_at, instruction, skills, mcp, mcp_enabled FROM agent WHERE name = $1 ORDER BY created_at ASC LIMIT 1
+SELECT id, name, provider, model, thinking_level, runtime_id, max_concurrent_tasks, created_at, updated_at, instruction, skills, mcp, mcp_enabled, mcp_inherit_pi FROM agent WHERE name = $1 ORDER BY created_at ASC LIMIT 1
 `
 
 func (q *Queries) GetAgentByName(ctx context.Context, name string) (Agent, error) {
@@ -137,12 +141,13 @@ func (q *Queries) GetAgentByName(ctx context.Context, name string) (Agent, error
 		&i.Skills,
 		&i.Mcp,
 		&i.McpEnabled,
+		&i.McpInheritPi,
 	)
 	return i, err
 }
 
 const listAgents = `-- name: ListAgents :many
-SELECT id, name, provider, model, thinking_level, runtime_id, max_concurrent_tasks, created_at, updated_at, instruction, skills, mcp, mcp_enabled FROM agent ORDER BY created_at DESC
+SELECT id, name, provider, model, thinking_level, runtime_id, max_concurrent_tasks, created_at, updated_at, instruction, skills, mcp, mcp_enabled, mcp_inherit_pi FROM agent ORDER BY created_at DESC
 `
 
 func (q *Queries) ListAgents(ctx context.Context) ([]Agent, error) {
@@ -168,6 +173,7 @@ func (q *Queries) ListAgents(ctx context.Context) ([]Agent, error) {
 			&i.Skills,
 			&i.Mcp,
 			&i.McpEnabled,
+			&i.McpInheritPi,
 		); err != nil {
 			return nil, err
 		}
@@ -194,9 +200,10 @@ SET name = COALESCE($1, name),
     skills = CASE WHEN $11::boolean THEN $12::jsonb ELSE skills END,
     mcp = CASE WHEN $13::boolean THEN $14::jsonb ELSE mcp END,
     mcp_enabled = COALESCE($15, mcp_enabled),
+    mcp_inherit_pi = COALESCE($16, mcp_inherit_pi),
     updated_at = now()
-WHERE id = $16
-RETURNING id, name, provider, model, thinking_level, runtime_id, max_concurrent_tasks, created_at, updated_at, instruction, skills, mcp, mcp_enabled
+WHERE id = $17
+RETURNING id, name, provider, model, thinking_level, runtime_id, max_concurrent_tasks, created_at, updated_at, instruction, skills, mcp, mcp_enabled, mcp_inherit_pi
 `
 
 type UpdateAgentParams struct {
@@ -215,6 +222,7 @@ type UpdateAgentParams struct {
 	SetMcp             bool
 	Mcp                []byte
 	McpEnabled         pgtype.Bool
+	McpInheritPi       pgtype.Bool
 	ID                 pgtype.UUID
 }
 
@@ -235,6 +243,7 @@ func (q *Queries) UpdateAgent(ctx context.Context, arg UpdateAgentParams) (Agent
 		arg.SetMcp,
 		arg.Mcp,
 		arg.McpEnabled,
+		arg.McpInheritPi,
 		arg.ID,
 	)
 	var i Agent
@@ -252,6 +261,7 @@ func (q *Queries) UpdateAgent(ctx context.Context, arg UpdateAgentParams) (Agent
 		&i.Skills,
 		&i.Mcp,
 		&i.McpEnabled,
+		&i.McpInheritPi,
 	)
 	return i, err
 }

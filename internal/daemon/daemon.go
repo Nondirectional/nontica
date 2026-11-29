@@ -637,7 +637,8 @@ func (d *Daemon) handleTask(ctx context.Context, task protocol.ClaimedTask) {
 	// Agent-scoped MCP servers reach pi through a generated extension (see
 	// writeMCPExtension). The gate is explicit per agent: a server runs an
 	// arbitrary command on this runtime, so an enabled flag on the server side
-	// is not enough to make the daemon run it.
+	// is not enough to make the daemon run it. Inheriting the daemon user's Pi
+	// MCP config is a separate, equally explicit gate (InheritPiMCP below).
 	mcpExtPath := ""
 	if task.AgentMCPEnabled && len(task.AgentMCPServers) > 0 {
 		mcpExtPath, err = writeMCPExtension(taskLog, task.AgentMCPServers)
@@ -710,6 +711,7 @@ func (d *Daemon) handleTask(ctx context.Context, task protocol.ClaimedTask) {
 		AppendSystemPrompts: promptFiles,
 		Skills:              task.AgentSkills,
 		MCPExtensionPath:    mcpExtPath,
+		InheritPiMCP:        task.AgentMCPInheritPi,
 		ExecutablePath:      d.cfg.PiExecutable,
 		Logger:              taskLog,
 	})

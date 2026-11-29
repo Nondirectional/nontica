@@ -19,6 +19,7 @@ import {
 import {
   MCPServersEditor,
   MCPSwitch,
+  MCPInheritSwitch,
   SkillsField,
   draftFromServer,
   firstSkillError,
@@ -50,6 +51,7 @@ export interface FormState {
   skills: string
   mcpDrafts: MCPServerDraft[]
   mcpEnabled: boolean
+  mcpInheritPi: boolean
 }
 
 export function emptyForm(): FormState {
@@ -63,6 +65,7 @@ export function emptyForm(): FormState {
     skills: '',
     mcpDrafts: [],
     mcpEnabled: false,
+    mcpInheritPi: false,
   }
 }
 
@@ -78,6 +81,7 @@ function formFromAgent(agent: Agent | null): FormState {
     skills: skillsText(agent.skills ?? []),
     mcpDrafts: (agent.mcp ?? []).map(draftFromServer),
     mcpEnabled: agent.mcp_enabled ?? false,
+    mcpInheritPi: agent.mcp_inherit_pi ?? false,
   }
 }
 
@@ -105,6 +109,7 @@ export function diffAgentForm(initial: FormState, current: FormState): UpdateAge
     patch.mcp = currentMCP
   }
   if (current.mcpEnabled !== initial.mcpEnabled) patch.mcp_enabled = current.mcpEnabled
+  if (current.mcpInheritPi !== initial.mcpInheritPi) patch.mcp_inherit_pi = current.mcpInheritPi
   return patch
 }
 
@@ -195,6 +200,7 @@ export function AgentDialog({ open, onOpenChange, agent, runtimes }: AgentDialog
             skills: parseSkills(form.skills),
             mcp: mcpServers,
             mcp_enabled: form.mcpEnabled,
+            mcp_inherit_pi: form.mcpInheritPi,
           } satisfies CreateAgentInput)
         : api.updateAgent(agent.id, patch ?? {})
     request
@@ -326,6 +332,7 @@ export function AgentDialog({ open, onOpenChange, agent, runtimes }: AgentDialog
 
         <MCPServersEditor drafts={form.mcpDrafts} onChange={(drafts) => set('mcpDrafts', drafts)} error={mcpError} />
         <MCPSwitch checked={form.mcpEnabled} onChange={(checked) => set('mcpEnabled', checked)} />
+        <MCPInheritSwitch checked={form.mcpInheritPi} onChange={(checked) => set('mcpInheritPi', checked)} />
       </div>
     </AppDialog>
   )

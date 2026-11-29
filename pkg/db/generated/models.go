@@ -22,6 +22,7 @@ type Agent struct {
 	Skills             []byte
 	Mcp                []byte
 	McpEnabled         bool
+	McpInheritPi       bool
 }
 
 type AgentRuntime struct {

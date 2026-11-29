@@ -423,3 +423,20 @@ export function MCPSwitch({ checked, onChange, disabled }: MCPSwitchProps) {
     </label>
   )
 }
+
+/** The inherit row: when on, the daemon starts pi without `--no-mcp` so pi
+ * loads the runtime user's own MCP config; independent of MCPSwitch. */
+export function MCPInheritSwitch({ checked, onChange, disabled }: MCPSwitchProps) {
+  return (
+    <label className="flex items-center justify-between gap-3 rounded-md border border-border px-3 py-2">
+      <span className="flex flex-col">
+        <span className="text-sm">继承 Pi MCP</span>
+        <span className="text-xs text-fg-muted">
+          开启后 pi 自动加载 runtime 用户的 ~/.pi/agent/mcp.json 与任务目录 .pi/mcp.json；工具按 pi 配置的 exposure
+          暴露（默认 codemode）
+        </span>
+      </span>
+      <Switch checked={checked} onCheckedChange={onChange} disabled={disabled} aria-label="继承 Pi MCP" />
+    </label>
+  )
+}

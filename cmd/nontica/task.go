@@ -413,6 +413,7 @@ type agentView struct {
 	Skills             []string         `json:"skills"`
 	MCP                []map[string]any `json:"mcp"`
 	MCPEnabled         bool             `json:"mcp_enabled"`
+	MCPInheritPi       bool             `json:"mcp_inherit_pi"`
 }
 
 // resolveAgentID accepts a UUID or an agent name.

@@ -86,6 +86,7 @@ const loaded: Agent = {
   skills: [],
   mcp: [],
   mcp_enabled: false,
+  mcp_inherit_pi: false,
   model: 'openai/gpt-5',
   thinking_level: 'high',
   instruction: 'review carefully',
@@ -195,6 +196,7 @@ describe('AgentDialog create', () => {
       skills: [],
       mcp: [],
       mcp_enabled: false,
+      mcp_inherit_pi: false,
     })
     await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false))
   })
@@ -228,6 +230,24 @@ describe('AgentDialog create', () => {
         mcp_enabled: true,
       }),
     )
+  })
+
+  it('create: flipping the inherit switch sends mcp_inherit_pi: true', async () => {
+    renderDialog(null)
+    fireEvent.change(screen.getByLabelText(/^名称/), { target: { value: 'bot' } })
+    fireEvent.click(screen.getByRole('switch', { name: '继承 Pi MCP' }))
+    fireEvent.click(screen.getByRole('button', { name: '创建' }))
+    await waitFor(() => expect(createAgentMock).toHaveBeenCalledTimes(1))
+    expect(createAgentMock).toHaveBeenCalledWith(
+      expect.objectContaining({ mcp_inherit_pi: true }),
+    )
+  })
+
+  it('edit: flipping the inherit switch sends a diff-only patch', async () => {
+    renderDialog(loaded)
+    fireEvent.click(screen.getByRole('switch', { name: '继承 Pi MCP' }))
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    await waitFor(() => expect(updateAgentMock).toHaveBeenCalledWith('ag-1', { mcp_inherit_pi: true }))
   })
 
   it('blocks submit on a relative skill path and an MCP row without a command', async () => {

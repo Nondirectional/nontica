@@ -30,7 +30,7 @@
 - **取消两阶段**：`cancel` 只写 `cancel_requested_at`，daemon 中断 pi 后 `cancel-ack` 才置 `cancelled`。
 - **终态 outbox**：daemon 把 complete/fail/cancel-ack 先写 `~/.nontica/workspaces/.pending-terminal-reports/`，再重试至 2xx；重启后重放。
 - **进程组**：`Setpgid` + `SIGTERM` → 2s 宽限 → `SIGKILL` 整组；pi 结束后校验进程组无残留，否则任务判 `cleanup_unconfirmed`。
-- **pi RPC**：`pi --mode rpc --session <path> --no-extensions --approve --no-mcp`，任务简报与 agent 指令各经一个 `--append-system-prompt <tmpfile>` 注入（0600，任务结束即删）；prompt 走 stdin 的 `prompt` 命令；等 `agent_settled` 才算结束；`steer` 插话、`abort` 取消；stdout 必须持续读（否则 EPIPE 杀死 pi）。`--approve` 让任务目录所在仓库被一律信任：用户级 `~/.pi/agent/skills/`、`~/.agents/skills/` 与仓库级 `.pi/skills`、`.agents/skills` 自动发现，仓库 `.pi/settings.json`、`.pi/prompts`、`SYSTEM.md` / `APPEND_SYSTEM.md` 随之生效；`--no-extensions --no-mcp` 与信任独立，仓库 `.pi/extensions` 与 `.pi/mcp.json` 仍不加载。
+- **pi RPC**：`pi --mode rpc --session <path> --no-extensions --approve`，MCP 标志按 agent 配置三选一：默认传 `--no-mcp`（不连任何 MCP 服务器）；agent 配有自定义 MCP 服务器且 `mcp_enabled` 时改传 `-e builtin:mcp -e <生成的临时扩展>`（只连这些服务器）；agent 开「继承 Pi MCP」且无生成扩展时完全省略该标志——pi 加载 daemon 用户的 `~/.pi/agent/mcp.json` 与受信任任务目录的 `<repo>/.pi/mcp.json`（exposure 按各条目自身声明，nontica 不读取、不过滤这份清单）；「继承」可与自定义服务器并存，此时两类服务器都会连接。任务简报与 agent 指令各经一个 `--append-system-prompt <tmpfile>` 注入（0600，任务结束即删）；prompt 走 stdin 的 `prompt` 命令；等 `agent_settled` 才算结束；`steer` 插话、`abort` 取消；stdout 必须持续读（否则 EPIPE 杀死 pi）。`--approve` 让任务目录所在仓库被一律信任：用户级 `~/.pi/agent/skills/`、`~/.agents/skills/` 与仓库级 `.pi/skills`、`.agents/skills` 自动发现，仓库 `.pi/settings.json`、`.pi/prompts`、`SYSTEM.md` / `APPEND_SYSTEM.md` 随之生效；`--no-extensions` 与信任独立，仓库 `.pi/extensions` 仍不加载；`.pi/mcp.json` 仅在「继承 Pi MCP」开启时随内置 MCP 连接器加载。
 
 ## 快速开始
 
@@ -143,7 +143,7 @@ daemon（`~/.nontica/config.yaml`，CLI 可用 `NONTICA_SERVER_URL` / `NONTICA_D
 ## 桌面应用
 
 `desktop/` 是一个 Electron 应用（React 19 + [`@non/ui`](https://github.com/Nondirectional/non-ui-kit) + Tailwind v4），
-所有任务 / 消息 / runtime 状态都经 `GET /api/ws` 推送，界面不做轮询。右上「任务 | Issues | Agents」切换主视图：Issues 页把「人写的需求单」和它下面的多次 run 放在一起（左列表按状态筛选，右侧 run 时间线可展开 transcript、发起 follow-up run、在 `in_review` 时验收 / 打回）；issue 的状态由 server 根据 run 推导（open → in_progress → in_review → done），界面只提供人工转移按钮。Agents 页可新建 / 编辑 agent（名称、指令、默认模型、thinking、绑定 runtime、并发上限、agent 级 skills / MCP 服务器）并删除空闲 agent，保存后由 `ui:agent` / `ui:agent_deleted` 推送即时刷新。新建任务对话框可附带「上下文文件」（文件选择器多选或拖放；单个 ≤ 1 MiB、最多 20 个），任务开始前写到 `<cwd>/.nontica/context/`，与 CLI `task create --context` 落盘规则一致。两种连接模式（右上「连接设置」随时切换）：
+所有任务 / 消息 / runtime 状态都经 `GET /api/ws` 推送，界面不做轮询。右上「任务 | Issues | Agents」切换主视图：Issues 页把「人写的需求单」和它下面的多次 run 放在一起（左列表按状态筛选，右侧 run 时间线可展开 transcript、发起 follow-up run、在 `in_review` 时验收 / 打回）；issue 的状态由 server 根据 run 推导（open → in_progress → in_review → done），界面只提供人工转移按钮。Agents 页可新建 / 编辑 agent（名称、指令、默认模型、thinking、绑定 runtime、并发上限、agent 级 skills / MCP 服务器、「启用 MCP」「继承 Pi MCP」开关）并删除空闲 agent，保存后由 `ui:agent` / `ui:agent_deleted` 推送即时刷新。新建任务对话框可附带「上下文文件」（文件选择器多选或拖放；单个 ≤ 1 MiB、最多 20 个），任务开始前写到 `<cwd>/.nontica/context/`，与 CLI `task create --context` 落盘规则一致。两种连接模式（右上「连接设置」随时切换）：
 
 | 模式 | `desktop.json` | 行为 |
 |---|---|---|
@@ -258,7 +258,7 @@ deploy/docker-compose.yml
 - agent 指令（system prompt 追加段）已支持：建 / 改 agent 时带 `instruction`（`POST /api/agents` / `PATCH /api/agents/{id}`，CLI 对应 `--instruction` / `--instruction-file`），daemon 每个任务以 `--append-system-prompt` 注入。
 - agent 配置变更（含指令）只对新领取的任务生效，运行中任务不受影响。
 - 任务上下文文件写在 `<cwd>/.nontica/context/`，任务结束后不清理；应用不会改 `.gitignore`，请自行把 `.nontica/` 加入 `.gitignore` 或全局 excludes。
-- daemon 以 `--approve --no-mcp` 启动 pi（不再传 `--no-skills --no-approve`）：任务目录所在仓库被**一律信任**，用户级与仓库级 skills 自动发现，仓库 `.pi/settings.json` 里若配了 `packages` 会在启动时触发 `npm install`；仓库 `.pi/extensions` 与 `.pi/mcp.json` 仍以 `--no-extensions --no-mcp` 关闭，MCP 下发留待后续版本。
+- daemon 以 `--approve` 启动 pi（不再传 `--no-skills --no-approve`）：任务目录所在仓库被**一律信任**，用户级与仓库级 skills 自动发现，仓库 `.pi/settings.json` 里若配了 `packages` 会在启动时触发 `npm install`；仓库 `.pi/extensions` 始终以 `--no-extensions` 关闭。MCP 已按 agent 配置下发：自定义服务器 + `mcp_enabled`（11-28-agent-capabilities 起）经 daemon 生成的临时扩展连接；`mcp_inherit_pi`（11-29-agent-inherit-pi-mcp 起）在无生成扩展时省略 `--no-mcp`，pi 加载 daemon 用户的 `~/.pi/agent/mcp.json` 与受信任任务目录的 `.pi/mcp.json`；默认（两者皆关）仍传 `--no-mcp` 不连任何 MCP 服务器。
 
 ## License
 
