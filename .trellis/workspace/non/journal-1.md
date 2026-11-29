@@ -529,3 +529,47 @@ conversation 实体：每轮 = task（agent/cwd 固定、共享 pi session），
 - 对话列表加 ProjectSelect 筛选 + 改名 / 归档入口（check NIT #10）
 - run_issue 与对话轮次并发是设计行为，观察是否需要串行化
 - 考虑 ConversationList / NewConversationDialog 单测
+
+
+## Session 13: project-less conversations (workspace chat)
+<!-- trellis-session: v=2 fp=3f355e91400ef24b -->
+
+**Date**: 2026-11-30
+**Task**: project-less conversations (workspace chat)
+**Branch**: `main`
+
+### Summary
+
+Conversations without a project (workspace level): nullable project_id + trigger NULL bypasses (migration 010), server-derived workspace cwd, daemon MkdirAll + projectless brief/tools, desktop dialog option + badges, CLI; README/specs updated; e2e verified on the desktop app.
+
+### Main Changes
+
+- migration 010 + sqlc (CreateTask narg project_id)
+- internal/handler: CreateConversation/SendMessage project-less paths, paths.go workspaceCwd, resolveAgentForTask(*db.Project)
+- internal/daemon: MkdirAll for project-less turns, projectless brief variants, create_issue block only with a project
+- desktop: project_id string|null, NewConversationDialog 工作区对话 option, badges
+- cmd/nontica: conversation create without --project, list '-' column
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `3d4a809` | feat(conversation): nullable project_id, workspace cwd for project-less turns |
+| `8dd49c0` | feat(daemon): project-less conversation turns — create the workspace dir, brief and tools without create_issue |
+| `84efc85` | chore(daemon): tagged switch in the project-less cwd test (staticcheck QF1002) |
+| `892b83d` | feat(desktop): project-less (workspace-level) conversations |
+| `9b15661` | feat(cli): conversation create without --project (workspace level); list shows - for project-less rows |
+| `c12301c` | feat(conversation): project-less conversations — docs, specs, review fixes, tests |
+
+### Testing
+
+- [OK] go test -race ./... 10 packages ok; golangci-lint clean; desktop tsc 0 errors, vitest 481 passed; live e2e on the desktop app
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- pre-existing flaky TestClaimTasksForRuntimes_RespectsAgentCap (created_at tie) — add a tie-breaker to ClaimNextTask or distinct timestamps in the test
+- workspacesRoot() falls back to a relative path without HOME while the daemon errors — align if it ever matters

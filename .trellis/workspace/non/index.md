@@ -8,7 +8,7 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-1.md`
-- **Total Sessions**: 12
+- **Total Sessions**: 13
 - **Last Active**: 2026-11-30
 <!-- @@@/auto:current-status -->
 
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-1.md` | ~531 | Active |
+| `journal-1.md` | ~575 | Active |
 <!-- @@@/auto:active-documents -->
 
 ---
@@ -29,6 +29,7 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 13 | 2026-11-30 | project-less conversations (workspace chat) | `3d4a809`, `8dd49c0`, `84efc85`, `892b83d`, `9b15661`, `c12301c` | `main` |
 | 12 | 2026-11-30 | agent-chat：项目内多轮对话（conversation） | `34a0474` | `main` |
 | 11 | 2026-11-30 | workspace / project 概念落地：派生 cwd、作用域 API/WS、桌面端切换与项目页 | `cfbfb42`, `d3aac58` | `main` |
 | 10 | 2026-11-29 | 工作区默认 Agent（Nino）：system_key 身份 + 幂等 bootstrap + 桌面端标识/默认选中 | `2ab53d9` | `main` |
