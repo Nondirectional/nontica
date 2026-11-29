@@ -91,6 +91,18 @@ type Daemon struct {
 	// changes (re-registration is not implemented in the MVP but the hook
 	// keeps the shape of the loop honest).
 	runtimeSetCh chan struct{}
+
+	// models probes pi for its available models; tests inject a stub.
+	models piModelLister
+	// modelsMu guards modelsJSON / modelsSent. modelsJSON is the last list the
+	// probe returned (nil = never probed); modelsSent is whether the server
+	// has accepted that exact list.
+	modelsMu   sync.Mutex
+	modelsJSON []byte
+	modelsSent bool
+	// modelsCond wakes the probe loop early (re-registration); capacity 1 so
+	// notify is coalescing and never blocks.
+	modelsCond chan struct{}
 }
 
 // New wires a daemon. The config is normalized so callers can pass a partial
@@ -112,6 +124,8 @@ func New(cfg Config, logger *slog.Logger, backend agent.Backend) *Daemon {
 		runtimeSetCh:     make(chan struct{}, 1),
 		heartbeatStarted: make(map[string]struct{}),
 		processPIDs:      make(map[string]int),
+		models:           &rpcModelProbe{logger: logger},
+		modelsCond:       make(chan struct{}, 1),
 	}
 	d.cfg = d.normalizedConfig()
 	return d
@@ -127,6 +141,9 @@ func (d *Daemon) normalizedConfig() Config {
 	}
 	if cfg.HeartbeatInterval <= 0 {
 		cfg.HeartbeatInterval = DefaultHeartbeatInterval
+	}
+	if cfg.ModelsRefreshInterval <= 0 {
+		cfg.ModelsRefreshInterval = DefaultModelsRefreshInterval
 	}
 	if cfg.CancelPollInterval <= 0 {
 		cfg.CancelPollInterval = DefaultCancelPollInterval
@@ -165,6 +182,9 @@ func (d *Daemon) Run(ctx context.Context) error {
 	if err := d.registerWithRetry(ctx, version); err != nil {
 		return err
 	}
+	// Probe the model list as soon as the runtime exists so the first
+	// heartbeat can already carry it.
+	go d.modelProbeLoop(ctx)
 	// Tasks still dispatched/running on this daemon's runtimes were claimed by
 	// a previous process that died before reporting. No one else can be running
 	// them, so fail them now and let the retry path take over instead of
@@ -391,6 +411,9 @@ func (d *Daemon) reregister() {
 	}
 	d.setRuntimes(resp.Runtimes)
 	d.logger.Info("daemon re-registered", "daemon_id", d.daemonID, "runtimes", len(resp.Runtimes))
+	// A fresh runtime row has an empty model list; re-probe so the next
+	// heartbeat restores it.
+	d.notifyModelsProbe()
 }
 
 func (d *Daemon) runRuntimeHeartbeat(ctx context.Context, runtimeID string) {
@@ -403,12 +426,26 @@ func (d *Daemon) runRuntimeHeartbeat(ctx context.Context, runtimeID string) {
 	}
 
 	tick := func() {
-		ack, err := d.client.Heartbeat(ctx, runtimeID)
+		raw := d.pendingModels()
+		var models []protocol.RuntimeModel
+		if len(raw) > 0 {
+			// pendingModels returns our own marshalled bytes; a decode error is
+			// impossible unless the struct changes under us, in which case the
+			// worst case is one heartbeat without models.
+			_ = json.Unmarshal(raw, &models)
+		}
+		ack, err := d.client.Heartbeat(ctx, runtimeID, models)
 		if err != nil {
 			if ctx.Err() == nil {
 				d.logger.Warn("heartbeat failed", "runtime_id", runtimeID, "error", err)
 			}
 			return
+		}
+		// Only an ack for a runtime the server still knows accepted the body.
+		// A gone ack returns before anything is written; the list stays pending
+		// for the runtime id the re-registration hands out.
+		if ack == nil || !ack.RuntimeGone {
+			d.markModelsReported(raw)
 		}
 		if ack != nil {
 			d.handleHeartbeatAck(*ack)

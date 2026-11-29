@@ -44,6 +44,19 @@ export interface MCPServerConfig {
   timeout?: number
 }
 
+/** One model a runtime's pi reports via RPC get_available_models (mirrors Go protocol.RuntimeModel).
+ * The pi --model selector for it is `${provider}/${id}`. */
+export interface RuntimeModel {
+  id: string
+  name: string
+  provider: string
+  api: string
+  reasoning: boolean
+  context_window: number
+  max_tokens: number
+  input?: string[]
+}
+
 export interface Runtime {
   id: string
   daemon_id: string
@@ -54,6 +67,8 @@ export interface Runtime {
   last_seen_at?: string | null
   max_concurrent_tasks: number
   created_at: string
+  /** pi 模型列表，由 daemon 探测后随 ui:runtime 上报；[] = 未知 */
+  models?: RuntimeModel[]
 }
 
 /** A task-level context file as echoed by the API: path under <cwd>/.nontica/context/ and decoded size. */

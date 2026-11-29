@@ -39,3 +39,10 @@ if (typeof globalThis.ResizeObserver !== 'function') {
   }
   globalThis.ResizeObserver = ResizeObserverStub as unknown as typeof ResizeObserver
 }
+
+// The searchable Select scrolls its highlighted option into view
+// (select-search.ts highlightRef); jsdom implements no layout, so it lacks
+// Element.scrollIntoView and the first open would throw.
+if (typeof Element.prototype.scrollIntoView !== 'function') {
+  Element.prototype.scrollIntoView = (): void => {}
+}

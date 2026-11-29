@@ -218,6 +218,21 @@ func decodeAgentSkills(raw []byte) []string {
 	return skills
 }
 
+// decodeRuntimeModels reads the agent_runtime.models JSONB column. An empty
+// or invalid value (old daemon, probe failed) is an empty list so the API
+// always exposes `models` as an array.
+func decodeRuntimeModels(raw []byte) []protocol.RuntimeModel {
+	models := []protocol.RuntimeModel{}
+	if len(raw) > 0 {
+		if err := json.Unmarshal(raw, &models); err != nil || models == nil {
+			// Invalid JSON or a literal null: the column is unknown, which the
+			// wire contract expresses as [] (never null).
+			return []protocol.RuntimeModel{}
+		}
+	}
+	return models
+}
+
 // decodeAgentMCP reads the mcp JSONB column ([] when NULL).
 func decodeAgentMCP(raw []byte) []protocol.MCPServerConfig {
 	servers := []protocol.MCPServerConfig{}
@@ -255,6 +270,9 @@ type runtimeResponse struct {
 	LastSeenAt         *string `json:"last_seen_at,omitempty"`
 	MaxConcurrentTasks int32   `json:"max_concurrent_tasks"`
 	CreatedAt          string  `json:"created_at"`
+	// Models is the pi model list the daemon probed on this runtime; always
+	// present, [] when unknown.
+	Models []protocol.RuntimeModel `json:"models"`
 }
 
 func newRuntimeResponse(rt db.AgentRuntime) runtimeResponse {
@@ -268,6 +286,7 @@ func newRuntimeResponse(rt db.AgentRuntime) runtimeResponse {
 		LastSeenAt:         timestampPtr(rt.LastSeenAt),
 		MaxConcurrentTasks: rt.MaxConcurrentTasks,
 		CreatedAt:          timestamp(rt.CreatedAt),
+		Models:             decodeRuntimeModels(rt.Models),
 	}
 }
 

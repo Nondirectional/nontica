@@ -22,10 +22,11 @@ import {
 } from '@non/ui'
 import { ApiError, getApi } from '../../api/client'
 import { useAgents, useRuntimes } from '../../store/hooks'
-import type { Agent, Runtime } from '../../../../shared/protocol'
+import type { Agent } from '../../../../shared/protocol'
 import { formatRelativeTime } from '../tasks/relative-time'
 import { PanelHeader } from '../../components/shell/PanelHeader'
 import { AgentDialog } from './AgentDialog'
+import { runtimeLabel } from './model-options'
 
 export function AgentsPage() {
   const agents = useAgents()
@@ -131,7 +132,7 @@ export function AgentsPage() {
                             state={runtime.status === 'online' ? 'on' : 'off'}
                             label={runtime.status}
                           />
-                          {runtime.device_name ?? runtime.id.slice(0, 8)}
+                          {runtimeLabel(runtime)}
                           {runtime.status !== 'online' && <span className="text-fg-muted">（离线）</span>}
                         </span>
                       ) : (
@@ -169,8 +170,4 @@ export function AgentsPage() {
       <AgentDialog open={dialogOpen} onOpenChange={setDialogOpen} agent={editing} runtimes={runtimes} />
     </div>
   )
-}
-
-export function runtimeLabel(runtime: Runtime): string {
-  return runtime.device_name ?? runtime.id.slice(0, 8)
 }

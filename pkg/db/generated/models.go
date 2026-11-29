@@ -34,6 +34,7 @@ type AgentRuntime struct {
 	LastSeenAt         pgtype.Timestamptz
 	MaxConcurrentTasks int32
 	CreatedAt          pgtype.Timestamptz
+	Models             []byte
 }
 
 type Issue struct {

@@ -127,7 +127,7 @@ func TestClientProtocol(t *testing.T) {
 		t.Fatalf("register request: %+v", registerReq)
 	}
 
-	ack, hbErr := client.Heartbeat(ctx, "runtime-1")
+	ack, hbErr := client.Heartbeat(ctx, "runtime-1", nil)
 	if hbErr != nil {
 		t.Fatalf("heartbeat: %v", hbErr)
 	}

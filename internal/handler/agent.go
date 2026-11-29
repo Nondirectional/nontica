@@ -82,12 +82,17 @@ func (h *Handler) CreateAgent(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "runtime_id must be a UUID")
 			return
 		}
-		if _, err := h.DB.GetAgentRuntime(r.Context(), runtimeID); err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
+		runtime, loadErr := h.DB.GetAgentRuntime(r.Context(), runtimeID)
+		if loadErr != nil {
+			if errors.Is(loadErr, pgx.ErrNoRows) {
 				writeError(w, http.StatusBadRequest, "runtime not found")
 				return
 			}
 			writeError(w, http.StatusInternalServerError, "failed to load runtime")
+			return
+		}
+		if err := validateAgentModel(runtime, req.Model); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
 			return
 		}
 		params.RuntimeID = runtimeID
@@ -188,6 +193,23 @@ func updateAgentParams(req updateAgentRequest) (db.UpdateAgentParams, error) {
 	return params, nil
 }
 
+// validateAgentModel checks that model is one of the runtime's probed pi
+// models (by selector). It is a no-op when no model is requested or when the
+// runtime has no model list yet (old daemon / probe failed): a missing list
+// must not lock the agent out of its configuration.
+func validateAgentModel(runtime db.AgentRuntime, model string) error {
+	models := decodeRuntimeModels(runtime.Models)
+	if model == "" || len(models) == 0 {
+		return nil
+	}
+	for _, m := range models {
+		if m.Selector() == model {
+			return nil
+		}
+	}
+	return errors.New("model must be one of the runtime's available models")
+}
+
 // nullableText maps a PATCH string to a nullable column: the empty string
 // raises the clear flag instead of writing an empty value, so the column ends
 // up NULL rather than ”.
@@ -216,13 +238,66 @@ func (h *Handler) UpdateAgent(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	// The runtime the agent will end up on after this patch: the explicitly
+	// bound one (already existence-checked above), or the current one when
+	// only the model changes. Zero value when the binding is removed.
+	var targetRuntime db.AgentRuntime
 	if !params.UnsetRuntime && params.RuntimeID.Valid {
-		if _, loadErr := h.DB.GetAgentRuntime(r.Context(), params.RuntimeID); loadErr != nil {
+		loaded, loadErr := h.DB.GetAgentRuntime(r.Context(), params.RuntimeID)
+		if loadErr != nil {
 			if errors.Is(loadErr, pgx.ErrNoRows) {
 				writeError(w, http.StatusBadRequest, "runtime not found")
 				return
 			}
 			writeError(w, http.StatusInternalServerError, "failed to load runtime")
+			return
+		}
+		targetRuntime = loaded
+	}
+
+	// Model validation only matters when the model or the runtime changes:
+	// an untouched (model, runtime) pair was already valid when it was saved,
+	// and the stored model list may legitimately have shrunk since.
+	runtimeChanged := params.UnsetRuntime || params.RuntimeID.Valid
+	modelChanged := params.ClearModel || params.Model.Valid
+	if runtimeChanged || modelChanged {
+		// The current agent is only needed for the pieces the patch leaves
+		// alone: the model when the patch sets only the runtime, and the
+		// runtime when the patch sets only the model.
+		needsCurrentModel := !params.ClearModel && !params.Model.Valid
+		needsCurrentRuntime := !params.UnsetRuntime && !params.RuntimeID.Valid
+		var current db.Agent
+		if needsCurrentModel || needsCurrentRuntime {
+			var err error
+			current, err = h.DB.GetAgent(r.Context(), id)
+			if err != nil {
+				if errors.Is(err, pgx.ErrNoRows) {
+					writeError(w, http.StatusNotFound, "agent not found")
+					return
+				}
+				writeError(w, http.StatusInternalServerError, "failed to load agent")
+				return
+			}
+		}
+
+		effectiveModel := ""
+		switch {
+		case params.ClearModel:
+		case params.Model.Valid:
+			effectiveModel = params.Model.String
+		default:
+			effectiveModel = current.Model.String
+		}
+		if needsCurrentRuntime && current.RuntimeID.Valid {
+			loaded, loadErr := h.DB.GetAgentRuntime(r.Context(), current.RuntimeID)
+			if loadErr != nil && !errors.Is(loadErr, pgx.ErrNoRows) {
+				writeError(w, http.StatusInternalServerError, "failed to load runtime")
+				return
+			}
+			targetRuntime = loaded
+		}
+		if err := validateAgentModel(targetRuntime, effectiveModel); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
 			return
 		}
 	}

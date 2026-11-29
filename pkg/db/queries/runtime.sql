@@ -34,6 +34,11 @@ WHERE status = 'online'
   AND last_seen_at < now() - make_interval(secs => @stale_seconds::double precision)
 RETURNING *;
 
+-- name: UpdateRuntimeModels :exec
+-- Written from the daemon heartbeat when the reported list changed. The
+-- caller only sends models on change, so this runs at most once per refresh.
+UPDATE agent_runtime SET models = @models::jsonb WHERE id = @id;
+
 -- name: CountActiveTasksByRuntime :one
 SELECT count(*)::bigint FROM task
 WHERE runtime_id = @runtime_id AND status IN ('dispatched', 'running');

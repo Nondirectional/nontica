@@ -5,7 +5,8 @@ import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, fireEvent, cleanup, waitFor } from '@testing-library/react'
 import { ToastProvider, ConfirmProvider } from '@non/ui'
 import { AgentDialog, diffAgentForm, emptyForm, parseMaxConcurrent, type FormState } from './AgentDialog'
-import type { Agent, Runtime } from '../../../../shared/protocol'
+import { INHERIT_MODEL } from './model-options'
+import type { Agent, Runtime, RuntimeModel } from '../../../../shared/protocol'
 
 const { createAgentMock, updateAgentMock, toastError } = vi.hoisted(() => ({
   createAgentMock: vi.fn(),
@@ -42,6 +43,19 @@ vi.mock('@non/ui', async (importOriginal) => {
   }
 })
 
+function rm(id: string, provider: string, over: Partial<RuntimeModel> = {}): RuntimeModel {
+  return {
+    id,
+    name: id.toUpperCase(),
+    provider,
+    api: 'openai-responses',
+    reasoning: true,
+    context_window: 400000,
+    max_tokens: 128000,
+    ...over,
+  }
+}
+
 const runtimeOnline: Runtime = {
   id: 'rt-1',
   daemon_id: 'd-1',
@@ -50,8 +64,20 @@ const runtimeOnline: Runtime = {
   status: 'online',
   max_concurrent_tasks: 2,
   created_at: '2026-11-28T00:00:00Z',
+  models: [
+    rm('gpt-5', 'openai', { name: 'GPT-5' }),
+    rm('o3', 'openai', { context_window: 200000, name: 'o3 (OpenAI)' }),
+    rm('claude-sonnet-4-5', 'anthropic', { name: 'Claude Sonnet 4.5' }),
+  ],
 }
 const runtimeOffline: Runtime = { ...runtimeOnline, id: 'rt-2', device_name: 'box', status: 'offline' }
+/** Online runtime whose model list does not contain the loaded agent's model. */
+const runtimeOther: Runtime = {
+  ...runtimeOnline,
+  id: 'rt-3',
+  device_name: 'mini',
+  models: [rm('gemini-3', 'google', { name: 'Gemini 3' })],
+}
 
 const loaded: Agent = {
   id: 'ag-1',
@@ -69,7 +95,7 @@ const loaded: Agent = {
   updated_at: '2026-11-28T00:00:00Z',
 }
 
-function renderDialog(agent: Agent | null) {
+function renderDialog(agent: Agent | null, runtimes: Runtime[] = [runtimeOnline, runtimeOffline]) {
   const onOpenChange = vi.fn()
   render(
     <ToastProvider>
@@ -78,12 +104,23 @@ function renderDialog(agent: Agent | null) {
           open={true}
           onOpenChange={onOpenChange}
           agent={agent}
-          runtimes={[runtimeOnline, runtimeOffline]}
+          runtimes={runtimes}
         />
       </ConfirmProvider>
     </ToastProvider>,
   )
   return { onOpenChange }
+}
+
+/** The model field is a searchable Select: the trigger is role=combobox, the
+ * options mount in a popover (role=option) only while open. */
+function modelCombobox(): HTMLElement {
+  return screen.getByRole('combobox', { name: '模型' })
+}
+
+async function pickModel(label: string | RegExp): Promise<void> {
+  fireEvent.click(modelCombobox())
+  fireEvent.click(await screen.findByRole('option', { name: label }))
 }
 
 beforeEach(() => {
@@ -248,15 +285,17 @@ describe('AgentDialog edit (capabilities)', () => {
 describe('AgentDialog edit', () => {
   it('sends only the changed field', async () => {
     renderDialog(loaded)
-    fireEvent.change(screen.getByLabelText('模型'), { target: { value: 'anthropic/claude' } })
+    await pickModel('claude-sonnet-4-5 · Claude Sonnet 4.5 · 400K')
     fireEvent.click(screen.getByRole('button', { name: '保存' }))
     await waitFor(() => expect(updateAgentMock).toHaveBeenCalledTimes(1))
-    expect(updateAgentMock).toHaveBeenCalledWith('ag-1', { model: 'anthropic/claude' })
+    expect(updateAgentMock).toHaveBeenCalledWith('ag-1', { model: 'anthropic/claude-sonnet-4-5' })
   })
 
-  it('sends "" when the model is cleared and "" to unbind the runtime', async () => {
+  it('sends "" when the model is set back to "继承 runtime 默认"', async () => {
     renderDialog(loaded)
-    fireEvent.change(screen.getByLabelText('模型'), { target: { value: '' } })
+    expect(modelCombobox()).toHaveTextContent('gpt-5 · 400K')
+    await pickModel('继承 runtime 默认')
+    expect(modelCombobox()).toHaveTextContent('继承 runtime 默认')
     fireEvent.click(screen.getByRole('button', { name: '保存' }))
     await waitFor(() => expect(updateAgentMock).toHaveBeenCalledWith('ag-1', { model: '' }))
   })
@@ -281,5 +320,117 @@ describe('AgentDialog edit', () => {
     fireEvent.click(screen.getByRole('button', { name: '保存' }))
     await waitFor(() => expect(toastError).toHaveBeenCalledWith('runtime not found'))
     expect(onOpenChange).not.toHaveBeenCalledWith(false)
+  })
+})
+
+describe('AgentDialog model selector', () => {
+  it('is a searchable combobox listing the bound runtime models, filterable by keyword', async () => {
+    renderDialog(loaded)
+    const combobox = modelCombobox()
+    expect(combobox).toHaveAttribute('aria-haspopup', 'listbox')
+    fireEvent.click(combobox)
+    expect(await screen.findByRole('option', { name: '继承 runtime 默认' })).toBeTruthy()
+    // Only rt-1's models (the agent is bound to it); rt-2 (offline) and rt-3 are not offered.
+    // "GPT-5" only differs from the id by case → name omitted from the label.
+    expect(screen.getByRole('option', { name: 'gpt-5 · 400K' })).toBeTruthy()
+    expect(screen.getByRole('option', { name: 'claude-sonnet-4-5 · Claude Sonnet 4.5 · 400K' })).toBeTruthy()
+    expect(screen.queryByRole('option', { name: /gemini/ })).toBeNull()
+    fireEvent.change(screen.getByLabelText('搜索'), { target: { value: 'claude' } })
+    expect(screen.getAllByRole('option').map((o) => o.textContent)).toEqual([
+      'claude-sonnet-4-5 · Claude Sonnet 4.5 · 400K',
+    ])
+  })
+
+  it('unbound agent: offers the union of online runtimes with a source suffix', async () => {
+    renderDialog(null, [runtimeOnline, runtimeOffline, runtimeOther])
+    fireEvent.change(screen.getByLabelText(/^名称/), { target: { value: 'bot' } })
+    fireEvent.click(modelCombobox())
+    await screen.findByRole('option', { name: '继承 runtime 默认' })
+    expect(screen.getByRole('option', { name: 'gpt-5 · 400K · macbook' })).toBeTruthy()
+    expect(screen.getByRole('option', { name: 'gemini-3 · Gemini 3 · 400K · mini' })).toBeTruthy()
+    expect(screen.queryByRole('option', { name: /box/ })).toBeNull()
+  })
+
+  it('switching the runtime clears a model the new runtime does not list', async () => {
+    renderDialog(loaded, [runtimeOnline, runtimeOther])
+    expect(modelCombobox()).toHaveTextContent('gpt-5 · 400K')
+    fireEvent.click(screen.getByRole('combobox', { name: 'Runtime' }))
+    fireEvent.click(await screen.findByRole('option', { name: 'mini' }))
+    expect(modelCombobox()).toHaveTextContent('继承 runtime 默认')
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    await waitFor(() => expect(updateAgentMock).toHaveBeenCalledWith('ag-1', { runtime_id: 'rt-3', model: '' }))
+  })
+
+  it('switching the runtime keeps a model both runtimes list', async () => {
+    renderDialog(loaded, [runtimeOnline, { ...runtimeOther, models: [rm('gpt-5', 'openai')] }])
+    fireEvent.click(screen.getByRole('combobox', { name: 'Runtime' }))
+    fireEvent.click(await screen.findByRole('option', { name: 'mini' }))
+    expect(modelCombobox()).toHaveTextContent('gpt-5 · 400K')
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    await waitFor(() => expect(updateAgentMock).toHaveBeenCalledWith('ag-1', { runtime_id: 'rt-3' }))
+  })
+
+  it('unbinds to "任意在线 runtime" → models of every online runtime, current model kept when listed', async () => {
+    renderDialog(loaded, [runtimeOnline, runtimeOffline])
+    fireEvent.click(screen.getByRole('combobox', { name: 'Runtime' }))
+    fireEvent.click(await screen.findByRole('option', { name: '任意在线 runtime' }))
+    // openai/gpt-5 is still offered by the online runtime → kept.
+    expect(modelCombobox()).toHaveTextContent('gpt-5 · 400K')
+    expect(screen.getByText('provider/id；留空继承 runtime 默认')).toBeTruthy()
+  })
+
+  it('an agent model missing from the list is kept verbatim as "（当前值，不在列表中）" and not patched', async () => {
+    renderDialog({ ...loaded, model: 'openai/gpt-4o' })
+    expect(modelCombobox()).toHaveTextContent('openai/gpt-4o（当前值，不在列表中）')
+    fireEvent.click(modelCombobox())
+    const stray = await screen.findByRole('option', { name: 'openai/gpt-4o（当前值，不在列表中）' })
+    expect(stray).toHaveAttribute('aria-selected', 'true')
+    // Untouched: the save button is disabled (empty diff), so no request at all.
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    await new Promise((r) => setTimeout(r, 20))
+    expect(updateAgentMock).not.toHaveBeenCalled()
+    // Touching another field sends only that field — the model is not in the patch.
+    fireEvent.change(screen.getByLabelText(/^名称/), { target: { value: 'renamed' } })
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    await waitFor(() => expect(updateAgentMock).toHaveBeenCalledWith('ag-1', { name: 'renamed' }))
+  })
+
+  it('disables the model Select and shows the hint when no runtime reports models', () => {
+    const bare: Runtime = { ...runtimeOnline, models: [] }
+    renderDialog(null, [bare])
+    expect(modelCombobox()).toBeDisabled()
+    expect(screen.getByText('runtime 未上报模型列表')).toBeTruthy()
+    expect(screen.queryByText('provider/id；留空继承 runtime 默认')).toBeNull()
+  })
+
+  it('disables the Select with no runtimes at all (old server: models absent)', () => {
+    const { models: _ignored, ...legacy } = runtimeOnline
+    renderDialog(null, [legacy])
+    expect(modelCombobox()).toBeDisabled()
+    expect(screen.getByText('runtime 未上报模型列表')).toBeTruthy()
+  })
+
+  it('keeps the Select enabled when the list is empty but the agent already has a model', async () => {
+    renderDialog({ ...loaded, runtime_id: 'rt-2' }, [runtimeOnline, { ...runtimeOffline, models: [] }])
+    expect(modelCombobox()).toBeEnabled()
+    expect(modelCombobox()).toHaveTextContent('openai/gpt-5（当前值，不在列表中）')
+    fireEvent.click(modelCombobox())
+    expect(await screen.findByRole('option', { name: 'openai/gpt-5（当前值，不在列表中）' })).toBeTruthy()
+    expect(screen.getByText('provider/id；留空继承 runtime 默认')).toBeTruthy()
+  })
+
+  it('create: the picked selector lands in the create payload', async () => {
+    renderDialog(null)
+    fireEvent.change(screen.getByLabelText(/^名称/), { target: { value: 'bot' } })
+    await pickModel('o3 · o3 (OpenAI) · 200K')
+    fireEvent.click(screen.getByRole('button', { name: '创建' }))
+    await waitFor(() => expect(createAgentMock).toHaveBeenCalledTimes(1))
+    expect(createAgentMock).toHaveBeenCalledWith(expect.objectContaining({ model: 'openai/o3', runtime_id: '' }))
+  })
+
+  it('sentinel round trip: INHERIT_MODEL is never sent as a selector', async () => {
+    renderDialog({ ...loaded, model: '' })
+    expect(modelCombobox()).toHaveTextContent('继承 runtime 默认')
+    expect(INHERIT_MODEL).not.toBe('')
   })
 })

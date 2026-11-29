@@ -94,9 +94,29 @@ type TaskSupplementAvailablePayload struct {
 	TaskID string `json:"task_id"`
 }
 
-// DaemonHeartbeatRequestPayload is sent over the WS heartbeat frame.
+// RuntimeModel is one model a runtime's pi reports through the RPC
+// get_available_models command. The selector handed to pi is Provider + "/" + ID.
+type RuntimeModel struct {
+	ID            string   `json:"id"`
+	Name          string   `json:"name"`
+	Provider      string   `json:"provider"`
+	API           string   `json:"api"`
+	Reasoning     bool     `json:"reasoning"`
+	ContextWindow int64    `json:"context_window"`
+	MaxTokens     int64    `json:"max_tokens"`
+	Input         []string `json:"input,omitempty"`
+}
+
+// Selector is the pi --model value for this model.
+func (m RuntimeModel) Selector() string { return m.Provider + "/" + m.ID }
+
+// DaemonHeartbeatRequestPayload is sent over the WS heartbeat frame and the
+// HTTP heartbeat. Only the HTTP path fills Models.
 type DaemonHeartbeatRequestPayload struct {
 	RuntimeID string `json:"runtime_id"`
+	// Models is the runtime's current pi model list, sent only when it changed
+	// since the last accepted heartbeat. Empty = unchanged.
+	Models []RuntimeModel `json:"models,omitempty"`
 }
 
 // DaemonHeartbeatAckPayload is the reply to a daemon heartbeat. CancelTaskIDs

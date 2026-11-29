@@ -22,11 +22,12 @@ import (
 
 // Defaults for the daemon configuration.
 const (
-	DefaultMaxConcurrent      = 4
-	DefaultPollInterval       = 5 * time.Second
-	DefaultHeartbeatInterval  = 15 * time.Second
-	DefaultCancelPollInterval = 5 * time.Second
-	DefaultPiExecutable       = "pi"
+	DefaultMaxConcurrent         = 4
+	DefaultPollInterval          = 5 * time.Second
+	DefaultHeartbeatInterval     = 15 * time.Second
+	DefaultCancelPollInterval    = 5 * time.Second
+	DefaultModelsRefreshInterval = 5 * time.Minute
+	DefaultPiExecutable          = "pi"
 )
 
 // Config is the daemon configuration.
@@ -43,24 +44,28 @@ type Config struct {
 	PollInterval       time.Duration `yaml:"poll_interval"`
 	HeartbeatInterval  time.Duration `yaml:"heartbeat_interval"`
 	CancelPollInterval time.Duration `yaml:"cancel_poll_interval"`
-	AgentTimeout       time.Duration `yaml:"agent_timeout"`
-	PiExecutable       string        `yaml:"pi_executable"`
-	DeviceName         string        `yaml:"device_name"`
+	// ModelsRefreshInterval is how often the daemon re-probes pi for its model
+	// list. The first probe happens right after registration.
+	ModelsRefreshInterval time.Duration `yaml:"models_refresh_interval"`
+	AgentTimeout          time.Duration `yaml:"agent_timeout"`
+	PiExecutable          string        `yaml:"pi_executable"`
+	DeviceName            string        `yaml:"device_name"`
 }
 
 // fileConfig mirrors Config with string durations so YAML can stay human
 // friendly ("5s") instead of requiring nanoseconds.
 type fileConfig struct {
-	ServerURL          string `yaml:"server_url"`
-	DaemonToken        string `yaml:"daemon_token"`
-	MaxConcurrent      *int   `yaml:"max_concurrent"`
-	WorkspacesRoot     string `yaml:"workspaces_root"`
-	PollInterval       string `yaml:"poll_interval"`
-	HeartbeatInterval  string `yaml:"heartbeat_interval"`
-	CancelPollInterval string `yaml:"cancel_poll_interval"`
-	AgentTimeout       string `yaml:"agent_timeout"`
-	PiExecutable       string `yaml:"pi_executable"`
-	DeviceName         string `yaml:"device_name"`
+	ServerURL             string `yaml:"server_url"`
+	DaemonToken           string `yaml:"daemon_token"`
+	MaxConcurrent         *int   `yaml:"max_concurrent"`
+	WorkspacesRoot        string `yaml:"workspaces_root"`
+	PollInterval          string `yaml:"poll_interval"`
+	HeartbeatInterval     string `yaml:"heartbeat_interval"`
+	CancelPollInterval    string `yaml:"cancel_poll_interval"`
+	ModelsRefreshInterval string `yaml:"models_refresh_interval"`
+	AgentTimeout          string `yaml:"agent_timeout"`
+	PiExecutable          string `yaml:"pi_executable"`
+	DeviceName            string `yaml:"device_name"`
 }
 
 // DefaultConfigPath returns ~/.nontica/config.yaml.
@@ -134,13 +139,14 @@ func defaults() (Config, error) {
 		hostname = "unknown"
 	}
 	return Config{
-		MaxConcurrent:      DefaultMaxConcurrent,
-		WorkspacesRoot:     workspacesRoot,
-		PollInterval:       DefaultPollInterval,
-		HeartbeatInterval:  DefaultHeartbeatInterval,
-		CancelPollInterval: DefaultCancelPollInterval,
-		PiExecutable:       DefaultPiExecutable,
-		DeviceName:         hostname,
+		MaxConcurrent:         DefaultMaxConcurrent,
+		WorkspacesRoot:        workspacesRoot,
+		PollInterval:          DefaultPollInterval,
+		HeartbeatInterval:     DefaultHeartbeatInterval,
+		CancelPollInterval:    DefaultCancelPollInterval,
+		ModelsRefreshInterval: DefaultModelsRefreshInterval,
+		PiExecutable:          DefaultPiExecutable,
+		DeviceName:            hostname,
 	}, nil
 }
 
@@ -182,6 +188,9 @@ func applyFileConfig(cfg *Config, raw fileConfig) error {
 		return err
 	}
 	if err := parse("cancel_poll_interval", raw.CancelPollInterval, &cfg.CancelPollInterval); err != nil {
+		return err
+	}
+	if err := parse("models_refresh_interval", raw.ModelsRefreshInterval, &cfg.ModelsRefreshInterval); err != nil {
 		return err
 	}
 	if err := parse("agent_timeout", raw.AgentTimeout, &cfg.AgentTimeout); err != nil {

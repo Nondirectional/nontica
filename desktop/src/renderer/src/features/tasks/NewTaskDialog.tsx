@@ -2,7 +2,7 @@
 // Submit goes through the REST API; the resulting task enters the list via
 // the WS ui:task push (no manual store writes).
 
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import type { KeyboardEvent } from 'react'
 import {
   AppDialog,
@@ -19,7 +19,8 @@ import {
 } from '@non/ui'
 import { useToast } from '@non/ui'
 import { getApi, ApiError } from '../../api/client'
-import { useAgents } from '../../store/hooks'
+import { useAgents, useRuntimes } from '../../store/hooks'
+import { INHERIT_MODEL, modelBelongsTo, modelOptions, toModelValue } from '../agents/model-options'
 import { contextFilesPayload, useContextAttachments } from './useContextAttachments'
 import { formatBytes } from './usage-summary'
 
@@ -37,14 +38,31 @@ interface NewTaskDialogProps {
 export function NewTaskDialog({ open, onOpenChange }: NewTaskDialogProps) {
   const toast = useToast()
   const agents = useAgents()
+  const runtimes = useRuntimes()
 
   const [prompt, setPrompt] = useState('')
   const [cwd, setCwd] = useState('')
   const [agentId, setAgentId] = useState('')
-  const [model, setModel] = useState('')
+  // Select value (INHERIT_MODEL = follow the agent); the payload gets toModelValue(...).
+  const [modelValue, setModelValue] = useState(INHERIT_MODEL)
   const [thinking, setThinking] = useState<ThinkingLevelChoice>('medium')
   const [submitting, setSubmitting] = useState(false)
   const files = useContextAttachments(cwd)
+
+  // Models come from the selected agent's runtime; without an agent (or when
+  // the agent is unbound) the union of every online runtime is offered.
+  const selectedAgent = agents.find((a) => a.id === agentId)
+  const options = useMemo(() => modelOptions(runtimes, selectedAgent?.runtime_id ?? ''), [runtimes, selectedAgent])
+  const noModels = options.length === 0 && modelValue === INHERIT_MODEL
+
+  // Switching agent can move the model list to another runtime. A model the
+  // new runtime does not list would reach pi as an unknown selector (the
+  // tasks API deliberately does not validate), so drop back to "跟随 agent".
+  const handleAgentChange = (next: string): void => {
+    setAgentId(next)
+    const runtimeId = agents.find((a) => a.id === next)?.runtime_id ?? ''
+    if (!modelBelongsTo(toModelValue(modelValue), runtimes, runtimeId)) setModelValue(INHERIT_MODEL)
+  }
 
   // Restore the last successfully submitted cwd (localStorage), and prime
   // agent defaults each time the dialog opens.
@@ -78,7 +96,7 @@ export function NewTaskDialog({ open, onOpenChange }: NewTaskDialogProps) {
         prompt: prompt,
         cwd: cwd,
         agent_id: agentId,
-        model: model,
+        model: toModelValue(modelValue),
         thinking_level: thinking,
         ...(files.attachments.length > 0
           ? { context_files: contextFilesPayload(files.attachments, files.attachmentBodies) }
@@ -89,7 +107,7 @@ export function NewTaskDialog({ open, onOpenChange }: NewTaskDialogProps) {
         window.localStorage.setItem(LAST_CWD_KEY, cwd)
         setPrompt('')
         setAgentId('')
-        setModel('')
+        setModelValue(INHERIT_MODEL)
         setThinking('medium')
         files.reset()
         onOpenChange(false)
@@ -159,7 +177,7 @@ export function NewTaskDialog({ open, onOpenChange }: NewTaskDialogProps) {
               id="new-task-agent"
               aria-label="Agent"
               value={agentId}
-              onValueChange={setAgentId}
+              onValueChange={handleAgentChange}
               placeholder="不指定"
             >
               <SelectItem value="">不指定</SelectItem>
@@ -211,13 +229,29 @@ export function NewTaskDialog({ open, onOpenChange }: NewTaskDialogProps) {
             )}
           </FormField>
 
-          <FormField label="模型" htmlFor="new-task-model" hint="provider/id">
-            <Input
+          <FormField
+            label="模型"
+            htmlFor="new-task-model"
+            hint={noModels ? '暂无 runtime 上报模型列表' : 'provider/id'}
+          >
+            <Select
               id="new-task-model"
-              value={model}
-              onChange={(e) => setModel(e.target.value)}
-              placeholder="provider/id"
-            />
+              searchable
+              aria-label="模型"
+              value={modelValue}
+              onValueChange={setModelValue}
+              disabled={noModels}
+            >
+              <SelectItem value={INHERIT_MODEL}>跟随 agent</SelectItem>
+              {options.map((o) => (
+                <SelectItem key={o.value} value={o.value}>
+                  {o.label}
+                </SelectItem>
+              ))}
+              {modelValue !== INHERIT_MODEL && !options.some((o) => o.value === modelValue) && (
+                <SelectItem value={modelValue}>{`${modelValue}（当前值，不在列表中）`}</SelectItem>
+              )}
+            </Select>
           </FormField>
         </div>
 

@@ -94,6 +94,22 @@ The daemon persists **one row per pi delta** (`internal/agent/pi.go` forwards ev
   errors from the capability block go into the field-level `error` prop and disable submit
   exactly like an empty name. Labels inside the MCP rows are prefixed (`服务器名称`) to avoid
   colliding with the agent's own `名称` in `getByLabelText`.
+- **Enum fields backed by runtime data (model, since 11-29-agent-model-selector)** use the kit's
+  `Select` with `searchable` (Popover + filtered listbox; trigger `role="combobox"`, options
+  `role="option"`). The kit **ignores `''` when committing a selection** (both the plain and
+  the searchable path), so a `<SelectItem value="">` can never be picked as "clear": use the
+  sentinel `INHERIT_MODEL` (`features/agents/model-options.ts`) and map at the boundary
+  (`fromModelValue` / `toModelValue`); the form state and the wire value stay `''` = inherit.
+  In `searchable` mode every option's `children` must be a **single string** (template literal
+  is fine, JSX is not) or the kit stops filtering that item. Options come from
+  `modelOptions(runtimes, runtimeId)` — a runtime-bound dialog lists that runtime's models, an
+  unbound one the union of all online runtimes with a source suffix — and any select that can
+  change the runtime (runtime Select, agent Select in `NewTaskDialog`) must clear a picked
+  model the new runtime does not list (`modelBelongsTo`), because `/api/tasks` does not
+  validate. A stored model missing from the list is kept as an option labelled
+  `（当前值，不在列表中）` so opening the dialog never silently rewrites it.
+  Tests drive it as `click(getByRole('combobox', { name }))` → `click(await findByRole('option', { name: <label> }))`;
+  the option's accessible name is the label, the value is the selector.
 
 ## File attachments in a form (`features/tasks/useContextAttachments.ts`, since 11-28-desktop-task-attachments)
 

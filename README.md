@@ -136,6 +136,7 @@ daemon（`~/.nontica/config.yaml`，CLI 可用 `NONTICA_SERVER_URL` / `NONTICA_D
 | `poll_interval` | `5s` | HTTP claim 兜底轮询间隔 |
 | `heartbeat_interval` | `15s` | 心跳间隔 |
 | `cancel_poll_interval` | `5s` | 取消状态轮询间隔（WS 唤醒会立即补查） |
+| `models_refresh_interval` | `5m` | 重新探测 pi 模型列表的间隔 |
 | `agent_timeout` | `0` | 单任务上限，0 = 不限 |
 | `pi_executable` | `pi` | pi 可执行文件路径 |
 

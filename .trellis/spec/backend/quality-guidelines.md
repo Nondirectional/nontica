@@ -145,6 +145,48 @@ type ExecOptions struct {
 - `taskWG.Add/Done`, slot release, and `activeTasks` bookkeeping all live in the same `defer` chain so panic paths still release resources.
 - `consumeSession` listens on `runCtx.Done()` but gives `session.Result` a 10 s grace before declaring "backend did not finalize".
 
+### Runtime model list (`internal/daemon/pi_models.go`, since 11-29-agent-model-selector)
+
+- **The daemon is the only place that knows which models exist**: the list depends on the pi
+  config of the executing machine (API keys, custom providers, `~/.pi/agent/models.json`).
+  The server stores and forwards it; it never enumerates models itself.
+- Probe = one short `pi --mode rpc --no-session --offline --no-extensions` process: write
+  `{"type":"get_available_models"}` on stdin, **close stdin** (pi exits on EOF; without the
+  close it stays alive until the ctx timeout), parse stdout lines, keep the frame with
+  `type=="response" && command=="get_available_models"`, ignore everything else. 30 s ctx;
+  `cmd.Cancel` SIGKILLs the process **group** (unlike `pi.go`'s no-op `Cancel` + graceful
+  cleanup — a probe has no state to release, and the no-op let `sleep 30` run to completion);
+  a ctx watcher closes the pipes after `WaitDelay` so a group-escaped descendant holding
+  stdout cannot block the read loop forever.
+- pi emits **camelCase** (`contextWindow`, `maxTokens`); the wire/desktop shape is **snake_case**
+  (`context_window`, `max_tokens`). Decode into the private `piRPCModel` and map into
+  `protocol.RuntimeModel`; never unmarshal pi output straight into the protocol type
+  (`TestRPCModelProbeDecodesRealPiKeys` is the golden fixture for this). pi's own `error`
+  text on `success:false` beats its exit status.
+- Results are sorted by `(provider, id)` so identical input gives identical JSON; change
+  detection is a **byte comparison** of the marshalled list (`setModels`), so the list is sent
+  at most once per actual change.
+- **Reporting rides the HTTP heartbeat only** (`DaemonHeartbeatRequestPayload.Models`,
+  `omitempty`); the WS heartbeat stays models-free (design D2, one server path). The pending
+  list is handed around as raw bytes: `pendingModels() []byte` → `client.Heartbeat(…, models)`
+  → `markModelsReported(raw)` is a compare-and-set, and a **`gone` ack never marks** (the
+  server returns before writing anything, and the re-registration hands out a new runtime id
+  whose row must still receive the list). This also covers the race where the probe loop
+  stores a newer list between send and ack — the stale ack cannot clear it.
+- A failed probe logs `probe models failed` (Warn) and keeps the previous list (never wipe on
+  failure). Refresh: at startup right after registration, every `models_refresh_interval`
+  (default 5 m), and after a re-registration.
+- Server: `agent_runtime.models JSONB NOT NULL DEFAULT '[]'` (migration `005`), written by
+  `DaemonHeartbeat` only when the request carries models, then pushed with
+  `notifyRuntimeUpserted` (bypasses the 30 s heartbeat throttle — the list arrives only on
+  change, so the UI sees it immediately). `runtimeResponse.models` is **always** present,
+  `[]` = unknown (old daemon, failed probe); `decodeRuntimeModels` never returns nil.
+- Validation: `POST/PATCH /api/agents` reject a `model` that the bound runtime does not list
+  (`model must be one of the runtime's available models`), only when the runtime has model
+  info; PATCH validates the *effective* (model, runtime) pair when either changes and only
+  then. `POST /api/tasks` is deliberately **not** validated (CLI callers may pass glob / fuzzy
+  selectors); the desktop constrains the UI instead.
+
 ### Logging
 
 - Key is `task_id` / `runtime_id` (not `task`). `slog` JSON to stderr plus `~/.nontica/daemon.log`.

@@ -3,12 +3,19 @@
 // semantics are: absent = unchanged, '' = clear (text fields) / unbind
 // (runtime_id). Sending an unchanged empty model would wrongly "clear" it.
 
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { AppDialog, Button, FormField, Input, Select, SelectItem, Textarea, useToast } from '@non/ui'
 import { ApiError, getApi } from '../../api/client'
 import type { CreateAgentInput, UpdateAgentInput } from '../../api/client'
 import type { Agent, MCPServerConfig, Runtime } from '../../../../shared/protocol'
-import { runtimeLabel } from './AgentsPage'
+import {
+  INHERIT_MODEL,
+  fromModelValue,
+  modelBelongsTo,
+  modelOptions,
+  runtimeLabel,
+  toModelValue,
+} from './model-options'
 import {
   MCPServersEditor,
   MCPSwitch,
@@ -146,8 +153,31 @@ export function AgentDialog({ open, onOpenChange, agent, runtimes }: AgentDialog
     !submitting &&
     (patch === null || Object.keys(patch).length > 0)
 
+  // Model options follow the selected runtime (any online runtime when
+  // unbound). A current value the list does not know is kept as its own
+  // option so an old / hand-written selector is never silently rewritten.
+  const options = useMemo(() => modelOptions(runtimes, form.runtimeId), [runtimes, form.runtimeId])
+  const modelInOptions = options.some((o) => o.value === form.model)
+  const noModels = options.length === 0 && form.model === ''
+  // Distinguish "runtime online but has not reported a list" from "nothing
+  // to pick from at all"; the fixes are different (wait vs. start a daemon).
+  const noModelsHint =
+    form.runtimeId === '' && !runtimes.some((rt) => rt.status === 'online')
+      ? '没有在线 runtime'
+      : 'runtime 未上报模型列表'
+
   const set = <K extends keyof FormState>(key: K, value: FormState[K]): void =>
     setForm((prev) => ({ ...prev, [key]: value }))
+
+  const handleRuntimeChange = (next: string): void => {
+    setForm((prev) => ({
+      ...prev,
+      runtimeId: next,
+      // The model must belong to the runtime it runs on; drop it when the new
+      // runtime (or, unbound, the online set) does not list it.
+      model: prev.model !== '' && !modelBelongsTo(prev.model, runtimes, next) ? '' : prev.model,
+    }))
+  }
 
   const handleSubmit = (): void => {
     if (!canSubmit) return
@@ -223,13 +253,29 @@ export function AgentDialog({ open, onOpenChange, agent, runtimes }: AgentDialog
         </FormField>
 
         <div className="grid grid-cols-2 gap-4">
-          <FormField label="模型" htmlFor="agent-model" hint="provider/id；留空继承 runtime 默认">
-            <Input
+          <FormField
+            label="模型"
+            htmlFor="agent-model"
+            hint={noModels ? noModelsHint : 'provider/id；留空继承 runtime 默认'}
+          >
+            <Select
               id="agent-model"
-              value={form.model}
-              onChange={(e) => set('model', e.target.value)}
-              placeholder="openai/gpt-5"
-            />
+              searchable
+              aria-label="模型"
+              value={fromModelValue(form.model)}
+              onValueChange={(v) => set('model', toModelValue(v))}
+              disabled={noModels}
+            >
+              <SelectItem value={INHERIT_MODEL}>继承 runtime 默认</SelectItem>
+              {options.map((o) => (
+                <SelectItem key={o.value} value={o.value}>
+                  {o.label}
+                </SelectItem>
+              ))}
+              {form.model !== '' && !modelInOptions && (
+                <SelectItem value={form.model}>{`${form.model}（当前值，不在列表中）`}</SelectItem>
+              )}
+            </Select>
           </FormField>
           <FormField label="Thinking" htmlFor="agent-thinking">
             <Select
@@ -254,7 +300,7 @@ export function AgentDialog({ open, onOpenChange, agent, runtimes }: AgentDialog
               id="agent-runtime"
               aria-label="Runtime"
               value={form.runtimeId}
-              onValueChange={(v) => set('runtimeId', v)}
+              onValueChange={handleRuntimeChange}
             >
               <SelectItem value="">任意在线 runtime</SelectItem>
               {runtimes.map((rt) => (

@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"encoding/json"
 	"reflect"
 	"testing"
 
@@ -9,6 +10,48 @@ import (
 	"nontica/internal/protocol"
 	db "nontica/pkg/db/generated"
 )
+
+func TestValidateAgentModel(t *testing.T) {
+	models := []protocol.RuntimeModel{
+		{ID: "a", Provider: "p"},
+		{ID: "b", Provider: "q"},
+	}
+	raw, err := json.Marshal(models)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tests := []struct {
+		name    string
+		runtime db.AgentRuntime
+		model   string
+		wantErr bool
+	}{
+		{name: "empty model is always allowed", runtime: db.AgentRuntime{Models: raw}, model: ""},
+		{name: "nil models column is skipped", runtime: db.AgentRuntime{Models: nil}, model: "anything"},
+		{name: "empty models column is skipped", runtime: db.AgentRuntime{Models: []byte("[]")}, model: "anything"},
+		{name: "invalid models column is skipped", runtime: db.AgentRuntime{Models: []byte("not json")}, model: "anything"},
+		{name: "matching selector", runtime: db.AgentRuntime{Models: raw}, model: "p/a"},
+		{name: "matching selector second provider", runtime: db.AgentRuntime{Models: raw}, model: "q/b"},
+		{name: "bare id without provider is rejected", runtime: db.AgentRuntime{Models: raw}, model: "a", wantErr: true},
+		{name: "wrong provider is rejected", runtime: db.AgentRuntime{Models: raw}, model: "q/a", wantErr: true},
+		{name: "unknown model is rejected", runtime: db.AgentRuntime{Models: raw}, model: "p/z", wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := validateAgentModel(tt.runtime, tt.model)
+			if tt.wantErr {
+				if err == nil || err.Error() != "model must be one of the runtime's available models" {
+					t.Fatalf("err = %v, want model-must-be-one-of error", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+		})
+	}
+}
 
 func TestUpdateAgentParams(t *testing.T) {
 	tests := []struct {

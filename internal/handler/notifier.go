@@ -140,12 +140,23 @@ const runtimeHeartbeatPushInterval = 30 * time.Second
 // broadcast stream. The throttle lives on the Handler so both heartbeat
 // paths share it; a zero-value Handler initialises it lazily.
 func (h *Handler) notifyRuntimeHeartbeat(rt db.AgentRuntime) {
+	h.notifyRuntimeThrottled(rt, false)
+}
+
+// notifyRuntimeUpserted broadcasts a runtime frame immediately and resets the
+// heartbeat throttle for that runtime, so a heartbeat that follows right
+// after does not repeat the frame.
+func (h *Handler) notifyRuntimeUpserted(rt db.AgentRuntime) {
+	h.notifyRuntimeThrottled(rt, true)
+}
+
+func (h *Handler) notifyRuntimeThrottled(rt db.AgentRuntime, force bool) {
 	h.runtimePushMu.Lock()
 	if h.runtimePush == nil {
 		h.runtimePush = make(map[pgtype.UUID]runtimePushState)
 	}
 	prev, seen := h.runtimePush[rt.ID]
-	due := !seen || prev.status != rt.Status || time.Since(prev.at) >= runtimeHeartbeatPushInterval
+	due := force || !seen || prev.status != rt.Status || time.Since(prev.at) >= runtimeHeartbeatPushInterval
 	if due {
 		h.runtimePush[rt.ID] = runtimePushState{status: rt.Status, at: time.Now()}
 	}

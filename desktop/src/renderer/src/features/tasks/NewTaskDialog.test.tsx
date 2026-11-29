@@ -6,6 +6,8 @@ import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, fireEvent, cleanup, within } from '@testing-library/react'
 import { NewTaskDialog } from './NewTaskDialog'
 import { ToastProvider, ConfirmProvider } from '@non/ui'
+import { realtimeStore } from '../../store/realtime'
+import type { Agent, Runtime, RuntimeModel } from '../../../../shared/protocol'
 
 // Hoisted: vi.mock factories run before module imports.
 const { createTaskMock, bridge, toastError, toastWarning } = vi.hoisted(() => {
@@ -65,8 +67,72 @@ function renderDialog(): void {
   )
 }
 
+const gpt5: RuntimeModel = {
+  id: 'gpt-5',
+  name: 'GPT-5',
+  provider: 'openai',
+  api: 'openai-responses',
+  reasoning: true,
+  context_window: 400000,
+  max_tokens: 128000,
+}
+const auto: RuntimeModel = {
+  id: 'auto',
+  name: 'Magpie Auto',
+  provider: 'magpie',
+  api: 'openai-completions',
+  reasoning: false,
+  context_window: 128000,
+  max_tokens: 16000,
+}
+const runtimeWithModels: Runtime = {
+  id: 'rt-1',
+  daemon_id: 'd-1',
+  provider: 'pi',
+  device_name: 'macbook',
+  status: 'online',
+  max_concurrent_tasks: 2,
+  created_at: '2026-11-29T00:00:00Z',
+  models: [gpt5, auto],
+}
+/** A second online runtime sharing openai/gpt-5 → labels get a source suffix. */
+const runtimeBox: Runtime = {
+  ...runtimeWithModels,
+  id: 'rt-2',
+  device_name: 'box',
+  models: [gpt5, { ...auto, id: 'flash', name: 'Gemini Flash', context_window: 1_000_000 }],
+}
+const boundAgent: Agent = {
+  id: 'ag-1',
+  name: 'coder',
+  provider: 'pi',
+  skills: [],
+  mcp: [],
+  mcp_enabled: false,
+  runtime_id: 'rt-1',
+  max_concurrent_tasks: 1,
+  created_at: '2026-11-29T00:00:00Z',
+  updated_at: '2026-11-29T00:00:00Z',
+}
+
+function emptySnapshot(): void {
+  realtimeStore.applySnapshot({ tasks: [], runtimes: [], agents: [], issues: [] })
+}
+
+/** The model field is a searchable Select (role=combobox); options mount in a
+ * popover only while it is open. */
+function modelCombobox(): HTMLElement {
+  return screen.getByRole('combobox', { name: '模型' })
+}
+
+async function pickModel(label: string | RegExp): Promise<void> {
+  fireEvent.click(modelCombobox())
+  fireEvent.click(await screen.findByRole('option', { name: label }))
+}
+
 beforeEach(() => {
   cleanup()
+  emptySnapshot()
   createTaskMock.mockReset()
   createTaskMock.mockResolvedValue({ task_id: 't-new' })
   toastError.mockReset()
@@ -82,6 +148,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  emptySnapshot()
   window.localStorage.clear()
 })
 
@@ -118,16 +185,102 @@ describe('NewTaskDialog', () => {
     })
   })
 
-  it('carries the model field through submit', async () => {
+  it('carries the model field through submit (picked from the runtime list)', async () => {
+    realtimeStore.applySnapshot({ tasks: [], runtimes: [runtimeWithModels], agents: [], issues: [] })
     renderDialog()
     fireEvent.change(screen.getByLabelText(/任务描述/), { target: { value: 'do it' } })
     fireEvent.change(screen.getByLabelText(/工作目录/), { target: { value: '/w' } })
-    fireEvent.change(screen.getByLabelText(/模型/), { target: { value: 'magpie/auto' } })
+    await pickModel('auto · Magpie Auto · 128K')
+    expect(modelCombobox()).toHaveTextContent('auto · Magpie Auto · 128K')
     fireEvent.click(screen.getByRole('button', { name: '创建' }))
     await vi.waitFor(() => {
       expect(createTaskMock).toHaveBeenCalledTimes(1)
     })
     expect(createTaskMock.mock.calls[0][0]).toMatchObject({ prompt: 'do it', cwd: '/w', model: 'magpie/auto' })
+  })
+
+  it('model Select: "跟随 agent" is the default and sends model: ""', () => {
+    realtimeStore.applySnapshot({ tasks: [], runtimes: [runtimeWithModels], agents: [], issues: [] })
+    renderDialog()
+    expect(modelCombobox()).toHaveTextContent('跟随 agent')
+    expect(screen.getByText('provider/id')).toBeTruthy()
+    fireEvent.click(modelCombobox())
+    expect(screen.getByRole('option', { name: '跟随 agent' })).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByRole('option', { name: 'gpt-5 · 400K' })).toBeTruthy()
+    // A single online runtime → no source suffix.
+    expect(screen.queryByRole('option', { name: /macbook/ })).toBeNull()
+  })
+
+  it('model options follow the selected agent runtime', async () => {
+    realtimeStore.applySnapshot({
+      tasks: [],
+      runtimes: [runtimeWithModels, runtimeBox],
+      agents: [boundAgent],
+      issues: [],
+    })
+    renderDialog()
+    // No agent: union of online runtimes, labelled with the source runtime.
+    fireEvent.click(modelCombobox())
+    await screen.findByRole('option', { name: '跟随 agent' })
+    expect(screen.getByRole('option', { name: 'gpt-5 · 400K · macbook' })).toBeTruthy()
+    expect(screen.getByRole('option', { name: 'flash · Gemini Flash · 1.0M · box' })).toBeTruthy()
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' })
+    // Pick the agent bound to rt-1 → only rt-1's models, no suffix.
+    fireEvent.click(screen.getByRole('combobox', { name: 'Agent' }))
+    fireEvent.click(await screen.findByRole('option', { name: 'coder' }))
+    fireEvent.click(modelCombobox())
+    await screen.findByRole('option', { name: '跟随 agent' })
+    expect(screen.getByRole('option', { name: 'gpt-5 · 400K' })).toBeTruthy()
+    expect(screen.getByRole('option', { name: 'auto · Magpie Auto · 128K' })).toBeTruthy()
+    expect(screen.queryByRole('option', { name: /flash|box/ })).toBeNull()
+  })
+
+  it('switching to an agent whose runtime lacks the picked model resets to "跟随 agent"', async () => {
+    realtimeStore.applySnapshot({
+      tasks: [],
+      runtimes: [runtimeWithModels, runtimeBox],
+      agents: [boundAgent, { ...boundAgent, id: 'ag-2', name: 'boxer', runtime_id: 'rt-2' }],
+      issues: [],
+    })
+    renderDialog()
+    // Pick a model only rt-1 lists while no agent is selected (union list).
+    await pickModel('auto · Magpie Auto · 128K · macbook')
+    expect(modelCombobox()).toHaveTextContent('auto · Magpie Auto · 128K · macbook')
+    // Switch to the agent bound to rt-2, whose list has no magpie/auto.
+    fireEvent.click(screen.getByRole('combobox', { name: 'Agent' }))
+    fireEvent.click(await screen.findByRole('option', { name: 'boxer' }))
+    expect(modelCombobox()).toHaveTextContent('跟随 agent')
+    fireEvent.click(screen.getByLabelText(/任务描述/))
+    fireEvent.change(screen.getByLabelText(/任务描述/), { target: { value: 'go' } })
+    fireEvent.click(screen.getByRole('button', { name: '创建' }))
+    await vi.waitFor(() => expect(createTaskMock).toHaveBeenCalledTimes(1))
+    expect(createTaskMock.mock.calls[0][0]).toMatchObject({ agent_id: 'ag-2', model: '' })
+  })
+
+  it('keeps the picked model when the new agent runtime also lists it', async () => {
+    realtimeStore.applySnapshot({
+      tasks: [],
+      runtimes: [runtimeWithModels, runtimeBox],
+      agents: [boundAgent, { ...boundAgent, id: 'ag-2', name: 'boxer', runtime_id: 'rt-2' }],
+      issues: [],
+    })
+    renderDialog()
+    // openai/gpt-5 is on both runtimes.
+    await pickModel(/gpt-5/)
+    fireEvent.click(screen.getByRole('combobox', { name: 'Agent' }))
+    fireEvent.click(await screen.findByRole('option', { name: 'boxer' }))
+    expect(modelCombobox()).not.toHaveTextContent('跟随 agent')
+    fireEvent.change(screen.getByLabelText(/任务描述/), { target: { value: 'go' } })
+    fireEvent.click(screen.getByRole('button', { name: '创建' }))
+    await vi.waitFor(() => expect(createTaskMock).toHaveBeenCalledTimes(1))
+    expect(createTaskMock.mock.calls[0][0]).toMatchObject({ agent_id: 'ag-2', model: 'openai/gpt-5' })
+  })
+
+  it('disables the model Select when no runtime reports models', () => {
+    renderDialog()
+    expect(modelCombobox()).toBeDisabled()
+    expect(screen.getByText('暂无 runtime 上报模型列表')).toBeTruthy()
+    expect(screen.queryByText('provider/id')).toBeNull()
   })
 
   it('persists cwd to localStorage after a successful submit', async () => {

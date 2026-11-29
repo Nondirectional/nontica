@@ -108,7 +108,31 @@ func (h *Handler) DaemonHeartbeat(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to record heartbeat")
 		return
 	}
-	h.notifyRuntimeHeartbeat(row)
+
+	// The daemon sends models only when the list changed; an empty field
+	// leaves the stored list alone. The list is updated before the runtime
+	// event is broadcast so subscribers see the new models with the heartbeat.
+	// Models are written before the runtime event goes out so subscribers see
+	// the new list with the heartbeat. The push bypasses the heartbeat
+	// throttle: the list is sent only on change, so this is at most one extra
+	// frame per models_refresh_interval, and without it the UI would wait for
+	// the next throttled heartbeat (up to 30s) to learn about new models.
+	modelsUpdated := false
+	if len(req.Models) > 0 {
+		if raw, err := json.Marshal(req.Models); err == nil {
+			if err := h.DB.UpdateRuntimeModels(ctx, db.UpdateRuntimeModelsParams{Models: raw, ID: row.ID}); err != nil {
+				slog.Warn("update runtime models", "err", err, "runtime_id", req.RuntimeID)
+			} else {
+				row.Models = raw
+				modelsUpdated = true
+			}
+		}
+	}
+	if modelsUpdated {
+		h.notifyRuntimeUpserted(row)
+	} else {
+		h.notifyRuntimeHeartbeat(row)
+	}
 
 	cancelTaskIDs := make([]string, 0)
 	ids, err := h.DB.ListCancelRequestedTaskIDsByRuntime(ctx, runtimeID)

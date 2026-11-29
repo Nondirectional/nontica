@@ -126,10 +126,12 @@ func (c *Client) Register(ctx context.Context, req protocol.DaemonRegisterReques
 }
 
 // Heartbeat refreshes last_seen_at and returns pending cancellation ids.
-func (c *Client) Heartbeat(ctx context.Context, runtimeID string) (*protocol.DaemonHeartbeatAckPayload, error) {
+// models is the runtime's pi model list, sent only when it changed since the
+// last accepted heartbeat (nil = unchanged).
+func (c *Client) Heartbeat(ctx context.Context, runtimeID string, models []protocol.RuntimeModel) (*protocol.DaemonHeartbeatAckPayload, error) {
 	var out protocol.DaemonHeartbeatAckPayload
 	err := c.postJSON(ctx, "/api/daemon/heartbeat",
-		protocol.DaemonHeartbeatRequestPayload{RuntimeID: runtimeID}, &out)
+		protocol.DaemonHeartbeatRequestPayload{RuntimeID: runtimeID, Models: models}, &out)
 	if err != nil {
 		return nil, err
 	}
