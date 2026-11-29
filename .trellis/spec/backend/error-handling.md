@@ -48,6 +48,7 @@ Conversation routes (since 11-29-agent-chat, `internal/handler/conversation.go`)
 | 404 | `conversation not found` | cross-workspace or unknown id (also `project not found` on create with a `project_id`; no `project_id` at all is a valid **workspace-level** conversation since 11-30, not an error) |
 | 409 | `conversation is archived` | send to an archived conversation |
 | 409 | `conversation is busy` | a turn is queued/dispatched/running (checked under FOR UPDATE) |
+| 503 | `workspaces root is not configured on this server` | project-less turn while the server has no HOME and no `NONTICA_WORKSPACES_ROOT` (`workspaceCwd` fails); no task row is inserted |
 | 409 | `conversation has active tasks; cancel or wait for them first` | archive while busy |
 | 409 | `conversation agent no longer exists` | agent row deleted after creation |
 | 409 | `agent has %d conversation(s); archive them first` | `DELETE …/agents/{id}` with unarchived conversations |
