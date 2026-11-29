@@ -393,7 +393,8 @@ export class HumanApi {
     return body.conversations
   }
 
-  async createConversation(input: { project_id: string; agent_id?: string; title?: string }): Promise<Conversation> {
+  /** project_id null creates a project-less (workspace) conversation. */
+  async createConversation(input: { project_id: string | null; agent_id?: string; title?: string }): Promise<Conversation> {
     return this.request<Conversation>(this.wsPath('/conversations'), {
       method: 'POST',
       body: JSON.stringify({

@@ -112,9 +112,10 @@ export interface TaskContextFileView {
 export interface Task {
   id: string
   agent_id: string
-  /** Ownership columns: one workspace, one project; cwd derives from the project. */
+  /** Ownership columns: one workspace; one project except for the turns of a
+   * project-less conversation (project_id null, cwd = the workspace dir). */
   workspace_id: string
-  project_id: string
+  project_id: string | null
   runtime_id?: string | null
   source: string
   status: string
@@ -143,13 +144,14 @@ export interface Task {
   conversation_id?: string | null
 }
 
-/** A conversation: a remembered sequence of turns inside one project. Its
+/** A conversation: a remembered sequence of turns inside one project — or, when
+ * project_id is null (since 11-30), at the workspace level. Its
  * turns are ordinary tasks (conversation_id set) that share a pi session, so
  * the agent remembers earlier turns. Delete = archive (archived=true). */
 export interface Conversation {
   id: string
   workspace_id: string
-  project_id: string
+  project_id: string | null
   /** Fixed at creation: every turn runs as this agent. */
   agent_id: string
   title: string

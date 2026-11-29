@@ -68,7 +68,7 @@ function ConversationRow({
       onClick={() => onSelect(conversation.id)}
     >
       <Badge variant="neutral" dot>
-        {conversation.project_id === '' ? '项目' : '对话'}
+        {conversation.project_id === null ? '工作区' : '对话'}
       </Badge>
       {status !== null ? (
         <span className="flex shrink-0 items-center gap-1 text-xs text-fg-muted">

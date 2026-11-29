@@ -149,7 +149,7 @@ export function ConversationView({ conversation }: ConversationViewProps) {
       <header className="flex shrink-0 items-center justify-between gap-3 border-b border-border px-4 py-2">
         <div className="flex min-w-0 items-center gap-2">
           <h2 className="truncate text-sm font-medium text-fg">{conversation.title === '' ? '新对话' : conversation.title}</h2>
-          <Badge variant="neutral">{project?.name ?? '项目'}</Badge>
+          <Badge variant="neutral">{conversation.project_id === null ? '工作区对话' : (project?.name ?? '项目')}</Badge>
           <span className="shrink-0 text-xs text-fg-muted" title={conversation.updated_at}>
             {formatRelativeTime(conversation.updated_at)}
           </span>
