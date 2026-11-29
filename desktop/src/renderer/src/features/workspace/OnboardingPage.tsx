@@ -24,6 +24,11 @@ export function OnboardingPage() {
       .createWorkspace(name.trim())
       .then((ws) => {
         toast.success(`workspace「${ws.name}」已创建`)
+        // The server also broadcasts ui:workspace, but in onboarding there is
+        // no socket yet (nothing selected), so seed the store ourselves —
+        // showOnboarding is derived from useWorkspaces() and would otherwise
+        // stay true.
+        realtimeStore.upsertWorkspace(ws)
         realtimeStore.setCurrentWorkspace(ws.id)
         getApi().setWorkspaceId(ws.id)
       })

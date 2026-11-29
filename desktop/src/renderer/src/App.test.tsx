@@ -331,6 +331,44 @@ describe('App workspaces on a fresh server', () => {
     expect(screen.queryByTestId('onboarding-page')).not.toBeInTheDocument()
   })
 
+  it('leaves onboarding right after the first workspace is created', async () => {
+    // Regression: OnboardingPage used to select the new workspace without
+    // seeding the store's workspace list. showOnboarding is derived from
+    // useWorkspaces() and the list is only fetched on mount, so the page
+    // stayed on "create your first workspace" with a success toast and no
+    // navigation (no socket exists yet in onboarding, so the server's
+    // ui:workspace broadcast never arrived either).
+    realtimeStore.reset()
+    const created = { id: 'ws-new', name: '我的工作区', created_at: '2026-11-30T00:00:00Z', updated_at: '2026-11-30T00:00:00Z' }
+    fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      if (init?.method === 'POST' && url.endsWith('/api/workspaces')) {
+        return new Response(JSON.stringify(created), { status: 201 })
+      }
+      return new Response(JSON.stringify({ workspaces: [] }), { status: 200 })
+    })
+    renderApp()
+    const page = await screen.findByTestId('onboarding-page')
+    await vi.waitFor(() => {
+      expect(realtimeStore.getWorkspaces()).toEqual([])
+    })
+    const input = within(page).getByRole('textbox', { name: 'workspace 名称' })
+    fireEvent.change(input, { target: { value: created.name } })
+    fireEvent.click(within(page).getByRole('button', { name: '创建 workspace' }))
+    await vi.waitFor(() => {
+      expect(screen.queryByTestId('onboarding-page')).not.toBeInTheDocument()
+    })
+    expect(realtimeStore.getCurrentWorkspaceId()).toBe('ws-new')
+    expect(realtimeStore.getWorkspaces().map((w) => w.id)).toEqual(['ws-new'])
+    // Selection landed, so the socket for the new workspace is dialed.
+    await vi.waitFor(() => {
+      expect(connectSpies.connectRealtime).toHaveBeenCalledWith(
+        'ws://127.0.0.1:18080/api/workspaces/ws-new/ws',
+        realtimeStore,
+      )
+    })
+  })
+
   it('does not claim "no workspace" when the server cannot be reached', async () => {
     realtimeStore.reset()
     fetchMock.mockImplementation(async () => new Response(JSON.stringify({ error: 'boom' }), { status: 500 }))
