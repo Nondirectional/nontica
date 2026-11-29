@@ -127,11 +127,11 @@ func TestHandleTaskProjectlessCreatesWorkspaceDir(t *testing.T) {
 
 	var started bool
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.URL.Path == "/api/daemon/tasks/abc/start":
+		switch r.URL.Path {
+		case "/api/daemon/tasks/abc/start":
 			started = true
 			_, _ = w.Write([]byte(`{"id":"abc","status":"running"}`))
-		case r.URL.Path == "/api/daemon/tasks/abc/fail":
+		case "/api/daemon/tasks/abc/fail":
 			_, _ = w.Write([]byte(`{"id":"abc","status":"failed"}`))
 		default:
 			w.WriteHeader(http.StatusNotFound)
