@@ -265,7 +265,14 @@ make migrate / migrate-down
 make dev-up / dev-down
 make build-desktop / desktop-dev / desktop-dist   # 桌面应用
 pnpm -C desktop typecheck && pnpm -C desktop test  # 桌面应用质量门
+
+./scripts/dev.sh ui        # 一键：重编二进制 + 重启桌面端（含托管的 server / daemon），等就绪后打印状态
+./scripts/dev.sh status    # 进程 / 端口 / 健康检查 / Postgres
+./scripts/dev.sh log       # 跟踪 ~/.nontica/desktop.log（log server | daemon | ui 过滤）
+./scripts/dev.sh test|check|sqlc|migrate|db-up   # 其余见 --help
 ```
+
+脚本会自动补 PATH（Go、pnpm）并导出 `DATABASE_URL`；改了 Go 代码后 `./scripts/dev.sh ui` 即可，界面右上「重启服务」只重启进程、不重新编译。
 
 ## 目录
 
