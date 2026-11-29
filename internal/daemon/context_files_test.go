@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -228,9 +229,17 @@ func TestHandleTaskWritesContextFilesAfterStart(t *testing.T) {
 type execRecorder struct {
 	started chan struct{}
 	release chan struct{}
+
+	mu          sync.Mutex
+	cwd         string
+	sessionPath string
 }
 
-func (e *execRecorder) Execute(ctx context.Context, _ string, _ agent.ExecOptions) (*agent.Session, error) {
+func (e *execRecorder) Execute(ctx context.Context, _ string, opts agent.ExecOptions) (*agent.Session, error) {
+	e.mu.Lock()
+	e.cwd = opts.Cwd
+	e.sessionPath = opts.SessionPath
+	e.mu.Unlock()
 	close(e.started)
 	<-e.release
 	return nil, errors.New("execRecorder done")

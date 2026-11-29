@@ -175,3 +175,43 @@ func TestWritePromptFilesConversationBrief(t *testing.T) {
 		}
 	}
 }
+
+// TestWritePromptFilesProjectlessBrief pins R4: the turn of a project-less
+// conversation is told it runs in the workspace directory and gets only the
+// two tools that work without a project (never the create_issue line).
+func TestWritePromptFilesProjectlessBrief(t *testing.T) {
+	task := protocol.ClaimedTask{ID: "turn-1", Prompt: "帮我建个项目", ConversationID: "conv-1"}
+	read := func(opts briefOptions) string {
+		files, err := writePromptFiles(slog.Default(), task, opts)
+		if err != nil {
+			t.Fatalf("writePromptFiles: %v", err)
+		}
+		defer removePromptFiles(slog.Default(), files)
+		brief, err := os.ReadFile(files[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(brief)
+	}
+
+	for name, opts := range map[string]briefOptions{
+		"tools":    {conversation: true, issueTools: true, projectless: true},
+		"no tools": {conversation: true, projectless: true},
+	} {
+		brief := read(opts)
+		if !strings.Contains(brief, conversationBriefProjectless) {
+			t.Fatalf("[%s] brief must carry the project-less paragraph:\n%s", name, brief)
+		}
+		if strings.Contains(brief, conversationBriefTools) || strings.Contains(brief, "create_issue") {
+			t.Fatalf("[%s] project-less brief must not advertise create_issue:\n%s", name, brief)
+		}
+		hasTools := strings.Contains(brief, conversationBriefProjectlessTools)
+		hasNoTools := strings.Contains(brief, conversationBriefNoTools)
+		if opts.issueTools && (!hasTools || hasNoTools) {
+			t.Fatalf("[%s] brief must mention create_project / run_issue and not the no-tools notice:\n%s", name, brief)
+		}
+		if !opts.issueTools && (hasTools || !hasNoTools) {
+			t.Fatalf("[%s] brief must carry the no-tools notice and not the tools line:\n%s", name, brief)
+		}
+	}
+}

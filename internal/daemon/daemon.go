@@ -621,6 +621,24 @@ func (d *Daemon) handleTask(ctx context.Context, task protocol.ClaimedTask) {
 		return
 	}
 
+	// The turn of a project-less conversation (since 11-30) runs in the
+	// workspace directory the server derived; nobody creates that directory
+	// for the user, so the daemon does — only for tasks without a project, and
+	// only the path the server sent.
+	if task.ProjectID == "" && task.ConversationID != "" {
+		if mkErr := os.MkdirAll(workDir, 0o755); mkErr != nil {
+			taskLog.Error("create workspace dir failed", "cwd", workDir, "error", mkErr)
+			d.reportTerminal(ctx, terminalReportKindFail, task.ID, d.interruptedFailure(
+				ctx, task.ID, taskLog,
+				"create workspace dir: "+mkErr.Error(),
+				"agent_error",
+				workDir,
+				"",
+			))
+			return
+		}
+	}
+
 	// Since 11-29-workspace-project the cwd is a project's root_path, whose
 	// existence the server deliberately does not check (it may run on another
 	// machine than the runtime). Fail here with a message that names the
@@ -641,7 +659,11 @@ func (d *Daemon) handleTask(ctx context.Context, task protocol.ClaimedTask) {
 	// Decided here, before the brief is written: whether the issue-tools
 	// extension will be injected below (conversation turn + human token).
 	issueToolsEnabled := task.ConversationID != "" && strings.TrimSpace(d.cfg.HumanToken) != ""
-	promptFiles, err := writePromptFiles(taskLog, task, briefOptions{conversation: task.ConversationID != "", issueTools: issueToolsEnabled})
+	promptFiles, err := writePromptFiles(taskLog, task, briefOptions{
+		conversation: task.ConversationID != "",
+		issueTools:   issueToolsEnabled,
+		projectless:  task.ConversationID != "" && task.ProjectID == "",
+	})
 	if err != nil {
 		taskLog.Error("write task prompt files failed", "error", err)
 		d.reportTerminal(ctx, terminalReportKindFail, task.ID, d.interruptedFailure(

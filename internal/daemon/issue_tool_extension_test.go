@@ -111,3 +111,33 @@ func TestExtensionPaths(t *testing.T) {
 		t.Fatalf("extensionPaths = %#v", got)
 	}
 }
+
+// TestIssueToolExtensionProjectless pins R4: a project-less conversation gets
+// run_issue and create_project only — create_issue needs a project_id the
+// conversation does not have, so registering it would only produce 400s.
+func TestIssueToolExtensionProjectless(t *testing.T) {
+	src := issueToolExtensionBody(IssueToolConfig{
+		ServerURL:      "http://127.0.0.1:18080",
+		Token:          "t",
+		WorkspaceID:    "ws-1",
+		ProjectID:      "",
+		ProjectRoot:    "/home/u/.nontica/workspaces/ws-1",
+		ConversationID: "cv-1",
+		AgentID:        "ag-1",
+	})
+	for _, want := range []string{`name: 'run_issue',`, `name: 'create_project',`, `const projectId = "";`} {
+		if !strings.Contains(src, want) {
+			t.Fatalf("project-less extension lacks %s", want)
+		}
+	}
+	if strings.Contains(src, `name: 'create_issue'`) {
+		t.Fatal("project-less extension must not register create_issue")
+	}
+	// A project-bound conversation still gets all three.
+	withProject := issueToolExtensionBody(IssueToolConfig{ProjectID: "pr-1"})
+	for _, want := range []string{`name: 'create_issue',`, `name: 'run_issue',`, `name: 'create_project',`} {
+		if !strings.Contains(withProject, want) {
+			t.Fatalf("project-bound extension lacks %s", want)
+		}
+	}
+}

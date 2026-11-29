@@ -23,12 +23,22 @@ const taskBriefHeader = "You are an agent scheduled by nontica. Work only inside
 // Two variants: the tools line is only true when the issue-tools extension is
 // actually injected (daemon has a human token), so the model never reaches
 // for a tool it does not have — and is told why when it has none.
+// A project-less conversation (since 11-30-projectless-conversation) adds
+// its own paragraph: there is no project to file issues against, so the tool
+// line names only create_project / run_issue and tells the agent where it
+// runs.
 const (
 	conversationBriefPrefix = `[对话模式] 你正在和用户进行多轮对话（同一会话的后续消息会沿用本次的 pi session，请保持上下文连贯）。这不是一次性的调度任务：直接回答用户，不要以"任务完成"收尾。`
 	conversationBriefTools  = `
 可用工具：create_issue（把对话中冒出的工作登记为当前项目的 issue）、run_issue（立即派发某个 issue 的一次运行）、create_project（在本工作区新建一个项目：名称 + 绝对路径的代码目录，可附项目指令；新项目不会切换当前对话，要它干活请到新项目下新开对话）。用户明确要求「记下来 / 建个 issue / 跑一下 / 新建项目」时使用它们；日常问答不要调用。`
 	conversationBriefNoTools = `
 本次对话没有配置 issue / 项目工具（daemon 未设置 human_token）：用户要求建 issue、运行 issue 或新建项目时，直接说明你无法操作，请用户在界面里手动创建。`
+
+	// Project-less conversation (the workspace has no project yet).
+	conversationBriefProjectless = `
+当前对话不属于任何项目，工作目录是本工作区的默认目录（不要在这里创建代码工程；用户想建项目时用 create_project，建好后告诉用户到新项目下新开一个对话）。`
+	conversationBriefProjectlessTools = `
+可用工具：create_project（在本工作区新建一个项目：名称 + 绝对路径的代码目录，可附项目指令；新项目不会切换当前对话，建好后告诉用户到新项目下新开对话）、run_issue（立即派发某个 issue 的一次运行，issue 总是属于某个项目）。用户明确要求「新建项目 / 跑一下某个 issue」时使用它们；日常问答不要调用。`
 )
 
 // briefOptions carries the decisions made before the brief is written that
@@ -38,6 +48,10 @@ type briefOptions struct {
 	conversation bool
 	// issueTools is set only when the issue-tools extension will be injected.
 	issueTools bool
+	// projectless is set for the turn of a conversation without a project:
+	// the brief then names the workspace directory and only the two tools
+	// that make sense without a project.
+	projectless bool
 }
 
 // writePromptFiles materializes the task brief and the agent instruction as
@@ -91,6 +105,12 @@ func writePromptFiles(logger *slog.Logger, task protocol.ClaimedTask, opts brief
 func taskBrief(task protocol.ClaimedTask, opts briefOptions) string {
 	if task.ConversationID == "" {
 		return taskBriefHeader
+	}
+	if opts.projectless {
+		if opts.issueTools {
+			return conversationBriefPrefix + conversationBriefProjectless + conversationBriefProjectlessTools
+		}
+		return conversationBriefPrefix + conversationBriefProjectless + conversationBriefNoTools
 	}
 	if opts.issueTools {
 		return conversationBriefPrefix + conversationBriefTools
