@@ -77,11 +77,13 @@ func TestConversationCRUD(t *testing.T) {
 	_, q, router := newUIHandler(t, pool, notifier)
 	env := seedEnv(t, q, 4, 4)
 
-	// Missing project_id → 400.
-	rec := postJSON(t, router, wsPrefix(env)+"/conversations", `{"title":"x"}`)
-	requireStatus(t, rec, http.StatusBadRequest)
-	if body := rec.Body.String(); !strings.Contains(body, "project_id is required") {
-		t.Fatalf("body = %s", body)
+	// A missing project_id is a project-less conversation since
+	// 11-30-projectless-conversation (covered by TestCreateConversationProjectless);
+	// a malformed one is still a 400.
+	rec := postJSON(t, router, wsPrefix(env)+"/conversations", `{"title":"no project"}`)
+	requireStatus(t, rec, http.StatusCreated)
+	if conv := decodeBody[conversationResponse](t, rec); conv.ProjectID != nil {
+		t.Fatalf("project-less create must answer project_id null, got %v", conv.ProjectID)
 	}
 	// Malformed project_id → 400.
 	rec = postJSON(t, router, wsPrefix(env)+"/conversations", `{"project_id":"nope"}`)
@@ -104,8 +106,8 @@ func TestConversationCRUD(t *testing.T) {
 
 	// Happy path without title → auto title on first message.
 	conv := newConversation(t, router, env, "")
-	if conv.ProjectID != uuidString(env.Project.ID) || conv.WorkspaceID != uuidString(env.WS.ID) {
-		t.Fatalf("ownership = %s/%s", conv.ProjectID, conv.WorkspaceID)
+	if conv.ProjectID == nil || *conv.ProjectID != uuidString(env.Project.ID) || conv.WorkspaceID != uuidString(env.WS.ID) {
+		t.Fatalf("ownership = %v/%s", conv.ProjectID, conv.WorkspaceID)
 	}
 	if conv.Archived {
 		t.Fatal("fresh conversation reported archived")
@@ -126,9 +128,13 @@ func TestConversationCRUD(t *testing.T) {
 	listed := decodeBody[struct {
 		Conversations []conversationResponse `json:"conversations"`
 	}](t, rec)
-	if len(listed.Conversations) != 1 || listed.Conversations[0].ID != conv.ID {
+	// The project-less row created at the start is listed too; the newest
+	// (project-bound) one comes first.
+	if len(listed.Conversations) != 2 || listed.Conversations[0].ID != conv.ID || listed.Conversations[1].ProjectID != nil {
 		t.Fatalf("listed = %+v", listed.Conversations)
 	}
+	// Project filter: this project → 1 (the project-less row is excluded by a
+	// project filter), other project → 0.
 	// Project filter: this project → 1, other project → 0.
 	rec = getJSON(t, router, wsPrefix(env)+"/conversations?project_id="+uuidString(env.Project.ID))
 	requireStatus(t, rec, http.StatusOK)
@@ -170,8 +176,8 @@ func TestConversationCRUD(t *testing.T) {
 	requireStatus(t, rec, http.StatusOK)
 	if n := len(decodeBody[struct {
 		Conversations []conversationResponse `json:"conversations"`
-	}](t, rec).Conversations); n != 0 {
-		t.Fatalf("archived row still listed: %d", n)
+	}](t, rec).Conversations); n != 1 { // the project-less row from the start stays
+		t.Fatalf("archived row still listed: %d (want 1 = the project-less one)", n)
 	}
 	rec = getJSON(t, router, wsPrefix(env)+"/conversations/"+conv.ID)
 	requireStatus(t, rec, http.StatusOK)
@@ -212,8 +218,8 @@ func TestSendMessage(t *testing.T) {
 	if task.ConversationID == nil || *task.ConversationID != conv.ID {
 		t.Fatalf("conversation_id = %v", task.ConversationID)
 	}
-	if task.ProjectID != uuidString(env.Project.ID) || task.WorkspaceID != uuidString(env.WS.ID) {
-		t.Fatalf("ownership = %s/%s", task.ProjectID, task.WorkspaceID)
+	if task.ProjectID == nil || *task.ProjectID != uuidString(env.Project.ID) || task.WorkspaceID != uuidString(env.WS.ID) {
+		t.Fatalf("ownership = %v/%s", task.ProjectID, task.WorkspaceID)
 	}
 	if task.Cwd != env.Project.RootPath {
 		t.Fatalf("cwd = %q, want %q", task.Cwd, env.Project.RootPath)
@@ -507,5 +513,159 @@ func TestClaimCarriesConversationID(t *testing.T) {
 	}
 	if got[0].ConversationID != "" {
 		t.Fatalf("plain task conversation_id = %q", got[0].ConversationID)
+	}
+}
+
+// TestProjectlessTriggerSemantics pins the 010 trigger contract: a
+// project-less conversation may only take project-less tasks, a project-bound
+// conversation only tasks of its own project, and the mixed pairs are
+// rejected by the DB itself.
+func TestProjectlessTriggerSemantics(t *testing.T) {
+	pool := newTestPool(t)
+	q := db.New(pool)
+	env := seedEnv(t, q, 4, 4)
+	ctx := context.Background()
+
+	convNone, err := q.CreateConversation(ctx, db.CreateConversationParams{
+		WorkspaceID: env.WS.ID,
+		AgentID:     env.Agent.ID,
+		Title:       "project-less",
+	})
+	if err != nil {
+		t.Fatalf("create project-less conversation: %v", err)
+	}
+	convProj, err := q.CreateConversation(ctx, db.CreateConversationParams{
+		WorkspaceID: env.WS.ID,
+		ProjectID:   env.Project.ID,
+		AgentID:     env.Agent.ID,
+		Title:       "project-bound",
+	})
+	if err != nil {
+		t.Fatalf("create project-bound conversation: %v", err)
+	}
+
+	task := func(projectID pgtype.UUID, conversationID pgtype.UUID) error {
+		_, err := q.CreateTask(ctx, db.CreateTaskParams{
+			AgentID:        env.Agent.ID,
+			Source:         "api",
+			Prompt:         "trigger probe",
+			Cwd:            "/tmp/nontica-trigger-probe",
+			ProjectID:      projectID,
+			WorkspaceID:    env.WS.ID,
+			ConversationID: conversationID,
+		})
+		return err
+	}
+
+	// (a) both NULL, (b) both set to the same project: pass.
+	if err := task(pgtype.UUID{}, convNone.ID); err != nil {
+		t.Fatalf("project-less task in project-less conversation should pass: %v", err)
+	}
+	if err := task(env.Project.ID, convProj.ID); err != nil {
+		t.Fatalf("project task in its own conversation should pass: %v", err)
+	}
+	// (c) mixed pairs: rejected by assert_task_conversation_project.
+	for name, pair := range map[string][2]pgtype.UUID{
+		"project-less task in project-bound conversation": {pgtype.UUID{}, convProj.ID},
+		"project task in project-less conversation":       {env.Project.ID, convNone.ID},
+	} {
+		err := task(pair[0], pair[1])
+		if err == nil || !strings.Contains(err.Error(), "task conversation_id does not belong to task project_id") {
+			t.Fatalf("%s: expected trigger error, got %v", name, err)
+		}
+	}
+}
+
+// TestCreateConversationProjectless pins AC2/R3: without project_id the
+// conversation is created in the workspace (project_id null), the agent is
+// the workspace agent (the project-default level is skipped), and the
+// malformed / unknown / foreign project ids keep their 400 / 404 / 404.
+func TestCreateConversationProjectless(t *testing.T) {
+	pool := newTestPool(t)
+	notifier := &fakeNotifier{}
+	_, q, router := newUIHandler(t, pool, notifier)
+	env := seedEnv(t, q, 4, 4)
+
+	for name, body := range map[string]string{
+		"absent": `{"title":"workspace chat"}`,
+		"null":   `{"project_id":null,"title":"workspace chat"}`,
+		"empty":  `{"project_id":"","title":"workspace chat"}`,
+	} {
+		rec := postJSON(t, router, wsPrefix(env)+"/conversations", body)
+		requireStatus(t, rec, http.StatusCreated)
+		conv := decodeBody[conversationResponse](t, rec)
+		if conv.ProjectID != nil || conv.WorkspaceID != uuidString(env.WS.ID) || conv.Title != "workspace chat" {
+			t.Fatalf("%s: conv = %+v", name, conv)
+		}
+		if conv.AgentID == "" {
+			t.Fatalf("%s: agent_id empty", name)
+		}
+	}
+	// Every spelling resolved the same agent: the workspace agent (lazily
+	// created), because there is no project to carry a default.
+	nino, err := q.GetAgentBySystemKey(context.Background(), db.GetAgentBySystemKeyParams{
+		WorkspaceID: env.WS.ID,
+		SystemKey:   pgtype.Text{String: NinoSystemKey, Valid: true},
+	})
+	if err != nil {
+		t.Fatalf("nino: %v", err)
+	}
+	rec := getJSON(t, router, wsPrefix(env)+"/conversations")
+	requireStatus(t, rec, http.StatusOK)
+	listed := decodeBody[struct {
+		Conversations []conversationResponse `json:"conversations"`
+	}](t, rec).Conversations
+	if len(listed) != 3 {
+		t.Fatalf("listed %d, want 3", len(listed))
+	}
+	for _, c := range listed {
+		if c.ProjectID != nil || c.AgentID != uuidString(nino.ID) {
+			t.Fatalf("listed conv = %+v, want project-less with nino %s", c, uuidString(nino.ID))
+		}
+	}
+	// A project filter never matches a project-less conversation.
+	rec = getJSON(t, router, wsPrefix(env)+"/conversations?project_id="+uuidString(env.Project.ID))
+	requireStatus(t, rec, http.StatusOK)
+	if n := len(decodeBody[struct {
+		Conversations []conversationResponse `json:"conversations"`
+	}](t, rec).Conversations); n != 0 {
+		t.Fatalf("project filter listed %d project-less rows", n)
+	}
+	// Malformed project_id → 400; unknown → 404 (unchanged).
+	rec = postJSON(t, router, wsPrefix(env)+"/conversations", `{"project_id":"nope"}`)
+	requireStatus(t, rec, http.StatusBadRequest)
+	rec = postJSON(t, router, wsPrefix(env)+"/conversations",
+		fmt.Sprintf(`{"project_id":%q}`, uuid.NewString()))
+	requireStatus(t, rec, http.StatusNotFound)
+}
+
+// TestSendMessageProjectlessCwd pins AC3: a turn of a project-less
+// conversation is a task with project_id NULL whose cwd is the workspace
+// directory the server derives — not a project root.
+func TestSendMessageProjectlessCwd(t *testing.T) {
+	pool := newTestPool(t)
+	_, q, router := newUIHandler(t, pool, &fakeNotifier{})
+	env := seedEnv(t, q, 4, 4)
+
+	rec := postJSON(t, router, wsPrefix(env)+"/conversations", `{"title":"no project"}`)
+	requireStatus(t, rec, http.StatusCreated)
+	conv := decodeBody[conversationResponse](t, rec)
+
+	rec = postJSON(t, router, wsPrefix(env)+"/conversations/"+conv.ID+"/messages", `{"prompt":"你好"}`)
+	requireStatus(t, rec, http.StatusCreated)
+	task := decodeBody[taskResponse](t, rec)
+	if task.ProjectID != nil {
+		t.Fatalf("task project_id = %v, want null", task.ProjectID)
+	}
+	wantCwd := workspaceCwd(env.WS.ID)
+	if task.Cwd != wantCwd {
+		t.Fatalf("task cwd = %q, want workspace dir %q", task.Cwd, wantCwd)
+	}
+	row, err := q.GetTask(context.Background(), parseUUIDMust(t, task.ID))
+	if err != nil {
+		t.Fatalf("get task: %v", err)
+	}
+	if row.ProjectID.Valid || row.Cwd != wantCwd {
+		t.Fatalf("row = project %v cwd %q", row.ProjectID, row.Cwd)
 	}
 }

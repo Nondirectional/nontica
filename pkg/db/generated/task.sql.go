@@ -279,7 +279,9 @@ type CreateTaskParams struct {
 // Queries for the task table and its state machine.
 // Derived from Multica (https://github.com/multica-ai/multica),
 // pkg/db/queries/agent.sql ClaimAgentTask.
-// cwd is a derived snapshot of project.root_path, and workspace_id the
+// project_id is NULL only for the turn tasks of a project-less
+// conversation (11-30-projectless-conversation); cwd is a derived snapshot of
+// project.root_path — or the workspace directory in that case — and workspace_id the
 // project's own: the handler reads the project in the same transaction and
 // fills both. The consistency trigger task_project_workspace_check rejects a
 // mismatched pair at the DB level. conversation_id is set only for chat turns

@@ -122,7 +122,7 @@ func (h *Handler) CreateTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	agent, ok := h.resolveAgentForTask(ctx, w, ws.ID, req.AgentID, project)
+	agent, ok := h.resolveAgentForTask(ctx, w, ws.ID, req.AgentID, &project)
 	if !ok {
 		return
 	}
@@ -161,7 +161,11 @@ func (h *Handler) CreateTask(w http.ResponseWriter, r *http.Request) {
 // (400 when it belongs to another one); otherwise the project's default
 // agent; otherwise the workspace agent (system_key 'nino'), created on first
 // use. The response is written when ok is false.
-func (h *Handler) resolveAgentForTask(ctx context.Context, w http.ResponseWriter, workspaceID pgtype.UUID, rawID string, project db.Project) (db.Agent, bool) {
+// resolveAgentForTask picks the agent a new task / conversation runs with:
+// explicit id → the project's default agent → the workspace agent (Nino).
+// project is nil for a project-less conversation; the default-agent level is
+// then skipped because there is no project to carry one.
+func (h *Handler) resolveAgentForTask(ctx context.Context, w http.ResponseWriter, workspaceID pgtype.UUID, rawID string, project *db.Project) (db.Agent, bool) {
 	if rawID != "" {
 		id, err := parseUUID(rawID)
 		if err != nil {
@@ -179,7 +183,7 @@ func (h *Handler) resolveAgentForTask(ctx context.Context, w http.ResponseWriter
 		}
 		return agent, true
 	}
-	if project.DefaultAgentID.Valid {
+	if project != nil && project.DefaultAgentID.Valid {
 		agent, err := h.DB.GetAgent(ctx, project.DefaultAgentID)
 		if errors.Is(err, pgx.ErrNoRows) {
 			// The default agent was deleted after the project was written;

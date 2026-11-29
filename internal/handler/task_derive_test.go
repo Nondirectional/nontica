@@ -63,8 +63,8 @@ func TestCreateTaskDerivesFromProject(t *testing.T) {
 	if created.Cwd != env.Project.RootPath {
 		t.Fatalf("cwd = %q, want root_path %q", created.Cwd, env.Project.RootPath)
 	}
-	if created.ProjectID != uuidString(env.Project.ID) || created.WorkspaceID != uuidString(env.WS.ID) {
-		t.Fatalf("project/workspace = %s/%s", created.ProjectID, created.WorkspaceID)
+	if created.ProjectID == nil || *created.ProjectID != uuidString(env.Project.ID) || created.WorkspaceID != uuidString(env.WS.ID) {
+		t.Fatalf("project/workspace = %v/%s", created.ProjectID, created.WorkspaceID)
 	}
 	// Agent priority 3: the workspace agent (Nino lazy-created).
 	_, ninoID := bootstrapNinoForWS(t, router, uuidString(env.WS.ID))

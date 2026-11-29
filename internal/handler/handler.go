@@ -312,10 +312,12 @@ type taskResponse struct {
 	ID      string `json:"id"`
 	AgentID string `json:"agent_id"`
 	// WorkspaceID / ProjectID are the ownership columns: every task lives in
-	// exactly one workspace under exactly one project, and clients filter by
-	// both instead of joining project rows.
+	// exactly one workspace, and — except for the turns of a project-less
+	// conversation (since 11-30-projectless-conversation, project_id null) —
+	// under exactly one project; clients filter by both instead of joining
+	// project rows.
 	WorkspaceID   string  `json:"workspace_id"`
-	ProjectID     string  `json:"project_id"`
+	ProjectID     *string `json:"project_id"`
 	RuntimeID     *string `json:"runtime_id,omitempty"`
 	Source        string  `json:"source"`
 	Status        string  `json:"status"`
@@ -349,7 +351,7 @@ func newTaskResponse(t db.Task) taskResponse {
 		ID:                uuidString(t.ID),
 		AgentID:           uuidString(t.AgentID),
 		WorkspaceID:       uuidString(t.WorkspaceID),
-		ProjectID:         uuidString(t.ProjectID),
+		ProjectID:         uuidPtr(t.ProjectID),
 		RuntimeID:         uuidPtr(t.RuntimeID),
 		Source:            t.Source,
 		Status:            t.Status,

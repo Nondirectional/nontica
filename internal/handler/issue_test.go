@@ -276,8 +276,8 @@ func TestIssueRunInheritsIssueDefaults(t *testing.T) {
 	if run.Cwd != env.Project.RootPath {
 		t.Fatalf("run cwd = %s, want %s", run.Cwd, env.Project.RootPath)
 	}
-	if run.ProjectID != uuidString(env.Project.ID) {
-		t.Fatalf("run project_id = %q, want the issue's project", run.ProjectID)
+	if run.ProjectID == nil || *run.ProjectID != uuidString(env.Project.ID) {
+		t.Fatalf("run project_id = %v, want the issue's project", run.ProjectID)
 	}
 	if len(run.ContextFiles) != 1 || run.ContextFiles[0].Path != "notes.md" {
 		t.Fatalf("run context_files = %+v, want inherited notes.md", run.ContextFiles)

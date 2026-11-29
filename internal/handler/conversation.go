@@ -36,9 +36,11 @@ const (
 type conversationResponse struct {
 	ID          string `json:"id"`
 	WorkspaceID string `json:"workspace_id"`
-	ProjectID   string `json:"project_id"`
-	AgentID     string `json:"agent_id"`
-	Title       string `json:"title"`
+	// ProjectID is nil for a project-less (workspace) conversation (since
+	// 11-30-projectless-conversation); its turns run in the workspace directory.
+	ProjectID *string `json:"project_id"`
+	AgentID   string  `json:"agent_id"`
+	Title     string  `json:"title"`
 	// Archived is false in every list row (archived conversations are not
 	// listed) and true only when an archived conversation is read by id.
 	Archived  bool   `json:"archived"`
@@ -50,7 +52,7 @@ func newConversationResponse(c db.Conversation) conversationResponse {
 	return conversationResponse{
 		ID:          uuidString(c.ID),
 		WorkspaceID: uuidString(c.WorkspaceID),
-		ProjectID:   uuidString(c.ProjectID),
+		ProjectID:   uuidPtr(c.ProjectID),
 		AgentID:     uuidString(c.AgentID),
 		Title:       c.Title,
 		Archived:    c.ArchivedAt.Valid,
@@ -60,6 +62,9 @@ func newConversationResponse(c db.Conversation) conversationResponse {
 }
 
 type createConversationRequest struct {
+	// ProjectID empty (absent, null or "") creates a project-less
+	// conversation: the agent resolution skips the project default level and
+	// every turn runs in the workspace directory.
 	ProjectID string `json:"project_id"`
 	AgentID   string `json:"agent_id"`
 	Title     string `json:"title"`
@@ -141,14 +146,14 @@ func (h *Handler) CreateConversation(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &req) {
 		return
 	}
-	if req.ProjectID == "" {
-		writeError(w, http.StatusBadRequest, "project_id is required")
-		return
-	}
-	projectID, err := parseUUID(req.ProjectID)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "project_id must be a UUID")
-		return
+	var projectID pgtype.UUID
+	if req.ProjectID != "" {
+		id, err := parseUUID(req.ProjectID)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "project_id must be a UUID")
+			return
+		}
+		projectID = id
 	}
 	req.Title = strings.TrimSpace(req.Title)
 	if utf8.RuneCountInString(req.Title) > conversationTitleMax {
@@ -166,16 +171,21 @@ func (h *Handler) CreateConversation(w http.ResponseWriter, r *http.Request) {
 	q := db.New(tx)
 
 	// FOR SHARE keeps the project row alive until the insert commits (same
-	// reason as the task create path); a cross-workspace id is a 404.
-	project, err := q.GetProjectForShare(ctx, projectID)
-	if errors.Is(err, pgx.ErrNoRows) || (err == nil && project.WorkspaceID != ws.ID) {
-		// A foreign project is indistinguishable from a missing one (404).
-		writeError(w, http.StatusNotFound, "project not found")
-		return
-	}
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to load project")
-		return
+	// reason as the task create path); a cross-workspace id is a 404. A
+	// project-less conversation skips the lookup: there is no row to lock.
+	var project *db.Project
+	if projectID.Valid {
+		row, shareErr := q.GetProjectForShare(ctx, projectID)
+		if errors.Is(shareErr, pgx.ErrNoRows) || (shareErr == nil && row.WorkspaceID != ws.ID) {
+			// A foreign project is indistinguishable from a missing one (404).
+			writeError(w, http.StatusNotFound, "project not found")
+			return
+		}
+		if shareErr != nil {
+			writeError(w, http.StatusInternalServerError, "failed to load project")
+			return
+		}
+		project = &row
 	}
 
 	agent, ok := h.resolveAgentForTask(ctx, w, ws.ID, req.AgentID, project)
@@ -430,21 +440,28 @@ func (h *Handler) SendMessage(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to load conversation agent")
 		return
 	}
-	project, err := q.GetProjectForShare(ctx, conv.ProjectID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		writeError(w, http.StatusNotFound, "project not found")
-		return
-	}
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to load project")
-		return
+	// A project-bound turn runs in the project's root (FOR SHARE keeps the row
+	// alive until the insert commits); a project-less turn runs in the
+	// workspace directory the server derives itself.
+	cwd := workspaceCwd(ws.ID)
+	if conv.ProjectID.Valid {
+		project, shareErr := q.GetProjectForShare(ctx, conv.ProjectID)
+		if errors.Is(shareErr, pgx.ErrNoRows) {
+			writeError(w, http.StatusNotFound, "project not found")
+			return
+		}
+		if shareErr != nil {
+			writeError(w, http.StatusInternalServerError, "failed to load project")
+			return
+		}
+		cwd = project.RootPath
 	}
 
 	task, err := q.CreateTask(ctx, db.CreateTaskParams{
 		AgentID:        conv.AgentID,
 		Source:         "api",
 		Prompt:         prompt,
-		Cwd:            project.RootPath,
+		Cwd:            cwd,
 		Model:          pgtype.Text{String: req.Model, Valid: req.Model != ""},
 		ThinkingLevel:  pgtype.Text{String: req.ThinkingLevel, Valid: req.ThinkingLevel != ""},
 		ProjectID:      conv.ProjectID,

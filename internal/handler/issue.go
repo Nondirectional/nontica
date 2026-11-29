@@ -485,7 +485,7 @@ func (h *Handler) CreateIssueRun(w http.ResponseWriter, r *http.Request) {
 	if agentRaw == "" && issue.DefaultAgentID.Valid {
 		agentRaw = uuidString(issue.DefaultAgentID)
 	}
-	agent, ok := h.resolveAgentForTask(ctx, w, ws.ID, agentRaw, project)
+	agent, ok := h.resolveAgentForTask(ctx, w, ws.ID, agentRaw, &project)
 	if !ok {
 		return
 	}

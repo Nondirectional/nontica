@@ -3,13 +3,15 @@
 -- pkg/db/queries/agent.sql ClaimAgentTask.
 
 -- name: CreateTask :one
--- cwd is a derived snapshot of project.root_path, and workspace_id the
+-- project_id is NULL only for the turn tasks of a project-less
+-- conversation (11-30-projectless-conversation); cwd is a derived snapshot of
+-- project.root_path — or the workspace directory in that case — and workspace_id the
 -- project's own: the handler reads the project in the same transaction and
 -- fills both. The consistency trigger task_project_workspace_check rejects a
 -- mismatched pair at the DB level. conversation_id is set only for chat turns
 -- (since 009); task_conversation_project_check rejects a cross-project link.
 INSERT INTO task (agent_id, source, priority, prompt, cwd, model, thinking_level, context_files, issue_id, project_id, workspace_id, conversation_id)
-VALUES (@agent_id, @source, @priority, @prompt, @cwd, @model, @thinking_level, sqlc.narg('context_files'), sqlc.narg('issue_id'), @project_id, @workspace_id, sqlc.narg('conversation_id'))
+VALUES (@agent_id, @source, @priority, @prompt, @cwd, @model, @thinking_level, sqlc.narg('context_files'), sqlc.narg('issue_id'), sqlc.narg('project_id'), @workspace_id, sqlc.narg('conversation_id'))
 RETURNING *;
 
 -- name: GetTask :one
