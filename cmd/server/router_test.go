@@ -60,3 +60,40 @@ func TestWorkspaceRoutesStillNeedAuth(t *testing.T) {
 		}
 	}
 }
+
+// TestWorkspaceWebSocketAcceptsQueryToken pins the browser dial path: the UI's
+// WebSocket cannot send an Authorization header, so the workspace socket must
+// accept the token as ?token= (and still 401 without any). The socket used to
+// sit inside the HumanAuth group, whose header-only check rejected every
+// browser dial once a human_token was configured — the UI then sat on
+// 「重连中」forever.
+func TestWorkspaceWebSocketAcceptsQueryToken(t *testing.T) {
+	r := router(&handler.Handler{}, config.Config{HumanToken: "secret"})
+	ws := "11111111-1111-4111-8111-111111111111"
+	upgrade := func(url string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, url, nil)
+		req.Header.Set("Connection", "Upgrade")
+		req.Header.Set("Upgrade", "websocket")
+		req.Header.Set("Sec-WebSocket-Version", "13")
+		req.Header.Set("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==")
+		r.ServeHTTP(rec, req)
+		return rec
+	}
+	// Without any token the two auth layers must reject (401), never fall
+	// through to the workspace lookup (which would answer 404 for an unknown id).
+	if rec := upgrade("/api/workspaces/" + ws + "/ws"); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("ws without token: got %d, want 401", rec.Code)
+	}
+	// With the token as a query parameter both auth layers pass. The test
+	// Handler has no DB, so RequireWorkspace's lookup is recovered into a 500
+	// (not an auth rejection) — anything but 401 proves the dial got past the
+	// header-only HumanAuth that used to guard this route.
+	if rec := upgrade("/api/workspaces/" + ws + "/ws?token=secret"); rec.Code == http.StatusUnauthorized {
+		t.Fatalf("ws with ?token: still rejected by auth: %d %s", rec.Code, rec.Body.String())
+	}
+	// A wrong token is rejected.
+	if rec := upgrade("/api/workspaces/" + ws + "/ws?token=wrong"); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("ws with wrong ?token: got %d, want 401", rec.Code)
+	}
+}

@@ -109,9 +109,14 @@ func router(h *handler.Handler, cfg config.Config) http.Handler {
 	// Human-side WebSocket. HumanAuthWS instead of HumanAuth: browser
 	// WebSocket clients cannot set the Authorization header, so a configured
 	// token may arrive as ?token=. Lives outside the human group because chi
-	// middleware is per-group. The route moved under /api/workspaces/{wid}
-	// (11-29-workspace-project): the socket receives only that workspace's
-	// entity frames.
+	// middleware is per-group — and it must stay outside: the group's
+	// HumanAuth only reads the Authorization header and would reject every
+	// browser dial before HumanAuthWS could look at ?token= (regression fixed
+	// 2026-11-30: the UI sat on「重连中」forever once a human_token was set).
+	// The route lives under /api/workspaces/{wid} (11-29-workspace-project):
+	// the socket receives only that workspace's entity frames.
+	r.With(appmw.HumanCORS(), appmw.HumanAuthWS(cfg.HumanToken), h.RequireWorkspace).
+		Get("/api/workspaces/{workspace_id}/ws", h.UIWebSocket)
 
 	// Human API. HUMAN_TOKEN is optional (empty disables the check) only while
 	// the listener is loopback — config.Load rejects any other BIND_ADDR without
@@ -141,9 +146,6 @@ func router(h *handler.Handler, cfg config.Config) http.Handler {
 		// and stores the row in the request context for every handler.
 		r.Route("/api/workspaces/{workspace_id}", func(r chi.Router) {
 			r.Use(h.RequireWorkspace)
-
-			// The workspace socket: entity frames scoped to this workspace.
-			r.With(appmw.HumanAuthWS(cfg.HumanToken)).Get("/ws", h.UIWebSocket)
 
 			r.Get("/", h.GetWorkspaceHandler)
 			r.Patch("/", h.UpdateWorkspace)
