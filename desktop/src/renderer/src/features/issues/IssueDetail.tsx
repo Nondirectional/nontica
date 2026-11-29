@@ -11,7 +11,6 @@ import {
   Badge,
   Button,
   ChatComposer,
-  FormField,
   IconButton,
   IconFileText,
   IconX,
@@ -372,7 +371,7 @@ export function IssueDetail({ issue }: IssueDetailProps) {
           </div>
         ) : null}
         <div className="flex items-start gap-2">
-          <FormField label="Agent" htmlFor="issue-run-agent" className="w-44 shrink-0">
+          <div className="w-44 shrink-0">
             <Select
               id="issue-run-agent"
               aria-label="Agent"
@@ -387,7 +386,7 @@ export function IssueDetail({ issue }: IssueDetailProps) {
                 </SelectItem>
               ))}
             </Select>
-          </FormField>
+          </div>
           <div className="min-w-0 flex-1">
             <ChatComposer
               value={composerText}
@@ -395,12 +394,8 @@ export function IssueDetail({ issue }: IssueDetailProps) {
               onSubmit={submit}
               disabled={submitting}
               placeholder="描述这次 run 要做什么，Enter 发起"
-              hint="Enter 发起 run · Shift+Enter 换行"
               labels={{ send: '发起 run', stop: '发起中' }}
             />
-            <p className="mt-1 text-xs text-fg-subtle">
-              run 继承 issue 的 cwd 与上下文文件；description 不会自动加入 prompt
-            </p>
           </div>
         </div>
       </div>
