@@ -44,6 +44,13 @@ const agent: Agent = {
   updated_at: '2026-11-28T10:00:00Z',
 }
 
+const ninoAgent: Agent = {
+  ...agent,
+  id: 'a-nino',
+  name: 'Nino',
+  system_key: 'nino',
+}
+
 // Radix Select is not a native <select>: open the trigger with ArrowDown,
 // move to the option, confirm with Enter.
 function selectCombobox(label: string, option: string): void {
@@ -88,6 +95,36 @@ afterEach(() => {
 })
 
 describe('NewIssueDialog', () => {
+  it('defaults the agent to Nino when the store has the workspace agent', async () => {
+    realtimeStore.upsertAgent(ninoAgent)
+    render(
+      <ToastProvider>
+        <ConfirmProvider>
+          <NewIssueDialog open onOpenChange={() => {}} />
+        </ConfirmProvider>
+      </ToastProvider>,
+    )
+    fireEvent.change(screen.getByLabelText(/标题/), { target: { value: 'Nino 接单' } })
+    fireEvent.change(screen.getByLabelText('工作目录 (cwd)'), { target: { value: '/repo' } })
+    fireEvent.click(screen.getByRole('button', { name: '创建' }))
+    await waitFor(() => {
+      expect(api.createIssue).toHaveBeenCalledTimes(1)
+    })
+    expect(api.createIssue).toHaveBeenCalledWith(
+      expect.objectContaining({ default_agent_id: 'a-nino' }),
+    )
+  })
+
+  it('keeps 不指定 when the store has no workspace agent', () => {
+    renderDialog()
+    // Only the generic agent is offered; nothing is auto-selected.
+    fireEvent.change(screen.getByLabelText(/标题/), { target: { value: 'x' } })
+    fireEvent.click(screen.getByRole('button', { name: '创建' }))
+    expect(api.createIssue).toHaveBeenCalledWith(
+      expect.objectContaining({ default_agent_id: '' }),
+    )
+  })
+
   it('posts title/description/cwd/default_agent_id and closes with the new issue selected', async () => {
     renderDialog()
     fireEvent.change(screen.getByLabelText(/标题/), { target: { value: '  支持暗色模式  ' } })

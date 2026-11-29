@@ -295,10 +295,11 @@ func newAgentListCmd() *cobra.Command {
 				fmt.Println("no agents")
 				return nil
 			}
-			fmt.Printf("%-36s %-16s %-8s %-8s %-12s %-4s %-3s %-8s %s\n", "ID", "NAME", "MODEL", "THINK", "RUNTIME", "INSTR", "SK", "MCP", "MAX")
+			fmt.Printf("%-36s %-16s %-5s %-8s %-8s %-12s %-4s %-3s %-8s %s\n", "ID", "NAME", "KEY", "MODEL", "THINK", "RUNTIME", "INSTR", "SK", "MCP", "MAX")
 			for _, agent := range out.Agents {
-				fmt.Printf("%-36s %-16s %-8s %-8s %-12s %-4s %-3d %-8s %d\n",
-					agent.ID, agent.Name, valueOr(agent.Model, "-"), valueOr(agent.ThinkingLevel, "-"),
+				// KEY is the identity of a server-owned agent; "-" for user agents.
+				fmt.Printf("%-36s %-16s %-5s %-8s %-8s %-12s %-4s %-3d %-8s %d\n",
+					agent.ID, agent.Name, valueOr(&agent.SystemKey, "-"), valueOr(agent.Model, "-"), valueOr(agent.ThinkingLevel, "-"),
 					shortID(agent.RuntimeID), instructionMark(agent.Instruction), len(agent.Skills), mcpMark(agent), agent.MaxConcurrentTasks)
 			}
 			return nil
@@ -361,11 +362,11 @@ func newAgentDeleteCmd() *cobra.Command {
 		Short: "Delete an agent configuration",
 		Long: `Delete an agent configuration.
 
-Only an idle agent can be deleted: the "default" agent is protected (tasks
-without an agent_id resolve to it and would recreate it), and an agent that
-still has queued / dispatched / running tasks is refused — those tasks could
-never be claimed afterwards. Cancel them first. Historical tasks keep their
-agent_id.`,
+Only an idle agent can be deleted: the workspace agent (KEY "nino" in
+"agent list") is protected — tasks without an agent_id resolve to it and
+would recreate it — and an agent that still has queued / dispatched /
+running tasks is refused, because those tasks could never be claimed
+afterwards. Cancel them first. Historical tasks keep their agent_id.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			client := newAPIClient(cmd)

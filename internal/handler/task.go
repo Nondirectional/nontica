@@ -15,8 +15,6 @@ import (
 	db "nontica/pkg/db/generated"
 )
 
-const defaultAgentName = "default"
-
 // validTaskStatuses mirrors the task.status CHECK constraint.
 var validTaskStatuses = map[string]bool{
 	"queued":     true,
@@ -41,9 +39,9 @@ type createTaskRequest struct {
 // CreateTask enqueues a task. The cwd must be an absolute, existing directory:
 // it is the working directory the daemon will run pi in.
 //
-// With no agent_id the task goes to the agent named "default", created on first
-// use. Model / thinking_level are optional overrides; when empty the agent's
-// values apply at claim time.
+// With no agent_id the task goes to the workspace agent (system_key 'nino'),
+// created on first use. Model / thinking_level are optional overrides; when
+// empty the agent's values apply at claim time.
 func (h *Handler) CreateTask(w http.ResponseWriter, r *http.Request) {
 	var req createTaskRequest
 	if !decodeJSONLimit(w, r, &req, maxCreateTaskBodyBytes) {
@@ -111,8 +109,9 @@ func (h *Handler) CreateTask(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, newTaskResponse(task))
 }
 
-// resolveAgent returns the requested agent, or the shared "default" agent,
-// creating it when the database has none yet.
+// resolveAgent returns the requested agent, or the workspace agent
+// (system_key 'nino'), creating it from the server constants when the
+// database has none yet.
 func (h *Handler) resolveAgent(w http.ResponseWriter, r *http.Request, rawID string) (db.Agent, bool) {
 	ctx := r.Context()
 	if rawID != "" {
@@ -133,22 +132,9 @@ func (h *Handler) resolveAgent(w http.ResponseWriter, r *http.Request, rawID str
 		return agent, true
 	}
 
-	agent, err := h.DB.GetAgentByName(ctx, defaultAgentName)
-	if err == nil {
-		return agent, true
-	}
-	if !errors.Is(err, pgx.ErrNoRows) {
-		writeError(w, http.StatusInternalServerError, "failed to load default agent")
-		return db.Agent{}, false
-	}
-
-	agent, err = h.DB.CreateAgent(ctx, db.CreateAgentParams{
-		Name:               defaultAgentName,
-		Provider:           "pi",
-		MaxConcurrentTasks: 1,
-	})
+	agent, _, err := h.ensureNino(ctx)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to create default agent")
+		writeError(w, http.StatusInternalServerError, "failed to create workspace agent")
 		return db.Agent{}, false
 	}
 	return agent, true

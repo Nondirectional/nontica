@@ -30,14 +30,22 @@ func TestDeleteAgent(t *testing.T) {
 		}
 	})
 
-	t.Run("default agent is protected", func(t *testing.T) {
-		def, err := q.CreateAgent(ctx, db.CreateAgentParams{Name: "default", Provider: "pi", MaxConcurrentTasks: 1})
-		if err != nil {
-			t.Fatalf("create default: %v", err)
+	t.Run("workspace agent is protected", func(t *testing.T) {
+		// Use the workspace agent itself instead of creating a system_key
+		// fixture: the partial unique index allows only one nino row per
+		// database. Bootstrap is idempotent, so the status is 201 (this test
+		// runs first on a fresh database) or 200 (a previous test created it);
+		// the exact codes are pinned by TestBootstrapNinoIdempotent.
+		rec := postJSON(t, router, "/api/agents/nino", "")
+		if rec.Code != http.StatusOK && rec.Code != http.StatusCreated {
+			t.Fatalf("bootstrap status = %d, want 200 or 201 — body: %s", rec.Code, rec.Body.String())
 		}
-		rec := requestJSON(t, router, http.MethodDelete, "/api/agents/"+uuidString(def.ID), "")
+		nino := decodeBody[struct {
+			ID string `json:"id"`
+		}](t, rec)
+		rec = requestJSON(t, router, http.MethodDelete, "/api/agents/"+nino.ID, "")
 		requireStatus(t, rec, http.StatusConflict)
-		if body := rec.Body.String(); !strings.Contains(body, "the default agent cannot be deleted") {
+		if body := rec.Body.String(); !strings.Contains(body, "workspace agent cannot be deleted") {
 			t.Fatalf("body = %s", body)
 		}
 	})

@@ -117,6 +117,22 @@ afterEach(() => {
 })
 
 describe('IssueDetail', () => {
+  it('falls back to the workspace agent name when the issue has no default agent', async () => {
+    realtimeStore.upsertAgent({ ...agent, id: 'a-nino', name: 'Nino', system_key: 'nino' })
+    renderDetail({ default_agent_id: null })
+    await screen.findByTestId('issue-run-0')
+    // Meta row + composer option both show the resolved workspace agent.
+    expect(screen.getAllByText('Nino').length).toBeGreaterThanOrEqual(1)
+    expect(screen.getByText(/继承 issue（Nino）/)).toBeTruthy()
+  })
+
+  it('shows 调度器选择 when neither a default agent nor Nino exists', async () => {
+    renderDetail({ default_agent_id: null })
+    await screen.findByTestId('issue-run-0')
+    expect(screen.getByText('调度器选择')).toBeTruthy()
+    expect(screen.getByText(/继承 issue（调度器选择）/)).toBeTruthy()
+  })
+
   it('loads the runs from GET /api/issues/:id and renders one timeline row per run', async () => {
     renderDetail()
     expect(api.getIssue).toHaveBeenCalledWith('i1')

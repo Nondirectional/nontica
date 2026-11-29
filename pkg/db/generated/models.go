@@ -23,6 +23,7 @@ type Agent struct {
 	Mcp                []byte
 	McpEnabled         bool
 	McpInheritPi       bool
+	SystemKey          pgtype.Text
 }
 
 type AgentRuntime struct {

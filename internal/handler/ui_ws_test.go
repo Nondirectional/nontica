@@ -167,8 +167,10 @@ func newUIHandler(t *testing.T, pool *pgxpool.Pool, notifier *fakeNotifier) (*Ha
 	}
 	r := chi.NewRouter()
 	r.Post("/api/agents", h.CreateAgent)
+	r.Post("/api/agents/nino", h.BootstrapNino)
 	r.Patch("/api/agents/{id}", h.UpdateAgent)
 	r.Delete("/api/agents/{id}", h.DeleteAgent)
+	r.Get("/api/agents", h.ListAgents)
 	r.Post("/api/tasks", h.CreateTask)
 	r.Get("/api/tasks/{id}", h.GetTask)
 	r.Post("/api/tasks/{id}/cancel", h.CancelTask)

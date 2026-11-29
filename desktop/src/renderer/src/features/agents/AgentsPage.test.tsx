@@ -104,20 +104,20 @@ describe('AgentsPage', () => {
     const row = screen.getByRole('row', { name: /reviewer/ })
     expect(row.textContent).toContain('继承 runtime')
     expect(row.textContent).toContain('任意在线 runtime')
-    expect(screen.queryByText('默认')).toBeNull()
+    expect(screen.queryByText('工作区')).toBeNull()
   })
 
-  it('marks the default agent and shows the bound runtime device name', () => {
+  it('marks the workspace agent with a badge and shows the bound runtime device name', () => {
     realtimeStore.applySnapshot({
       tasks: [],
       runtimes: [rt],
       agents: [
-        agent({ id: 'a-def', name: 'default', runtime_id: 'rt-1', model: 'm', thinking_level: 'high', max_concurrent_tasks: 3 }),
+        agent({ id: 'a-nino', name: 'Nino', system_key: 'nino', runtime_id: 'rt-1', model: 'm', thinking_level: 'high', max_concurrent_tasks: 3 }),
       ],
     })
     renderPage()
-    const row = screen.getByRole('row', { name: /default/ })
-    expect(within(row).getByText('默认')).toBeTruthy()
+    const row = screen.getByRole('row', { name: /Nino/ })
+    expect(within(row).getByText('工作区')).toBeTruthy()
     expect(row.textContent).toContain('macbook')
     expect(row.textContent).toContain('3')
     expect(row.textContent).not.toContain('继承 runtime')
@@ -180,10 +180,31 @@ describe('AgentsPage', () => {
     expect(screen.getByRole('button', { name: '创建' })).toBeDisabled()
   })
 
-  it('hides the delete button on the default agent', () => {
-    realtimeStore.applySnapshot({ tasks: [], runtimes: [], agents: [agent({ id: 'a-def', name: 'default' })] })
+  it('hides the delete button on the workspace agent', () => {
+    realtimeStore.applySnapshot({
+      tasks: [],
+      runtimes: [],
+      agents: [agent({ id: 'a-nino', name: 'Nino', system_key: 'nino' })],
+    })
     renderPage()
     expect(screen.queryByRole('button', { name: /删除 agent/ })).toBeNull()
+  })
+
+  it('sorts the workspace agent first, before alphabetical order', () => {
+    realtimeStore.applySnapshot({
+      tasks: [],
+      runtimes: [],
+      agents: [
+        agent({ id: 'a-z', name: 'zzz' }),
+        agent({ id: 'a-nino', name: 'Nino', system_key: 'nino' }),
+        agent({ id: 'a-a', name: 'aaa' }),
+      ],
+    })
+    renderPage()
+    const rows = within(screen.getByRole('table')).getAllByRole('row')
+    // Row 0 is the header row; the first body row must be Nino.
+    expect(rows[1]?.textContent).toContain('Nino')
+    expect(rows[1]?.textContent).toContain('工作区')
   })
 
   it('asks for confirmation, then calls deleteAgent for the row', async () => {

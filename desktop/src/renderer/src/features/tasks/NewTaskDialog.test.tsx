@@ -116,6 +116,14 @@ const boundAgent: Agent = {
   updated_at: '2026-11-29T00:00:00Z',
 }
 
+const ninoAgent: Agent = {
+  ...boundAgent,
+  id: 'ag-nino',
+  name: 'Nino',
+  system_key: 'nino',
+  runtime_id: undefined,
+}
+
 function emptySnapshot(): void {
   realtimeStore.applySnapshot({ tasks: [], runtimes: [], agents: [], issues: [] })
 }
@@ -184,6 +192,78 @@ describe('NewTaskDialog', () => {
       model: '',
       thinking_level: 'medium',
     })
+  })
+
+  it('defaults the agent to Nino when the store has the workspace agent', async () => {
+    realtimeStore.applySnapshot({ tasks: [], runtimes: [], agents: [ninoAgent, boundAgent], issues: [] })
+    renderDialog()
+    fireEvent.change(screen.getByLabelText(/任务描述/), { target: { value: '交给 Nino' } })
+    fireEvent.change(screen.getByLabelText(/工作目录/), { target: { value: '/w' } })
+    fireEvent.click(screen.getByRole('button', { name: '创建' }))
+    await vi.waitFor(() => {
+      expect(createTaskMock).toHaveBeenCalledTimes(1)
+    })
+    expect(createTaskMock.mock.calls[0][0]).toMatchObject({ agent_id: 'ag-nino' })
+  })
+
+  it('keeps 不指定 when the store has no workspace agent', () => {
+    realtimeStore.applySnapshot({ tasks: [], runtimes: [], agents: [boundAgent], issues: [] })
+    renderDialog()
+    // Only the generic agents appear in the list; no auto-selection happens
+    // (the trigger shows the placeholder, not a picked agent).
+    expect(screen.getByRole('combobox', { name: 'Agent' }).textContent).not.toContain('coder')
+    fireEvent.click(screen.getByRole('combobox', { name: 'Agent' }))
+    expect(screen.getByRole('option', { name: '不指定' })).toBeTruthy()
+    expect(screen.getByRole('option', { name: 'coder' })).toBeTruthy()
+    expect(screen.queryByRole('option', { name: 'Nino' })).toBeNull()
+  })
+
+  it('auto-selects Nino when its snapshot frame lands after the dialog opened', async () => {
+    renderDialog()
+    expect(screen.queryByRole('option', { name: 'Nino' })).toBeNull()
+    // The ui:agent frame (bootstrap answer) arrives late.
+    realtimeStore.upsertAgent(ninoAgent)
+    await vi.waitFor(() => {
+      expect(screen.getByRole('combobox', { name: 'Agent' }).textContent).toContain('Nino')
+    })
+  })
+
+  it('does not override a user-picked agent with the auto-selection', async () => {
+    realtimeStore.applySnapshot({ tasks: [], runtimes: [], agents: [ninoAgent, boundAgent], issues: [] })
+    renderDialog()
+    // Nino is auto-selected; the user switches to coder.
+    fireEvent.click(screen.getByRole('combobox', { name: 'Agent' }))
+    fireEvent.click(screen.getByRole('option', { name: 'coder' }))
+    await vi.waitFor(() => {
+      expect(screen.getByRole('combobox', { name: 'Agent' }).textContent).toContain('coder')
+    })
+    // A later store bump (e.g. another ui:agent) must not yank the pick back.
+    realtimeStore.upsertAgent({ ...ninoAgent, updated_at: '2026-11-30T00:00:00Z' })
+    fireEvent.change(screen.getByLabelText(/任务描述/), { target: { value: 'go' } })
+    fireEvent.click(screen.getByRole('button', { name: '创建' }))
+    await vi.waitFor(() => {
+      expect(createTaskMock).toHaveBeenCalledTimes(1)
+    })
+    expect(createTaskMock.mock.calls[0][0]).toMatchObject({ agent_id: 'ag-1' })
+  })
+
+  it('lets the user switch back from Nino to 不指定 and submits agent_id \'\'', async () => {
+    realtimeStore.applySnapshot({ tasks: [], runtimes: [], agents: [ninoAgent, boundAgent], issues: [] })
+    renderDialog()
+    // Nino is auto-selected; the user explicitly picks 不指定 (NO_AGENT sentinel:
+    // a bare '' SelectItem is unreachable on the Radix path).
+    fireEvent.click(screen.getByRole('combobox', { name: 'Agent' }))
+    fireEvent.click(screen.getByRole('option', { name: '不指定' }))
+    await vi.waitFor(() => {
+      expect(screen.getByRole('combobox', { name: 'Agent' }).textContent).not.toContain('Nino')
+    })
+    fireEvent.change(screen.getByLabelText(/任务描述/), { target: { value: 'no agent' } })
+    fireEvent.change(screen.getByLabelText(/工作目录/), { target: { value: '/w' } })
+    fireEvent.click(screen.getByRole('button', { name: '创建' }))
+    await vi.waitFor(() => {
+      expect(createTaskMock).toHaveBeenCalledTimes(1)
+    })
+    expect(createTaskMock.mock.calls[0][0]).toMatchObject({ agent_id: '' })
   })
 
   it('carries the model field through submit (picked from the runtime list)', async () => {

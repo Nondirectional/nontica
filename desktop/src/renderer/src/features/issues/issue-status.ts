@@ -41,12 +41,9 @@ export function matchIssueFilter(issue: Pick<Issue, 'status'>, filter: IssueFilt
   }
 }
 
-/** Sentinel for the "不指定" option: `@non/ui` Select never calls back with '' on the
- *  Radix path, so an empty value cannot be re-selected once an agent is picked. */
-export const NO_AGENT = '__none__'
-
-export const agentIdFromSelect = (value: string): string => (value === NO_AGENT ? '' : value)
-export const agentIdToSelect = (agentId: string): string => (agentId === '' ? NO_AGENT : agentId)
+// NO_AGENT / agentIdFromSelect / agentIdToSelect moved to features/agent-select.ts
+// (shared with NewTaskDialog since 11-29-workspace-default-agent).
+export { NO_AGENT, agentIdFromSelect, agentIdToSelect } from '../agent-select'
 
 export const ISSUE_FILTER_OPTIONS: { value: IssueFilter; label: string }[] = [
   { value: 'open', label: '待处理' },

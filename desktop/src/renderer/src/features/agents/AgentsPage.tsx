@@ -37,7 +37,16 @@ export function AgentsPage() {
   const [editing, setEditing] = useState<Agent | null>(null)
 
   const runtimeById = useMemo(() => new Map(runtimes.map((rt) => [rt.id, rt])), [runtimes])
-  const sorted = useMemo(() => [...agents].sort((a, b) => a.name.localeCompare(b.name)), [agents])
+  // Workspace agents (server-owned, system_key set) always come first; the
+  // rest stay alphabetical. Mirrors the server's ORDER BY, but the list is
+  // sorted locally because the store keeps insertion order.
+  const sorted = useMemo(
+    () =>
+      [...agents].sort(
+        (a, b) => (b.system_key ? 1 : 0) - (a.system_key ? 1 : 0) || a.name.localeCompare(b.name),
+      ),
+    [agents],
+  )
 
   const openCreate = (): void => {
     setEditing(null)
@@ -81,6 +90,7 @@ export function AgentsPage() {
       />
       <p className="shrink-0 px-4 pt-3 text-xs text-fg-muted">
         每个任务由一个 agent 执行；这里配置它的指令、默认模型、thinking 与运行它的 runtime。
+        未指定 agent 的任务会交给工作区 agent。
       </p>
 
       {sorted.length === 0 ? (
@@ -114,7 +124,7 @@ export function AgentsPage() {
                     <TableCell>
                       <span className="flex items-center gap-2">
                         <span className="font-medium">{agent.name}</span>
-                        {agent.name === 'default' && <Badge variant="accent">默认</Badge>}
+                        {agent.system_key && <Badge variant="accent">工作区</Badge>}
                         {agent.skills?.length ? <Badge variant="neutral">skills {agent.skills.length}</Badge> : null}
                         {agent.mcp?.length ? (
                           <Badge variant={agent.mcp_enabled ? 'success' : 'warning'}>
@@ -145,7 +155,7 @@ export function AgentsPage() {
                       {formatRelativeTime(agent.updated_at ?? agent.created_at)}
                     </TableCell>
                     <TableCell>
-                      {agent.name !== 'default' && (
+                      {!agent.system_key && (
                         <IconButton
                           variant="danger"
                           size="sm"

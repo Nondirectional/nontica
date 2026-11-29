@@ -11,6 +11,8 @@
 export interface Agent {
   id: string
   name: string
+  /** 身份：服务端拥有的 agent（目前只有工作区 agent 'nino'），普通 agent 省略。 */
+  system_key?: string
   provider: string
   model?: string | null
   thinking_level?: string | null

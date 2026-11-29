@@ -119,9 +119,9 @@ func (h *Handler) DaemonHeartbeat(w http.ResponseWriter, r *http.Request) {
 	// the next throttled heartbeat (up to 30s) to learn about new models.
 	modelsUpdated := false
 	if len(req.Models) > 0 {
-		if raw, err := json.Marshal(req.Models); err == nil {
-			if err := h.DB.UpdateRuntimeModels(ctx, db.UpdateRuntimeModelsParams{Models: raw, ID: row.ID}); err != nil {
-				slog.Warn("update runtime models", "err", err, "runtime_id", req.RuntimeID)
+		if raw, marshalErr := json.Marshal(req.Models); marshalErr == nil {
+			if updateErr := h.DB.UpdateRuntimeModels(ctx, db.UpdateRuntimeModelsParams{Models: raw, ID: row.ID}); updateErr != nil {
+				slog.Warn("update runtime models", "err", updateErr, "runtime_id", req.RuntimeID)
 			} else {
 				row.Models = raw
 				modelsUpdated = true

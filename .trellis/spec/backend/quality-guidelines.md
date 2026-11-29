@@ -221,6 +221,7 @@ type ExecOptions struct {
 6. Human API unauthenticated on `:8080` → default `BIND_ADDR=127.0.0.1` + optional `HUMAN_TOKEN`; **since 11-26-server-expose `config.Load()` refuses any non-loopback `BIND_ADDR` while `HUMAN_TOKEN` is empty** (see §Listener exposure below).
 
 7. Human-side realtime had no channel → `internal/uiws` hub + `ui:*` frames; every task/runtime/agent mutation in a handler broadcasts **after** the DB call succeeds (see §Human-side WebSocket).
+8. The default agent was identified by `name == "default"` (protection broke on rename, no persona) → `agent.system_key` identity column + server constants (`internal/handler/nino.go`, since 11-29-workspace-default-agent). `DELETE` → 409 `workspace agent cannot be deleted`; `PATCH` that changes its name to a different string → 400 `the workspace agent cannot be renamed` (same-name PATCH is a no-op); instruction / model / thinking / runtime / skills / MCP stay editable. `POST /api/agents/nino` is idempotent (201 created + `ui:agent`, 200 existing); `resolveAgent` lazy-creates without broadcasting. `agentResponse.system_key` is `omitempty`; `POST/PATCH` request bodies have no `system_key` field, so a client cannot forge one.
 
 ### Human-side WebSocket (`GET /api/ws`, `internal/uiws`)
 

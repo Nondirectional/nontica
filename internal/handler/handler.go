@@ -191,8 +191,11 @@ func boolPtr(b pgtype.Bool) *bool {
 // rows into these snake_case shapes explicitly.
 
 type agentResponse struct {
-	ID                 string  `json:"id"`
-	Name               string  `json:"name"`
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	// SystemKey is the identity of a server-owned agent (currently only the
+	// workspace agent 'nino'); omitted for ordinary user agents.
+	SystemKey          string  `json:"system_key,omitempty"`
 	Provider           string  `json:"provider"`
 	Model              *string `json:"model,omitempty"`
 	ThinkingLevel      *string `json:"thinking_level,omitempty"`
@@ -249,6 +252,7 @@ func newAgentResponse(a db.Agent) agentResponse {
 	return agentResponse{
 		ID:                 uuidString(a.ID),
 		Name:               a.Name,
+		SystemKey:          a.SystemKey.String,
 		Provider:           a.Provider,
 		Model:              textPtr(a.Model),
 		ThinkingLevel:      textPtr(a.ThinkingLevel),

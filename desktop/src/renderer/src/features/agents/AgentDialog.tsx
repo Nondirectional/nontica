@@ -215,6 +215,8 @@ export function AgentDialog({ open, onOpenChange, agent, runtimes }: AgentDialog
   }
 
   const editing = agent !== null
+  // The workspace agent's identity is the server-side system_key; its name
+  // is presentation only and locked (the server would 400 a rename anyway).
 
   return (
     <AppDialog
@@ -234,12 +236,18 @@ export function AgentDialog({ open, onOpenChange, agent, runtimes }: AgentDialog
       }
     >
       <div className="flex flex-col gap-4">
-        <FormField label="名称" htmlFor="agent-name" required>
+        <FormField
+          label="名称"
+          htmlFor="agent-name"
+          required
+          hint={agent?.system_key ? '工作区 agent 不可改名' : undefined}
+        >
           <Input
             id="agent-name"
             value={form.name}
             onChange={(e) => set('name', e.target.value)}
             placeholder="例如 reviewer"
+            disabled={!!agent?.system_key}
           />
         </FormField>
 

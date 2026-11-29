@@ -1,7 +1,7 @@
 // RealtimeClient tests with a fake WebSocket: backoff sequence, subscribe on
 // reconnect, snapshot handling, ping/pong and server-restart reconnect.
 
-import { describe, expect, it, beforeEach } from 'vitest'
+import { describe, expect, it, beforeEach, vi } from 'vitest'
 import { RealtimeClient, connectRealtime, type WSClientOptions } from './ws'
 import { RealtimeStore } from '../store/realtime'
 import {
@@ -14,9 +14,20 @@ import {
   EventUISubscribe,
   EventUIIssue,
   EventUIIssueDeleted,
+  type Agent,
   type Issue,
   type Task,
 } from '../../../shared/protocol'
+import type { HumanApi } from '../api/client'
+
+const { bootstrapNinoMock } = vi.hoisted(() => ({ bootstrapNinoMock: vi.fn() }))
+
+// The ws client calls getApi().bootstrapNino() when a snapshot lacks the
+// workspace agent; everything else of HumanApi is unused here.
+vi.mock('../api/client', () => ({
+  getApi: (): Partial<HumanApi> => ({ bootstrapNino: (input: void) => bootstrapNinoMock(input) }),
+  resetApiErrorStatus: (): void => {},
+}))
 
 class FakeSocket {
   static instances: FakeSocket[] = []
@@ -54,6 +65,25 @@ interface ScheduledCall {
   delayMs: number
   fn: () => void
   cancelled: boolean
+}
+
+/** The workspace agent as the server would return it. */
+const ninoAgent = (id = 'a-nino'): Agent => ({
+  id,
+  name: 'Nino',
+  system_key: 'nino',
+  provider: 'pi',
+  max_concurrent_tasks: 1,
+  skills: [],
+  mcp: [],
+  mcp_enabled: false,
+  mcp_inherit_pi: false,
+  created_at: '2026-11-29T00:00:00Z',
+  updated_at: '2026-11-29T00:00:00Z',
+})
+
+function snapshotWithAgents(agents: Agent[]): { type: string; payload: unknown } {
+  return { type: EventUISnapshot, payload: { tasks: [], runtimes: [], agents } }
 }
 
 function makeEnv(): {
@@ -109,6 +139,9 @@ const task = (id: string, status = 'queued'): Task => ({
 
 beforeEach(() => {
   FakeSocket.instances = []
+  bootstrapNinoMock.mockReset()
+  // Default: a resolved POST. Individual tests override with Once/rejection.
+  bootstrapNinoMock.mockResolvedValue(ninoAgent())
 })
 
 describe('connection lifecycle', () => {
@@ -410,6 +443,107 @@ describe('status channel semantics', () => {
     bridge.push({ state: 'remote', wsUrl: 'ws://new/api/ws?token=t' })
     expect(FakeSocket.instances[1].url).toBe('ws://new/api/ws?token=t')
     expect(client.url).toBe('ws://new/api/ws?token=t')
+    client.close()
+  })
+})
+
+describe('nino bootstrap', () => {
+  it('does not bootstrap when the snapshot already has the workspace agent', () => {
+    const env = makeEnv()
+    const client = new RealtimeClient(env.opts('ws://x/api/ws'))
+    client.connect()
+    const socket = FakeSocket.instances[0]
+    socket.open()
+
+    socket.receive(snapshotWithAgents([ninoAgent()]))
+    expect(env.store.getAgents().map((a) => a.id)).toEqual(['a-nino'])
+    expect(bootstrapNinoMock).not.toHaveBeenCalled()
+  })
+
+  it('bootstraps once when the snapshot lacks the workspace agent and upserts the answer', async () => {
+    const env = makeEnv()
+    const client = new RealtimeClient(env.opts('ws://x/api/ws'))
+    client.connect()
+    const socket = FakeSocket.instances[0]
+    socket.open()
+    bootstrapNinoMock.mockResolvedValue(ninoAgent())
+
+    socket.receive(snapshotWithAgents([]))
+    expect(bootstrapNinoMock).toHaveBeenCalledTimes(1)
+    await vi.waitFor(() => {
+      expect(env.store.getAgents().some((a) => a.id === 'a-nino')).toBe(true)
+    })
+    expect(env.store.getAgents().find((a) => a.id === 'a-nino')?.system_key).toBe('nino')
+  })
+
+  it('sends only one bootstrap POST while the first request is still in flight', () => {
+    const env = makeEnv()
+    const client = new RealtimeClient(env.opts('ws://x/api/ws'))
+    client.connect()
+    const socket = FakeSocket.instances[0]
+    socket.open()
+    // Never resolves: simulates a slow POST while more snapshots arrive.
+    bootstrapNinoMock.mockReturnValue(new Promise(() => {}))
+
+    socket.receive(snapshotWithAgents([]))
+    socket.receive(snapshotWithAgents([]))
+    socket.receive(snapshotWithAgents([]))
+    expect(bootstrapNinoMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('retries on the next snapshot after a failed bootstrap', async () => {
+    const env = makeEnv()
+    const client = new RealtimeClient(env.opts('ws://x/api/ws'))
+    client.connect()
+    const socket = FakeSocket.instances[0]
+    socket.open()
+    bootstrapNinoMock.mockRejectedValueOnce(new Error('boom'))
+
+    socket.receive(snapshotWithAgents([]))
+    await vi.waitFor(() => expect(bootstrapNinoMock).toHaveBeenCalledTimes(1))
+    // Snapshot application is unaffected by the failure...
+    expect(env.store.getAgents()).toEqual([])
+    // Let the rejection's catch/finally settle (the in-flight guard resets
+    // there) before the next snapshot.
+    await new Promise<void>((resolve) => setTimeout(resolve, 0))
+    // ...and the next snapshot (reconnect) triggers a fresh attempt.
+    socket.receive(snapshotWithAgents([]))
+    expect(bootstrapNinoMock).toHaveBeenCalledTimes(2)
+    await vi.waitFor(() => {
+      expect(env.store.getAgents().some((a) => a.id === 'a-nino')).toBe(true)
+    })
+  })
+
+  it('a fresh snapshot carrying Nino after bootstrap does not re-POST', () => {
+    const env = makeEnv()
+    const client = new RealtimeClient(env.opts('ws://x/api/ws'))
+    client.connect()
+    const socket = FakeSocket.instances[0]
+    socket.open()
+    bootstrapNinoMock.mockResolvedValue(ninoAgent())
+
+    socket.receive(snapshotWithAgents([]))
+    socket.receive(snapshotWithAgents([ninoAgent()]))
+    expect(bootstrapNinoMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('retarget clears the in-flight guard so the new target can bootstrap', () => {
+    const env = makeEnv()
+    const client = new RealtimeClient(env.opts('ws://old/api/ws'))
+    client.connect()
+    const first = FakeSocket.instances[0]
+    first.open()
+    // A bootstrap against the old target that never resolves.
+    bootstrapNinoMock.mockReturnValue(new Promise(() => {}))
+    first.receive(snapshotWithAgents([]))
+    expect(bootstrapNinoMock).toHaveBeenCalledTimes(1)
+
+    client.retarget('ws://new/api/ws')
+    const second = FakeSocket.instances[1]
+    second.open()
+    bootstrapNinoMock.mockResolvedValue(ninoAgent())
+    second.receive(snapshotWithAgents([]))
+    expect(bootstrapNinoMock).toHaveBeenCalledTimes(2)
     client.close()
   })
 })

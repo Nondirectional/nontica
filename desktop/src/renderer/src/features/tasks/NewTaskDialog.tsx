@@ -2,7 +2,7 @@
 // Submit goes through the REST API; the resulting task enters the list via
 // the WS ui:task push (no manual store writes).
 
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { KeyboardEvent } from 'react'
 import {
   AppDialog,
@@ -21,6 +21,7 @@ import { useToast } from '@non/ui'
 import { getApi, ApiError } from '../../api/client'
 import { useAgents, useRuntimes } from '../../store/hooks'
 import { INHERIT_MODEL, modelBelongsTo, modelOptions, toModelValue } from '../agents/model-options'
+import { NO_AGENT, agentIdFromSelect, agentIdToSelect } from '../agent-select'
 import { contextFilesPayload, useContextAttachments } from './useContextAttachments'
 import { formatBytes } from './usage-summary'
 
@@ -58,7 +59,13 @@ export function NewTaskDialog({ open, onOpenChange }: NewTaskDialogProps) {
   // Switching agent can move the model list to another runtime. A model the
   // new runtime does not list would reach pi as an unknown selector (the
   // tasks API deliberately does not validate), so drop back to "跟随 agent".
+  const nino = agents.find((a) => a.system_key === 'nino')
+  // Set once the user picks an agent themselves; the auto-selection below
+  // stands down for the rest of the dialog session (reset when it closes).
+  const agentTouchedRef = useRef(false)
+
   const handleAgentChange = (next: string): void => {
+    agentTouchedRef.current = true
     setAgentId(next)
     const runtimeId = agents.find((a) => a.id === next)?.runtime_id ?? ''
     if (!modelBelongsTo(toModelValue(modelValue), runtimes, runtimeId)) setModelValue(INHERIT_MODEL)
@@ -71,6 +78,18 @@ export function NewTaskDialog({ open, onOpenChange }: NewTaskDialogProps) {
     const saved = window.localStorage.getItem(LAST_CWD_KEY)
     if (saved !== null && saved !== '') setCwd(saved)
   }, [open])
+
+  // Default to the workspace agent (Nino) once it appears: usually it is in
+  // the snapshot the dialog opens on, but a late ui:agent must also select
+  // it. Direct setAgentId — not handleAgentChange — so the automatic pick
+  // never clears a model the user already chose. Once the user touches the
+  // field themselves (e.g. picking 不指定) the auto-selection stands down.
+  useEffect(() => {
+    if (!open) agentTouchedRef.current = false
+  }, [open])
+  useEffect(() => {
+    if (open && !agentTouchedRef.current && agentId === '' && nino) setAgentId(nino.id)
+  }, [open, agentId, nino])
 
   const pickDirectory = (): void => {
     void window.nontica.selectDirectory(cwd === '' ? undefined : cwd).then((dir: string | null) => {
@@ -106,7 +125,7 @@ export function NewTaskDialog({ open, onOpenChange }: NewTaskDialogProps) {
         toast.success('任务已创建')
         window.localStorage.setItem(LAST_CWD_KEY, cwd)
         setPrompt('')
-        setAgentId('')
+        setAgentId(nino?.id ?? '')
         setModelValue(INHERIT_MODEL)
         setThinking('medium')
         files.reset()
@@ -172,15 +191,15 @@ export function NewTaskDialog({ open, onOpenChange }: NewTaskDialogProps) {
         </FormField>
 
         <div className="grid grid-cols-2 gap-4">
-          <FormField label="Agent" htmlFor="new-task-agent" hint="留空则由调度器选择">
+          <FormField label="Agent" htmlFor="new-task-agent" hint="留空则交给工作区 agent（Nino）">
             <Select
               id="new-task-agent"
               aria-label="Agent"
-              value={agentId}
-              onValueChange={handleAgentChange}
+              value={agentIdToSelect(agentId)}
+              onValueChange={(v) => handleAgentChange(agentIdFromSelect(v))}
               placeholder="不指定"
             >
-              <SelectItem value="">不指定</SelectItem>
+              <SelectItem value={NO_AGENT}>不指定</SelectItem>
               {agents.map((agent) => (
                 <SelectItem key={agent.id} value={agent.id}>
                   {agent.name}

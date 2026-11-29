@@ -27,7 +27,7 @@ import {
 import { backoffDelayMs } from '../../../main/supervisor-logic'
 import type { RealtimeStore } from '../store/realtime'
 import type { SupervisorStatus } from '../../../shared/types'
-import { resetApiErrorStatus } from '../api/client'
+import { getApi, resetApiErrorStatus } from '../api/client'
 
 export interface WSClientOptions {
   url: string
@@ -62,6 +62,9 @@ export class RealtimeClient {
   private readonly schedule: (delayMs: number, fn: () => void) => () => void
   /** Supervisor status subscription (set by connectRealtime); undone on close(). */
   private unsubscribeStatus: (() => void) | null = null
+  /** Guard against double POST /api/agents/nino while a snapshot-triggered
+   *  bootstrap is still in flight (reconnect storms). Reset by retarget/close. */
+  private ninoBootstrapping = false
 
   constructor(private readonly opts: WSClientOptions) {
     this.schedule =
@@ -101,6 +104,10 @@ export class RealtimeClient {
   retarget(url: string): void {
     this.opts.url = url
     this.opts.store.resetWsEverOpened()
+    // A new target is a different server: forget the in-flight guard so the
+    // new target's snapshot can trigger a fresh bootstrap if needed. (A late
+    // answer from the old target is harmless — upsertAgent is idempotent.)
+    this.ninoBootstrapping = false
     this.serverChanged()
     // A new target invalidates whatever the previous one last answered.
     resetApiErrorStatus()
@@ -111,6 +118,7 @@ export class RealtimeClient {
     this.clearTimer()
     this.socket?.close()
     this.socket = null
+    this.ninoBootstrapping = false
     this.unsubscribeStatus?.()
     this.unsubscribeStatus = null
   }
@@ -184,6 +192,11 @@ export class RealtimeClient {
     switch (frame.type) {
       case EventUISnapshot:
         this.opts.store.applySnapshot(frame.payload)
+        // The workspace agent may not exist yet (fresh server): the server is
+        // the only owner of its identity, so a missing 'nino' row triggers a
+        // single idempotent bootstrap POST. Silent failure: the next snapshot
+        // (after reconnect) retries. ui:agent / upsertAgent are idempotent.
+        this.maybeBootstrapNino()
         // After a (re)connect, backfill the transcript of the open task.
         const selected = this.opts.store.getSelectedTaskId()
         if (selected) {
@@ -217,6 +230,21 @@ export class RealtimeClient {
       default:
         break
     }
+  }
+
+  /** POST /api/agents/nino once when the snapshot lacks the workspace agent. */
+  private maybeBootstrapNino(): void {
+    if (this.ninoBootstrapping) return
+    const store = this.opts.store
+    if (store.getAgents().some((a) => a.system_key === 'nino')) return
+    this.ninoBootstrapping = true
+    getApi()
+      .bootstrapNino()
+      .then((agent) => store.upsertAgent(agent))
+      .catch(() => {})
+      .finally(() => {
+        this.ninoBootstrapping = false
+      })
   }
 
   private send(frame: UIClientFrame): void {

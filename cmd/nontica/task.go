@@ -404,6 +404,9 @@ func newTaskSteerCmd() *cobra.Command {
 type agentView struct {
 	ID                 string           `json:"id"`
 	Name               string           `json:"name"`
+	// SystemKey is set only for server-owned agents (the workspace agent is
+	// "nino"); empty for user agents.
+	SystemKey          string           `json:"system_key"`
 	Provider           string           `json:"provider"`
 	Model              *string          `json:"model"`
 	ThinkingLevel      *string          `json:"thinking_level"`

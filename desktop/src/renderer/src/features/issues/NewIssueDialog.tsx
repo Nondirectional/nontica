@@ -3,7 +3,7 @@
 // REST API; the new issue enters the list via the WS ui:issue push and is
 // selected so the detail pane is ready for the first run.
 
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { KeyboardEvent } from 'react'
 import {
   AppDialog,
@@ -23,7 +23,7 @@ import { ApiError, getApi } from '../../api/client'
 import { useAgents } from '../../store/hooks'
 import { realtimeStore } from '../../store/realtime'
 import { formatBytes } from '../tasks/usage-summary'
-import { NO_AGENT, agentIdFromSelect, agentIdToSelect } from './issue-status'
+import { NO_AGENT, agentIdFromSelect, agentIdToSelect } from '../agent-select'
 import { contextFilesPayload, useContextAttachments } from '../tasks/useContextAttachments'
 
 const LAST_CWD_KEY = 'nontica:last-cwd'
@@ -49,6 +49,19 @@ export function NewIssueDialog({ open, onOpenChange }: NewIssueDialogProps) {
     const saved = window.localStorage.getItem(LAST_CWD_KEY)
     if (saved !== null && saved !== '') setCwd(saved)
   }, [open])
+
+  // Default to the workspace agent (Nino) once it appears — the snapshot may
+  // land after the dialog opened. Direct setAgentId, no side effects here.
+  // Once the user touches the field themselves (e.g. picking 不指定) the
+  // auto-selection stands down.
+  const nino = agents.find((a) => a.system_key === 'nino')
+  const agentTouchedRef = useRef(false)
+  useEffect(() => {
+    if (!open) agentTouchedRef.current = false
+  }, [open])
+  useEffect(() => {
+    if (open && !agentTouchedRef.current && agentId === '' && nino) setAgentId(nino.id)
+  }, [open, agentId, nino])
 
   const pickDirectory = (): void => {
     void window.nontica.selectDirectory(cwd === '' ? undefined : cwd).then((dir: string | null) => {
@@ -84,7 +97,7 @@ export function NewIssueDialog({ open, onOpenChange }: NewIssueDialogProps) {
         window.localStorage.setItem(LAST_CWD_KEY, cwd)
         setTitle('')
         setDescription('')
-        setAgentId('')
+        setAgentId(nino?.id ?? '')
         files.reset()
         onOpenChange(false)
         // Select the new issue so the detail pane opens on it (the list row
@@ -170,12 +183,15 @@ export function NewIssueDialog({ open, onOpenChange }: NewIssueDialogProps) {
         </FormField>
 
         <div className="grid grid-cols-2 gap-4">
-          <FormField label="默认 Agent" htmlFor="new-issue-agent" hint="留空则由调度器选择">
+          <FormField label="默认 Agent" htmlFor="new-issue-agent" hint="留空则交给工作区 agent（Nino）">
             <Select
               id="new-issue-agent"
               aria-label="默认 Agent"
               value={agentIdToSelect(agentId)}
-              onValueChange={(v) => setAgentId(agentIdFromSelect(v))}
+              onValueChange={(v) => {
+                agentTouchedRef.current = true
+                setAgentId(agentIdFromSelect(v))
+              }}
               placeholder="不指定"
             >
               <SelectItem value={NO_AGENT}>不指定</SelectItem>

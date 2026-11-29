@@ -149,7 +149,26 @@ The daemon persists **one row per pi delta** (`internal/agent/pi.go` forwards ev
   (use a ref) — a new identity per render re-runs the effect, and the effect's `setRuns` then
   loops the render.
 - `@non/ui` `Select` swallows `''` on the Radix path, so "不指定" must be a sentinel value
-  (`NO_AGENT` in `issue-status.ts`), mapped back to `''` on submit — never `<SelectItem value="">`.
+  (`NO_AGENT` / `agentIdFromSelect` / `agentIdToSelect` in `features/agent-select.ts`, shared by
+  `NewTaskDialog`, `NewIssueDialog` and the `IssueDetail` composer since 11-29-workspace-default-agent),
+  mapped back to `''` on submit — never `<SelectItem value="">`. This matters exactly when a value is
+  pre-selected: the dialog auto-selects the workspace agent, so the user must be able to switch back to
+  不指定 (regression test: `NewTaskDialog.test.tsx` "lets the user switch back from Nino to 不指定").
+
+### System agents in the UI (since 11-29-workspace-default-agent)
+
+- `Agent.system_key` (optional; `'nino'` = the workspace agent) is the only marker — never the name (an
+  upgraded install may still call it `default`). `AgentsPage` pins system agents to the top (then
+  `name.localeCompare`), shows the「工作区」`Badge` and hides the delete button; `AgentDialog` disables the
+  name `Input` for them (hint「工作区 agent 不可改名」) — the server also rejects a rename with 400.
+- `NewTaskDialog` / `NewIssueDialog` auto-select the workspace agent when it appears in the store, **including
+  when the snapshot / `ui:agent` frame lands after the dialog opened**: an effect keyed on
+  `[open, agentId, nino]` sets the id while `agentId === ''`. An `agentTouchedRef` (set by the user's own
+  `onValueChange`, reset when the dialog closes) makes the auto-selection stand down once the user picked
+  anything (including 不指定), so a later store bump never yanks the choice back. Auto-select writes `agentId`
+  directly, not through `handleAgentChange`, so it cannot clear a model the user already chose.
+- Copy: the Agent field hint is「留空则交给工作区 agent（Nino）」; the issue composer's inherit option
+  falls back to Nino's name when the issue has no `default_agent_id`.
 - Status transitions are server-derived. The UI only offers the two human transitions
   (`in_review → done | open`, `done → open`), generated from `issueActions(status)` in
   `issue-status.ts` so the buttons and the confirm copy never drift. Follow-up runs are

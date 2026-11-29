@@ -1,16 +1,20 @@
 -- name: CreateAgent :one
-INSERT INTO agent (name, provider, model, thinking_level, runtime_id, max_concurrent_tasks, instruction, skills, mcp, mcp_enabled, mcp_inherit_pi)
-VALUES (@name, @provider, @model, @thinking_level, @runtime_id, @max_concurrent_tasks, @instruction, @skills::jsonb, @mcp::jsonb, @mcp_enabled, @mcp_inherit_pi)
+INSERT INTO agent (name, provider, model, thinking_level, runtime_id, max_concurrent_tasks, instruction, skills, mcp, mcp_enabled, mcp_inherit_pi, system_key)
+VALUES (@name, @provider, @model, @thinking_level, @runtime_id, @max_concurrent_tasks, @instruction, @skills::jsonb, @mcp::jsonb, @mcp_enabled, @mcp_inherit_pi, @system_key)
 RETURNING *;
 
 -- name: GetAgent :one
 SELECT * FROM agent WHERE id = @id;
 
--- name: GetAgentByName :one
-SELECT * FROM agent WHERE name = @name ORDER BY created_at ASC LIMIT 1;
+-- name: GetAgentBySystemKey :one
+-- Identity of a server-owned agent (e.g. the workspace agent 'nino'). The
+-- partial unique index guarantees at most one row; ErrNoRows = not created yet.
+SELECT * FROM agent WHERE system_key = @system_key;
 
 -- name: ListAgents :many
-SELECT * FROM agent ORDER BY created_at DESC;
+-- The workspace agent (system_key set) always sorts first, user agents after
+-- it by created_at descending.
+SELECT * FROM agent ORDER BY (system_key IS NULL), created_at DESC;
 
 -- name: UpdateAgent :one
 UPDATE agent

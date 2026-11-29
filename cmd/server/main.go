@@ -131,6 +131,7 @@ func router(h *handler.Handler, cfg config.Config) http.Handler {
 		})
 
 		r.Post("/api/agents", h.CreateAgent)
+		r.Post("/api/agents/nino", h.BootstrapNino)
 		r.Patch("/api/agents/{id}", h.UpdateAgent)
 		r.Delete("/api/agents/{id}", h.DeleteAgent)
 		r.Get("/api/agents", h.ListAgents)

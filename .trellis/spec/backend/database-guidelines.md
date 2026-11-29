@@ -108,7 +108,14 @@ All three feed the same retry path (`Service.RetryFailedTask` + `Notifier.Notify
 So `DELETE /api/agents/{id}` (`Handler.DeleteAgent`) is a guarded path, not a bare delete:
 
 1. `GetAgent` → 404 when missing.
-2. `name == 'default'` → 409. `resolveAgent` auto-creates `default` for requests without `agent_id`, so deleting it would just resurrect it.
+2. `system_key IS NOT NULL` → 409 `workspace agent cannot be deleted` (since 11-29-workspace-default-agent; was `name == 'default'`). `resolveAgent` creates the workspace agent on demand for requests without `agent_id`, so deleting it would just resurrect it.
+
+### Workspace agent identity: `agent.system_key` (since 11-29-workspace-default-agent)
+
+- `agent.system_key TEXT NULL` (migration `007`) is the **identity** of a server-owned agent; user agents are NULL. A partial unique index `agent_system_key_key ON agent (system_key) WHERE system_key IS NOT NULL` keeps at most one row per key. It is an index, not an FK, so the no-FK convention holds. The only key today is `'nino'` (constants `NinoSystemKey` / `NinoName` / `NinoInstruction` in `internal/handler/nino.go`); the display name and instruction are **user-editable defaults**, identity follows the key, never the name (an upgraded row may still be called `default`).
+- Migration 007 backfilled the oldest `name='default'` row (and only when no `nino` existed yet) so old installs keep their agent id; the UPDATE runs **before** the unique index is created.
+- `GetAgentBySystemKey` replaces the former `GetAgentByName` (deleted — never resolve a system agent by name). `ListAgents` orders `(system_key IS NULL), created_at DESC`, so the workspace agent is always first.
+- `ensureNino` (`Handler.ensureNino`, `nino.go`) is the one lazy-create path: read by key → INSERT from the constants → on `23505` re-read the winner. `resolveAgent` (no `agent_id` on `POST /api/tasks` / `POST /api/issues/{id}/runs`) and `POST /api/agents/nino` both go through it; the lazy path does **not** broadcast, the bootstrap endpoint broadcasts `ui:agent` only when it created the row.
 3. `CountActiveTasksByAgent` (`status IN ('queued','dispatched','running')`) > 0 → 409 with the count. Terminal tasks (`completed` / `failed` / `cancelled`) do not block.
 4. Only then `DeleteAgent` + `Notifier.NotifyAgentDeleted(id)` → `ui:agent_deleted`.
 

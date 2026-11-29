@@ -63,7 +63,7 @@ mkdir -p ~/.nontica && cp /tmp/nontica.yaml ~/.nontica/config.yaml
 
 # 终端 3：提交任务
 ./bin/nontica runtime list
-./bin/nontica agent delete <id>                                  # 空闲 agent 才能删；default / 有活跃任务 → 409 文案原样报错
+./bin/nontica agent delete <id>                                  # 空闲 agent 才能删；工作区 agent（Nino）/ 有活跃任务 → 409 文案原样报错
 ./bin/nontica task create "在当前目录创建 hello.txt，然后只回复 DONE" --cwd /tmp/demo
 ./bin/nontica task create "按 notes.md 的要求重构 parser" --context notes.md --context docs/style.md   # 附加上下文文件，agent 启动前落到 <cwd>/.nontica/context/
 ./bin/nontica task list
@@ -92,9 +92,9 @@ mkdir -p ~/.nontica && cp /tmp/nontica.yaml ~/.nontica/config.yaml
 |---|---|
 | `POST /api/agents` `{name, model?, thinking_level?, runtime_id?, max_concurrent_tasks?, instruction?}` | 建 agent；`model`/`thinking_level` 留空用 pi 默认；`instruction` 为 agent 指令（system prompt 追加段，随每个任务注入 pi） |
 | `PATCH /api/agents/{id}` `{name?, model?, thinking_level?, runtime_id?, max_concurrent_tasks?, instruction?}` | 部分更新 agent：字段全部可选，不出现 = 不改；`instruction: ""` 清空指令；`runtime_id: ""` 解绑 runtime；成功返回更新后的 agent 并广播 `ui:agent` |
-| `DELETE /api/agents/{id}` | 删除 agent → 204 并广播 `ui:agent_deleted`。只能删「空闲」agent：`default` 不可删（无 `agent_id` 的任务会自动重建它）；有 queued / dispatched / running 任务时 409（这些任务之后永远不会被领取，先 cancel）。历史任务保留 `agent_id` |
+| `DELETE /api/agents/{id}` | 删除 agent → 204 并广播 `ui:agent_deleted`。只能删「空闲」agent：工作区 agent（`system_key='nino'`，默认名 Nino）不可删 → 409 `workspace agent cannot be deleted`（无 `agent_id` 的任务会自动用到它）；`POST /api/agents/nino` 幂等 bootstrap（首次 201 + 广播 `ui:agent`，已存在 200）；有 queued / dispatched / running 任务时 409（这些任务之后永远不会被领取，先 cancel）。历史任务保留 `agent_id` |
 | `GET /api/agents` / `GET /api/runtimes` | 列表 |
-| `POST /api/tasks` `{prompt, cwd, agent_id?, model?, thinking_level?, priority?, context_files?}` | 入队；`agent_id` 空时自动用/建 `default` agent；`context_files: [{path, content_base64}]` 为任务级上下文文件（≤ 20 个、单个 ≤ 1 MiB、合计 ≤ 8 MiB，`path` 相对），daemon 在 agent 启动前写到 `<cwd>/.nontica/context/`，响应只回 `[{path, size}]` |
+| `POST /api/tasks` `{prompt, cwd, agent_id?, model?, thinking_level?, priority?, context_files?}` | 入队；`agent_id` 空时自动用/建工作区 agent（Nino）；`context_files: [{path, content_base64}]` 为任务级上下文文件（≤ 20 个、单个 ≤ 1 MiB、合计 ≤ 8 MiB，`path` 相对），daemon 在 agent 启动前写到 `<cwd>/.nontica/context/`，响应只回 `[{path, size}]` |
 | `GET /api/tasks?status=&agent_id=&issue_id=` / `GET /api/tasks/{id}` | 查询；task 响应含 `issue_id`（不在 issue 下时省略） |
 | `POST /api/issues` `{title, cwd, description?, default_agent_id?, context_files?}` | 建 issue（`open`）；`description` 只存在 issue 上，**不会**进任何 run 的 prompt |
 | `POST /api/issues/{id}/runs` `{prompt, agent_id?, model?, thinking_level?, cwd?, context_files?}` | 在 issue 下入队一个 run：缺省字段继承 issue 的 `default_agent_id` / `cwd` / `context_files`；响应即 task |

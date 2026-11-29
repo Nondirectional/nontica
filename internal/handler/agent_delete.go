@@ -11,9 +11,9 @@ import (
 // DeleteAgent removes an agent configuration. Two refusals keep the task
 // table coherent, because task.agent_id carries no foreign key:
 //
-//   - the agent named "default" is what resolveAgent auto-creates for tasks
-//     without an agent_id; deleting it would just resurrect it on the next
-//     request, so it is refused outright;
+//   - the workspace agent (system_key set, currently 'nino') is what
+//     resolveAgent auto-creates for tasks without an agent_id; deleting it
+//     would just resurrect it on the next request, so it is refused outright;
 //   - an agent with queued / dispatched / running tasks cannot be deleted:
 //     ClaimNextTask's EXISTS requires the agent row, so those tasks would sit
 //     queued forever, neither claimed nor failed. Cancel them first.
@@ -34,8 +34,8 @@ func (h *Handler) DeleteAgent(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to load agent")
 		return
 	}
-	if agent.Name == "default" {
-		writeError(w, http.StatusConflict, "the default agent cannot be deleted")
+	if agent.SystemKey.Valid {
+		writeError(w, http.StatusConflict, "workspace agent cannot be deleted")
 		return
 	}
 	active, err := h.DB.CountActiveTasksByAgent(r.Context(), id)

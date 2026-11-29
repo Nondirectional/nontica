@@ -60,8 +60,8 @@ func (h *Handler) CreateAgent(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if err := validateAgentSkills(req.Skills); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
+	if skillsErr := validateAgentSkills(req.Skills); skillsErr != nil {
+		writeError(w, http.StatusBadRequest, skillsErr.Error())
 		return
 	}
 	maxConcurrent := int32(req.MaxConcurrentTasks)
@@ -82,8 +82,8 @@ func (h *Handler) CreateAgent(w http.ResponseWriter, r *http.Request) {
 		McpEnabled:         req.MCPEnabled,
 	}
 	if req.RuntimeID != "" {
-		runtimeID, err := parseUUID(req.RuntimeID)
-		if err != nil {
+		runtimeID, uuidErr := parseUUID(req.RuntimeID)
+		if uuidErr != nil {
 			writeError(w, http.StatusBadRequest, "runtime_id must be a UUID")
 			return
 		}
@@ -96,8 +96,8 @@ func (h *Handler) CreateAgent(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusInternalServerError, "failed to load runtime")
 			return
 		}
-		if err := validateAgentModel(runtime, req.Model); err != nil {
-			writeError(w, http.StatusBadRequest, err.Error())
+		if modelErr := validateAgentModel(runtime, req.Model); modelErr != nil {
+			writeError(w, http.StatusBadRequest, modelErr.Error())
 			return
 		}
 		params.RuntimeID = runtimeID
@@ -248,6 +248,26 @@ func (h *Handler) UpdateAgent(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+
+	// Every PATCH needs the current row: the rename guard for the workspace
+	// agent (below) and the model/runtime validation both read from it.
+	current, err := h.DB.GetAgent(r.Context(), id)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			writeError(w, http.StatusNotFound, "agent not found")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "failed to load agent")
+		return
+	}
+	// The workspace agent's identity is its system_key; the display name may
+	// not drift away from it (migration 007 keeps a legacy name, so compare
+	// against the current row instead of hardcoding NinoName).
+	if params.Name.Valid && current.SystemKey.Valid && params.Name.String != current.Name {
+		writeError(w, http.StatusBadRequest, "the workspace agent cannot be renamed")
+		return
+	}
+
 	// The runtime the agent will end up on after this patch: the explicitly
 	// bound one (already existence-checked above), or the current one when
 	// only the model changes. Zero value when the binding is removed.
@@ -271,25 +291,8 @@ func (h *Handler) UpdateAgent(w http.ResponseWriter, r *http.Request) {
 	runtimeChanged := params.UnsetRuntime || params.RuntimeID.Valid
 	modelChanged := params.ClearModel || params.Model.Valid
 	if runtimeChanged || modelChanged {
-		// The current agent is only needed for the pieces the patch leaves
-		// alone: the model when the patch sets only the runtime, and the
-		// runtime when the patch sets only the model.
-		needsCurrentModel := !params.ClearModel && !params.Model.Valid
-		needsCurrentRuntime := !params.UnsetRuntime && !params.RuntimeID.Valid
-		var current db.Agent
-		if needsCurrentModel || needsCurrentRuntime {
-			var err error
-			current, err = h.DB.GetAgent(r.Context(), id)
-			if err != nil {
-				if errors.Is(err, pgx.ErrNoRows) {
-					writeError(w, http.StatusNotFound, "agent not found")
-					return
-				}
-				writeError(w, http.StatusInternalServerError, "failed to load agent")
-				return
-			}
-		}
-
+		// The patch may leave the model or the runtime alone: the effective
+		// pair comes from the current row for those pieces.
 		effectiveModel := ""
 		switch {
 		case params.ClearModel:
@@ -298,7 +301,7 @@ func (h *Handler) UpdateAgent(w http.ResponseWriter, r *http.Request) {
 		default:
 			effectiveModel = current.Model.String
 		}
-		if needsCurrentRuntime && current.RuntimeID.Valid {
+		if !params.UnsetRuntime && !params.RuntimeID.Valid && current.RuntimeID.Valid {
 			loaded, loadErr := h.DB.GetAgentRuntime(r.Context(), current.RuntimeID)
 			if loadErr != nil && !errors.Is(loadErr, pgx.ErrNoRows) {
 				writeError(w, http.StatusInternalServerError, "failed to load runtime")
@@ -306,8 +309,8 @@ func (h *Handler) UpdateAgent(w http.ResponseWriter, r *http.Request) {
 			}
 			targetRuntime = loaded
 		}
-		if err := validateAgentModel(targetRuntime, effectiveModel); err != nil {
-			writeError(w, http.StatusBadRequest, err.Error())
+		if modelErr := validateAgentModel(targetRuntime, effectiveModel); modelErr != nil {
+			writeError(w, http.StatusBadRequest, modelErr.Error())
 			return
 		}
 	}

@@ -186,7 +186,7 @@ export class HumanApi {
     return body.agents
   }
 
-  /** 204 on success; 409 for the default agent or an agent with active tasks. */
+  /** 204 on success; 409 for the workspace agent or an agent with active tasks. */
   async deleteAgent(agentId: string): Promise<void> {
     await this.request(`/api/agents/${agentId}`, { method: 'DELETE' })
   }
@@ -255,6 +255,12 @@ export class HumanApi {
       method: 'PATCH',
       body: JSON.stringify(patch),
     })
+  }
+
+  /** Idempotent bootstrap of the workspace agent: 200 with the existing row,
+   * 201 after creating it (the server also broadcasts ui:agent then). */
+  async bootstrapNino(): Promise<Agent> {
+    return this.request<Agent>('/api/agents/nino', { method: 'POST', body: '{}' })
   }
 }
 

@@ -303,6 +303,16 @@ describe('AgentDialog edit (capabilities)', () => {
 })
 
 describe('AgentDialog edit', () => {
+  it('locks the name of a workspace (system_key) agent but allows editing a normal one', () => {
+    const nino: Agent = { ...loaded, id: 'ag-nino', name: 'Nino', system_key: 'nino' }
+    renderDialog(nino)
+    expect(screen.getByLabelText(/^名称/)).toBeDisabled()
+    expect(screen.getByText('工作区 agent 不可改名')).toBeTruthy()
+    cleanup()
+    renderDialog(loaded)
+    expect(screen.getByLabelText(/^名称/)).toBeEnabled()
+  })
+
   it('sends only the changed field', async () => {
     renderDialog(loaded)
     await pickModel('claude-sonnet-4-5 · Claude Sonnet 4.5 · 400K')

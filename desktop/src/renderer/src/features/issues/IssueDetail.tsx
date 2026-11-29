@@ -32,7 +32,8 @@ import { formatAbsoluteTime, formatRelativeTime } from '../tasks/relative-time'
 import { formatTokens, formatBytes, parseUsage, usageTotal } from '../tasks/usage-summary'
 import { MessageStream } from '../tasks/MessageStream'
 import { Markdown } from '../tasks/Markdown'
-import { NO_AGENT, agentIdFromSelect, issueActions, issueStatusView } from './issue-status'
+import { NO_AGENT, agentIdFromSelect } from '../agent-select'
+import { issueActions, issueStatusView } from './issue-status'
 
 interface IssueDetailProps {
   issue: Issue
@@ -219,7 +220,14 @@ export function IssueDetail({ issue }: IssueDetailProps) {
   const status = issueStatusView(issue.status)
   const actions = issueActions(issue.status)
   const totalUsage = runsUsageTotal(runs)
-  const defaultAgentName = issue.default_agent_id ? agentsById.get(issue.default_agent_id)?.name : undefined
+  // An issue without a default agent resolves its runs to the workspace agent
+  // (server-side resolveAgent); show its name when the store knows it.
+  const ninoId = agents.find((a) => a.system_key === 'nino')?.id
+  const defaultAgentName = issue.default_agent_id
+    ? agentsById.get(issue.default_agent_id)?.name
+    : ninoId !== undefined
+      ? agentsById.get(ninoId)?.name
+      : undefined
 
   // Default agent for the next run: the issue's default, else the agent of
   // the latest run, else '' (scheduler picks).
