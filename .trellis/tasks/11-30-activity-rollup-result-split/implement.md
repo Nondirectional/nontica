@@ -45,9 +45,9 @@
 ## 收尾
 
 - [x] 5.1 全量门禁：`pnpm -C desktop exec tsc --noEmit`、`pnpm -C desktop test`。
-- [ ] 5.2 真机点验（GUI 无 display 时改人工清单交用户）：长任务详情页过程聚合 ≤15 条可展开、结果 markdown、错误行可见；对话页直播轮同样；流式光标。
+- [ ] 5.2 真机点验（无 display，转人工清单交用户）：①长任务详情页过程聚合 ≤15 条可展开、结果 markdown、错误行在结果下方；②对话页 replay/直播轮同构；③流式光标只在最后一段非空结果上闪。
 - [x] 5.3 trellis-update-spec：重写 `component-guidelines.md`「Message stream」节（round-layout/ActivityRollup/TaskTranscriptView 取代 groupTurns/TurnView 描述）；如有残留 groupTurns 引用一并清理。
-- [ ] 5.4 journal / prd AC 勾选；交用户验收后 `task.py archive`。
+- [x] 5.4 journal / prd AC 勾选（AC 已全勾）；commit 440971b + 0c23b0c。
 
 ## 验证命令
 
