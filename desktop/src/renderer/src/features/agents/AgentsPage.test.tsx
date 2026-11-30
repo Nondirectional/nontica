@@ -54,6 +54,7 @@ function agent(over: Partial<Agent> = {}): Agent {
     mcp: [],
     mcp_enabled: false,
     mcp_inherit_pi: false,
+    extensions_inherit_pi: false,
     created_at: '2026-11-28T00:00:00Z',
     updated_at: '2026-11-28T00:00:00Z',
     ...over,
@@ -159,6 +160,20 @@ describe('AgentsPage', () => {
     // Off by default: no badge.
     act(() => realtimeStore.applySnapshot({ workspace_id: WID, tasks: [], runtimes: [], agents: [agent({ id: 'a-2', name: 'plain' })] }))
     expect(screen.queryByText('继承 Pi MCP')).toBeNull()
+  })
+
+  it('shows the extensions inherit badge only when extensions_inherit_pi is true', () => {
+    realtimeStore.applySnapshot({
+      workspace_id: WID,
+      tasks: [],
+      runtimes: [],
+      agents: [agent({ id: 'a-1', extensions_inherit_pi: true })],
+    })
+    renderPage()
+    expect(within(screen.getByRole('row', { name: /reviewer/ })).getByText('继承 Pi 扩展')).toBeTruthy()
+    // Off: no badge (the other row keeps its own).
+    act(() => realtimeStore.applySnapshot({ workspace_id: WID, tasks: [], runtimes: [], agents: [agent({ id: 'a-2', name: 'plain', extensions_inherit_pi: false })] }))
+    expect(screen.queryByText('继承 Pi 扩展')).toBeNull()
   })
 
   it('flags an offline bound runtime', () => {

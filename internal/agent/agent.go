@@ -117,6 +117,14 @@ type ExecOptions struct {
 	// .pi/mcp.json, with the exposure those entries declare. Nontica neither
 	// reads nor filters that list.
 	InheritPiMCP bool
+	// InheritPiExtensions, when true, drops --no-extensions: pi then loads the
+	// runtime user's (~/.pi/agent/extensions, settings packages) and the
+	// trusted task directory's (.pi/extensions) extensions — hooks included,
+	// they are extension callbacks — plus pi's builtin extensions
+	// (builtin:mcp, builtin:codemode, ...). Extensions run JS inside the pi
+	// process, so inheriting them is an explicit per-agent operator decision;
+	// --approve (project trust) does not imply it.
+	InheritPiExtensions bool
 	// ExecutablePath overrides the pi binary. Empty means "pi" from PATH.
 	ExecutablePath string
 	Logger         *slog.Logger

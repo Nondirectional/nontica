@@ -1,6 +1,6 @@
 -- name: CreateAgent :one
-INSERT INTO agent (workspace_id, name, provider, model, thinking_level, runtime_id, max_concurrent_tasks, instruction, skills, mcp, mcp_enabled, mcp_inherit_pi, system_key)
-VALUES (@workspace_id, @name, @provider, @model, @thinking_level, @runtime_id, @max_concurrent_tasks, @instruction, @skills::jsonb, @mcp::jsonb, @mcp_enabled, @mcp_inherit_pi, @system_key)
+INSERT INTO agent (workspace_id, name, provider, model, thinking_level, runtime_id, max_concurrent_tasks, instruction, skills, mcp, mcp_enabled, mcp_inherit_pi, extensions_inherit_pi, system_key)
+VALUES (@workspace_id, @name, @provider, @model, @thinking_level, @runtime_id, @max_concurrent_tasks, @instruction, @skills::jsonb, @mcp::jsonb, @mcp_enabled, @mcp_inherit_pi, @extensions_inherit_pi, @system_key)
 RETURNING *;
 
 -- name: GetAgent :one
@@ -41,6 +41,7 @@ SET name = COALESCE(sqlc.narg('name'), name),
     mcp = CASE WHEN sqlc.arg('set_mcp')::boolean THEN sqlc.narg('mcp')::jsonb ELSE mcp END,
     mcp_enabled = COALESCE(sqlc.narg('mcp_enabled'), mcp_enabled),
     mcp_inherit_pi = COALESCE(sqlc.narg('mcp_inherit_pi'), mcp_inherit_pi),
+    extensions_inherit_pi = COALESCE(sqlc.narg('extensions_inherit_pi'), extensions_inherit_pi),
     updated_at = now()
 WHERE id = @id
 RETURNING *;

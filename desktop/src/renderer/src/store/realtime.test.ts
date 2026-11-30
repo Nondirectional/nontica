@@ -65,6 +65,7 @@ const agent = (id: string, name = 'coder'): Agent => ({
   mcp: [],
   mcp_enabled: false,
   mcp_inherit_pi: false,
+  extensions_inherit_pi: false,
   created_at: '2026-11-26T10:00:00Z',
   updated_at: '2026-11-26T10:00:00Z',
 })

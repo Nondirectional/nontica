@@ -111,6 +111,7 @@ const boundAgent: Agent = {
   mcp: [],
   mcp_enabled: false,
   mcp_inherit_pi: false,
+  extensions_inherit_pi: false,
   runtime_id: 'rt-1',
   max_concurrent_tasks: 1,
   created_at: '2026-11-29T00:00:00Z',

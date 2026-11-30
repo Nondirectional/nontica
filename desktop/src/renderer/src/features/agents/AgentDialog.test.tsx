@@ -88,6 +88,7 @@ const loaded: Agent = {
   mcp: [],
   mcp_enabled: false,
   mcp_inherit_pi: false,
+  extensions_inherit_pi: false,
   model: 'openai/gpt-5',
   thinking_level: 'high',
   instruction: 'review carefully',
@@ -198,6 +199,7 @@ describe('AgentDialog create', () => {
       mcp: [],
       mcp_enabled: false,
       mcp_inherit_pi: false,
+      extensions_inherit_pi: false,
     })
     await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false))
   })
@@ -242,6 +244,37 @@ describe('AgentDialog create', () => {
     expect(createAgentMock).toHaveBeenCalledWith(
       expect.objectContaining({ mcp_inherit_pi: true }),
     )
+  })
+
+  it('renders the 继承 Pi 扩展 switch in the dialog', () => {
+    renderDialog(null)
+    expect(screen.getByRole('switch', { name: '继承 Pi 扩展' })).toBeTruthy()
+    expect(screen.getByText(/请只对可信 agent 开启/)).toBeTruthy()
+  })
+
+  it('create: flipping the extensions switch sends extensions_inherit_pi: true', async () => {
+    renderDialog(null)
+    fireEvent.change(screen.getByLabelText(/^名称/), { target: { value: 'bot' } })
+    fireEvent.click(screen.getByRole('switch', { name: '继承 Pi 扩展' }))
+    fireEvent.click(screen.getByRole('button', { name: '创建' }))
+    await waitFor(() => expect(createAgentMock).toHaveBeenCalledTimes(1))
+    expect(createAgentMock).toHaveBeenCalledWith(
+      expect.objectContaining({ extensions_inherit_pi: true }),
+    )
+  })
+
+  it('edit: flipping the extensions switch sends a diff-only patch with just that field', async () => {
+    renderDialog(loaded)
+    fireEvent.click(screen.getByRole('switch', { name: '继承 Pi 扩展' }))
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    await waitFor(() => expect(updateAgentMock).toHaveBeenCalledWith('ag-1', { extensions_inherit_pi: true }))
+  })
+
+  it('edit: toggling off from a loaded true sends extensions_inherit_pi: false', async () => {
+    renderDialog({ ...loaded, extensions_inherit_pi: true })
+    fireEvent.click(screen.getByRole('switch', { name: '继承 Pi 扩展' }))
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    await waitFor(() => expect(updateAgentMock).toHaveBeenCalledWith('ag-1', { extensions_inherit_pi: false }))
   })
 
   it('edit: flipping the inherit switch sends a diff-only patch', async () => {

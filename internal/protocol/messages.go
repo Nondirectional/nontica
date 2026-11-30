@@ -321,6 +321,12 @@ type ClaimedTask struct {
 	// itself. Independent of AgentMCPEnabled / AgentMCPServers, which still go
 	// through the generated extension.
 	AgentMCPInheritPi bool `json:"agent_mcp_inherit_pi,omitempty"`
+	// AgentExtensionsInheritPi drops --no-extensions from the pi argv so pi
+	// loads the runtime user's and the trusted task directory's extensions
+	// (hooks included — they are extension callbacks), settings packages, and
+	// its builtin extensions. Explicit per-agent operator decision: extension
+	// code runs JS inside the pi process.
+	AgentExtensionsInheritPi bool `json:"agent_extensions_inherit_pi,omitempty"`
 	// ConversationID is set for a chat turn (11-29-agent-chat): the daemon
 	// derives the pi session file from it so every turn of the conversation
 	// resumes the same context, and injects the issue tools extension.

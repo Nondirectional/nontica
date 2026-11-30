@@ -81,6 +81,7 @@ function agent(id: string, name: string): Agent {
     mcp: [],
     mcp_enabled: false,
     mcp_inherit_pi: false,
+    extensions_inherit_pi: false,
     created_at: '2026-11-30T00:00:00Z',
     updated_at: '2026-11-30T00:00:00Z',
   }

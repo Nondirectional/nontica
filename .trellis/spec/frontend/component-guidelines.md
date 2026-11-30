@@ -103,8 +103,9 @@ The daemon persists **one row per pi delta** (`internal/agent/pi.go` forwards ev
   so a trailing blank line or an accidentally added empty row is not a change. Validation
   errors from the capability block go into the field-level `error` prop and disable submit
   exactly like an empty name. Labels inside the MCP rows are prefixed (`服务器名称`) to avoid
-  colliding with the agent's own `名称` in `getByLabelText`. The two MCP gates (`MCPSwitch`
-  启用 MCP / `MCPInheritSwitch` 继承 Pi MCP, since 11-29-agent-inherit-pi-mcp) are plain
+  colliding with the agent's own `名称` in `getByLabelText`. The three capability gates
+  (`MCPSwitch` 启用 MCP / `MCPInheritSwitch` 继承 Pi MCP, since 11-29-agent-inherit-pi-mcp /
+  `ExtensionsInheritSwitch` 继承 Pi 扩展, since 11-30-agent-inherit-pi-resources) are plain
   boolean form fields diffed like `max_concurrent_tasks` (sent only when flipped) and live in
   `AgentCapabilities.tsx` next to the server editor.
 - **Enum fields backed by runtime data (model, since 11-29-agent-model-selector)** use the kit's

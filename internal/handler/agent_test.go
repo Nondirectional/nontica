@@ -2,6 +2,7 @@ package handler
 
 import (
 	"encoding/json"
+	"net/http"
 	"reflect"
 	"testing"
 
@@ -185,6 +186,11 @@ func TestUpdateAgentParams(t *testing.T) {
 			want: db.UpdateAgentParams{McpInheritPi: pgtype.Bool{Bool: true, Valid: true}},
 		},
 		{
+			name: "extensions_inherit_pi is passed through",
+			req:  updateAgentRequest{ExtensionsInheritPi: &mcpEnabledTrue},
+			want: db.UpdateAgentParams{ExtensionsInheritPi: pgtype.Bool{Bool: true, Valid: true}},
+		},
+		{
 			name: "absent skills / mcp keys leave the columns unchanged",
 			req:  updateAgentRequest{Name: strPtr("renamed")},
 			want: db.UpdateAgentParams{Name: pgtype.Text{String: "renamed", Valid: true}},
@@ -217,3 +223,60 @@ func strPtr(s string) *string { return &s }
 func int32Ptr(i int32) *int32 { return &i }
 
 var mcpEnabledTrue = true
+
+// TestAgentExtensionsInheritPiAPI pins the extensions_inherit_pi contract end
+// to end: the create body defaults it to false and echoes true when set, the
+// PATCH flips it, an omitted PATCH key keeps the stored value, and an
+// explicit false clears it — the same pointer rule as mcp_inherit_pi.
+// DB-backed like the rest of the handler suite; it skips without DATABASE_URL.
+func TestAgentExtensionsInheritPiAPI(t *testing.T) {
+	pool := newTestPool(t)
+	notifier := &fakeNotifier{}
+	_, q, router := newUIHandler(t, pool, notifier)
+	env := seedEnv(t, q, 1, 1)
+	agentsPath := wsPrefix(env) + "/agents"
+
+	// Create without the key: default false.
+	rec := postJSON(t, router, agentsPath, `{"name":"ext-inherit-default"}`)
+	requireStatus(t, rec, http.StatusCreated)
+	created := decodeBody[agentResponse](t, rec)
+	if created.ExtensionsInheritPi {
+		t.Fatal("created agent has extensions_inherit_pi = true, want default false")
+	}
+
+	// Create with the key: echoed true.
+	rec = postJSON(t, router, agentsPath, `{"name":"ext-inherit-on","extensions_inherit_pi":true}`)
+	requireStatus(t, rec, http.StatusCreated)
+	created = decodeBody[agentResponse](t, rec)
+	if !created.ExtensionsInheritPi {
+		t.Fatal("create echo extensions_inherit_pi = false, want true")
+	}
+	path := agentsPath + "/" + created.ID
+
+	// PATCH false clears it.
+	rec = requestJSON(t, router, http.MethodPatch, path, `{"extensions_inherit_pi":false}`)
+	requireStatus(t, rec, http.StatusOK)
+	updated := decodeBody[agentResponse](t, rec)
+	if updated.ExtensionsInheritPi {
+		t.Fatal("PATCH false left extensions_inherit_pi = true")
+	}
+
+	// PATCH true flips it back on.
+	rec = requestJSON(t, router, http.MethodPatch, path, `{"extensions_inherit_pi":true}`)
+	requireStatus(t, rec, http.StatusOK)
+	updated = decodeBody[agentResponse](t, rec)
+	if !updated.ExtensionsInheritPi {
+		t.Fatal("PATCH true left extensions_inherit_pi = false")
+	}
+
+	// PATCH omitting the key keeps the stored value.
+	rec = requestJSON(t, router, http.MethodPatch, path, `{"name":"ext-inherit-renamed"}`)
+	requireStatus(t, rec, http.StatusOK)
+	updated = decodeBody[agentResponse](t, rec)
+	if !updated.ExtensionsInheritPi {
+		t.Fatal("PATCH without the key dropped extensions_inherit_pi")
+	}
+	if updated.Name != "ext-inherit-renamed" {
+		t.Fatalf("name = %q, want ext-inherit-renamed", updated.Name)
+	}
+}

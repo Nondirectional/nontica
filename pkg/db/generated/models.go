@@ -9,22 +9,23 @@ import (
 )
 
 type Agent struct {
-	ID                 pgtype.UUID
-	Name               string
-	Provider           string
-	Model              pgtype.Text
-	ThinkingLevel      pgtype.Text
-	RuntimeID          pgtype.UUID
-	MaxConcurrentTasks int32
-	CreatedAt          pgtype.Timestamptz
-	UpdatedAt          pgtype.Timestamptz
-	Instruction        pgtype.Text
-	Skills             []byte
-	Mcp                []byte
-	McpEnabled         bool
-	McpInheritPi       bool
-	SystemKey          pgtype.Text
-	WorkspaceID        pgtype.UUID
+	ID                  pgtype.UUID
+	Name                string
+	Provider            string
+	Model               pgtype.Text
+	ThinkingLevel       pgtype.Text
+	RuntimeID           pgtype.UUID
+	MaxConcurrentTasks  int32
+	CreatedAt           pgtype.Timestamptz
+	UpdatedAt           pgtype.Timestamptz
+	Instruction         pgtype.Text
+	Skills              []byte
+	Mcp                 []byte
+	McpEnabled          bool
+	McpInheritPi        bool
+	SystemKey           pgtype.Text
+	WorkspaceID         pgtype.UUID
+	ExtensionsInheritPi bool
 }
 
 type AgentRuntime struct {

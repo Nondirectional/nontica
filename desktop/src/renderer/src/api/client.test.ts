@@ -87,7 +87,7 @@ describe('HumanApi', () => {
   })
 
   it('bootstrapNino targets the workspace agent endpoint', async () => {
-    const fetchMock = okFetch({ id: 'a-nino', name: 'Nino', system_key: 'nino', workspace_id: WID, provider: 'pi', max_concurrent_tasks: 1, skills: [], mcp: [], mcp_enabled: false, mcp_inherit_pi: false, created_at: 'x', updated_at: 'y' })
+    const fetchMock = okFetch({ id: 'a-nino', name: 'Nino', system_key: 'nino', workspace_id: WID, provider: 'pi', max_concurrent_tasks: 1, skills: [], mcp: [], mcp_enabled: false, mcp_inherit_pi: false, extensions_inherit_pi: false, created_at: 'x', updated_at: 'y' })
     vi.stubGlobal('fetch', fetchMock)
     const api = new HumanApi(() => 'http://127.0.0.1:8080', async () => null, WID)
     await api.bootstrapNino()

@@ -28,6 +28,8 @@ func newUpdateFlagSetForTest(t *testing.T, args ...string) (*pflag.FlagSet, agen
 	fs.BoolVar(&flags.mcpDisabled, "mcp-disabled", false, "")
 	fs.BoolVar(&flags.mcpInheritPi, "mcp-inherit-pi", false, "")
 	fs.BoolVar(&flags.mcpInheritPiDisabled, "mcp-inherit-pi-disabled", false, "")
+	fs.BoolVar(&flags.extensionsInheritPi, "extensions-inherit-pi", false, "")
+	fs.BoolVar(&flags.extensionsInheritPiDisabled, "extensions-inherit-pi-disabled", false, "")
 	if err := fs.Parse(args); err != nil {
 		t.Fatalf("parse flags: %v", err)
 	}
@@ -112,6 +114,29 @@ func TestBuildAgentUpdateBodyMCPInheritPi(t *testing.T) {
 	}
 }
 
+func TestBuildAgentUpdateBodyExtensionsInheritPi(t *testing.T) {
+	fs, flags := newUpdateFlagSetForTest(t, "--extensions-inherit-pi")
+	body, err := buildAgentUpdateBody(fs, flags)
+	if err != nil {
+		t.Fatalf("buildAgentUpdateBody: %v", err)
+	}
+	if body["extensions_inherit_pi"] != true {
+		t.Fatalf("extensions_inherit_pi = %v, want true", body["extensions_inherit_pi"])
+	}
+	fs, flags = newUpdateFlagSetForTest(t, "--extensions-inherit-pi-disabled")
+	body, err = buildAgentUpdateBody(fs, flags)
+	if err != nil {
+		t.Fatalf("buildAgentUpdateBody: %v", err)
+	}
+	if body["extensions_inherit_pi"] != false {
+		t.Fatalf("extensions_inherit_pi = %v, want false", body["extensions_inherit_pi"])
+	}
+	fs, flags = newUpdateFlagSetForTest(t, "--extensions-inherit-pi", "--extensions-inherit-pi-disabled")
+	if _, err := buildAgentUpdateBody(fs, flags); err == nil {
+		t.Fatal("want an error when both inherit flags are set")
+	}
+}
+
 func TestMCPMark(t *testing.T) {
 	tests := []struct {
 		name  string
@@ -127,6 +152,24 @@ func TestMCPMark(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			if got := mcpMark(tt.agent); got != tt.want {
 				t.Fatalf("mcpMark = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestExtensionsMark(t *testing.T) {
+	tests := []struct {
+		name  string
+		agent agentView
+		want  string
+	}{
+		{name: "off", agent: agentView{}, want: "-"},
+		{name: "inherit", agent: agentView{ExtensionsInheritPi: true}, want: "继承"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := extensionsMark(tt.agent); got != tt.want {
+				t.Fatalf("extensionsMark = %q, want %q", got, tt.want)
 			}
 		})
 	}

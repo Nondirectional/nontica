@@ -20,7 +20,7 @@ Generated code lives in `pkg/db/generated/` and is **committed**. Run `make sqlc
 
 ## Migrations
 
-- File naming: `NNN_short_name.up.sql` + matching `.down.sql`. Applied so far: `001_init`, `002_agent_capabilities` (adds `agent.instruction / skills / mcp / mcp_enabled`), `008_workspace_project` (workspace / project two-level entities; see the FK note below).
+- File naming: `NNN_short_name.up.sql` + matching `.down.sql`. Applied so far: `001_init`, `002_agent_capabilities` (adds `agent.instruction / skills / mcp / mcp_enabled`), `008_workspace_project` (workspace / project two-level entities; see the FK note below), `011_agent_extensions_inherit_pi` (adds `agent.extensions_inherit_pi`).
 - `sqlc.yaml` points `schema` at the **directory** `pkg/db/migrations` (relative path only — sqlc appends it to the config's directory, an absolute path doubles). sqlc v1.31 reads every `*.sql` in order **including the `.down.sql` files**; `DROP COLUMN IF EXISTS` on a column the up file just added parses fine, so keep up/down pairs side by side and never add a down statement sqlc cannot parse (e.g. `DROP TABLE` of a table later files reference).
 - `make migrate` / `make migrate-down` wrap `go run ./cmd/migrate`. Applied versions are recorded in `schema_migrations(version, applied_at)`.
 - **No foreign keys** between domain tables (inherited from Multica). Relationships are application-level; `ON DELETE CASCADE` is therefore unavailable, so cleanup code must delete children explicitly (`task_message`, `task_supplement` before `task`).

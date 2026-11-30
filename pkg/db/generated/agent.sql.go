@@ -28,25 +28,26 @@ func (q *Queries) CountActiveTasksByAgent(ctx context.Context, agentID pgtype.UU
 }
 
 const createAgent = `-- name: CreateAgent :one
-INSERT INTO agent (workspace_id, name, provider, model, thinking_level, runtime_id, max_concurrent_tasks, instruction, skills, mcp, mcp_enabled, mcp_inherit_pi, system_key)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10::jsonb, $11, $12, $13)
-RETURNING id, name, provider, model, thinking_level, runtime_id, max_concurrent_tasks, created_at, updated_at, instruction, skills, mcp, mcp_enabled, mcp_inherit_pi, system_key, workspace_id
+INSERT INTO agent (workspace_id, name, provider, model, thinking_level, runtime_id, max_concurrent_tasks, instruction, skills, mcp, mcp_enabled, mcp_inherit_pi, extensions_inherit_pi, system_key)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10::jsonb, $11, $12, $13, $14)
+RETURNING id, name, provider, model, thinking_level, runtime_id, max_concurrent_tasks, created_at, updated_at, instruction, skills, mcp, mcp_enabled, mcp_inherit_pi, system_key, workspace_id, extensions_inherit_pi
 `
 
 type CreateAgentParams struct {
-	WorkspaceID        pgtype.UUID
-	Name               string
-	Provider           string
-	Model              pgtype.Text
-	ThinkingLevel      pgtype.Text
-	RuntimeID          pgtype.UUID
-	MaxConcurrentTasks int32
-	Instruction        pgtype.Text
-	Skills             []byte
-	Mcp                []byte
-	McpEnabled         bool
-	McpInheritPi       bool
-	SystemKey          pgtype.Text
+	WorkspaceID         pgtype.UUID
+	Name                string
+	Provider            string
+	Model               pgtype.Text
+	ThinkingLevel       pgtype.Text
+	RuntimeID           pgtype.UUID
+	MaxConcurrentTasks  int32
+	Instruction         pgtype.Text
+	Skills              []byte
+	Mcp                 []byte
+	McpEnabled          bool
+	McpInheritPi        bool
+	ExtensionsInheritPi bool
+	SystemKey           pgtype.Text
 }
 
 func (q *Queries) CreateAgent(ctx context.Context, arg CreateAgentParams) (Agent, error) {
@@ -63,6 +64,7 @@ func (q *Queries) CreateAgent(ctx context.Context, arg CreateAgentParams) (Agent
 		arg.Mcp,
 		arg.McpEnabled,
 		arg.McpInheritPi,
+		arg.ExtensionsInheritPi,
 		arg.SystemKey,
 	)
 	var i Agent
@@ -83,6 +85,7 @@ func (q *Queries) CreateAgent(ctx context.Context, arg CreateAgentParams) (Agent
 		&i.McpInheritPi,
 		&i.SystemKey,
 		&i.WorkspaceID,
+		&i.ExtensionsInheritPi,
 	)
 	return i, err
 }
@@ -101,7 +104,7 @@ func (q *Queries) DeleteAgent(ctx context.Context, id pgtype.UUID) error {
 }
 
 const getAgent = `-- name: GetAgent :one
-SELECT id, name, provider, model, thinking_level, runtime_id, max_concurrent_tasks, created_at, updated_at, instruction, skills, mcp, mcp_enabled, mcp_inherit_pi, system_key, workspace_id FROM agent WHERE id = $1
+SELECT id, name, provider, model, thinking_level, runtime_id, max_concurrent_tasks, created_at, updated_at, instruction, skills, mcp, mcp_enabled, mcp_inherit_pi, system_key, workspace_id, extensions_inherit_pi FROM agent WHERE id = $1
 `
 
 func (q *Queries) GetAgent(ctx context.Context, id pgtype.UUID) (Agent, error) {
@@ -124,12 +127,13 @@ func (q *Queries) GetAgent(ctx context.Context, id pgtype.UUID) (Agent, error) {
 		&i.McpInheritPi,
 		&i.SystemKey,
 		&i.WorkspaceID,
+		&i.ExtensionsInheritPi,
 	)
 	return i, err
 }
 
 const getAgentBySystemKey = `-- name: GetAgentBySystemKey :one
-SELECT id, name, provider, model, thinking_level, runtime_id, max_concurrent_tasks, created_at, updated_at, instruction, skills, mcp, mcp_enabled, mcp_inherit_pi, system_key, workspace_id FROM agent WHERE workspace_id = $1 AND system_key = $2
+SELECT id, name, provider, model, thinking_level, runtime_id, max_concurrent_tasks, created_at, updated_at, instruction, skills, mcp, mcp_enabled, mcp_inherit_pi, system_key, workspace_id, extensions_inherit_pi FROM agent WHERE workspace_id = $1 AND system_key = $2
 `
 
 type GetAgentBySystemKeyParams struct {
@@ -161,12 +165,13 @@ func (q *Queries) GetAgentBySystemKey(ctx context.Context, arg GetAgentBySystemK
 		&i.McpInheritPi,
 		&i.SystemKey,
 		&i.WorkspaceID,
+		&i.ExtensionsInheritPi,
 	)
 	return i, err
 }
 
 const getAgentInWorkspace = `-- name: GetAgentInWorkspace :one
-SELECT id, name, provider, model, thinking_level, runtime_id, max_concurrent_tasks, created_at, updated_at, instruction, skills, mcp, mcp_enabled, mcp_inherit_pi, system_key, workspace_id FROM agent WHERE id = $1 AND workspace_id = $2
+SELECT id, name, provider, model, thinking_level, runtime_id, max_concurrent_tasks, created_at, updated_at, instruction, skills, mcp, mcp_enabled, mcp_inherit_pi, system_key, workspace_id, extensions_inherit_pi FROM agent WHERE id = $1 AND workspace_id = $2
 `
 
 type GetAgentInWorkspaceParams struct {
@@ -196,12 +201,13 @@ func (q *Queries) GetAgentInWorkspace(ctx context.Context, arg GetAgentInWorkspa
 		&i.McpInheritPi,
 		&i.SystemKey,
 		&i.WorkspaceID,
+		&i.ExtensionsInheritPi,
 	)
 	return i, err
 }
 
 const listAgents = `-- name: ListAgents :many
-SELECT id, name, provider, model, thinking_level, runtime_id, max_concurrent_tasks, created_at, updated_at, instruction, skills, mcp, mcp_enabled, mcp_inherit_pi, system_key, workspace_id FROM agent WHERE workspace_id = $1
+SELECT id, name, provider, model, thinking_level, runtime_id, max_concurrent_tasks, created_at, updated_at, instruction, skills, mcp, mcp_enabled, mcp_inherit_pi, system_key, workspace_id, extensions_inherit_pi FROM agent WHERE workspace_id = $1
 ORDER BY (system_key IS NULL), created_at DESC
 `
 
@@ -234,6 +240,7 @@ func (q *Queries) ListAgents(ctx context.Context, workspaceID pgtype.UUID) ([]Ag
 			&i.McpInheritPi,
 			&i.SystemKey,
 			&i.WorkspaceID,
+			&i.ExtensionsInheritPi,
 		); err != nil {
 			return nil, err
 		}
@@ -261,29 +268,31 @@ SET name = COALESCE($1, name),
     mcp = CASE WHEN $13::boolean THEN $14::jsonb ELSE mcp END,
     mcp_enabled = COALESCE($15, mcp_enabled),
     mcp_inherit_pi = COALESCE($16, mcp_inherit_pi),
+    extensions_inherit_pi = COALESCE($17, extensions_inherit_pi),
     updated_at = now()
-WHERE id = $17
-RETURNING id, name, provider, model, thinking_level, runtime_id, max_concurrent_tasks, created_at, updated_at, instruction, skills, mcp, mcp_enabled, mcp_inherit_pi, system_key, workspace_id
+WHERE id = $18
+RETURNING id, name, provider, model, thinking_level, runtime_id, max_concurrent_tasks, created_at, updated_at, instruction, skills, mcp, mcp_enabled, mcp_inherit_pi, system_key, workspace_id, extensions_inherit_pi
 `
 
 type UpdateAgentParams struct {
-	Name               pgtype.Text
-	ClearModel         bool
-	Model              pgtype.Text
-	ClearThinkingLevel bool
-	ThinkingLevel      pgtype.Text
-	UnsetRuntime       bool
-	RuntimeID          pgtype.UUID
-	MaxConcurrentTasks pgtype.Int4
-	ClearInstruction   bool
-	Instruction        pgtype.Text
-	SetSkills          bool
-	Skills             []byte
-	SetMcp             bool
-	Mcp                []byte
-	McpEnabled         pgtype.Bool
-	McpInheritPi       pgtype.Bool
-	ID                 pgtype.UUID
+	Name                pgtype.Text
+	ClearModel          bool
+	Model               pgtype.Text
+	ClearThinkingLevel  bool
+	ThinkingLevel       pgtype.Text
+	UnsetRuntime        bool
+	RuntimeID           pgtype.UUID
+	MaxConcurrentTasks  pgtype.Int4
+	ClearInstruction    bool
+	Instruction         pgtype.Text
+	SetSkills           bool
+	Skills              []byte
+	SetMcp              bool
+	Mcp                 []byte
+	McpEnabled          pgtype.Bool
+	McpInheritPi        pgtype.Bool
+	ExtensionsInheritPi pgtype.Bool
+	ID                  pgtype.UUID
 }
 
 func (q *Queries) UpdateAgent(ctx context.Context, arg UpdateAgentParams) (Agent, error) {
@@ -304,6 +313,7 @@ func (q *Queries) UpdateAgent(ctx context.Context, arg UpdateAgentParams) (Agent
 		arg.Mcp,
 		arg.McpEnabled,
 		arg.McpInheritPi,
+		arg.ExtensionsInheritPi,
 		arg.ID,
 	)
 	var i Agent
@@ -324,6 +334,7 @@ func (q *Queries) UpdateAgent(ctx context.Context, arg UpdateAgentParams) (Agent
 		&i.McpInheritPi,
 		&i.SystemKey,
 		&i.WorkspaceID,
+		&i.ExtensionsInheritPi,
 	)
 	return i, err
 }

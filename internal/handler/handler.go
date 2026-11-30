@@ -212,9 +212,13 @@ type agentResponse struct {
 	MCPEnabled bool `json:"mcp_enabled"`
 	// MCPInheritPi drops --no-mcp so pi loads the daemon user's own
 	// ~/.pi/agent/mcp.json (and the trusted task directory's .pi/mcp.json).
-	MCPInheritPi bool   `json:"mcp_inherit_pi"`
-	CreatedAt    string `json:"created_at"`
-	UpdatedAt    string `json:"updated_at"`
+	MCPInheritPi bool `json:"mcp_inherit_pi"`
+	// ExtensionsInheritPi drops --no-extensions so pi loads the runtime user's
+	// and the task directory's extensions (hooks included), settings packages,
+	// and its builtin extensions.
+	ExtensionsInheritPi bool   `json:"extensions_inherit_pi"`
+	CreatedAt           string `json:"created_at"`
+	UpdatedAt           string `json:"updated_at"`
 }
 
 // decodeAgentSkills reads the skills JSONB column ([] when NULL).
@@ -252,22 +256,23 @@ func decodeAgentMCP(raw []byte) []protocol.MCPServerConfig {
 
 func newAgentResponse(a db.Agent) agentResponse {
 	return agentResponse{
-		ID:                 uuidString(a.ID),
-		WorkspaceID:        uuidString(a.WorkspaceID),
-		Name:               a.Name,
-		SystemKey:          a.SystemKey.String,
-		Provider:           a.Provider,
-		Model:              textPtr(a.Model),
-		ThinkingLevel:      textPtr(a.ThinkingLevel),
-		RuntimeID:          uuidPtr(a.RuntimeID),
-		MaxConcurrentTasks: a.MaxConcurrentTasks,
-		Instruction:        instructionPtr(a.Instruction),
-		Skills:             decodeAgentSkills(a.Skills),
-		MCPServers:         decodeAgentMCP(a.Mcp),
-		MCPEnabled:         a.McpEnabled,
-		MCPInheritPi:       a.McpInheritPi,
-		CreatedAt:          timestamp(a.CreatedAt),
-		UpdatedAt:          timestamp(a.UpdatedAt),
+		ID:                  uuidString(a.ID),
+		WorkspaceID:         uuidString(a.WorkspaceID),
+		Name:                a.Name,
+		SystemKey:           a.SystemKey.String,
+		Provider:            a.Provider,
+		Model:               textPtr(a.Model),
+		ThinkingLevel:       textPtr(a.ThinkingLevel),
+		RuntimeID:           uuidPtr(a.RuntimeID),
+		MaxConcurrentTasks:  a.MaxConcurrentTasks,
+		Instruction:         instructionPtr(a.Instruction),
+		Skills:              decodeAgentSkills(a.Skills),
+		MCPServers:          decodeAgentMCP(a.Mcp),
+		MCPEnabled:          a.McpEnabled,
+		MCPInheritPi:        a.McpInheritPi,
+		ExtensionsInheritPi: a.ExtensionsInheritPi,
+		CreatedAt:           timestamp(a.CreatedAt),
+		UpdatedAt:           timestamp(a.UpdatedAt),
 	}
 }
 

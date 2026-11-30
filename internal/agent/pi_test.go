@@ -332,14 +332,45 @@ func TestPiArgs(t *testing.T) {
 			},
 		},
 		{
-			name: "inherit pi mcp drops --no-mcp without loading any extension",
+			name: "inherit pi mcp drops --no-mcp and enables builtin:mcp explicitly",
 			opts: ExecOptions{SessionPath: "/tmp/s.jsonl", InheritPiMCP: true, Skills: []string{"/skills/a"}},
 			want: []string{
 				"--mode", "rpc",
 				"--session", "/tmp/s.jsonl",
 				"--no-extensions",
 				"--approve",
+				"-e", "builtin:mcp",
 				"--skill", "/skills/a",
+			},
+		},
+		{
+			name: "inherit pi extensions drops --no-extensions but keeps --no-mcp",
+			opts: ExecOptions{SessionPath: "/tmp/s.jsonl", InheritPiExtensions: true, Skills: []string{"/skills/a"}},
+			want: []string{
+				"--mode", "rpc",
+				"--session", "/tmp/s.jsonl",
+				"--approve",
+				"--no-mcp",
+				"--skill", "/skills/a",
+			},
+		},
+		{
+			name: "inherit both: no extension gate, no mcp flag at all, builtins load once",
+			opts: ExecOptions{SessionPath: "/tmp/s.jsonl", InheritPiExtensions: true, InheritPiMCP: true},
+			want: []string{
+				"--mode", "rpc",
+				"--session", "/tmp/s.jsonl",
+				"--approve",
+			},
+		},
+		{
+			name: "inherit extensions plus custom mcp servers: builtin:mcp exactly once",
+			opts: ExecOptions{SessionPath: "/tmp/s.jsonl", InheritPiExtensions: true, MCPExtensionPath: "/tmp/nontica-mcp-x/mcp.js"},
+			want: []string{
+				"--mode", "rpc",
+				"--session", "/tmp/s.jsonl",
+				"--approve",
+				"-e", "builtin:mcp", "-e", "/tmp/nontica-mcp-x/mcp.js",
 			},
 		},
 		{

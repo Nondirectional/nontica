@@ -37,6 +37,12 @@ type createAgentRequest struct {
 	// ~/.pi/agent/mcp.json. Off by default for the same reason: every server in
 	// that file becomes reachable from the agent.
 	MCPInheritPi bool `json:"mcp_inherit_pi"`
+	// ExtensionsInheritPi drops --no-extensions so pi loads the runtime user's
+	// and the task directory's extensions (hooks included), settings packages,
+	// and its builtin extensions. Off by default: extension code runs JS
+	// inside the pi process under the runtime user's identity, so inheriting
+	// it is an explicit operator decision per agent.
+	ExtensionsInheritPi bool `json:"extensions_inherit_pi"`
 }
 
 // CreateAgent creates a reusable agent configuration. The agent joins the
@@ -75,17 +81,18 @@ func (h *Handler) CreateAgent(w http.ResponseWriter, r *http.Request) {
 	}
 
 	params := db.CreateAgentParams{
-		WorkspaceID:        ws.ID,
-		McpInheritPi:       req.MCPInheritPi,
-		Name:               name,
-		Provider:           "pi",
-		Model:              pgtype.Text{String: req.Model, Valid: req.Model != ""},
-		ThinkingLevel:      pgtype.Text{String: req.ThinkingLevel, Valid: req.ThinkingLevel != ""},
-		MaxConcurrentTasks: maxConcurrent,
-		Instruction:        pgtype.Text{String: req.Instruction, Valid: req.Instruction != ""},
-		Skills:             encodeAgentSkills(req.Skills),
-		Mcp:                mcpJSON,
-		McpEnabled:         req.MCPEnabled,
+		WorkspaceID:         ws.ID,
+		McpInheritPi:        req.MCPInheritPi,
+		ExtensionsInheritPi: req.ExtensionsInheritPi,
+		Name:                name,
+		Provider:            "pi",
+		Model:               pgtype.Text{String: req.Model, Valid: req.Model != ""},
+		ThinkingLevel:       pgtype.Text{String: req.ThinkingLevel, Valid: req.ThinkingLevel != ""},
+		MaxConcurrentTasks:  maxConcurrent,
+		Instruction:         pgtype.Text{String: req.Instruction, Valid: req.Instruction != ""},
+		Skills:              encodeAgentSkills(req.Skills),
+		Mcp:                 mcpJSON,
+		McpEnabled:          req.MCPEnabled,
 	}
 	if req.RuntimeID != "" {
 		runtimeID, uuidErr := parseUUID(req.RuntimeID)
@@ -137,6 +144,8 @@ type updateAgentRequest struct {
 	MCPEnabled *bool `json:"mcp_enabled"`
 	// MCPInheritPi flips the inherit gate when present.
 	MCPInheritPi *bool `json:"mcp_inherit_pi"`
+	// ExtensionsInheritPi flips the extension-inherit gate when present.
+	ExtensionsInheritPi *bool `json:"extensions_inherit_pi"`
 }
 
 // updateAgentParams turns a PATCH body into sqlc params. A nil request field
@@ -192,6 +201,9 @@ func updateAgentParams(req updateAgentRequest) (db.UpdateAgentParams, error) {
 	}
 	if req.MCPInheritPi != nil {
 		params.McpInheritPi = pgtype.Bool{Bool: *req.MCPInheritPi, Valid: true}
+	}
+	if req.ExtensionsInheritPi != nil {
+		params.ExtensionsInheritPi = pgtype.Bool{Bool: *req.ExtensionsInheritPi, Valid: true}
 	}
 	// runtime_id is resolved by the caller: the empty string unbinds, a real
 	// id must be checked against the DB first.

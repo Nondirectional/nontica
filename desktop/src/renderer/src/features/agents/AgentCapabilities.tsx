@@ -440,3 +440,24 @@ export function MCPInheritSwitch({ checked, onChange, disabled }: MCPSwitchProps
     </label>
   )
 }
+
+/** The extensions inherit row: when on, the daemon starts pi without
+ * `--no-extensions`, so pi loads the runtime user's extensions, hooks
+ * (extension callbacks), settings packages and pi's builtin extensions.
+ * Independent of MCPInheritSwitch. Extension code executes as the runtime
+ * user — the hint says so. */
+export function ExtensionsInheritSwitch({ checked, onChange, disabled }: MCPSwitchProps) {
+  return (
+    <label className="flex items-center justify-between gap-3 rounded-md border border-border px-3 py-2">
+      <span className="flex flex-col">
+        <span className="text-sm">继承 Pi 扩展</span>
+        <span className="text-xs text-fg-muted">
+          开启后 pi 不再带 --no-extensions 启动，会加载 runtime 用户的 ~/.pi/agent/extensions、任务目录
+          .pi/extensions、settings 中的 packages 与内置扩展；扩展代码（含 hooks）在 runtime
+          用户身份下执行，请只对可信 agent 开启
+        </span>
+      </span>
+      <Switch checked={checked} onCheckedChange={onChange} disabled={disabled} aria-label="继承 Pi 扩展" />
+    </label>
+  )
+}

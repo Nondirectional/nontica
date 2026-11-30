@@ -109,7 +109,13 @@ func runContext(ctx context.Context, timeout time.Duration) (context.Context, co
 //	--session <path>    session log file (created upfront) or --no-session
 //	--no-extensions     no extensions at all: neither the daemon user's nor the
 //	                    task directory's .pi/extensions load (they run JS
-//	                    inside the pi process; --approve does not override this)
+//	                    inside the pi process; --approve does not override this).
+//	                    Dropped when InheritPiExtensions is set: pi then loads
+//	                    the runtime user's extensions (~/.pi/agent/extensions,
+//	                    settings packages) and the task directory's
+//	                    .pi/extensions, their extension-implemented hooks, and
+//	                    pi's builtin extensions (builtin:mcp, builtin:codemode,
+//	                    ...).
 //	--approve           trust the task directory's project-local resources:
 //	                    user and project skills are auto-discovered, and the
 //	                    repo's .pi/settings.json, prompts, SYSTEM.md and
@@ -124,7 +130,15 @@ func runContext(ctx context.Context, timeout time.Duration) (context.Context, co
 //	                    Also dropped when InheritPiMCP is set and no extension is
 //	                    generated: pi then loads the daemon user's
 //	                    ~/.pi/agent/mcp.json and the trusted task directory's
-//	                    .pi/mcp.json on its own.
+//	                    .pi/mcp.json on its own. That inherit branch emits
+//	                    -e builtin:mcp as well, but only without
+//	                    InheritPiExtensions: --no-extensions disables builtin
+//	                    extensions too (resource-loader.js then loads only the
+//	                    explicit -e list), so without the -e the builtin MCP
+//	                    connector never loads and pi exposes no mcp support at
+//	                    all. With extensions inherited the builtins load
+//	                    anyway; the explicit -e is unnecessary (mergePaths
+//	                    dedups it).
 //	--model <selector>  model selector, passed through verbatim
 //	--thinking <level>  per-agent reasoning level override
 //	--append-system-prompt <file>  prompt files (task brief, agent
@@ -140,11 +154,23 @@ func buildPiArgs(opts ExecOptions) []string {
 	} else {
 		args = append(args, "--no-session")
 	}
-	args = append(args, "--no-extensions", "--approve")
-	if opts.MCPExtensionPath == "" && !opts.InheritPiMCP {
-		args = append(args, "--no-mcp")
-	} else if opts.MCPExtensionPath != "" {
+	if !opts.InheritPiExtensions {
+		args = append(args, "--no-extensions")
+	}
+	args = append(args, "--approve")
+	if opts.MCPExtensionPath != "" {
 		args = append(args, "-e", "builtin:mcp", "-e", opts.MCPExtensionPath)
+	} else if opts.InheritPiMCP {
+		// --no-extensions reduces the extension load list to the explicit -e
+		// paths, which excludes the builtin extensions too: inheriting the
+		// runtime user's mcp.json therefore needs an explicit -e builtin:mcp
+		// unless extensions are inherited as well — then pi discovers the
+		// builtin on its own.
+		if !opts.InheritPiExtensions {
+			args = append(args, "-e", "builtin:mcp")
+		}
+	} else {
+		args = append(args, "--no-mcp")
 	}
 	for _, path := range opts.ExtensionPaths {
 		if path = strings.TrimSpace(path); path != "" {

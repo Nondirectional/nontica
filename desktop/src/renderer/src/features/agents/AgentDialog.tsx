@@ -20,6 +20,7 @@ import {
   MCPServersEditor,
   MCPSwitch,
   MCPInheritSwitch,
+  ExtensionsInheritSwitch,
   SkillsField,
   draftFromServer,
   firstSkillError,
@@ -52,6 +53,7 @@ export interface FormState {
   mcpDrafts: MCPServerDraft[]
   mcpEnabled: boolean
   mcpInheritPi: boolean
+  extensionsInheritPi: boolean
 }
 
 export function emptyForm(): FormState {
@@ -66,6 +68,7 @@ export function emptyForm(): FormState {
     mcpDrafts: [],
     mcpEnabled: false,
     mcpInheritPi: false,
+    extensionsInheritPi: false,
   }
 }
 
@@ -82,6 +85,7 @@ function formFromAgent(agent: Agent | null): FormState {
     mcpDrafts: (agent.mcp ?? []).map(draftFromServer),
     mcpEnabled: agent.mcp_enabled ?? false,
     mcpInheritPi: agent.mcp_inherit_pi ?? false,
+    extensionsInheritPi: agent.extensions_inherit_pi ?? false,
   }
 }
 
@@ -110,6 +114,9 @@ export function diffAgentForm(initial: FormState, current: FormState): UpdateAge
   }
   if (current.mcpEnabled !== initial.mcpEnabled) patch.mcp_enabled = current.mcpEnabled
   if (current.mcpInheritPi !== initial.mcpInheritPi) patch.mcp_inherit_pi = current.mcpInheritPi
+  if (current.extensionsInheritPi !== initial.extensionsInheritPi) {
+    patch.extensions_inherit_pi = current.extensionsInheritPi
+  }
   return patch
 }
 
@@ -201,6 +208,7 @@ export function AgentDialog({ open, onOpenChange, agent, runtimes }: AgentDialog
             mcp: mcpServers,
             mcp_enabled: form.mcpEnabled,
             mcp_inherit_pi: form.mcpInheritPi,
+            extensions_inherit_pi: form.extensionsInheritPi,
           } satisfies CreateAgentInput)
         : api.updateAgent(agent.id, patch ?? {})
     request
@@ -341,6 +349,10 @@ export function AgentDialog({ open, onOpenChange, agent, runtimes }: AgentDialog
         <MCPServersEditor drafts={form.mcpDrafts} onChange={(drafts) => set('mcpDrafts', drafts)} error={mcpError} />
         <MCPSwitch checked={form.mcpEnabled} onChange={(checked) => set('mcpEnabled', checked)} />
         <MCPInheritSwitch checked={form.mcpInheritPi} onChange={(checked) => set('mcpInheritPi', checked)} />
+        <ExtensionsInheritSwitch
+          checked={form.extensionsInheritPi}
+          onChange={(checked) => set('extensionsInheritPi', checked)}
+        />
       </div>
     </AppDialog>
   )

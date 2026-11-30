@@ -56,6 +56,12 @@ export interface Agent {
    * .pi/mcp.json itself. Independent of `mcp` / `mcp_enabled` and can
    * coexist with them. */
   mcp_inherit_pi: boolean
+  /** Inherit the runtime user's Pi extensions / hooks / packages: the daemon
+   * starts pi without `--no-extensions`, so pi loads ~/.pi/agent/extensions,
+   * the task dir's .pi/extensions, the settings `packages` and pi's builtin
+   * extensions. Extension code (including hooks) executes as the runtime
+   * user. Independent of `mcp_inherit_pi`. */
+  extensions_inherit_pi: boolean
   created_at: string
   updated_at: string
 }

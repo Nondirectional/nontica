@@ -446,17 +446,18 @@ type agentView struct {
 	Name string `json:"name"`
 	// SystemKey is set only for server-owned agents (the workspace agent is
 	// "nino"); empty for user agents.
-	SystemKey          string           `json:"system_key"`
-	Provider           string           `json:"provider"`
-	Model              *string          `json:"model"`
-	ThinkingLevel      *string          `json:"thinking_level"`
-	RuntimeID          *string          `json:"runtime_id"`
-	MaxConcurrentTasks int32            `json:"max_concurrent_tasks"`
-	Instruction        *string          `json:"instruction"`
-	Skills             []string         `json:"skills"`
-	MCP                []map[string]any `json:"mcp"`
-	MCPEnabled         bool             `json:"mcp_enabled"`
-	MCPInheritPi       bool             `json:"mcp_inherit_pi"`
+	SystemKey           string           `json:"system_key"`
+	Provider            string           `json:"provider"`
+	Model               *string          `json:"model"`
+	ThinkingLevel       *string          `json:"thinking_level"`
+	RuntimeID           *string          `json:"runtime_id"`
+	MaxConcurrentTasks  int32            `json:"max_concurrent_tasks"`
+	Instruction         *string          `json:"instruction"`
+	Skills              []string         `json:"skills"`
+	MCP                 []map[string]any `json:"mcp"`
+	MCPEnabled          bool             `json:"mcp_enabled"`
+	MCPInheritPi        bool             `json:"mcp_inherit_pi"`
+	ExtensionsInheritPi bool             `json:"extensions_inherit_pi"`
 }
 
 func truncate(s string, limit int) string {

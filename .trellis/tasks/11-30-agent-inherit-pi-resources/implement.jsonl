@@ -1,0 +1,8 @@
+{"file":".trellis/spec/backend/index.md","reason":"backend pre-dev checklist: sqlc regenerate rule, quality gate commands, ui:* broadcast after agent mutation"}
+{"file":".trellis/spec/backend/quality-guidelines.md","reason":"§Agent instruction & task brief delivery (buildPiArgs fixed order + TestPiArgs), §Agent-level skills and MCP, §Pi MCP inheritance (11-29) — the argv rule this task changes"}
+{"file":".trellis/spec/backend/database-guidelines.md","reason":"migration naming NNN_up/down, sqlc reads down files too, pointer/COALESCE PATCH rule for boolean columns"}
+{"file":".trellis/spec/backend/error-handling.md","reason":"Go error wrapping conventions for handler/daemon changes"}
+{"file":".trellis/spec/guides/cross-layer-thinking-guide.md","reason":"wire-envelope drift check for the new field across DB→handler→ClaimedTask→daemon→ExecOptions→CLI→Desktop"}
+{"file":".trellis/spec/frontend/index.md","reason":"frontend pre-dev checklist and test/build commands"}
+{"file":".trellis/spec/frontend/component-guidelines.md","reason":"§Agent dialog gates (MCPSwitch/MCPInheritSwitch) pattern to copy for ExtensionsInheritSwitch; badge conventions"}
+{"file":".trellis/spec/frontend/type-safety.md","reason":"shared/protocol.ts interface update rules for the new field"}

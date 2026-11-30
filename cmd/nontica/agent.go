@@ -94,19 +94,21 @@ func parseMCPSpecs(specs []string) ([]map[string]any, error) {
 // land in the request body is decided by buildAgentUpdateBody via
 // flags.Changed (an unset flag leaves the stored value untouched).
 type agentUpdateFlags struct {
-	name                 string
-	model                string
-	thinking             string
-	runtimeID            string
-	maxConcurrent        int32
-	instruction          string
-	instructionFile      string
-	skills               []string
-	mcp                  []string
-	mcpEnabled           bool
-	mcpDisabled          bool
-	mcpInheritPi         bool
-	mcpInheritPiDisabled bool
+	name                        string
+	model                       string
+	thinking                    string
+	runtimeID                   string
+	maxConcurrent               int32
+	instruction                 string
+	instructionFile             string
+	skills                      []string
+	mcp                         []string
+	mcpEnabled                  bool
+	mcpDisabled                 bool
+	mcpInheritPi                bool
+	mcpInheritPiDisabled        bool
+	extensionsInheritPi         bool
+	extensionsInheritPiDisabled bool
 }
 
 // buildAgentUpdateBody maps changed CLI flags onto the PATCH request body:
@@ -154,10 +156,18 @@ func buildAgentUpdateBody(flags *pflag.FlagSet, f agentUpdateFlags) (map[string]
 	if f.mcpInheritPi && f.mcpInheritPiDisabled {
 		return nil, errors.New("--mcp-inherit-pi 与 --mcp-inherit-pi-disabled 不能同时使用")
 	}
+	if f.extensionsInheritPi && f.extensionsInheritPiDisabled {
+		return nil, errors.New("--extensions-inherit-pi 与 --extensions-inherit-pi-disabled 不能同时使用")
+	}
 	if flags.Changed("mcp-inherit-pi") {
 		body["mcp_inherit_pi"] = true
 	} else if flags.Changed("mcp-inherit-pi-disabled") {
 		body["mcp_inherit_pi"] = false
+	}
+	if flags.Changed("extensions-inherit-pi") {
+		body["extensions_inherit_pi"] = true
+	} else if flags.Changed("extensions-inherit-pi-disabled") {
+		body["extensions_inherit_pi"] = false
 	}
 	if flags.Changed("mcp-enabled") {
 		body["mcp_enabled"] = true
@@ -208,6 +218,8 @@ func newAgentUpdateCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&flags.mcpDisabled, "mcp-disabled", false, "do not connect the agent's MCP servers")
 	cmd.Flags().BoolVar(&flags.mcpInheritPi, "mcp-inherit-pi", false, "let pi load the runtime user's ~/.pi/agent/mcp.json (drops --no-mcp)")
 	cmd.Flags().BoolVar(&flags.mcpInheritPiDisabled, "mcp-inherit-pi-disabled", false, "do not inherit the runtime user's Pi MCP config")
+	cmd.Flags().BoolVar(&flags.extensionsInheritPi, "extensions-inherit-pi", false, "let pi load the runtime user's extensions/hooks (drops --no-extensions)")
+	cmd.Flags().BoolVar(&flags.extensionsInheritPiDisabled, "extensions-inherit-pi-disabled", false, "do not inherit the runtime user's Pi extensions")
 	return cmd
 }
 
@@ -222,6 +234,7 @@ func newAgentCreateCmd() *cobra.Command {
 	var mcpSpecs []string
 	var mcpEnabled bool
 	var mcpInheritPi bool
+	var extensionsInheritPi bool
 
 	cmd := &cobra.Command{
 		Use:   "create <name>",
@@ -261,6 +274,9 @@ func newAgentCreateCmd() *cobra.Command {
 			if mcpInheritPi {
 				body["mcp_inherit_pi"] = true
 			}
+			if extensionsInheritPi {
+				body["extensions_inherit_pi"] = true
+			}
 			ws, err := resolveWorkspaceRef(cmd.Context(), client, workspaceRefFromCmd(cmd))
 			if err != nil {
 				return err
@@ -283,6 +299,7 @@ func newAgentCreateCmd() *cobra.Command {
 	cmd.Flags().StringArrayVar(&mcpSpecs, "mcp", nil, "MCP server as JSON or a path to a JSON file (repeatable)")
 	cmd.Flags().BoolVar(&mcpEnabled, "mcp-enabled", false, "connect the agent's MCP servers at task start (off by default)")
 	cmd.Flags().BoolVar(&mcpInheritPi, "mcp-inherit-pi", false, "let pi load the runtime user's ~/.pi/agent/mcp.json instead of --no-mcp (off by default)")
+	cmd.Flags().BoolVar(&extensionsInheritPi, "extensions-inherit-pi", false, "let pi load the runtime user's extensions/hooks instead of --no-extensions (off by default)")
 	return cmd
 }
 
@@ -307,12 +324,12 @@ func newAgentListCmd() *cobra.Command {
 				fmt.Println("no agents")
 				return nil
 			}
-			fmt.Printf("%-36s %-16s %-5s %-8s %-8s %-12s %-4s %-3s %-8s %s\n", "ID", "NAME", "KEY", "MODEL", "THINK", "RUNTIME", "INSTR", "SK", "MCP", "MAX")
+			fmt.Printf("%-36s %-16s %-5s %-8s %-8s %-12s %-4s %-3s %-4s %-8s %s\n", "ID", "NAME", "KEY", "MODEL", "THINK", "RUNTIME", "INSTR", "SK", "MCP", "EXT", "MAX")
 			for _, agent := range out.Agents {
 				// KEY is the identity of a server-owned agent; "-" for user agents.
-				fmt.Printf("%-36s %-16s %-5s %-8s %-8s %-12s %-4s %-3d %-8s %d\n",
+				fmt.Printf("%-36s %-16s %-5s %-8s %-8s %-12s %-4s %-3d %-8s %-4s %d\n",
 					agent.ID, agent.Name, valueOr(&agent.SystemKey, "-"), valueOr(agent.Model, "-"), valueOr(agent.ThinkingLevel, "-"),
-					shortID(agent.RuntimeID), instructionMark(agent.Instruction), len(agent.Skills), mcpMark(agent), agent.MaxConcurrentTasks)
+					shortID(agent.RuntimeID), instructionMark(agent.Instruction), len(agent.Skills), mcpMark(agent), extensionsMark(agent), agent.MaxConcurrentTasks)
 			}
 			return nil
 		},
@@ -341,6 +358,16 @@ func mcpMark(agent agentView) string {
 		return "-"
 	}
 	return mark
+}
+
+// extensionsMark renders the EXT column: "继承" when the agent inherits the
+// runtime user's Pi extensions (pi starts without --no-extensions), "-"
+// otherwise.
+func extensionsMark(agent agentView) string {
+	if agent.ExtensionsInheritPi {
+		return "继承"
+	}
+	return "-"
 }
 
 func instructionMark(value *string) string {

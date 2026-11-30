@@ -786,6 +786,7 @@ func (d *Daemon) handleTask(ctx context.Context, task protocol.ClaimedTask) {
 		MCPExtensionPath:    mcpExtPath,
 		ExtensionPaths:      extensionPaths(issueToolPath),
 		InheritPiMCP:        task.AgentMCPInheritPi,
+		InheritPiExtensions: task.AgentExtensionsInheritPi,
 		ExecutablePath:      d.cfg.PiExecutable,
 		Logger:              taskLog,
 	})
