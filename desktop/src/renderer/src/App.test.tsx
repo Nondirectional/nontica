@@ -411,6 +411,71 @@ describe('App workspaces on a fresh server', () => {
     expect(window.localStorage.getItem('nontica.workspace_id')).toBeNull()
   })
 
+  it('keeps the persisted workspace when the list still has it (not the first row)', async () => {
+    // Startup contract of the list effect: a persisted id that resolves is
+    // the workspace used last and must survive the list arriving twice
+    // (status null → real httpUrl). Only a stale id is cleared.
+    realtimeStore.reset()
+    const persisted = { id: 'ws-second', name: '第二个', created_at: '2026-11-29T00:00:00Z', updated_at: '2026-11-29T00:00:00Z' }
+    fetchMock.mockImplementation(async () =>
+      new Response(
+        JSON.stringify({
+          workspaces: [
+            { id: 'ws-first', name: '第一个', created_at: '2026-11-29T00:00:00Z', updated_at: '2026-11-29T00:00:00Z' },
+            persisted,
+          ],
+        }),
+        { status: 200 },
+      ),
+    )
+    realtimeStore.setCurrentWorkspace('ws-second')
+    renderApp()
+    await vi.waitFor(() => {
+      expect(fetchMock.mock.calls.length).toBeGreaterThanOrEqual(1)
+    })
+    await vi.waitFor(() => {
+      expect(realtimeStore.getWorkspaces().length).toBe(2)
+    })
+    expect(realtimeStore.getCurrentWorkspaceId()).toBe('ws-second')
+    expect(window.localStorage.getItem('nontica.workspace_id')).toBe('ws-second')
+    await vi.waitFor(() => {
+      expect(connectSpies.connectRealtime).toHaveBeenCalledWith(
+        'ws://127.0.0.1:18080/api/workspaces/ws-second/ws',
+        realtimeStore,
+      )
+    })
+  })
+
+  it('picks the first workspace in the list effect itself when the persisted id is stale', async () => {
+    // Regression: "每次启动都没有默认的工作区". Reconciling the selection
+    // used to live only in a store subscriber (handleSnapshot), which is
+    // unregistered while its [workspaceId] effect re-runs — exactly the
+    // window a stale-id clear opens on a cold start. The list effect owns
+    // the "list arrived" moment and must land the selection itself.
+    realtimeStore.reset()
+    realtimeStore.setCurrentWorkspace('ws-gone') // deleted while the app was closed
+    fetchMock.mockImplementation(async () =>
+      new Response(
+        JSON.stringify({
+          workspaces: [{ id: 'ws-list-1', name: 'alpha', created_at: '2026-11-29T00:00:00Z', updated_at: '2026-11-29T00:00:00Z' }],
+        }),
+        { status: 200 },
+      ),
+    )
+    renderApp()
+    await vi.waitFor(() => {
+      expect(realtimeStore.getCurrentWorkspaceId()).toBe('ws-list-1')
+    })
+    // The HTTP client follows the selection (pages hit workspace-scoped
+    // routes right after the first snapshot): the switch must go through the
+    // switchWorkspace choke point — store + localStorage + client flip
+    // together — not a bare store write.
+    expect(connectSpies.switchWorkspace).toHaveBeenCalledWith(realtimeStore, 'ws-list-1')
+    expect(window.localStorage.getItem('nontica.workspace_id')).toBe('ws-list-1')
+    expect(screen.queryByText('选择一个 workspace')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('onboarding-page')).not.toBeInTheDocument()
+  })
+
   it('switches workspace from the top-bar switcher: label, socket and persisted id follow', async () => {
     // Regression: getCurrentWorkspace cached its row against the `workspaces`
     // revision, which setCurrentWorkspace does not bump — after a switch the

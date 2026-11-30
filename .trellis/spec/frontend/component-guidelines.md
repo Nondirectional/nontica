@@ -202,8 +202,17 @@ The daemon persists **one row per pi delta** (`internal/agent/pi.go` forwards ev
   single read per server URL, not polling (D2 holds); afterwards the **global** `ui:workspace` /
   `ui:workspace_deleted` frames on any workspace socket keep the list current. The same effect reconciles a
   stale selection: a persisted `currentWorkspaceId` that is not in the list is cleared
-  (`setCurrentWorkspace('')`) so the selection effect picks `workspaces[0]` or the app falls back to
-  onboarding instead of dialling `/api/workspaces/<gone>/ws` forever. The effect runs twice on a cold start
+  (`setCurrentWorkspace('')`), and the **same effect** then lands the selection itself: no selection after
+  reconcile + a non-empty list → `switchWorkspace(store, list[0].id)` (the first listed workspace; an empty
+  list leaves the selection cleared so onboarding takes over). Do not move this back into the store-subscribed
+  `handleSnapshot` alone: that subscriber is unregistered while its own `[workspaceId]` effect re-runs, which
+  is exactly the window a stale-id clear opens on a cold start — the app then sat on 「选择一个 workspace」
+  with no snapshot ever arriving (no socket without a selection; bug 「每次启动都没有默认的工作区」,
+  2026-11-30). `handleSnapshot` keeps the same rule as the fallback for rows that arrive later as global
+  `ui:workspace` frames, and **both** paths go through `switchWorkspace` — never a bare
+  `setCurrentWorkspace` — because the HTTP client's `workspaceId` must flip with the store (pages call
+  `getApi()` right after the first snapshot; a stale client throws `未选择 workspace`). The effect runs twice on
+  a cold start
   (`status` is `null` on the first render, so `httpUrl` is `undefined` then real) — tests assert "every
   call hits the list route", not an exact call count. `App.test.tsx` stubs `globalThis.fetch` in
   `beforeEach` for this; tests that want onboarding must `realtime.reset()` (the default `seedWorkspace()`

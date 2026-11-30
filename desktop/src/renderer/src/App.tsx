@@ -111,13 +111,28 @@ export default function App() {
           .then((list) => {
             if (cancelled) return
             for (const ws of list) realtimeStore.upsertWorkspace(ws)
-            // A persisted id that no longer resolves (workspace deleted while
-            // the app was closed, e.g. from the CLI) must not keep pointing
-            // the socket at a 404 route: drop it so the selection effect
-            // picks the first row or the app falls back to onboarding.
+            // Reconcile the selection against the list here, as the owner of
+            // the "list arrived" moment. The store-subscribed handleSnapshot
+            // below is the fallback for rows arriving later, not the primary
+            // path: this effect runs twice on a cold start (httpUrl
+            // undefined → real) and the subscriber is unregistered while its
+            // own effect re-runs — exactly the window a stale-id clear opens,
+            // which left the app on 「选择一个 workspace」 with no snapshot
+            // ever arriving (no socket without a selection). Decided here:
+            //   persisted + still in list → keep (the workspace used last)
+            //   persisted + gone         → clear, then fall through
+            //   no selection after reconcile → the first listed workspace
+            // An empty list clears the selection: onboarding takes over.
             const selected = realtimeStore.getCurrentWorkspaceId()
             if (selected !== null && !list.some((ws) => ws.id === selected)) {
               realtimeStore.setCurrentWorkspace('')
+            }
+            if (realtimeStore.getCurrentWorkspaceId() === null && list.length > 0) {
+              // switchWorkspace, not bare setCurrentWorkspace: it is the single
+              // choke point that flips store + localStorage + the HTTP client's
+              // workspaceId together (pages call getApi() right after the
+              // first snapshot; a stale client throws 未选择 workspace).
+              switchWorkspace(realtimeStore, list[0].id)
             }
           })
           .then(() => {
@@ -143,12 +158,16 @@ export default function App() {
     let closed = false
 
     const handleSnapshot = (): void => {
-      // First snapshot with no persisted selection: take the first workspace
-      // (PRD W8 — the server never auto-creates one) and dial its socket.
+      // Store bump with no selection and a known workspace: take the first
+      // one (PRD W8 — the server never auto-creates one). Normally the
+      // listWorkspaces effect has already decided this when the list landed
+      // (it upserts before this subscriber sees the bump); this is the
+      // fallback for rows that only arrive later as global ui:workspace
+      // frames (e.g. created from the CLI while onboarding). Same choke
+      // point as the list effect: store + localStorage + HTTP client flip
+      // together.
       if (realtimeStore.getCurrentWorkspaceId() === null && realtimeStore.getWorkspaces().length > 0) {
-        const first = realtimeStore.getWorkspaces()[0]
-        realtimeStore.setCurrentWorkspace(first.id)
-        getApi().setWorkspaceId(first.id)
+        switchWorkspace(realtimeStore, realtimeStore.getWorkspaces()[0].id)
       }
     }
     snapshotHandlerRef.current = handleSnapshot
