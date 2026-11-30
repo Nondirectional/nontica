@@ -720,3 +720,25 @@ Conversations without a project (workspace level): nullable project_id + trigger
 
 - 合并 feat/agent-inherit-pi-resources 到 main（当前含本任务 + 11-30-simplify-task-list-ui 两个任务）。
 - 需要继承扩展/MCP 的 Agent 在 Desktop 或 CLI 中显式开启；默认关闭，现有 Agent 行为不变。
+
+
+## Session 18: 任务详情消息流不回放历史修复：选中任务时发 ui:subscribe
+<!-- trellis-session: v=2 fp=9ce0d961653028db -->
+
+**Date**: 2026-11-30
+**Task**: 任务详情消息流不回放历史修复：选中任务时发 ui:subscribe
+**Branch**: `feat/agent-inherit-pi-resources`
+
+### Summary
+
+修复桌面端任务详情消息流为空：selectTask 只改 selectedTaskId、从不发 ui:subscribe，历史回放只在 WS 收到 ui:snapshot 时才对当时选中的任务触发，启动后点开任意已完成任务永远「暂无消息」（DB 79,560 行完好，纯前端从未请求；直播正常是因为 ui:messages 走 BroadcastToWorkspace 不依赖订阅）。缺陷自 6853371 起存在，hook-guidelines.md 早已要求「from the effect that tracks selection 调 client.subscribe」但从未实现、500+ 绿测未察觉。修法 A：App.tsx 新增 [selectedTaskId] effect → client.subscribe(id, lastSeq)；ws.ts 记录 subscribedTaskId，snapshot 分支回放 subscribedTaskId ?? getSelectedTaskId() 覆盖启动竞态。否决了让 ws client 自己监听 store bump（多一个 StrictMode listener、ws.test 精确帧数断言要重排）。新增 ws.test 2 用例 + App.test 1 用例，突变验证双向前置确认；暂存区版本独立跑测试证明 hunk 拆分精确。提交隔离：用 git apply --cached 只暂存本任务 hunk，App.tsx/App.test.tsx 里 workspace 选中修复的 2 块 hunk 留在工作区待单独提交。spec：hook-guidelines 标记已实现；state-management 重写 Reconnect 段 + 新增「规范无 wiring 测试 = 等着被违反」。check nit N1（对话页 turn 回放会覆写 subscribedTaskId，影响极小）记入 task notes 留后续。AC1 的 GUI 路径待用户真机复核。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `957fe0b` | fix(desktop): subscribe the selected task's transcript on selection |
+
+### Status
+
+[OK] **Completed**
