@@ -110,6 +110,43 @@
 
 [OK] **Completed**
 
+## Session 15: 对话流/任务详情：活动聚合组件 + 结果 Markdown 分离
+<!-- trellis-session: v=2 fp=1e30914cfdda6fec -->
+
+**Date**: 2026-11-30
+**Task**: 活动聚合组件 + 结果 Markdown 分离
+**Branch**: `main`
+
+### Summary
+
+实施 11-30-activity-rollup-result-split：一轮内的过程内容（thinking/tool/中间 text/status）聚合为「执行过程」活动列表（折叠只显示最新 15 条、分类图标、可展开、条目点开详情），最终 assistant 回复从聚合中分离出来用 Markdown 渲染，错误行独立渲染不进 15 条窗口。取代并删除 groupTurns/transcript.ts；MessageStream 与 ConversationView 两处接入同一 TaskTranscriptView。
+
+### Main Changes
+
+- 新 `features/tasks/round-layout.ts`：layoutRounds（先按 user 分桶再折叠——结果锚点是轮内最后一个 tool 的位置，单遍看不到未来必须先分桶）、promptOnlySegment、TurnRange 迁移
+- 新 `features/tasks/ActivityRollup.tsx`：ACTIVITY_WINDOW=15、头部计数+展开全部/收起、四类 data-activity 图标行、ToolDetail（INPUT/OUTPUT/已截断/无结果/无调用徽章，自旧 ToolRow 迁移）
+- `MessageStream.tsx` 重写：TaskTranscriptView（messages 引用 memo）+ RoundSegmentsView（合成轮直渲）+ RoundSegmentView（气泡→rollup→结果→错误行）；外壳窗口/autoScroll 不动
+- `ConversationView.tsx`：StitchedTurn 携带 messages/synthesized/streaming；直播轮结构身份 lastNodeKey = `${rounds}:${lastActivities}:${result}`；队列轮回退 promptOnlySegment
+- 删除 transcript.ts / transcript.test.ts；重写 MessageStream.test.tsx（13 用例）；ConversationView.test fixture 'assistant'→'text'
+- spec：component-guidelines §Message stream 重写（round-layout/ActivityRollup/TaskTranscriptView）、§Conversations 接入段更新；backend quality-guidelines message kinds 引用更新
+
+### Testing
+
+- [OK] desktop tsc --noEmit 0 errors
+- [OK] vitest 全量 499 passed（新增 round-layout 14 用例、MessageStream 重写 13 用例、ConversationView fixture 修正）
+- [OK] pnpm build：main/preload .cjs、renderer ESM 正常
+- [OK] 无新增 ipcRenderer；UI 文案简体中文
+
+### Status
+
+[OK] **代码完成，待真机点验（5.2）与用户验收**
+
+### Notes
+
+- 结果锚点语义：轮内最后一个 tool 之后的全部 text = 结果；纯文字轮（无 tool）整段即结果（D4，`i > lastToolIndex` 且 lastToolIndex=-1 自然成立）
+- status/error 不打断 text/thinking 连续合并（流级事件），与旧 groupTurns 的硬分隔不同——已写入 spec
+- 已知限制（PRD Out of Scope）：结果文本逐 delta 增长不触发重贴底（结构边界才触发，粒度与改动前对等）
+
 
 ## Session 2: 服务端安全暴露（任务 11-26-server-expose）
 <!-- trellis-session: v=2 fp=363b3d5c5accee86 -->
@@ -613,6 +650,28 @@ Conversations without a project (workspace level): nullable project_id + trigger
 | Hash | Message |
 |------|---------|
 | `03a42e1` | fix(conversation): tail-first replay pages older history |
+
+### Status
+
+[OK] **Completed**
+
+
+## Session 16: 简化任务列表 UI：StatusDot + 单列轻量列表
+<!-- trellis-session: v=2 fp=75a242c14ef12940 -->
+
+**Date**: 2026-11-30
+**Task**: 简化任务列表 UI：StatusDot + 单列轻量列表
+**Branch**: `feat/agent-inherit-pi-resources`
+
+### Summary
+
+把侧栏任务列表从 4 列 DataTable（状态/任务/Agent/创建时间）改为单列轻量列表：每行 = 行首 StatusDot（taskStatusView 驱动）+ 单行截断的任务摘要；状态文字/Agent/#attempt/创建时间收进行 title 悬停提示；选中态由行自带 aria-current + bg-accent-soft text-accent，删除 index.css 的 tr:has(button[data-task-selected]) 高亮 hack。新增 TaskList.test.tsx（7 用例，突变验证有效），tsc 0 错误、508 测试通过。spec：component-guidelines 新增 Light sidebar lists 约定并修正 Master-detail 段过时的 SelectCell 引用。注意：提交落在 feat/agent-inherit-pi-resources 分支（会话中途从 main 切换）。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `31b1d83` | feat(tasks): simplify task list to a single-column light list |
 
 ### Status
 
