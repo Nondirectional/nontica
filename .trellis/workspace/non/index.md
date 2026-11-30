@@ -8,7 +8,7 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-1.md`
-- **Total Sessions**: 18
+- **Total Sessions**: 19
 - **Last Active**: 2026-11-30
 <!-- @@@/auto:current-status -->
 
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-1.md` | ~744 | Active |
+| `journal-1.md` | ~769 | Active |
 <!-- @@@/auto:active-documents -->
 
 ---
@@ -29,6 +29,7 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 19 | 2026-11-30 | 任务详情消息流回放修复 + Trellis 适配入库 + activity-rollup 收尾合并 | `957fe0b`, `fca2087`, `440971b`, `0c23b0c` | `main` |
 | 18 | 2026-11-30 | 任务详情消息流不回放历史修复：选中任务时发 ui:subscribe | `957fe0b` | `feat/agent-inherit-pi-resources` |
 | 17 | 2026-11-30 | Agent 继承 Pi 扩展/Hook 与 MCP 继承缺陷修复 | `b849234`, `1680133` | `feat/agent-inherit-pi-resources` |
 | 16 | 2026-11-30 | 简化任务列表 UI：StatusDot + 单列轻量列表 | `31b1d83` | `feat/agent-inherit-pi-resources` |

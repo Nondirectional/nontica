@@ -742,3 +742,28 @@ Conversations without a project (workspace level): nullable project_id + trigger
 ### Status
 
 [OK] **Completed**
+
+
+## Session 19: 任务详情消息流回放修复 + Trellis 适配入库 + activity-rollup 收尾合并
+<!-- trellis-session: v=2 fp=687f8b67b067e497 -->
+
+**Date**: 2026-11-30
+**Task**: 任务详情消息流回放修复 + Trellis 适配入库 + activity-rollup 收尾合并
+**Branch**: `main`
+
+### Summary
+
+一次会话三线收尾：①修复任务详情消息流为空（selectTask 从不发 ui:subscribe，回放只在 snapshot 时触发）——App.tsx [selectedTaskId] effect 调 client.subscribe(id, lastSeq)，ws.ts 记 subscribedTaskId 供重连回放，突变验证双向确认，957fe0b；②修正 .gitignore 对 Trellis 平台适配的误忽略（/.pi/ /.agents/ 删掉，只留 workspace.json），删除 trellis init 的根目录残留拷贝（pi 只读 .pi/），.template-hashes.json 剔除 30 条运行时垃圾条目，107 文件入库，fca2087；③activity-rollup-result-split 任务收尾：round-layout/ActivityRollup/TaskTranscriptView 全链路已实现未提交，独立验证 tsc 0 错 + 516 测试全绿后拆两个 commit 提交（440971b 活动聚合本体 + 0c23b0c workspace 选中修复遗留 hunk），fast-forward 合回 main 并推送。剩余：electron.vite.config.ts（dev 端口 5173）按约定留在工作区未提交；activity-rollup 的 5.2 真机点验转人工清单待用户复核。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `957fe0b` | fix(desktop): subscribe the selected task's transcript on selection |
+| `fca2087` | chore: track Trellis platform adapters, ignore Pi workspace files |
+| `440971b` | feat(tasks): fold agent process into an activity rollup, split the result as markdown |
+| `0c23b0c` | fix(desktop): keep the persisted workspace selection across the list effect re-run |
+
+### Status
+
+[OK] **Completed**
