@@ -75,6 +75,12 @@ export class RealtimeClient {
   /** Guard against double POST /agents/nino while a snapshot-triggered
    *  bootstrap is still in flight (reconnect storms). Reset by retarget/close. */
   private ninoBootstrapping = false
+  /** Last task id passed to subscribe() (11-30-fix-task-detail-message-replay):
+   *  the replay target on the next snapshot. The selection can happen BEFORE
+   *  the socket exists (App's [selectedTaskId] effect runs while clientRef is
+   *  still null during the startup race), so the snapshot branch must find
+   *  the target here instead of only through the store's implicit state. */
+  private subscribedTaskId: string | null = null
 
   constructor(private readonly opts: WSClientOptions) {
     this.schedule =
@@ -144,8 +150,12 @@ export class RealtimeClient {
     this.unsubscribeStatus = window.nontica.onStatus(onStatus)
   }
 
-  /** Ask the server to replay transcript rows with seq > afterSeq. */
+  /** Ask the server to replay transcript rows with seq > afterSeq.
+   *  ui:subscribe is a stateless one-shot replay server-side, so calling this
+   *  repeatedly (selection change, reconnect) has no server-side effect; the
+   *  id is remembered so the next snapshot replays the same task. */
   subscribe(taskId: string, afterSeq: number): void {
+    this.subscribedTaskId = taskId
     this.send({ type: EventUISubscribe, payload: { task_id: taskId, after_seq: afterSeq } })
   }
 
@@ -214,7 +224,11 @@ export class RealtimeClient {
         // idempotent.
         this.maybeBootstrapNino()
         // After a (re)connect, backfill the transcript of the open task.
-        const selected = this.opts.store.getSelectedTaskId()
+        // Prefer the task we explicitly subscribe()d: the selection may
+        // predate the socket (App's effect ran while clientRef was still
+        // null), and only the store fallback covers paths that never went
+        // through subscribe() (11-30-fix-task-detail-message-replay).
+        const selected = this.subscribedTaskId ?? this.opts.store.getSelectedTaskId()
         if (selected) {
           this.subscribe(selected, this.opts.store.lastSeq(selected))
         }

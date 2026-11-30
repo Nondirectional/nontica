@@ -282,6 +282,50 @@ describe('frames', () => {
     expect(sent.payload).toEqual({ task_id: 't-42', after_seq: 3 })
   })
 
+  it('subscribe() replays from after_seq 0 when nothing is cached', () => {
+    const env = makeEnv()
+    const client = new RealtimeClient(env.opts(`ws://x/api/workspaces/${WID_A}/ws`))
+    client.connect()
+    const socket = FakeSocket.instances[0]
+    socket.open()
+    socket.sent.length = 0
+
+    client.subscribe('t7', 0)
+    expect(socket.sent).toHaveLength(1)
+    const sent = JSON.parse(socket.sent[0]) as { type: string; payload: { task_id: string; after_seq: number } }
+    expect(sent.type).toBe(EventUISubscribe)
+    expect(sent.payload).toEqual({ task_id: 't7', after_seq: 0 })
+  })
+
+  it('a snapshot replays the explicitly subscribed task even when the store selects nothing', () => {
+    // 11-30-fix-task-detail-message-replay: the selection can happen before
+    // the socket exists (App's effect runs while clientRef is still null),
+    // so the snapshot branch must remember the last subscribe() target
+    // itself instead of only reading the store's selected task.
+    const env = makeEnv()
+    const store = env.store
+    store.setCurrentWorkspace(WID_A)
+    // Deliberately NO store.selectTask(...) here.
+    // Cached rows up to seq 5 (live frames that already arrived): the
+    // snapshot replay must resume incrementally from the store's cache,
+    // regardless of where the selection came from.
+    store.appendMessages('t-explicit', [
+      { id: 'm5', task_id: 't-explicit', seq: 5, type: 'text', content: 'x', created_at: '2026-11-26T10:00:00Z' },
+    ])
+    const client = new RealtimeClient(env.opts(`ws://x/api/workspaces/${WID_A}/ws`))
+    client.connect()
+    const socket = FakeSocket.instances[0]
+    socket.open()
+    client.subscribe('t-explicit', 5)
+    socket.sent.length = 0
+
+    socket.receive(snapshotFrame([]))
+    expect(socket.sent).toHaveLength(1)
+    const sent = JSON.parse(socket.sent[0]) as { type: string; payload: { task_id: string; after_seq: number } }
+    expect(sent.type).toBe(EventUISubscribe)
+    expect(sent.payload).toEqual({ task_id: 't-explicit', after_seq: 5 })
+  })
+
   it('drops a snapshot for a foreign workspace without applying it or bootstrapping', () => {
     const env = makeEnv()
     const store = env.store

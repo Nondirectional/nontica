@@ -8,7 +8,7 @@
 // before, which is why 200+ green tests missed it.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { ConfirmProvider, ToastProvider, TooltipProvider } from '@non/ui'
 import App from './App'
 import { realtimeStore } from './store/realtime'
@@ -44,7 +44,10 @@ const { bridge, connectSpies } = vi.hoisted(() => {
       probeConnection: vi.fn(async () => ({ ok: true }) as never),
     },
     connectSpies: {
-      connectRealtime: vi.fn(() => ({ close: vi.fn() })),
+      connectRealtime: vi.fn(() => ({
+        close: vi.fn(),
+        subscribe: vi.fn(),
+      })),
       switchWorkspace: vi.fn((store: { setCurrentWorkspace: (id: string) => void }, id: string) => {
         store.setCurrentWorkspace(id)
         return null
@@ -71,6 +74,7 @@ beforeEach(() => {
   realtimeStore.reset()
   seedWorkspace()
   connectSpies.connectRealtime.mockClear()
+  vi.mocked(connectSpies.connectRealtime).mockClear()
   connectSpies.switchWorkspace.mockClear()
   fetchMock = vi.fn(async () => new Response(JSON.stringify({ workspaces: [] }), { status: 200 }))
   vi.stubGlobal('fetch', fetchMock)
@@ -451,5 +455,39 @@ describe('App workspaces on a fresh server', () => {
       )
     })
     expect(window.localStorage.getItem('nontica.workspace_id')).toBe('ws-other')
+  })
+})
+
+describe('App selection → subscribe replay wiring (11-30-fix-task-detail-message-replay)', () => {
+  it('calls client.subscribe(id, lastSeq) when a task is selected, and nothing when deselected', async () => {
+    snapshot({
+      tasks: [task('some-id', 'replay me')],
+      runtimes: [runtime],
+      agents: [agent],
+    })
+    renderApp()
+    // Nothing selected yet: the effect must not have fired for the initial null.
+    const client = await vi.waitFor(() => {
+      const c = connectSpies.connectRealtime.mock.results.find((r) => r.type === 'return')?.value
+      if (c == null) throw new Error('connectRealtime has not been called yet')
+      return c
+    })
+    const subscribe = vi.mocked(client.subscribe)
+    expect(subscribe).not.toHaveBeenCalled()
+
+    // Selecting a task replays its transcript; the store has no cached rows,
+    // so lastSeq is 0 → full replay (after_seq 0).
+    act(() => {
+      realtimeStore.selectTask('some-id')
+    })
+    expect(subscribe).toHaveBeenCalledWith('some-id', 0)
+
+    // Deselecting sends nothing (ui:subscribe is a stateless one-shot replay
+    // server-side; there is nothing to unsubscribe).
+    subscribe.mockClear()
+    act(() => {
+      realtimeStore.selectTask(null)
+    })
+    expect(subscribe).not.toHaveBeenCalled()
   })
 })

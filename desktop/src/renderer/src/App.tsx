@@ -207,6 +207,27 @@ export default function App() {
     }
   }, [workspaceId])
 
+  // Replay the transcript when the selected task changes
+  // (11-30-fix-task-detail-message-replay, spec hook-guidelines.md §WS client
+  // lifecycle: "when the selected task changes, call client.subscribe(taskId,
+  // lastSeq) from the effect that tracks selection"). selectTask() only bumps
+  // the store; without this the detail pane stayed on 「暂无消息」 for every
+  // already-finished task (live frames reach every socket regardless).
+  // - selectedTaskId comes from useSelectedTaskId(): a bare getter here would
+  //   capture the first-render value forever (state-management.md).
+  // - lastSeq 0 → full replay; cached rows → incremental after_seq.
+  // - No cleanup: ui:subscribe is a stateless one-shot replay server-side, so
+  //   there is nothing to unsubscribe and a deselection sends no frame.
+  // - clientRef.current === null (task picked before the workspace socket
+  //   exists, the startup race): skip here — the ws client's snapshot branch
+  //   replays the explicitly tracked task once the socket opens.
+  useEffect(() => {
+    if (selectedTaskId === null) return
+    const client = clientRef.current
+    if (client === null) return
+    client.subscribe(selectedTaskId, realtimeStore.lastSeq(selectedTaskId))
+  }, [selectedTaskId])
+
   const isRemote = status?.mode === 'remote'
   // Switching to remote hides the log drawer (no local processes); make sure
   // it does not pop back open when the user returns to local hosting.
