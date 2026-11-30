@@ -573,3 +573,47 @@ Conversations without a project (workspace level): nullable project_id + trigger
 
 - pre-existing flaky TestClaimTasksForRuntimes_RespectsAgentCap (created_at tie) — add a tie-breaker to ClaimNextTask or distinct timestamps in the test
 - workspacesRoot() falls back to a relative path without HOME while the daemon errors — align if it ever matters
+
+
+## Session 14: 对话重放截断修复：tail 优先 + 游标续拉
+<!-- trellis-session: v=2 fp=1e30914cfdda6fec -->
+
+**Date**: 2026-11-30
+**Task**: 对话重放截断修复：tail 优先 + 游标续拉
+**Branch**: `main`
+
+### Summary
+
+修复对话重放截断（tail 优先 + 游标续拉）：服务端 ConversationMessages 装填方向翻转为最新优先，前端 ConversationView 增加「加载更早消息」向上分页（refetch 不丢已加载旧历史），CLI show 自动循环续拉。同 commit 内顺带修复 ui:conversation envelope 缺失（裸 DTO 上 wire 导致 desktop store 静默抛错）。
+
+### Main Changes
+
+- pkg/db/queries：ListConversationTasksDesc + ListTaskMessagesDesc（sqlc.narg('after_seq')::int4 避免 42P08）
+- internal/handler/conversation.go：tail 优先装填（多拉一行判截断、按位置定位游标 task、buf 反转成正序输出）
+- internal/handler/notifier.go：NotifyConversationUpserted 包 UIConversationPayload envelope + ui_ws_test 帧形测试
+- desktop：replay-pages.ts（mergeTasks/mergeMessages/olderCursor 纯函数）+ ConversationView 分页状态/按钮/refetch merge
+- cmd/nontica conversation show：truncated 循环续拉、页倒序打印
+- spec：database-guidelines 重放段重写（tail 语义）、state-management replay 段重写（分页/merge 语义）、type-safety/quality/cross-layer 增补 envelope 纪律
+
+### Testing
+
+- [OK] go build/vet/golangci-lint 0 issues；cross-OS vet OK
+- [OK] go test -race ./... 10 packages ok（DB @5433）
+- [OK] desktop tsc 0 errors；vitest 494 passed（新增 replay-pages + ConversationView 分页 4 用例）
+- [OK] make sqlc 重生成无漂移（纯新增）
+- [OK] CLI e2e（真实 pi daemon）：5425 行 / 26 轮长会话 show 输出 = DB 行数 5425，顺序旧→新，无截断提示
+
+### Status
+
+[OK] **Completed**（已验收并归档）
+
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `03a42e1` | fix(conversation): tail-first replay pages older history |
+
+### Status
+
+[OK] **Completed**
