@@ -1,0 +1,2 @@
+{"file": ".trellis/spec/frontend/component-guidelines.md", "reason": "验收断言面：data-activity/data-turn 选择器、@non/ui 组件使用、文案简体中文"}
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "tsc/vitest 质量门与测试规则"}

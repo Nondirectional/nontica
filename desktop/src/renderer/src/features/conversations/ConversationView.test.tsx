@@ -55,7 +55,7 @@ function msg(seq: number, type: string, content: string, taskId: string): Messag
 const replay: ConversationMessagesResponse = {
   conversation_id: 'c1',
   tasks: [
-    { task_id: 't1', status: 'completed', messages: [msg(1, 'user', '你好', 't1'), msg(2, 'assistant', '在的', 't1')] },
+    { task_id: 't1', status: 'completed', messages: [msg(1, 'user', '你好', 't1'), msg(2, 'text', '在的', 't1')] },
   ],
   truncated: false,
 }
@@ -64,7 +64,7 @@ const replay: ConversationMessagesResponse = {
 // t1 is older and cut off (truncated, cursor names t1's earliest row).
 const truncatedReplay: ConversationMessagesResponse = {
   conversation_id: 'c1',
-  tasks: [{ task_id: 't2', status: 'completed', messages: [msg(1, 'user', '新问题', 't2'), msg(2, 'assistant', '新答案', 't2')] }],
+  tasks: [{ task_id: 't2', status: 'completed', messages: [msg(1, 'user', '新问题', 't2'), msg(2, 'text', '新答案', 't2')] }],
   truncated: true,
   next_after: 't1:1',
 }
@@ -72,7 +72,7 @@ const truncatedReplay: ConversationMessagesResponse = {
 // The strictly-older page: the full t1 turn, nothing left above it.
 const olderPage: ConversationMessagesResponse = {
   conversation_id: 'c1',
-  tasks: [{ task_id: 't1', status: 'completed', messages: [msg(1, 'user', '你好', 't1'), msg(2, 'assistant', '在的', 't1')] }],
+  tasks: [{ task_id: 't1', status: 'completed', messages: [msg(1, 'user', '你好', 't1'), msg(2, 'text', '在的', 't1')] }],
   truncated: false,
 }
 
@@ -124,7 +124,7 @@ describe('ConversationView', () => {
     await screen.findByText('你好')
     realtimeStore.upsertTask(runningTurn('t2', 'c1'))
     realtimeStore.appendMessages('c1', [])
-    realtimeStore.appendMessages('t2', [msg(1, 'user', '再来', 't2'), msg(2, 'assistant', '正在想', 't2')])
+    realtimeStore.appendMessages('t2', [msg(1, 'user', '再来', 't2'), msg(2, 'text', '正在想', 't2')])
     expect(await screen.findByText('正在想')).toBeTruthy()
     expect(screen.getByTestId('conversation-active-status').textContent).toContain('运行中')
     // Composer is busy: Enter does not send.

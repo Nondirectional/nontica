@@ -1,0 +1,4 @@
+{"file": ".trellis/spec/frontend/component-guidelines.md", "reason": "Message stream 组件结构、@non/ui 使用规则、纯逻辑 .ts 兄弟文件约定——本任务重写 Message stream 节的既有内容，实现前须读"}
+{"file": ".trellis/spec/frontend/hook-guidelines.md", "reason": "useSyncExternalStore 稳定引用要求；本任务 TaskTranscriptView 依赖 useMessages 的稳定引用做 memo"}
+{"file": ".trellis/spec/frontend/state-management.md", "reason": "store 缓存 selector 引用稳定性、ConversationView replay/live 拼接行为（接入 TaskTranscriptView 时不得破坏）"}
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "测试规则：colocate、@testing-library + jsdom、kit 组件不 mock；质量门命令"}

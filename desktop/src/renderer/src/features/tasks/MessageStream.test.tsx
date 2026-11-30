@@ -1,13 +1,16 @@
-// MessageStream component tests: transcript rendering. Consecutive text
-// chunks merge into ONE assistant turn (single .markdown-body), thinking
-// stays a collapsed disclosure at the top of its turn, tool rows sit between
-// surrounding text turns, user messages render as right-aligned bubbles, and
-// the streaming cursor appears only on the last assistant turn. react-markdown
-// renders for real (jsdom-safe).
+// MessageStream component tests: round layout rendering (11-30-activity-
+// rollup-result-split). Intermediate text lands in the activity list (NOT in
+// .markdown-body), the final reply after the last tool renders as ONE
+// markdown body, the activity window collapses to the newest 15 with
+// 展开全部 / 收起, tool rows expand to INPUT/OUTPUT, errors render below the
+// result in danger style, user messages render as right-aligned bubbles, and
+// the streaming cursor appears only on the last round's non-empty result.
+// react-markdown renders for real (jsdom-safe).
 
 import { describe, expect, it, vi, beforeEach } from 'vitest'
 import { render, screen, fireEvent, cleanup } from '@testing-library/react'
 import { MessageStream } from './MessageStream'
+import { ACTIVITY_WINDOW } from './ActivityRollup'
 import type { Message } from '../../../../shared/protocol'
 import { realtimeStore } from '../../store/realtime'
 
@@ -59,92 +62,143 @@ function msg(partial: Partial<Message> & { type: string }): Message {
 beforeEach(() => {
   cleanup()
   realtimeStore.reset()
+  seqCounter = 0
 })
 
 describe('MessageStream transcript rendering', () => {
-  it('merges consecutive text chunks into one markdown body', () => {
+  it('renders a pure-text round as one markdown body with no activity list', () => {
     pushMessages('t-render', [
+      msg({ type: 'user', content: '帮我修一下这个 bug' }),
       msg({ type: 'text', content: '# 标题\n\n正文 **加粗**' }),
       msg({ type: 'text', content: '的后半段' }),
       msg({ type: 'text', content: '，继续。' }),
     ])
     const { container } = render(<MessageStream taskId="t-render" />)
     expect(container.querySelectorAll('.markdown-body')).toHaveLength(1)
+    expect(container.querySelector('[data-activity-list]')).toBeNull()
     expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('标题')
     expect(screen.getByText('加粗')).toBeInTheDocument()
-    // react-markdown splits the paragraph into multiple text nodes, so match
-    // on the merged body's full text instead of a single element.
     const body = container.querySelector('.markdown-body')
     expect(body?.textContent).toContain('的后半段，继续。')
   })
 
-  it('renders thinking as a collapsed disclosure inside the assistant turn', () => {
-    pushMessages('t-render', [msg({ type: 'thinking', content: '内心独白' })])
-    const { container } = render(<MessageStream taskId="t-render" />)
-    expect(screen.getByText('思考过程')).toBeInTheDocument()
-    // jsdom has no CSS: closed <details> content stays in the DOM, so assert
-    // the open attribute rather than absence from the document.
-    const details = container.querySelector('details')
-    expect(details?.hasAttribute('open')).toBe(false)
-    fireEvent.click(screen.getByText('思考过程'))
-    expect(details?.hasAttribute('open')).toBe(true)
-  })
-
-  it('places tool rows between the surrounding assistant turns in DOM order', () => {
+  it('puts intermediate text in the activity list, not in a markdown body', () => {
     pushMessages('t-render', [
+      msg({ type: 'user', content: '找一下配置' }),
       msg({ type: 'text', content: '我先看看' }),
       msg({ type: 'tool_use', tool: 'read', call_id: 'c1', input: { path: '/etc/hosts' } }),
       msg({ type: 'tool_result', tool: 'read', call_id: 'c1', output: '127.0.0.1 localhost' }),
       msg({ type: 'text', content: '找到了' }),
     ])
     const { container } = render(<MessageStream taskId="t-render" />)
-    const turns = container.querySelectorAll('[data-turn]')
-    expect(turns).toHaveLength(3)
-    expect(turns[0].getAttribute('data-turn')).toBe('assistant')
-    expect(turns[1].getAttribute('data-turn')).toBe('tool')
-    expect(turns[2].getAttribute('data-turn')).toBe('assistant')
-
-    // Two separate markdown bodies (text on each side of the tool row).
-    const markdownBodies = container.querySelectorAll('.markdown-body')
-    expect(markdownBodies).toHaveLength(2)
-    expect(markdownBodies[0]).toHaveTextContent('我先看看')
-    expect(markdownBodies[1]).toHaveTextContent('找到了')
-
-    // The tool row sits between them in DOM order.
-    const toolRow = turns[1]
-    expect(toolRow.compareDocumentPosition(markdownBodies[1]) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0)
-    expect(markdownBodies[0].compareDocumentPosition(toolRow) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0)
-
-    // Expand the tool row to see its output.
-    fireEvent.click(screen.getByText('read'))
-    expect(screen.getByText('127.0.0.1 localhost')).toBeInTheDocument()
-    expect(screen.getByText('OUTPUT')).toBeInTheDocument()
+    // The reply is the ONLY markdown body; the intermediate narration stays
+    // in the activity list.
+    expect(container.querySelectorAll('.markdown-body')).toHaveLength(1)
+    expect(container.querySelector('.markdown-body')?.textContent).toContain('找到了')
+    const list = container.querySelector('[data-activity-list]')
+    expect(list).not.toBeNull()
+    expect(list?.textContent).toContain('我先看看')
+    expect(list?.querySelectorAll('[data-activity]')).toHaveLength(2)
+    expect(list?.querySelector('[data-activity="text"]')).not.toBeNull()
+    expect(list?.querySelector('[data-activity="tool"]')).not.toBeNull()
   })
 
-  it('shows the 已截断 badge for truncated tool output', () => {
+  it('renders thinking rows as activities with the brain icon kind', () => {
     pushMessages('t-render', [
+      msg({ type: 'user', content: 'q' }),
+      msg({ type: 'thinking', content: '内心独白' }),
+      msg({ type: 'tool_use', tool: 'read', call_id: 'c1', input: { path: '/a' } }),
+      msg({ type: 'tool_result', tool: 'read', call_id: 'c1', output: 'ok' }),
+    ])
+    const { container } = render(<MessageStream taskId="t-render" />)
+    expect(container.querySelector('[data-activity="thinking"]')).not.toBeNull()
+    // Expand the thinking row to see its full text (the summary row and the
+    // expanded body both carry the text — match on all occurrences).
+    fireEvent.click(screen.getAllByText('内心独白')[0])
+    const details = container.querySelector('[data-activity="thinking"] details')
+    expect(details?.hasAttribute('open')).toBe(true)
+  })
+
+  it('expands a tool activity to INPUT / OUTPUT with the output text', () => {
+    pushMessages('t-render', [
+      msg({ type: 'user', content: 'q' }),
+      msg({ type: 'tool_use', tool: 'read', call_id: 'c1', input: { path: '/etc/hosts' } }),
+      msg({ type: 'tool_result', tool: 'read', call_id: 'c1', output: '127.0.0.1 localhost' }),
+    ])
+    render(<MessageStream taskId="t-render" />)
+    const toolRow = screen.getByText('read /etc/hosts')
+    fireEvent.click(toolRow)
+    expect(screen.getByText('OUTPUT')).toBeInTheDocument()
+    expect(screen.getByText('127.0.0.1 localhost')).toBeInTheDocument()
+  })
+
+  it('shows the 已截断 / 无结果 / 无调用 badges for tool rows', () => {
+    pushMessages('t-render', [
+      msg({ type: 'user', content: 'q' }),
       msg({ type: 'tool_use', tool: 'bash', call_id: 'c2', input: { command: 'cat big.log' } }),
       msg({ type: 'tool_result', tool: 'bash', call_id: 'c2', output: 'partial…', output_truncated: true }),
     ])
     render(<MessageStream taskId="t-render" />)
-    // The badge appears in the collapsed head; jsdom keeps the output area
-    // mounted too, so match on ≥1 occurrence instead of uniqueness.
     expect(screen.getAllByText('已截断').length).toBeGreaterThanOrEqual(1)
+
+    pushMessages('t-unpaired', [
+      msg({ type: 'user', content: 'q' }),
+      msg({ type: 'tool_result', tool: 'solo', call_id: 'cx', output: 'orphan' }),
+    ])
+    cleanup()
+    render(<MessageStream taskId="t-unpaired" />)
+    expect(screen.getByText('无调用')).toBeInTheDocument()
   })
 
-  it('renders error lines in a danger style with the alert icon', () => {
-    pushMessages('t-render', [msg({ type: 'error', content: '任务执行失败' })])
+  it('collapses the activity list to the newest 15 rows with 展开全部 / 收起', () => {
+    const messages: Message[] = [msg({ type: 'user', content: 'q' })]
+    for (let i = 1; i <= ACTIVITY_WINDOW + 10; i++) {
+      messages.push(msg({ type: 'status', content: `步骤 ${i}` }))
+    }
+    messages.push(msg({ type: 'tool_use', tool: 'read', call_id: 'c1', input: { path: '/a' } }))
+    pushMessages('t-render', messages)
     const { container } = render(<MessageStream taskId="t-render" />)
-    expect(screen.getByText('任务执行失败')).toBeInTheDocument()
-    expect(container.querySelector('.text-danger')).not.toBeNull()
-    expect(container.querySelector('[data-turn="system"]')).not.toBeNull()
+
+    const rows = () => container.querySelectorAll('[data-activity]:not([data-activity="error"])')
+    // Collapsed: newest 15 (statuses 12..25 + the tool row), the older rows
+    // are hidden. Row textContent doubles (summary + expanded body stay
+    // mounted), so compare the trimmed single line via each row's summary
+    // span instead.
+    const summaries = () => [...rows()].map((r) => r.querySelector('span.truncate')?.textContent ?? '')
+    expect(rows()).toHaveLength(ACTIVITY_WINDOW)
+    expect(container.querySelector('[data-activity-list]')?.textContent).toContain(`共 ${ACTIVITY_WINDOW + 10 + 1} 条`)
+    expect(summaries()).not.toContain('步骤 11')
+    expect(summaries()).toContain('步骤 12')
+
+    fireEvent.click(screen.getByRole('button', { name: '展开全部' }))
+    expect(rows()).toHaveLength(ACTIVITY_WINDOW + 11)
+    expect(summaries()).toContain('步骤 1')
+    expect(summaries()).toContain('步骤 2')
+
+    fireEvent.click(screen.getByRole('button', { name: '收起' }))
+    expect(rows()).toHaveLength(ACTIVITY_WINDOW)
   })
 
-  it('renders status lines as system rows', () => {
-    pushMessages('t-render', [msg({ type: 'status', content: '已开始执行' })])
+  it('renders error rows below the result in danger style, outside the window', () => {
+    pushMessages('t-render', [
+      msg({ type: 'user', content: 'q' }),
+      msg({ type: 'tool_use', tool: 'read', call_id: 'c1', input: { path: '/a' } }),
+      msg({ type: 'tool_result', tool: 'read', call_id: 'c1', output: 'ok' }),
+      msg({ type: 'text', content: '最终回复' }),
+      msg({ type: 'error', content: '任务执行失败' }),
+    ])
     const { container } = render(<MessageStream taskId="t-render" />)
-    expect(screen.getByText('已开始执行')).toBeInTheDocument()
-    expect(container.querySelector('[data-turn="system"]')).not.toBeNull()
+    const errorRow = container.querySelector('[data-activity="error"]')
+    expect(errorRow).not.toBeNull()
+    expect(errorRow?.textContent).toContain('任务执行失败')
+    expect(errorRow?.className).toContain('py-1')
+    expect(errorRow?.querySelector('.text-danger')).not.toBeNull()
+    // The error is NOT one of the activity-list rows.
+    expect(container.querySelector('[data-activity-list]')?.contains(errorRow as Node)).toBe(false)
+    // DOM order: the error row follows the result body.
+    const body = container.querySelector('.markdown-body')
+    expect(body).not.toBeNull()
+    expect(body !== null && (body.compareDocumentPosition(errorRow as Node) & Node.DOCUMENT_POSITION_FOLLOWING)).not.toBe(0)
   })
 
   it('renders user messages as right-aligned bubbles', () => {
@@ -157,49 +211,76 @@ describe('MessageStream transcript rendering', () => {
     expect(bubble).toHaveTextContent('帮我修一下这个 bug')
     const row = bubble.closest('[data-turn="user"]')
     expect(row?.className).toContain('justify-end')
-    // The following assistant text is its own turn.
     expect(container.querySelectorAll('[data-turn="assistant"]')).toHaveLength(1)
   })
 
-  it('shows the streaming cursor only on the last assistant turn', () => {
+  it('splits a new round at a second user message (steer)', () => {
     pushMessages('t-render', [
-      msg({ type: 'text', content: '第一段' }),
-      msg({ type: 'tool_use', tool: 'read', call_id: 'c2', input: { path: '/a' } }),
-      msg({ type: 'tool_result', call_id: 'c2', output: 'ok' }),
-      msg({ type: 'text', content: '第二段，正在生成' }),
+      msg({ type: 'user', content: '第一问' }),
+      msg({ type: 'text', content: '答一' }),
+      msg({ type: 'user', content: '第二问' }),
+      msg({ type: 'text', content: '答二' }),
+    ])
+    const { container } = render(<MessageStream taskId="t-render" />)
+    expect(container.querySelectorAll('.markdown-body')).toHaveLength(2)
+    expect(screen.getAllByTestId('user-bubble')).toHaveLength(2)
+  })
+
+  it('shows the streaming cursor only on the last round\'s non-empty result', () => {
+    pushMessages('t-render', [
+      msg({ type: 'user', content: 'q' }),
+      msg({ type: 'tool_use', tool: 'read', call_id: 'c1', input: { path: '/a' } }),
+      msg({ type: 'tool_result', call_id: 'c1', output: 'ok' }),
+      msg({ type: 'text', content: '正在生成' }),
     ])
     const { container } = render(<MessageStream taskId="t-render" streaming />)
     const bodies = container.querySelectorAll('.markdown-body')
-    expect(bodies).toHaveLength(2)
-    // Finished turn before the tool row: no cursor.
-    expect(bodies[0].querySelector('.streaming-cursor')).toBeNull()
-    // Growing last turn: cursor present.
-    expect(bodies[1].querySelector('.streaming-cursor')).not.toBeNull()
-    expect(container.querySelectorAll('.streaming-cursor')).toHaveLength(1)
+    expect(bodies).toHaveLength(1)
+    expect(bodies[0].querySelector('.streaming-cursor')).not.toBeNull()
   })
 
-  it('shows no cursor when streaming is false or the last turn is a tool', () => {
+  it('shows no cursor when streaming is false or the result is empty', () => {
+    // No text after the tool → empty result → no cursor even while streaming.
     pushMessages('t-render', [
-      msg({ type: 'text', content: '正文' }),
+      msg({ type: 'user', content: 'q' }),
       msg({ type: 'tool_use', tool: 'read', call_id: 'c3', input: { path: '/a' } }),
     ])
     const { container, rerender } = render(<MessageStream taskId="t-render" />)
     expect(container.querySelectorAll('.streaming-cursor')).toHaveLength(0)
-
-    // streaming=true but the last turn is a tool → still no cursor.
     rerender(<MessageStream taskId="t-render" streaming />)
     expect(container.querySelectorAll('.streaming-cursor')).toHaveLength(0)
-  })
 
-  it('keeps unpaired tool results standalone with a 无调用 marker', () => {
-    pushMessages('t-render', [msg({ type: 'tool_result', tool: 'solo', call_id: 'cx', output: 'orphan' })])
-    render(<MessageStream taskId="t-render" />)
-    expect(screen.getByText('无调用')).toBeInTheDocument()
+    // A non-empty result with streaming=false → no cursor either.
+    pushMessages('t-render2', [
+      msg({ type: 'user', content: 'q' }),
+      msg({ type: 'text', content: '完成' }),
+    ])
+    rerender(<MessageStream taskId="t-render2" />)
+    expect(container.querySelectorAll('.streaming-cursor')).toHaveLength(0)
   })
 
   it('shows 暂无消息 when the task has no messages', () => {
     realtimeStore.applySnapshot({ workspace_id: WID, tasks: [], runtimes: [], agents: [] })
     render(<MessageStream taskId="t-empty" />)
     expect(screen.getByText('暂无消息')).toBeInTheDocument()
+  })
+
+  it('shows 加载更多 when the backlog exceeds the window', () => {
+    const messages: Message[] = [msg({ type: 'user', content: 'q' })]
+    for (let i = 0; i < 501; i++) {
+      messages.push(msg({ type: 'thinking', content: `行 ${i}\n` }))
+    }
+    pushMessages('t-render', messages)
+    const { container } = render(<MessageStream taskId="t-render" />)
+    const more = screen.getByRole('button', { name: /加载更多/ })
+    expect(more.textContent).toContain('前 2 条')
+    fireEvent.click(more)
+    // All 501 thinking rows merge into ONE activity whose content carries
+    // every row — the scroll window gate (加载更多) and the merge are both
+    // proven by the full content being present after the click.
+    const activity = container.querySelector('[data-activity="thinking"]')
+    expect(activity).not.toBeNull()
+    expect(activity?.textContent).toContain('行 0')
+    expect(activity?.textContent).toContain('行 500')
   })
 })

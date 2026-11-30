@@ -1,0 +1,206 @@
+// Round layout for the message stream: splits one task's seq-ascending
+// Message[] into rounds (a user message opens a new round), and inside each
+// round separates the AGENT PROCESS (thinking / tool calls / intermediate
+// text / status → the activity list) from the RESULT (all text after the
+// last tool call → the final assistant reply, rendered as Markdown) —
+// decision D4 of 11-30-activity-rollup-result-split. Errors are pulled out
+// of the flow entirely so the 15-row activity window can never scroll the
+// failure reason away (AC4).
+//
+// Pure render-layer merge (same E1 stance as the old groupTurns it replaces):
+// store, protocol and DB keep the raw per-delta rows. The fold mirrors
+// groupTurns — run pairToolCalls once over the whole window first (order-free
+// call_id pairing), then fold the StreamItems in stream order — but:
+//   - thinking and text stay SEPARATE activities (per-kind icons, D3);
+//   - the result anchor is the round's LAST tool item: text after it is the
+//     reply. A round with no tool is a pure-text round — all its text is the
+//     reply (D4), which falls out of `index > lastToolIndex` with -1;
+//   - status / error are stream-level events: they never interrupt a
+//     text/thinking merge (unlike groupTurns's hard system separator).
+// Because the anchor needs the round's LAST tool position, items are bucketed
+// per round first, then folded — a single pass cannot see the future.
+
+import type { Message } from '../../../../shared/protocol'
+import { pairToolCalls, toolCallSummary } from './pair-tool-calls'
+import type { StreamItem } from './pair-tool-calls'
+
+/** seq / created_at span of a merged block, for the hover timestamp layer. */
+export interface TurnRange {
+  firstSeq: number
+  lastSeq: number
+  firstAt?: string
+  lastAt?: string
+}
+
+/** One row of the activity list (the「执行过程」rollup). */
+export type Activity =
+  | { kind: 'thinking'; id: string; content: string; range: TurnRange }
+  | { kind: 'text'; id: string; content: string; range: TurnRange }
+  | { kind: 'tool'; id: string; tool: string | null; summary: string; use: Message | null; result: Message | null }
+  | { kind: 'status'; id: string; content: string; range: TurnRange }
+
+/** An error row, rendered below the result block outside the window. */
+export interface RoundError {
+  id: string
+  content: string
+  range: TurnRange
+}
+
+/** One round: user prompt → agent process → final result → errors. */
+export interface RoundSegment {
+  user: { content: string; range: TurnRange } | null
+  activities: Activity[]
+  result: string
+  resultRange: TurnRange | null
+  errors: RoundError[]
+}
+
+/**
+ * Layout seq-ascending messages into rounds. Consecutive same-kind text /
+ * thinking chunks concatenate WITHOUT separators — pi deltas are raw slices
+ * of the original text. A text chunk between two thinking chunks breaks
+ * their merge (per-kind activities stay independent); status and error rows
+ * never break a merge (stream-level events, not content separators).
+ */
+export function layoutRounds(messages: Message[]): RoundSegment[] {
+  // Bucket the paired items per round; a user item opens a new bucket. A
+  // leading round without a user message keeps user: null (E4 legacy tasks).
+  const buckets: { user: Message | null; items: StreamItem[] }[] = []
+  for (const item of pairToolCalls(messages)) {
+    if (item.kind === 'user') {
+      buckets.push({ user: item.message, items: [] })
+      continue
+    }
+    if (buckets.length === 0) {
+      buckets.push({ user: null, items: [] })
+    }
+    buckets[buckets.length - 1].items.push(item)
+  }
+
+  const rounds: RoundSegment[] = []
+  for (const bucket of buckets) {
+    const round: RoundSegment = {
+      user: bucket.user !== null ? { content: bucket.user.content ?? '', range: single(bucket.user) } : null,
+      activities: [],
+      result: '',
+      resultRange: null,
+      errors: [],
+    }
+    rounds.push(round)
+
+    // The result anchor: the position of this round's LAST tool item. Text
+    // after it is the reply; a tool-less round has anchor -1, so ALL its
+    // text is the reply (pure-text round, D4).
+    let lastToolIndex = -1
+    for (let i = 0; i < bucket.items.length; i++) {
+      if (bucket.items[i].kind === 'tool') lastToolIndex = i
+    }
+
+    // Current same-kind merge (thinking or text) accumulating in activities.
+    // Invariant: `current` always references an object ALREADY pushed to
+    // `round.activities` — merged text/thinking chunks keep appending into
+    // the pushed activity (same reference), so flushing is just nulling.
+    // `startCurrent` mutates it; readers copy to a local first because TS
+    // narrows a closure-mutated let to never at use sites after a null path.
+    let current: { kind: 'thinking' | 'text'; id: string; content: string; range: TurnRange } | null = null
+
+    const startCurrent = (kind: 'thinking' | 'text', m: Message): void => {
+      const activity: Activity =
+        kind === 'text'
+          ? { kind: 'text', id: m.id, content: m.content ?? '', range: single(m) }
+          : { kind: 'thinking', id: m.id, content: m.content ?? '', range: single(m) }
+      round.activities.push(activity)
+      current = activity
+    }
+
+    for (let i = 0; i < bucket.items.length; i++) {
+      const item = bucket.items[i]
+      switch (item.kind) {
+        case 'tool': {
+          current = null
+          const tool = item.use?.tool ?? item.result?.tool ?? null
+          round.activities.push({
+            kind: 'tool',
+            id: item.use?.id ?? item.result?.id ?? '',
+            tool,
+            summary: toolCallSummary(tool, item.use?.input),
+            use: item.use,
+            result: item.result,
+          })
+          break
+        }
+        case 'text': {
+          // Any text breaks a thinking merge (content event, per-kind
+          // activities), then either extends a text-activity merge or
+          // appends to the result.
+          const m = item.message
+          const textCurrent = current as { kind: 'text'; content: string; range: TurnRange } | null
+          if (i > lastToolIndex) {
+            current = null
+            round.result += m.content ?? ''
+            if (round.resultRange === null) round.resultRange = single(m)
+            else extendRange(round.resultRange, m)
+          } else if (textCurrent === null || textCurrent.kind !== 'text') {
+            startCurrent('text', m)
+          } else {
+            textCurrent.content += m.content ?? ''
+            extendRange(textCurrent.range, m)
+          }
+          break
+        }
+        case 'thinking': {
+          const m = item.message
+          const thinkingCurrent = current as { kind: 'thinking'; content: string; range: TurnRange } | null
+          if (thinkingCurrent === null || thinkingCurrent.kind !== 'thinking') {
+            startCurrent('thinking', m)
+          } else {
+            thinkingCurrent.content += m.content ?? ''
+            extendRange(thinkingCurrent.range, m)
+          }
+          break
+        }
+        case 'status': {
+          // Stream-level event: its own activity, no merge interruption.
+          round.activities.push({ kind: 'status', id: item.message.id, content: item.message.content ?? '', range: single(item.message) })
+          break
+        }
+        case 'error': {
+          // Stream-level event: pulled out of the flow entirely, order kept.
+          // Never interrupts a text/thinking merge (D4: the result anchor is
+          // the last tool, not the errors).
+          round.errors.push({ id: item.message.id, content: item.message.content ?? '', range: single(item.message) })
+          break
+        }
+        case 'user':
+          break // bucketed above; unreachable
+      }
+    }
+    current = null
+  }
+  return rounds
+}
+
+/**
+ * The queued-turn fallback for ConversationView: a user bubble synthesized
+ * from the task's prompt before the daemon reports the first user row.
+ */
+export function promptOnlySegment(prompt: string): RoundSegment[] {
+  return [
+    {
+      user: { content: prompt, range: { firstSeq: 0, lastSeq: 0 } },
+      activities: [],
+      result: '',
+      resultRange: null,
+      errors: [],
+    },
+  ]
+}
+
+function single(message: Message): TurnRange {
+  return { firstSeq: message.seq, lastSeq: message.seq, firstAt: message.created_at, lastAt: message.created_at }
+}
+
+function extendRange(range: TurnRange, message: Message): void {
+  range.lastSeq = message.seq
+  range.lastAt = message.created_at
+}

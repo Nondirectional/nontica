@@ -6,31 +6,41 @@
 // (11-30-fix-conversation-replay-truncation). The active turn's live chunks
 // arrive through the ordinary ui:messages push, because turns are tasks and
 // the socket already broadcasts them workspace-wide. One active turn per
-// conversation (server rule D7), so the composer shows a busy state
-// while a turn runs; the server answers 409 "conversation is busy" anyway.
+// conversation (server rule D7), so the composer shows a busy state while a
+// turn runs; the server answers 409 "conversation is busy" anyway.
+// Each turn renders through the shared TaskTranscriptView (round layout:
+// user bubble → 执行过程 activity rollup → result markdown, 11-30-activity-
+// rollup-result-split) so the conversation pane and the task detail look
+// identical.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { ReactNode, UIEvent } from 'react'
+import type { UIEvent } from 'react'
 import { Badge, Button, ChatComposer, StatusDot, useStickToBottom, useToast } from '@non/ui'
 import { ApiError, getApi } from '../../api/client'
 import type { Conversation, ConversationMessagesResponse, ConversationTurnMessages } from '../../../../shared/protocol'
 import { useActiveConversationTurn, useMessages, useProject } from '../../store/hooks'
 import { formatRelativeTime } from '../tasks/relative-time'
 import { taskStatusView } from '../tasks/task-status'
-import { TurnView } from '../tasks/MessageStream'
-import { groupTurns } from '../tasks/transcript'
+import { RoundSegmentsView, TaskTranscriptView } from '../tasks/MessageStream'
+import { layoutRounds, promptOnlySegment } from '../tasks/round-layout'
+import type { RoundSegment } from '../tasks/round-layout'
 import { mergeTasks } from './replay-pages'
 
 interface ConversationViewProps {
   conversation: Conversation
 }
 
-/** One rendered turn: a task's transcript grouped into chat turns. */
+/** One rendered turn: a task's transcript laid out into rounds. */
 interface StitchedTurn {
   taskId: string
   status: string
   createdAt: string
-  nodes: ReactNode[]
+  /** Live-layout identity for the stick-to-bottom dep (structure boundary). */
+  nodeKey: string
+  messages: ConversationTurnMessages['messages']
+  /** Queued-turn fallback: synthesized rounds when no message row exists yet. */
+  synthesized: RoundSegment[] | null
+  streaming: boolean
 }
 
 function errorMessage(err: unknown, fallback: string): string {
@@ -102,42 +112,51 @@ export function ConversationView({ conversation }: ConversationViewProps) {
 
   // Stitch: merged replay turns in order; the active turn is rendered from
   // the store's live messages (subscribe backfill + ui:messages deltas) and
-  // is always the last one (one active turn per conversation).
+  // is always the last one (one active turn per conversation). Each turn is
+  // a TaskTranscriptView: user bubble → activity rollup → result markdown.
   const turns = useMemo<StitchedTurn[]>(() => {
     const out: StitchedTurn[] = []
     for (const turn of mergedTasks) {
       if (turn.task_id === activeId || turn.messages.length === 0) continue
-      const grouped = groupTurns(turn.messages)
-      if (grouped.length === 0) continue
+      const rounds = layoutRounds(turn.messages)
+      if (rounds.length === 0) continue
       out.push({
         taskId: turn.task_id,
         status: turn.status,
         createdAt: turn.messages[0]?.created_at ?? '',
-        nodes: grouped.map((t) => (
-          <TurnView key={`${turn.task_id}:${t.id}`} turn={t} streaming={false} />
-        )),
+        nodeKey: '',
+        messages: turn.messages,
+        synthesized: null,
+        streaming: false,
       })
     }
     // The active turn is always shown, even before the daemon reports the
     // first `user` row: otherwise "send" gives no feedback while queued.
     if (activeId !== null) {
-      let grouped = groupTurns(liveMessages)
-      if (grouped.length === 0 && active !== null && active.prompt.trim() !== '') {
-        grouped = [{ kind: 'user', id: `${activeId}:prompt`, content: active.prompt, range: { firstSeq: 0, lastSeq: 0 } }]
-      }
-      if (grouped.length > 0) {
-        out.push({
-          taskId: activeId,
-          status: active?.status ?? 'running',
-          createdAt: active?.created_at ?? '',
-          nodes: grouped.map((t, i) => (
-            <TurnView
-              key={`${activeId}:${t.id}`}
-              turn={t}
-              streaming={i === grouped.length - 1 && active?.status === 'running' && liveMessages.length > 0}
-            />
-          )),
-        })
+      const liveRounds = layoutRounds(liveMessages)
+      // Queued-turn fallback: synthesize a user-only round from the prompt.
+      // Rendered through the same RoundSegmentViews so the bubble is
+      // identical; dropped once the real user row arrives (liveRounds then
+      // non-empty).
+      const synthesized = liveRounds.length === 0 && active !== null && active.prompt.trim() !== '' ? promptOnlySegment(active.prompt) : null
+      if (liveRounds.length > 0 || synthesized !== null) {
+        const rounds = liveRounds.length > 0 ? liveRounds : (synthesized as RoundSegment[])
+        const last = rounds[rounds.length - 1]
+        if (last !== undefined) {
+          out.push({
+            taskId: activeId,
+            status: active?.status ?? 'running',
+            createdAt: active?.created_at ?? '',
+            // Structure identity of the live turn: rounds + last round's
+            // activity count + result non-emptiness. It changes on every
+            // structure boundary (new round / new activity / result start),
+            // which is exactly when the stick-to-bottom should re-fire.
+            nodeKey: `${rounds.length}:${last.activities.length}:${last.result !== '' ? 1 : 0}`,
+            messages: liveMessages,
+            synthesized,
+            streaming: liveMessages.length > 0 && liveRounds.length > 0 && last.result !== '' && active?.status === 'running',
+          })
+        }
       }
     }
     return out
@@ -162,11 +181,13 @@ export function ConversationView({ conversation }: ConversationViewProps) {
     }
   }, [conversation.id, olderCursor, loadingOlder, toast])
 
-  // Identity of the last content: `${lastTaskId}:${row count}`. It changes
-  // when the last turn grows (new message row) or when a different turn
-  // becomes last — the re-stick dep. turns.length alone would miss row
-  // growth inside the last turn, which is exactly the streaming case.
-  const lastNodeKey = turns.length > 0 ? `${turns[turns.length - 1].taskId}:${turns[turns.length - 1].nodes.length}` : ''
+  // Identity of the last content: `${lastTaskId}:${nodeKey}`. nodeKey is the
+  // live turn's structure identity (rounds / activities / result presence) —
+  // it changes on every structure boundary, which is exactly when the
+  // re-stick should fire; turns.length alone would miss growth inside the
+  // last turn, and replay turns carry '' (their content is immutable).
+  const last = turns.length > 0 ? turns[turns.length - 1] : null
+  const lastNodeKey = last !== null ? `${last.taskId}:${last.nodeKey}` : ''
 
   // Follow-the-bottom only while the user is near it (the hook's default
   // 24px window): scrolling up to re-read older turns must not be yanked
@@ -258,7 +279,11 @@ export function ConversationView({ conversation }: ConversationViewProps) {
                     {turn.status === 'failed' ? '这一轮执行失败' : '这一轮已取消'}
                   </p>
                 ) : null}
-                {turn.nodes}
+                {turn.synthesized !== null ? (
+                  <RoundSegmentsView rounds={turn.synthesized} />
+                ) : (
+                  <TaskTranscriptView messages={turn.messages} streaming={turn.streaming} />
+                )}
               </li>
             ))}
           </ol>
