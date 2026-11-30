@@ -66,6 +66,16 @@ The daemon persists **one row per pi delta** (`internal/agent/pi.go` forwards ev
 - Page titles and the primary create action go in the shell `PanelHeader` (h-12, `IconButton`
   with an `aria-label`), not in a `PageHeader` inside the page body; page bodies are scroll
   containers (`min-h-0 flex-1 overflow-auto`).
+- **Light sidebar lists** (`features/tasks/TaskList.tsx`, since 11-30-simplify-task-list-ui): the
+  sidebar is too narrow for a multi-column `DataTable`; a task row is one `<button>` =
+  `<StatusDot state={taskStatusView(task).dot} label={status.label} />` + single-line
+  `truncate` summary, classed like the kit's `NavItem` (`text-xs`, `rounded-md px-2 py-1.5`,
+  `text-fg-muted hover:bg-surface-hover hover:text-fg`, selected `bg-accent-soft text-accent`).
+  The selected row sets `aria-current="true"` itself — the row owns its highlight, so there is
+  no `index.css` `tr:has(button[data-task-selected])` rule any more (deleted with the table).
+  Information that no longer has a column (status label / agent / `#attempt` / created time)
+  goes into the row `title` so it stays reachable on hover; `StatusDot` already renders an
+  `sr-only` label, so the status text never needs to be visible inline.
 
 ## Settings forms: one create / edit dialog, diff-only PATCH (`features/agents/AgentDialog.tsx`)
 
@@ -133,8 +143,10 @@ The daemon persists **one row per pi delta** (`internal/agent/pi.go` forwards ev
 ## Master-detail pages (`features/issues/IssuesPage.tsx`, since 11-28-issue-layer)
 
 - Same skeleton as the tasks view: `SidebarPanel` left = list, right = detail (`SidebarCollapsedBar`
-  over the detail when folded), `EmptyState` when the selection is empty. Reuse `SelectCell` (`data-task-selected` is what `index.css` keys the row
-  highlight on) rather than inventing a second selected-row style.
+  over the detail when folded), `EmptyState` when the selection is empty. Rows are full-width
+  `<button>`s that carry their own selected state — `aria-current="true"` + `data-<kind>-selected`
+  + `bg-accent-soft text-accent` classes (see “Light sidebar lists” under Styling rules). Do **not**
+  reintroduce `DataTable` cells or `index.css` `:has()` row hacks here.
 - Selection lives in the store (`selectedIssueId`), not in component state, so the TaskDetail →
   issue link (`realtimeStore.openIssue`) can land on the right row. When the stored selection is
   missing or points at a deleted / filtered-out issue, the page falls back to the first row of

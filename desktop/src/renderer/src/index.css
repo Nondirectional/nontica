@@ -27,22 +27,7 @@
   }
 }
 
-/*
- * 任务列表选中行高亮：DataTable 不提供行点击/选中 API（M3 约束：不改
- * @non/ui），选中态由单元格内 button[data-task-selected] 表达，用 :has()
- * 提升到行（Electron Chromium ≥ 105 支持）。
- */
 @layer components {
-  tr:has(button[data-task-selected]) {
-    background-color: var(--accent-soft);
-  }
-  tr:has(button[data-task-selected]):hover {
-    background-color: var(--accent-soft);
-  }
-  tr:has(button[data-task-selected]) td {
-    color: var(--fg);
-  }
-
   /*
    * kit markdown.css 给 .markdown-body pre 套了 --code-bg（明暗都是 #0d1117）。
    * shiki 高亮路径靠 inline style 压住；未高亮的 fallback <pre>（首帧、未知语言）

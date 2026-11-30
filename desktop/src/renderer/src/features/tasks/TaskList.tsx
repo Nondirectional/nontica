@@ -1,29 +1,28 @@
-// Task list panel (3.1): filter tabs + DataTable + status dots + row
-// selection. The page title / "new task" action live in the shell's
-// PanelHeader (components/shell); this component is only the panel body.
-// DataTable has no onRowClick, so every cell renders a clickable <button>
-// (SelectCell); the selected row highlights via a row-level data-selected
-// attribute styled in index.css (no @non/ui changes).
+// Task list panel (3.1): filter tabs + a single-column light list. Each row
+// is a full-width <button> — a StatusDot first, then the prompt summary
+// (single line, truncated). The dropped DataTable columns (status text /
+// agent / created time / #attempt) live in the row's title attribute; the
+// selected row carries its own aria-current + highlight classes (no
+// DataTable, no index.css :has() hack). The page title / "new task" action
+// live in the shell's PanelHeader (components/shell); this component is only
+// the panel body.
 
 import { useMemo, useState } from 'react'
-import type { ReactNode } from 'react'
 import {
-  Badge,
   Button,
-  DataTable,
+  EmptyState,
   IconPlus,
   StatusDot,
   Tabs,
   TabsList,
   TabsTrigger,
 } from '@non/ui'
-import type { Column } from '@non/ui'
 import type { Task } from '../../../../shared/protocol'
 import { useAgents, useTasks } from '../../store/hooks'
 import { agentDisplayName, summarizePrompt } from './prompt-summary'
 import { TASK_FILTER_OPTIONS, filterTasks, taskStatusView } from './task-status'
 import type { TaskFilter } from './task-status'
-import { formatAbsoluteTime, formatRelativeTime } from './relative-time'
+import { formatAbsoluteTime } from './relative-time'
 
 interface TaskListProps {
   selectedTaskId: string | null
@@ -31,42 +30,45 @@ interface TaskListProps {
   onNewTask: () => void
 }
 
-const COLUMNS: Column<Task>[] = [
-  { key: 'status', title: '状态', width: 120 },
-  { key: 'prompt', title: '任务' },
-  { key: 'agent', title: 'Agent', width: 140 },
-  { key: 'created_at', title: '创建时间', width: 120, align: 'right' },
-]
+/** Hover title: the columns the light list dropped (status / agent /
+ *  #attempt / created time) stay reachable here. */
+function rowTitle(task: Task, agentsById: Map<string, { name: string }>): string {
+  const parts: string[] = [taskStatusView(task).label, agentDisplayName(task, agentsById)]
+  if (task.attempt > 1) parts.push(`#${task.attempt}`)
+  parts.push(formatAbsoluteTime(task.created_at))
+  return parts.join(' · ')
+}
 
-/** Clickable cell content; whole-row selection styling comes from CSS.
- *  Row highlight: the button carries data-task-selected and index.css lifts
- *  it to the <tr> via :has() (Electron Chromium ≥ 105).
- */
-function SelectCell({
+/** One light row: status dot, then the prompt summary. The selected row
+ *  highlights itself (aria-current + accent classes) — no row-level CSS. */
+function TaskRow({
   task,
   selected,
   onSelect,
-  children,
+  agentsById,
 }: {
   task: Task
   selected: boolean
   onSelect: (taskId: string) => void
-  children: ReactNode
+  agentsById: Map<string, { name: string }>
 }) {
+  const status = taskStatusView(task)
   return (
     <button
       type="button"
+      aria-current={selected ? 'true' : undefined}
       data-task-selected={selected || undefined}
-      className="-my-1 flex w-full items-center gap-2 px-1 py-1 text-left"
+      title={rowTitle(task, agentsById)}
       onClick={() => onSelect(task.id)}
+      className={
+        'flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-soft ' +
+        (selected ? 'bg-accent-soft text-accent' : 'text-fg-muted hover:bg-surface-hover hover:text-fg')
+      }
     >
-      {children}
+      <StatusDot state={status.dot} label={status.label} />
+      <span className="min-w-0 flex-1 truncate">{summarizePrompt(task.prompt)}</span>
     </button>
   )
-}
-
-interface TaskListInternalProps extends TaskListProps {
-  agentsById: Map<string, { name: string }>
 }
 
 /** Empty-state action: opens the new-task dialog (same handler as the header button). */
@@ -79,74 +81,17 @@ function EmptyNewTaskButton({ onNewTask }: { onNewTask: () => void }) {
   )
 }
 
-function TaskListTable({ selectedTaskId, onSelect, onNewTask, agentsById, filter }: TaskListInternalProps & { filter: TaskFilter }) {
-  const allTasks = useTasks()
-  // Conversation turns belong to the chat view; the server already hides them
-  // from the snapshot and the list, this is the defensive twin.
-  const tasks = useMemo(() => filterTasks(allTasks.filter((t) => t.conversation_id == null), filter), [allTasks, filter])
-
-  const columns: Column<Task>[] = useMemo(
-    () =>
-      COLUMNS.map((column) => {
-        let render: ((row: Task) => ReactNode) | undefined
-        if (column.key === 'status') {
-          render = (row: Task) => {
-            const status = taskStatusView(row)
-            return (
-              <SelectCell task={row} selected={row.id === selectedTaskId} onSelect={onSelect}>
-                <StatusDot state={status.dot} label={status.label} />
-                <span className="truncate">{status.label}</span>
-                {row.attempt > 1 ? <Badge variant="neutral">#{row.attempt}</Badge> : null}
-              </SelectCell>
-            )
-          }
-        } else if (column.key === 'prompt') {
-          render = (row: Task) => (
-            <SelectCell task={row} selected={row.id === selectedTaskId} onSelect={onSelect}>
-              <span className="truncate" title={row.prompt}>
-                {summarizePrompt(row.prompt)}
-              </span>
-            </SelectCell>
-          )
-        } else if (column.key === 'agent') {
-          render = (row: Task) => (
-            <SelectCell task={row} selected={row.id === selectedTaskId} onSelect={onSelect}>
-              <span className="truncate">{agentDisplayName(row, agentsById)}</span>
-            </SelectCell>
-          )
-        } else {
-          render = (row: Task) => (
-            <SelectCell task={row} selected={row.id === selectedTaskId} onSelect={onSelect}>
-              <span className="text-fg-muted tabular-nums" title={formatAbsoluteTime(row.created_at)}>
-                {formatRelativeTime(row.created_at)}
-              </span>
-            </SelectCell>
-          )
-        }
-        return { ...column, render }
-      }),
-    [selectedTaskId, onSelect, agentsById],
-  )
-
-  return (
-    <DataTable
-      columns={columns}
-      data={tasks}
-      rowKey={(row) => row.id}
-      emptyTitle="还没有任务"
-      emptyDescription="创建一个任务，交给 agent 执行"
-      emptyAction={<EmptyNewTaskButton onNewTask={onNewTask} />}
-    />
-  )
-}
-
 export function TaskList({ selectedTaskId, onSelect, onNewTask }: TaskListProps) {
   const [filter, setFilter] = useState<TaskFilter>('all')
   const agents = useAgents()
+  const allTasks = useTasks()
   const agentsById = useMemo(
     () => new Map(agents.map((a) => [a.id, { name: a.name }])) as Map<string, { name: string }>,
     [agents],
   )
+  // Conversation turns belong to the chat view; the server already hides them
+  // from the snapshot and the list, this is the defensive twin.
+  const tasks = useMemo(() => filterTasks(allTasks.filter((t) => t.conversation_id == null), filter), [allTasks, filter])
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -159,14 +104,27 @@ export function TaskList({ selectedTaskId, onSelect, onNewTask }: TaskListProps)
           ))}
         </TabsList>
       </Tabs>
-      <div className="min-h-0 flex-1 px-2 pb-2" data-task-selected-id={selectedTaskId ?? undefined}>
-        <TaskListTable
-          selectedTaskId={selectedTaskId}
-          onSelect={onSelect}
-          onNewTask={onNewTask}
-          agentsById={agentsById}
-          filter={filter}
-        />
+      <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-2">
+        {tasks.length === 0 ? (
+          <EmptyState
+            title="还没有任务"
+            description="创建一个任务，交给 agent 执行"
+            action={<EmptyNewTaskButton onNewTask={onNewTask} />}
+          />
+        ) : (
+          <ul className="flex flex-col gap-0.5" aria-label="任务列表">
+            {tasks.map((task) => (
+              <li key={task.id}>
+                <TaskRow
+                  task={task}
+                  selected={task.id === selectedTaskId}
+                  onSelect={onSelect}
+                  agentsById={agentsById}
+                />
+              </li>
+            ))}
+          </ul>
+        )}
       </div>
     </div>
   )
