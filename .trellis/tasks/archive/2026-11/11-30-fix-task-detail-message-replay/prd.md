@@ -58,12 +58,12 @@
 
 ## Acceptance Criteria
 
-- [ ] AC1 启动应用 → 点开任意已完成任务 → 消息流显示完整历史（user 气泡 → 执行过程 → 结果），不再是「暂无消息」。
-- [ ] AC2 切换到另一个任务 → 该任务历史回放；切回第一个 → 不重复、不丢行（seq 去重）。
-- [ ] AC3 运行中任务的实时消息推送不回归；断线重连后当前任务仍按 `lastSeq` 增量补齐。
-- [ ] AC4 对话页直播轮（`ConversationView` 用 `useMessages(activeId)`）不回归。
-- [ ] AC5 `pnpm -C desktop exec tsc --noEmit` 0 错误；`pnpm -C desktop test` 全绿，含 R3 新用例。
-- [ ] AC6 无新增 `ipcRenderer`；不改协议 / Go 端；spec `hook-guidelines.md` 该条标记为已实现并引用任务。
+- [x] AC1 启动应用 → 点开任意已完成任务 → 消息流显示完整历史（user 气泡 → 执行过程 → 结果），不再是「暂无消息」。（单测覆盖：App.test `subscribe(id, 0)` on selectTask；真机 GUI 路径待用户手动复核——headless 环境无法验证）
+- [x] AC2 切换到另一个任务 → 该任务历史回放；切回第一个 → 不重复、不丢行（seq 去重）。（`mergeMessages` 按 seq 去重已有单测；effect 每次 selection 变化都发 subscribe）
+- [x] AC3 运行中任务的实时消息推送不回归；断线重连后当前任务仍按 `lastSeq` 增量补齐。（ws.test 'snapshot replaces the store and re-subscribes the open task' 保持通过 + 新增显式跟踪用例）
+- [x] AC4 对话页直播轮（`ConversationView` 用 `useMessages(activeId)`）不回归。（turn 回放逻辑未动；ConversationView.test 全绿）
+- [x] AC5 `pnpm -C desktop exec tsc --noEmit` 0 错误；`pnpm -C desktop test` 全绿，含 R3 新用例。（tsc 0；vitest 516 passed / 7 skipped / 0 failed；暂存区版本独立验证 514 passed）
+- [x] AC6 无新增 `ipcRenderer`；不改协议 / Go 端；spec `hook-guidelines.md` 该条标记为已实现并引用任务。（grep ipcRenderer = 0；Go/protocol/store 无改动；hook-guidelines + state-management 已更新）
 
 ## Out of Scope
 
