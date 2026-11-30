@@ -38,6 +38,12 @@ LIMIT @lim OFFSET @off;
 -- concatenates them in this order.
 SELECT * FROM task WHERE conversation_id = @conversation_id ORDER BY created_at, id;
 
+-- name: ListConversationTasksDesc :many
+-- Same as ListConversationTasks but newest first: the tail-first replay
+-- (11-30-fix-conversation-replay-truncation) fills its capped window from the
+-- latest turn backwards, then reverses the buffer before responding.
+SELECT * FROM task WHERE conversation_id = @conversation_id ORDER BY created_at DESC, id DESC;
+
 -- name: UpdateConversationTitle :one
 UPDATE conversation SET title = @title, updated_at = now()
 WHERE id = @id

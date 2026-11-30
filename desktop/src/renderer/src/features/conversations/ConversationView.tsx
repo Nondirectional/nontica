@@ -1,21 +1,25 @@
 // Conversation view (chat pane): the stitched transcript of every turn of one
 // conversation, oldest first, plus a composer. Replay comes from
-// GET /conversations/{id}/messages (REST, cursor-capped); the active turn's
-// live chunks arrive through the ordinary ui:messages push, because turns are
-// tasks and the socket already broadcasts them workspace-wide. One active
-// turn per conversation (server rule D7), so the composer shows a busy state
+// GET /conversations/{id}/messages (REST, row-capped): the server answers
+// with the LATEST window first; when it reports truncated the view offers
+//「加载更早消息」at the top and pages strictly older-wards with after=next_after
+// (11-30-fix-conversation-replay-truncation). The active turn's live chunks
+// arrive through the ordinary ui:messages push, because turns are tasks and
+// the socket already broadcasts them workspace-wide. One active turn per
+// conversation (server rule D7), so the composer shows a busy state
 // while a turn runs; the server answers 409 "conversation is busy" anyway.
 
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode, UIEvent } from 'react'
-import { Badge, ChatComposer, StatusDot, useStickToBottom, useToast } from '@non/ui'
+import { Badge, Button, ChatComposer, StatusDot, useStickToBottom, useToast } from '@non/ui'
 import { ApiError, getApi } from '../../api/client'
-import type { Conversation, ConversationMessagesResponse } from '../../../../shared/protocol'
+import type { Conversation, ConversationMessagesResponse, ConversationTurnMessages } from '../../../../shared/protocol'
 import { useActiveConversationTurn, useMessages, useProject } from '../../store/hooks'
 import { formatRelativeTime } from '../tasks/relative-time'
 import { taskStatusView } from '../tasks/task-status'
 import { TurnView } from '../tasks/MessageStream'
 import { groupTurns } from '../tasks/transcript'
+import { mergeTasks } from './replay-pages'
 
 interface ConversationViewProps {
   conversation: Conversation
@@ -46,14 +50,27 @@ export function ConversationView({ conversation }: ConversationViewProps) {
   const [loadError, setLoadError] = useState<string | null>(null)
   const [draft, setDraft] = useState('')
   const [sending, setSending] = useState(false)
+  // Older-history pagination: non-null cursor = more older turns exist (the
+  // last page said truncated); null = fully loaded. The merged raw turns are
+  // kept here too (not only in `replay`) so a refetch — which replaces
+  // `replay` with the server's own capped window — cannot drop older pages
+  // that were already loaded.
+  const [olderCursor, setOlderCursor] = useState<string | null>(null)
+  const [loadingOlder, setLoadingOlder] = useState(false)
+  const [loadedTasks, setLoadedTasks] = useState<ConversationTurnMessages[]>([])
   const activeId = active?.id ?? null
+  const activeIdRef = useRef(activeId)
+  activeIdRef.current = activeId
   // Hooks must be called unconditionally; the value is only used when active.
   const liveMessages = useMessages(activeId)
 
   // Initial replay. The component is keyed by conversation.id upstream, so
   // state resets on switch; this re-runs when the active turn changes (a turn
   // started or finished) so the finished turn's full transcript — including
-  // rows that never hit the push stream — is read back as a whole.
+  // rows that never hit the push stream — is read back as a whole. The
+  // response merges into (not replaces) the loaded turns: the server's capped
+  // window refreshes the newest turns while already-paged older history and
+  // its cursor survive untouched.
   useEffect(() => {
     let cancelled = false
     getApi()
@@ -61,6 +78,8 @@ export function ConversationView({ conversation }: ConversationViewProps) {
       .then((res) => {
         if (cancelled) return
         setReplay(res)
+        setLoadedTasks((prev) => mergeTasks(prev, res.tasks, activeIdRef.current))
+        setOlderCursor((prev) => (res.truncated ? (res.next_after ?? null) : prev === null ? null : prev))
         setLoadError(null)
       })
       .catch((err: unknown) => {
@@ -73,12 +92,20 @@ export function ConversationView({ conversation }: ConversationViewProps) {
 
   const busy = active !== null
 
-  // Stitch: replay turns in order; the active turn is rendered from the
-  // store's live messages (subscribe backfill + ui:messages deltas) and is
-  // always the last one (one active turn per conversation).
+  // Merged transcript: the server's latest window refreshes the newest turns
+  // (replay), already-paged older turns come from loadedTasks (kept by the
+  // merge), and the live turn renders from the store.
+  const mergedTasks = useMemo(
+    () => mergeTasks(replay?.tasks ?? [], loadedTasks, activeId),
+    [replay, loadedTasks, activeId],
+  )
+
+  // Stitch: merged replay turns in order; the active turn is rendered from
+  // the store's live messages (subscribe backfill + ui:messages deltas) and
+  // is always the last one (one active turn per conversation).
   const turns = useMemo<StitchedTurn[]>(() => {
     const out: StitchedTurn[] = []
-    for (const turn of replay?.tasks ?? []) {
+    for (const turn of mergedTasks) {
       if (turn.task_id === activeId || turn.messages.length === 0) continue
       const grouped = groupTurns(turn.messages)
       if (grouped.length === 0) continue
@@ -114,7 +141,26 @@ export function ConversationView({ conversation }: ConversationViewProps) {
       }
     }
     return out
-  }, [replay, activeId, liveMessages, active?.status, active?.created_at, active?.prompt, active])
+  }, [mergedTasks, activeId, liveMessages, active?.status, active?.created_at, active?.prompt, active])
+
+  //「加载更早消息」: fetch the strictly-older page at the cursor and merge it in
+  // front of the loaded turns. The cursor only ever moves older-wards: the
+  // server answers with rows older than it (and says truncated=false once the
+  // top is reached). A failed page keeps everything as it was (toast, retry
+  // with the same cursor) — pages never overlap, so a retry cannot duplicate.
+  const loadOlder = useCallback(async () => {
+    if (olderCursor === null || loadingOlder) return
+    setLoadingOlder(true)
+    try {
+      const res = await getApi().conversationMessages(conversation.id, olderCursor)
+      setLoadedTasks((prev) => mergeTasks(prev, res.tasks, activeIdRef.current))
+      setOlderCursor(res.truncated ? (res.next_after ?? null) : null)
+    } catch (err: unknown) {
+      toast.error(errorMessage(err, '加载更早消息失败'))
+    } finally {
+      setLoadingOlder(false)
+    }
+  }, [conversation.id, olderCursor, loadingOlder, toast])
 
   // Identity of the last content: `${lastTaskId}:${row count}`. It changes
   // when the last turn grows (new message row) or when a different turn
@@ -198,6 +244,13 @@ export function ConversationView({ conversation }: ConversationViewProps) {
           </div>
         ) : (
           <ol className="flex flex-col gap-4" aria-label="对话消息">
+            {olderCursor !== null ? (
+              <li className="flex justify-center">
+                <Button variant="ghost" size="sm" disabled={loadingOlder} onClick={() => void loadOlder()}>
+                  {loadingOlder ? '加载中…' : '加载更早消息'}
+                </Button>
+              </li>
+            ) : null}
             {turns.map((turn) => (
               <li key={turn.taskId} className="flex flex-col gap-1" data-turn-status={turn.status}>
                 {turn.status === 'failed' || turn.status === 'cancelled' ? (

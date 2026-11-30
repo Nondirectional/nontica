@@ -53,3 +53,14 @@ RETURNING *;
 SELECT * FROM task_message
 WHERE task_id = @task_id AND seq > @after_seq
 ORDER BY seq ASC;
+
+-- name: ListTaskMessagesDesc :many
+-- Newest-first slice of one task's transcript for the tail-first replay:
+-- after_seq NULL = no cursor yet (read from the newest row down), otherwise
+-- only rows strictly older than the cursor. max_rows is limit+1 in the
+-- caller: the (limit+1)-th row only proves more older content exists and
+-- becomes the next cursor — it is never returned to the client.
+SELECT * FROM task_message
+WHERE task_id = @task_id AND (sqlc.narg('after_seq')::int4 IS NULL OR seq < sqlc.narg('after_seq'))
+ORDER BY seq DESC
+LIMIT @max_rows;

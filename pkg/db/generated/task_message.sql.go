@@ -161,3 +161,53 @@ func (q *Queries) ListTaskMessages(ctx context.Context, arg ListTaskMessagesPara
 	}
 	return items, nil
 }
+
+const listTaskMessagesDesc = `-- name: ListTaskMessagesDesc :many
+SELECT id, task_id, seq, type, tool, call_id, content, input, output, output_truncated, created_at FROM task_message
+WHERE task_id = $1 AND ($2::int4 IS NULL OR seq < $2)
+ORDER BY seq DESC
+LIMIT $3
+`
+
+type ListTaskMessagesDescParams struct {
+	TaskID   pgtype.UUID
+	AfterSeq pgtype.Int4
+	MaxRows  int32
+}
+
+// Newest-first slice of one task's transcript for the tail-first replay:
+// after_seq NULL = no cursor yet (read from the newest row down), otherwise
+// only rows strictly older than the cursor. max_rows is limit+1 in the
+// caller: the (limit+1)-th row only proves more older content exists and
+// becomes the next cursor — it is never returned to the client.
+func (q *Queries) ListTaskMessagesDesc(ctx context.Context, arg ListTaskMessagesDescParams) ([]TaskMessage, error) {
+	rows, err := q.db.Query(ctx, listTaskMessagesDesc, arg.TaskID, arg.AfterSeq, arg.MaxRows)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []TaskMessage{}
+	for rows.Next() {
+		var i TaskMessage
+		if err := rows.Scan(
+			&i.ID,
+			&i.TaskID,
+			&i.Seq,
+			&i.Type,
+			&i.Tool,
+			&i.CallID,
+			&i.Content,
+			&i.Input,
+			&i.Output,
+			&i.OutputTruncated,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}

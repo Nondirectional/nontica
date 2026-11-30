@@ -88,8 +88,11 @@ type conversationTaskMessages struct {
 }
 
 // conversationMessagesResponse concatenates the conversation's task
-// transcripts in task creation order. Truncated + NextAfter are set when the
-// row cap was hit; the client re-requests with after=NextAfter.
+// transcripts in task creation order. The fill is tail-first: the default
+// request returns the LATEST rows up to the cap (so the newest turns a user
+// is looking at are never the part that gets cut), and when older rows were
+// left out Truncated=true + NextAfter name the earliest row that WAS returned
+// — the client pages further back with after=NextAfter until Truncated=false.
 type conversationMessagesResponse struct {
 	ConversationID string                     `json:"conversation_id"`
 	Tasks          []conversationTaskMessages `json:"tasks"`
@@ -503,10 +506,18 @@ func (h *Handler) SendMessage(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, newTaskResponse(task))
 }
 
-// ConversationMessages replays the conversation transcript: every task's
-// messages in task creation order, optionally after a cursor. The cursor is
-// "<task_id>:<seq>" — the client sends the id+seq of the last row it already
-// has, so a conversation that gained a new task since is continued cleanly.
+// ConversationMessages replays the conversation transcript tail-first
+// (11-30-fix-conversation-replay-truncation): the row cap is filled from the
+// LATEST turn backwards, so a long conversation always answers with its most
+// recent rows. When older rows exist beyond the cap the response is
+// Truncated=true and NextAfter="<task_id>:<seq>" points at the earliest row
+// that was returned; requesting with after=NextAfter resumes strictly
+// older-wards (ListTaskMessagesDesc: seq < cursor). The cursor task is
+// located by position, not created_at: two turns created in the same
+// millisecond compare equal and would be replayed twice. The wire shape and
+// display order are unchanged: tasks old→new, each task's messages seq
+// ascending — only the fill direction flipped, the buffer is reversed before
+// responding.
 func (h *Handler) ConversationMessages(w http.ResponseWriter, r *http.Request) {
 	ws, ok := h.requireWorkspaceValue(w, r)
 	if !ok {
@@ -527,33 +538,50 @@ func (h *Handler) ConversationMessages(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	tasks, err := h.DB.ListConversationTasks(r.Context(), conv.ID)
+	tasks, err := h.DB.ListConversationTasksDesc(r.Context(), conv.ID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to list conversation tasks")
 		return
 	}
-	out := conversationMessagesResponse{
-		ConversationID: uuidString(conv.ID),
-		Tasks:          make([]conversationTaskMessages, 0, len(tasks)),
+	type filledTask struct {
+		task db.Task
+		msgs []db.TaskMessage // newest-first as fetched; reversed below
 	}
-	remaining := int(conversationReplayLimit)
-	cursor := afterTaskIndex(tasks, afterTask)
-	for i := range tasks {
+	buf := make([]filledTask, 0, len(tasks))
+	remaining := conversationReplayLimit
+	truncated := false
+	nextAfter := ""
+	start := 0
+	cursorKnown := false
+	if afterTask != "" {
+		// A cursor names a row the client already has: every task NEWER than
+		// the cursor task was delivered by an earlier page, so the walk starts
+		// at the cursor task and continues older-wards. An unknown cursor task
+		// falls back to the newest with NO seq filter — the whole default
+		// window, the safe direction (applying the stale seq to the newest
+		// task would silently drop its rows instead).
+		if idx := afterTaskIndex(tasks, afterTask); idx >= 0 {
+			start = idx
+			cursorKnown = true
+		}
+	}
+	for i := start; i < len(tasks); i++ {
 		t := tasks[i]
-		// A cursor names the task the client is up to date with; every task
-		// before it in the list was delivered by the previous page. Compare
-		// by position, not created_at: two turns created in the same
-		// millisecond compare equal and would be replayed twice.
-		if cursor >= 0 && i < cursor {
-			continue
+		var after pgtype.Int4
+		if i == start && cursorKnown {
+			after = pgtype.Int4{Int32: afterSeq, Valid: true}
 		}
-		taskAfter := int32(0)
-		if afterTask != "" && uuidString(t.ID) == afterTask {
-			taskAfter = afterSeq
+		// Overfetch by one: the (limit+1)-th row only proves more older
+		// content exists and never reaches the client — it keeps the exact-fit
+		// boundary off-by-one-free without an extra exists probe.
+		fetch := remaining + 1
+		if fetch < 1 {
+			fetch = 1
 		}
-		msgs, err := h.DB.ListTaskMessages(r.Context(), db.ListTaskMessagesParams{
+		msgs, err := h.DB.ListTaskMessagesDesc(r.Context(), db.ListTaskMessagesDescParams{
 			TaskID:   t.ID,
-			AfterSeq: taskAfter,
+			AfterSeq: after,
+			MaxRows:  int32(fetch),
 		})
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "failed to list task messages")
@@ -561,22 +589,44 @@ func (h *Handler) ConversationMessages(w http.ResponseWriter, r *http.Request) {
 		}
 		if len(msgs) > remaining {
 			msgs = msgs[:remaining]
-			out.Truncated = true
+			truncated = true
 		}
 		if len(msgs) == 0 {
-			continue
+			if truncated {
+				// The window was already full: the cursor still names the
+				// earliest row delivered so far — stop walking.
+				break
+			}
+			continue // a task without transcript rows is not part of the replay
 		}
 		remaining -= len(msgs)
-		out.Tasks = append(out.Tasks, conversationTaskMessages{
-			TaskID:   uuidString(t.ID),
-			Status:   t.Status,
-			Messages: messageResponses(msgs),
-		})
-		if out.Truncated {
-			last := msgs[len(msgs)-1]
-			out.NextAfter = fmt.Sprintf("%s:%d", uuidString(t.ID), last.Seq)
+		// DESC fetch: the last row of this batch is the oldest one delivered
+		// so far — exactly where a further-back page must resume.
+		oldest := msgs[len(msgs)-1]
+		nextAfter = fmt.Sprintf("%s:%d", uuidString(t.ID), oldest.Seq)
+		buf = append(buf, filledTask{task: t, msgs: msgs})
+		if truncated {
 			break
 		}
+	}
+	out := conversationMessagesResponse{
+		ConversationID: uuidString(conv.ID),
+		Tasks:          make([]conversationTaskMessages, 0, len(buf)),
+		Truncated:      truncated,
+	}
+	if truncated {
+		out.NextAfter = nextAfter
+	}
+	for i := len(buf) - 1; i >= 0; i-- {
+		msgs := buf[i].msgs
+		for l, r := 0, len(msgs)-1; l < r; l, r = l+1, r-1 {
+			msgs[l], msgs[r] = msgs[r], msgs[l]
+		}
+		out.Tasks = append(out.Tasks, conversationTaskMessages{
+			TaskID:   uuidString(buf[i].task.ID),
+			Status:   buf[i].task.Status,
+			Messages: messageResponses(msgs),
+		})
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -602,11 +652,10 @@ func parseConversationCursor(raw string) (taskID string, seq int32, err error) {
 	return raw[:i], int32(seq64), nil
 }
 
-// afterTaskCreatedAt resolves the cursor task's created_at among the listed
-// tasks; unknown cursor tasks fall back to the zero time (= deliver all).
-// afterTaskIndex returns the position of the cursor task in the list (-1 when
-// there is no cursor, or the cursor names a task that no longer exists: then
-// everything is replayed — the safe direction).
+// afterTaskIndex returns the position of the cursor task in the list (-1
+// when there is no cursor, or the cursor names a task that no longer exists:
+// then everything is replayed — the safe direction). Order-agnostic: callers
+// use it against the ASC (head-first) or DESC (tail-first) task listing.
 func afterTaskIndex(tasks []db.Task, afterTask string) int {
 	if afterTask == "" {
 		return -1

@@ -59,6 +59,10 @@ For each boundary:
 
 **Good**: Explicit format conversion at boundaries
 
+### Mistake 0: Wire Envelope Drift (nontica: ui:* frames)
+
+The Go side owns the frame, the TS side owns the mirror, and **nothing compiles them together**. A payload emitted as the bare DTO while the client reads `payload.<entity>` is exactly a format-A-vs-format-B bug that type-checks on both sides. Real case (12-08): `HubNotifier.NotifyConversationUpserted` broadcast the raw `conversationResponse` while `shared/protocol.ts` declared `UIConversationPayload{conversation}` — the store's `upsertConversation(undefined)` threw inside the ws client's `handleFrame`, the error vanished (no listener), and the UI silently needed a refresh. Guards: every `ui:*` frame gets (1) a payload struct in `internal/protocol/messages.go`, (2) the HubNotifier wrapping it, (3) the mirror in `shared/protocol.ts`, (4) one hub-level frame test that dials a real hub and decodes the wire bytes. Fake-notifier tests assert Go structs and cannot catch this.
+
 ### Mistake 2: Scattered Validation
 
 **Bad**: Validating the same thing in multiple layers

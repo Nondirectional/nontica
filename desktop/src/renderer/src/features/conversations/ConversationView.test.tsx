@@ -60,6 +60,22 @@ const replay: ConversationMessagesResponse = {
   truncated: false,
 }
 
+// First replay page of the pagination tests: the latest window is turn t2;
+// t1 is older and cut off (truncated, cursor names t1's earliest row).
+const truncatedReplay: ConversationMessagesResponse = {
+  conversation_id: 'c1',
+  tasks: [{ task_id: 't2', status: 'completed', messages: [msg(1, 'user', '新问题', 't2'), msg(2, 'assistant', '新答案', 't2')] }],
+  truncated: true,
+  next_after: 't1:1',
+}
+
+// The strictly-older page: the full t1 turn, nothing left above it.
+const olderPage: ConversationMessagesResponse = {
+  conversation_id: 'c1',
+  tasks: [{ task_id: 't1', status: 'completed', messages: [msg(1, 'user', '你好', 't1'), msg(2, 'assistant', '在的', 't1')] }],
+  truncated: false,
+}
+
 function runningTurn(id: string, conversationId: string): Task {
   return {
     id,
@@ -216,5 +232,81 @@ describe('ConversationView', () => {
     render(<ConversationList onNewConversation={() => {}} />)
     expect(screen.getByText('工作区')).toBeTruthy()
     expect(screen.getByText('对话')).toBeTruthy()
+  })
+
+  // Older-history pagination (11-30-fix-conversation-replay-truncation):
+  // the replay answers with the latest window and truncated=true; the
+  //「加载更早消息」button pages strictly older-wards until truncated=false.
+  it('offers 加载更早消息 when truncated and prepends the older page at the top', async () => {
+    api.conversationMessages.mockReset()
+    api.conversationMessages.mockResolvedValueOnce(truncatedReplay)
+    api.conversationMessages.mockResolvedValueOnce(olderPage)
+    render(<ConversationView conversation={conversation('c1')} />)
+    expect(await screen.findByText('新问题')).toBeTruthy()
+    expect(screen.queryByText('你好')).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: '加载更早消息' }))
+    expect(await screen.findByText('你好')).toBeTruthy()
+    // The older turn renders ABOVE the latest one and the button is gone.
+    const list = screen.getByRole('list', { name: '对话消息' })
+    const items = [...list.querySelectorAll('li[data-turn-status]')]
+    expect(items).toHaveLength(2)
+    expect(items[0].textContent).toContain('你好')
+    expect(items[1].textContent).toContain('新问题')
+    expect(screen.queryByRole('button', { name: '加载更早消息' })).toBeNull()
+    expect(api.conversationMessages).toHaveBeenCalledTimes(2)
+    expect(api.conversationMessages).toHaveBeenNthCalledWith(2, 'c1', 't1:1')
+  })
+
+  it('does not offer 加载更早消息 when the replay is complete', async () => {
+    render(<ConversationView conversation={conversation('c1')} />)
+    await screen.findByText('你好')
+    expect(screen.queryByRole('button', { name: '加载更早消息' })).toBeNull()
+  })
+
+  it('keeps loaded older turns across a refetch (active turn changed)', async () => {
+    api.conversationMessages.mockReset()
+    api.conversationMessages.mockResolvedValueOnce(truncatedReplay)
+    api.conversationMessages.mockResolvedValueOnce(olderPage)
+    // A turn appears (activeId null → 't3') and later finishes ('t3' → null):
+    // both transitions re-run the replay effect.
+    api.conversationMessages.mockResolvedValueOnce(truncatedReplay)
+    api.conversationMessages.mockResolvedValueOnce({ ...truncatedReplay, truncated: false, next_after: undefined })
+    render(<ConversationView conversation={conversation('c1')} />)
+    await screen.findByText('新问题')
+    fireEvent.click(screen.getByRole('button', { name: '加载更早消息' }))
+    await screen.findByText('你好')
+
+    // A turn starts → the effect refetches; the server's capped window
+    // (still truncated) must not evict the older page or the button.
+    realtimeStore.upsertTask(runningTurn('t3', 'c1'))
+    await waitFor(() => expect(api.conversationMessages).toHaveBeenCalledTimes(3))
+    await waitFor(() => expect(screen.queryByRole('button', { name: '加载更早消息' })).toBeTruthy())
+    expect(screen.getByText('你好')).toBeTruthy()
+    expect(screen.getByText('新问题')).toBeTruthy()
+
+    // The turn finishes → another refetch (this mock answers truncated=false):
+    // the older history survives, and the button stays too — a refetch must
+    // not retract the pagination entry while pages were loaded (only the
+    // pagination loop itself clears the cursor when it reaches the top).
+    realtimeStore.upsertTask({ ...runningTurn('t3', 'c1'), status: 'completed' })
+    await waitFor(() => expect(api.conversationMessages).toHaveBeenCalledTimes(4))
+    expect(screen.getByRole('button', { name: '加载更早消息' })).toBeTruthy()
+    expect(screen.getByText('你好')).toBeTruthy()
+    expect(screen.getByText('新问题')).toBeTruthy()
+  })
+
+  it('keeps the button and the loaded history when a page fails', async () => {
+    api.conversationMessages.mockReset()
+    api.conversationMessages.mockResolvedValueOnce(truncatedReplay)
+    api.conversationMessages.mockRejectedValueOnce(new ApiError('boom', 500))
+    render(<ConversationView conversation={conversation('c1')} />)
+    await screen.findByText('新问题')
+    fireEvent.click(screen.getByRole('button', { name: '加载更早消息' }))
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith('boom'))
+    // Retryable: the button is still there, the loaded turns are intact.
+    expect(screen.getByRole('button', { name: '加载更早消息' })).toBeTruthy()
+    expect(screen.getByText('新问题')).toBeTruthy()
+    expect(screen.queryByText('你好')).toBeNull()
   })
 })

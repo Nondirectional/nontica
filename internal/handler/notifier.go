@@ -350,7 +350,9 @@ func (n *HubNotifier) NotifyConversationUpserted(workspaceID string, c conversat
 	if n.ui == nil {
 		return
 	}
-	if frame, ok := uiFrame(protocol.EventUIConversation, c); ok {
+	if frame, ok := uiFrame(protocol.EventUIConversation, protocol.UIConversationPayload{
+		Conversation: mustMarshalRaw(c),
+	}); ok {
 		n.ui.BroadcastToWorkspace(workspaceID, frame)
 	}
 }

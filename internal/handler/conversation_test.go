@@ -344,9 +344,12 @@ func parseUUIDMust(t *testing.T, raw string) pgtype.UUID {
 	return id
 }
 
-// TestConversationMessagesReplay pins AC5: tasks in creation order, each
-// one's messages in seq order, cursor = <task_id>:<seq>, truncation with
-// next_after.
+// TestConversationMessagesReplay pins AC5 (tail-first replay): tasks stay in
+// creation order (old→new on the wire) and messages in seq order, the
+// DEFAULT window carries the latest rows (the newest turn is never the part
+// that gets cut), truncation points older-wards (next_after = earliest
+// delivered row), and after=next_after resumes strictly older-wards until
+// truncated=false. Cursor/404/400/empty-conversation edges keep their shapes.
 func TestConversationMessagesReplay(t *testing.T) {
 	pool := newTestPool(t)
 	_, q, router := newUIHandler(t, pool, &fakeNotifier{})
@@ -385,37 +388,221 @@ func TestConversationMessagesReplay(t *testing.T) {
 		t.Fatalf("second task messages = %+v", out.Tasks[1].Messages)
 	}
 
-	// Cursor inside the first task: only its tail + the second task.
-	rec = getJSON(t, router, wsPrefix(env)+"/conversations/"+conv.ID+"/messages?after="+first.ID+":1")
+	// Cursor semantics flipped: after names the EARLIEST row already
+	// delivered and the next page goes strictly older.
+	// Cursor at the newest row (second:2) → the second task's seq<2 rows +
+	// the older first task in full; wire order stays old→new.
+	rec = getJSON(t, router, wsPrefix(env)+"/conversations/"+conv.ID+"/messages?after="+second.ID+":2")
 	requireStatus(t, rec, http.StatusOK)
 	out = decodeBody[conversationMessagesResponse](t, rec)
-	if len(out.Tasks) != 2 || len(out.Tasks[0].Messages) != 2 || out.Tasks[0].Messages[0].Seq != 2 {
+	if out.Truncated || len(out.Tasks) != 2 || out.Tasks[0].TaskID != first.ID || out.Tasks[1].TaskID != second.ID {
 		t.Fatalf("cursor replay = %+v", out)
 	}
-	if len(out.Tasks[1].Messages) != 2 {
-		t.Fatalf("cursor replay second task = %+v", out.Tasks[1])
+	if len(out.Tasks[0].Messages) != 3 || len(out.Tasks[1].Messages) != 1 || out.Tasks[1].Messages[0].Seq != 1 {
+		t.Fatalf("cursor rows = %+v / %+v", out.Tasks[0].Messages, out.Tasks[1].Messages)
 	}
-	// Cursor at the end of the first task: only the second task.
+	// Cursor inside the second task at seq 1 → only the first task.
+	rec = getJSON(t, router, wsPrefix(env)+"/conversations/"+conv.ID+"/messages?after="+second.ID+":1")
+	requireStatus(t, rec, http.StatusOK)
+	out = decodeBody[conversationMessagesResponse](t, rec)
+	if out.Truncated || len(out.Tasks) != 1 || out.Tasks[0].TaskID != first.ID || len(out.Tasks[0].Messages) != 3 {
+		t.Fatalf("end-of-task cursor = %+v", out.Tasks)
+	}
+	// Cursor inside the FIRST task (the oldest one) at seq 3 → only its own
+	// seq<3 rows; there is no older task.
 	rec = getJSON(t, router, wsPrefix(env)+"/conversations/"+conv.ID+"/messages?after="+first.ID+":3")
 	requireStatus(t, rec, http.StatusOK)
 	out = decodeBody[conversationMessagesResponse](t, rec)
-	if len(out.Tasks) != 1 || out.Tasks[0].TaskID != second.ID {
-		t.Fatalf("end-of-task cursor = %+v", out.Tasks)
+	if out.Truncated || len(out.Tasks) != 1 || out.Tasks[0].TaskID != first.ID ||
+		len(out.Tasks[0].Messages) != 2 || out.Tasks[0].Messages[0].Seq != 1 || out.Tasks[0].Messages[1].Seq != 2 {
+		t.Fatalf("oldest-task cursor = %+v", out.Tasks)
+	}
+	// Cursor at the very oldest row → nothing older is left.
+	rec = getJSON(t, router, wsPrefix(env)+"/conversations/"+conv.ID+"/messages?after="+first.ID+":1")
+	requireStatus(t, rec, http.StatusOK)
+	out = decodeBody[conversationMessagesResponse](t, rec)
+	if out.Truncated || len(out.Tasks) != 0 || out.NextAfter != "" {
+		t.Fatalf("oldest-row cursor = %+v", out)
 	}
 	// Malformed cursor → 400.
 	rec = getJSON(t, router, wsPrefix(env)+"/conversations/"+conv.ID+"/messages?after=garbage")
 	requireStatus(t, rec, http.StatusBadRequest)
+	// Unknown conversation → 404.
+	rec = getJSON(t, router, wsPrefix(env)+"/conversations/"+uuid.NewString()+"/messages")
+	requireStatus(t, rec, http.StatusNotFound)
 
-	// Truncation: the limit is a package constant; shrink it for this check.
+	// Empty conversation → 200, no tasks, not truncated.
+	empty := newConversation(t, router, env, "empty")
+	rec = getJSON(t, router, wsPrefix(env)+"/conversations/"+empty.ID+"/messages")
+	requireStatus(t, rec, http.StatusOK)
+	out = decodeBody[conversationMessagesResponse](t, rec)
+	if out.Truncated || out.NextAfter != "" || len(out.Tasks) != 0 || out.ConversationID != empty.ID {
+		t.Fatalf("empty replay = %+v", out)
+	}
+
+	// Truncation: the limit is a package variable; shrink it for these checks.
 	t.Run("truncated", func(t *testing.T) {
 		restore := conversationReplayLimit
 		conversationReplayLimit = 2
 		t.Cleanup(func() { conversationReplayLimit = restore })
+		// Default request fills the window from the LATEST turn: the whole
+		// second task (2 rows), the first task is cut entirely. The newest
+		// turn being inside the window is the whole point of the fix.
 		rec := getJSON(t, router, wsPrefix(env)+"/conversations/"+conv.ID+"/messages")
 		requireStatus(t, rec, http.StatusOK)
 		out := decodeBody[conversationMessagesResponse](t, rec)
-		if !out.Truncated || out.NextAfter != first.ID+":2" || len(out.Tasks) != 1 || len(out.Tasks[0].Messages) != 2 {
+		if !out.Truncated || out.NextAfter != second.ID+":1" || len(out.Tasks) != 1 || out.Tasks[0].TaskID != second.ID {
 			t.Fatalf("truncated replay = %+v", out)
+		}
+		if msgs := out.Tasks[0].Messages; len(msgs) != 2 || msgs[0].Seq != 1 || msgs[1].Seq != 2 {
+			t.Fatalf("tail window = %+v", msgs)
+		}
+		// Continue older-wards in a loop exactly like the clients do: every
+		// page carries at most limit rows, the walk ends with truncated=false,
+		// and the concatenated pages hold every row old→new exactly once.
+		var pages []conversationTaskMessages
+		after := ""
+		for {
+			rec = getJSON(t, router, wsPrefix(env)+"/conversations/"+conv.ID+"/messages"+map[bool]string{true: "?after=" + after, false: ""}[after != ""])
+			requireStatus(t, rec, http.StatusOK)
+			out = decodeBody[conversationMessagesResponse](t, rec)
+			pages = append(pages, out.Tasks...)
+			if !out.Truncated {
+				if out.NextAfter != "" {
+					t.Fatalf("final page still carries next_after: %+v", out)
+				}
+				break
+			}
+			if out.NextAfter == "" {
+				t.Fatalf("truncated without cursor: %+v", out)
+			}
+			after = out.NextAfter
+		}
+		// limit 2, 5 rows → exactly 3 pages (2+2+1). The middle page proves a
+		// task can be split across pages at its own boundary: the walk returns
+		// the older task's newest rows first, then its oldest row.
+		if len(pages) != 3 {
+			t.Fatalf("continued pages = %d, want 3", len(pages))
+		}
+		if pages[0].TaskID != second.ID || len(pages[0].Messages) != 2 {
+			t.Fatalf("tail page = %+v", pages[0])
+		}
+		if pages[1].TaskID != first.ID || len(pages[1].Messages) != 2 ||
+			pages[1].Messages[0].Seq != 2 || pages[1].Messages[1].Seq != 3 {
+			t.Fatalf("middle page = %+v", pages[1])
+		}
+		if pages[2].TaskID != first.ID || len(pages[2].Messages) != 1 || pages[2].Messages[0].Seq != 1 {
+			t.Fatalf("oldest page = %+v", pages[2])
+		}
+	})
+
+	t.Run("full-size window", func(t *testing.T) {
+		// The real limit: seed >5000 rows in ONE turn of its own conversation
+		// and confirm the default request answers with exactly the last 5000
+		// (the window spans this turn's seq 1..5000), truncated=true, cursor
+		// at seq 1; the continuation brings the remaining rows and
+		// truncated=false. Proves the cap math and cursor at production
+		// scale, not only at the shrunken limit. (Own conversation: any other
+		// turn in it would join the same window above this turn's rows.)
+		big := newConversation(t, router, env, "big")
+		rec := postJSON(t, router, wsPrefix(env)+"/conversations/"+big.ID+"/messages", `{"prompt":"大会话"}`)
+		requireStatus(t, rec, http.StatusCreated)
+		bigTurn := decodeBody[taskResponse](t, rec)
+		finishTurn(t, q, router, env, bigTurn.ID)
+		ctx := context.Background()
+		id, err := uuid.Parse(bigTurn.ID)
+		if err != nil {
+			t.Fatalf("parse task id: %v", err)
+		}
+		total := conversationReplayLimit + 20
+		ids := make([]pgtype.UUID, total)
+		for i := range ids {
+			ids[i] = pgtype.UUID{Bytes: uuid.New(), Valid: true}
+		}
+		bigSeqs := make([]int32, total)
+		for i := range bigSeqs {
+			bigSeqs[i] = int32(i + 1)
+		}
+		contents := make([]string, total)
+		types := make([]string, total)
+		for i := range types {
+			types[i] = "text"
+		}
+		if _, err := q.CreateTaskMessages(ctx, db.CreateTaskMessagesParams{
+			TaskID:   pgtype.UUID{Bytes: id, Valid: true},
+			Ids:      ids,
+			Seqs:     bigSeqs,
+			Types:    types,
+			Contents: contents,
+		}); err != nil {
+			t.Fatalf("seed big transcript: %v", err)
+		}
+
+		rec = getJSON(t, router, wsPrefix(env)+"/conversations/"+big.ID+"/messages")
+		requireStatus(t, rec, http.StatusOK)
+		out := decodeBody[conversationMessagesResponse](t, rec)
+		if !out.Truncated || out.NextAfter != bigTurn.ID+":21" || len(out.Tasks) != 1 || len(out.Tasks[0].Messages) != conversationReplayLimit {
+			t.Fatalf("full-size tail = truncated %v next %q tasks %d rows %d", out.Truncated, out.NextAfter, len(out.Tasks), len(out.Tasks[0].Messages))
+		}
+		// Wire order within the task stays seq ascending: the window holds the
+		// LAST 5000 rows of this turn, i.e. seq 21..5020, cursor at its top.
+		if out.Tasks[0].Messages[0].Seq != 21 || out.Tasks[0].Messages[conversationReplayLimit-1].Seq != int32(total) {
+			t.Fatalf("window edges = %d..%d", out.Tasks[0].Messages[0].Seq, out.Tasks[0].Messages[conversationReplayLimit-1].Seq)
+		}
+		rec = getJSON(t, router, wsPrefix(env)+"/conversations/"+big.ID+"/messages?after="+out.NextAfter)
+		requireStatus(t, rec, http.StatusOK)
+		out = decodeBody[conversationMessagesResponse](t, rec)
+		if out.Truncated || out.NextAfter != "" || len(out.Tasks) != 1 || len(out.Tasks[0].Messages) != total-conversationReplayLimit {
+			t.Fatalf("full-size continuation = truncated %v rows %d", out.Truncated, len(out.Tasks[0].Messages))
+		}
+	})
+
+	t.Run("truncated exact fit", func(t *testing.T) {
+		// 5 total rows, limit 5: the window holds everything and the
+		// overfetch-one probe (6th row request) comes back empty — no
+		// off-by-one truncation at the exact boundary.
+		restore := conversationReplayLimit
+		conversationReplayLimit = 5
+		t.Cleanup(func() { conversationReplayLimit = restore })
+		rec := getJSON(t, router, wsPrefix(env)+"/conversations/"+conv.ID+"/messages")
+		requireStatus(t, rec, http.StatusOK)
+		out := decodeBody[conversationMessagesResponse](t, rec)
+		if out.Truncated || out.NextAfter != "" || len(out.Tasks) != 2 ||
+			len(out.Tasks[0].Messages) != 3 || len(out.Tasks[1].Messages) != 2 {
+			t.Fatalf("exact-fit replay = %+v", out)
+		}
+	})
+
+	t.Run("truncated single task", func(t *testing.T) {
+		// One turn with 5 rows, limit 4: the window is seq 2..5 (the newest
+		// rows), next_after points at the earliest DELIVERED row (seq 2); the
+		// continuation returns only seq 1 and truncated=false.
+		only := newConversation(t, router, env, "single")
+		rec := postJSON(t, router, wsPrefix(env)+"/conversations/"+only.ID+"/messages", `{"prompt":"独轮"}`)
+		requireStatus(t, rec, http.StatusCreated)
+		turn := decodeBody[taskResponse](t, rec)
+		finishTurn(t, q, router, env, turn.ID)
+		seedTranscript(t, q, turn.ID, "a", "b", "c", "d", "e")
+
+		restore := conversationReplayLimit
+		conversationReplayLimit = 4
+		t.Cleanup(func() { conversationReplayLimit = restore })
+		rec = getJSON(t, router, wsPrefix(env)+"/conversations/"+only.ID+"/messages")
+		requireStatus(t, rec, http.StatusOK)
+		out := decodeBody[conversationMessagesResponse](t, rec)
+		if !out.Truncated || out.NextAfter != turn.ID+":2" || len(out.Tasks) != 1 || len(out.Tasks[0].Messages) != 4 {
+			t.Fatalf("single-task truncation = %+v", out)
+		}
+		for i, m := range out.Tasks[0].Messages {
+			if m.Seq != int32(i+2) {
+				t.Fatalf("tail window seq[%d] = %d, want %d", i, m.Seq, i+2)
+			}
+		}
+		rec = getJSON(t, router, wsPrefix(env)+"/conversations/"+only.ID+"/messages?after="+out.NextAfter)
+		requireStatus(t, rec, http.StatusOK)
+		out = decodeBody[conversationMessagesResponse](t, rec)
+		if out.Truncated || out.NextAfter != "" || len(out.Tasks) != 1 || len(out.Tasks[0].Messages) != 1 || out.Tasks[0].Messages[0].Seq != 1 {
+			t.Fatalf("single-task continuation = %+v", out)
 		}
 	})
 }

@@ -281,8 +281,10 @@ export interface ConversationTurnMessages {
   messages: Message[]
 }
 
-/** GET /conversations/{id}/messages. Cursor = `<task_id>:<seq>`; pass it back
- * as ?after= to fetch what is newer than that point. */
+/** GET /conversations/{id}/messages. Tail-first: the response holds the
+ * LATEST rows up to the row cap; when truncated, `next_after` names the
+ * earliest row that was returned — pass it back as ?after= to page strictly
+ * OLDER-wards until truncated=false. */
 export interface ConversationMessagesResponse {
   conversation_id: string
   tasks: ConversationTurnMessages[]

@@ -5,22 +5,27 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
+	"github.com/gorilla/websocket"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"nontica/internal/config"
 	"nontica/internal/protocol"
 	"nontica/internal/service"
+	"nontica/internal/uiws"
 	db "nontica/pkg/db/generated"
 )
 
@@ -885,4 +890,100 @@ func TestFailTaskPersistsUsage(t *testing.T) {
 	if len(got.Result) != 0 {
 		t.Fatalf("result = %s, want NULL when no usage was reported", got.Result)
 	}
+}
+
+// TestNotifyConversationUpsertedFrameShape pins the ui:conversation wire
+// shape end to end: HubNotifier wraps the row in protocol.UIConversationPayload
+// ({"conversation": {...}}) exactly like ui:workspace / ui:project, and a
+// client subscribed to the conversation's workspace receives the frame. An
+// unwrapped payload silently breaks the desktop — its ws client reads
+// payload.conversation, gets undefined, and the new row never lands in the
+// store: the sidebar shows nothing until a manual refresh (12-08 bug).
+func TestNotifyConversationUpsertedFrameShape(t *testing.T) {
+	pool := newTestPool(t)
+
+	// A real hub behind an httptest server, one client subscribed to the
+	// workspace via WithWorkspaceID — same harness shape as the uiws tests,
+	// but driving HubNotifier so the assertion covers the wire bytes it emits.
+	hub := uiws.NewHub(slog.New(slog.NewTextHandler(io.Discard, nil)))
+	hub.SetSnapshotFunc(func(_ context.Context, _ string) ([]byte, error) {
+		return json.Marshal(protocol.Message{
+			Type:    protocol.EventUISnapshot,
+			Payload: mustMarshalRaw(protocol.UISnapshotPayload{WorkspaceID: "ws-a"}),
+		})
+	})
+	var upgraded atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r = r.WithContext(uiws.WithWorkspaceID(r.Context(), "ws-a"))
+		upgraded.Store(hub.HandleWebSocket(w, r))
+	}))
+	t.Cleanup(func() {
+		hub.Close()
+		srv.Close()
+	})
+
+	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http") + "/ws"
+	conn, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	if err != nil {
+		t.Fatalf("dial %s: %v", wsURL, err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	deadline := time.Now().Add(3 * time.Second)
+	for hub.ClientCount() == 0 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if hub.ClientCount() != 1 {
+		t.Fatalf("client count = %d, want 1", hub.ClientCount())
+	}
+
+	// The path under test: a committed conversation row reaching the hub.
+	notifier := NewHubNotifier(nil, hub)
+	notifier.NotifyConversationUpserted("ws-a", conversationResponse{
+		ID:          "conv-1",
+		WorkspaceID: "ws-a",
+		AgentID:     "agent-1",
+		Title:       "新建对话",
+		CreatedAt:   "2025-12-08T00:00:00Z",
+		UpdatedAt:   "2025-12-08T00:00:00Z",
+	})
+
+	msg := mustReadWsFrame(t, conn)
+	// Skip the leading snapshot; the conversation frame follows it.
+	if msg.Type == protocol.EventUISnapshot {
+		msg = mustReadWsFrame(t, conn)
+	}
+	if msg.Type != protocol.EventUIConversation {
+		t.Fatalf("frame type = %q, want %q", msg.Type, protocol.EventUIConversation)
+	}
+	// The desktop reads payload.conversation — the envelope the wire
+	// contract (shared/protocol.ts UIConversationPayload) requires.
+	var payload protocol.UIConversationPayload
+	if err := json.Unmarshal(msg.Payload, &payload); err != nil {
+		t.Fatalf("unmarshal payload %s: %v", msg.Payload, err)
+	}
+	var row conversationResponse
+	if err := json.Unmarshal(payload.Conversation, &row); err != nil {
+		t.Fatalf("unmarshal conversation row %s: %v", payload.Conversation, err)
+	}
+	if row.ID != "conv-1" || row.WorkspaceID != "ws-a" || row.Title != "新建对话" {
+		t.Fatalf("conversation row = %+v", row)
+	}
+	_ = pool
+}
+
+// mustReadWsFrame reads and decodes one data frame from a test websocket.
+func mustReadWsFrame(t *testing.T, conn *websocket.Conn) protocol.Message {
+	t.Helper()
+	if err := conn.SetReadDeadline(time.Now().Add(3 * time.Second)); err != nil {
+		t.Fatalf("set read deadline: %v", err)
+	}
+	_, raw, err := conn.ReadMessage()
+	if err != nil {
+		t.Fatalf("read frame: %v", err)
+	}
+	var msg protocol.Message
+	if err := json.Unmarshal(raw, &msg); err != nil {
+		t.Fatalf("unmarshal frame %s: %v", raw, err)
+	}
+	return msg
 }

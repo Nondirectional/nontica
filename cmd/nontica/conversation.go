@@ -179,22 +179,43 @@ func newConversationShowCmd() *cobra.Command {
 				title = "(untitled)"
 			}
 			fmt.Printf("conversation %s  %s  agent %s  updated %s\n", c.ID, title, c.AgentID, shortTime(c.UpdatedAt))
-			var out struct {
-				Tasks     []conversationTurnMessagesView `json:"tasks"`
-				Truncated bool                           `json:"truncated"`
-				NextAfter string                         `json:"next_after"`
-			}
-			if err := client.get(cmd.Context(), wsBase(ws.ID)+"/conversations/"+args[0]+"/messages", &out); err != nil {
-				return err
-			}
-			for _, turn := range out.Tasks {
-				fmt.Printf("--- turn %s (%s) ---\n", turn.TaskID, turn.Status)
-				for _, message := range turn.Messages {
-					printMessage(message)
+			var pages [][]conversationTurnMessagesView
+			// Tail-first replay: the first call answers with the latest window;
+			// keep paging strictly older-wards until truncated=false so long
+			// conversations print their full transcript in order (old→new).
+			var after string
+			for {
+				var out struct {
+					Tasks     []conversationTurnMessagesView `json:"tasks"`
+					Truncated bool                           `json:"truncated"`
+					NextAfter string                         `json:"next_after"`
 				}
+				path := wsBase(ws.ID) + "/conversations/" + args[0] + "/messages"
+				if after != "" {
+					path += "?after=" + after
+				}
+				if err := client.get(cmd.Context(), path, &out); err != nil {
+					return err
+				}
+				// Each page answers old→new and pages are fetched new→old, so
+				// collecting the pages and printing them in reverse yields the
+				// whole transcript in creation order.
+				pages = append(pages, out.Tasks)
+				if !out.Truncated {
+					break
+				}
+				if out.NextAfter == "" {
+					break
+				}
+				after = out.NextAfter
 			}
-			if out.Truncated {
-				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "truncated; continue with ?after=%s\n", out.NextAfter)
+			for i := len(pages) - 1; i >= 0; i-- {
+				for _, turn := range pages[i] {
+					fmt.Printf("--- turn %s (%s) ---\n", turn.TaskID, turn.Status)
+					for _, message := range turn.Messages {
+						printMessage(message)
+					}
+				}
 			}
 			return nil
 		},

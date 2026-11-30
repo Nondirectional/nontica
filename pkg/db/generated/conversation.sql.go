@@ -234,6 +234,62 @@ func (q *Queries) ListConversationTasks(ctx context.Context, conversationID pgty
 	return items, nil
 }
 
+const listConversationTasksDesc = `-- name: ListConversationTasksDesc :many
+SELECT id, agent_id, runtime_id, source, status, priority, prompt, cwd, model, thinking_level, session_id, work_dir, attempt, max_attempts, parent_task_id, failure_reason, result, error, created_at, dispatched_at, started_at, completed_at, cancel_requested_at, context_files, issue_id, project_id, workspace_id, conversation_id FROM task WHERE conversation_id = $1 ORDER BY created_at DESC, id DESC
+`
+
+// Same as ListConversationTasks but newest first: the tail-first replay
+// (11-30-fix-conversation-replay-truncation) fills its capped window from the
+// latest turn backwards, then reverses the buffer before responding.
+func (q *Queries) ListConversationTasksDesc(ctx context.Context, conversationID pgtype.UUID) ([]Task, error) {
+	rows, err := q.db.Query(ctx, listConversationTasksDesc, conversationID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Task{}
+	for rows.Next() {
+		var i Task
+		if err := rows.Scan(
+			&i.ID,
+			&i.AgentID,
+			&i.RuntimeID,
+			&i.Source,
+			&i.Status,
+			&i.Priority,
+			&i.Prompt,
+			&i.Cwd,
+			&i.Model,
+			&i.ThinkingLevel,
+			&i.SessionID,
+			&i.WorkDir,
+			&i.Attempt,
+			&i.MaxAttempts,
+			&i.ParentTaskID,
+			&i.FailureReason,
+			&i.Result,
+			&i.Error,
+			&i.CreatedAt,
+			&i.DispatchedAt,
+			&i.StartedAt,
+			&i.CompletedAt,
+			&i.CancelRequestedAt,
+			&i.ContextFiles,
+			&i.IssueID,
+			&i.ProjectID,
+			&i.WorkspaceID,
+			&i.ConversationID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listConversations = `-- name: ListConversations :many
 SELECT id, workspace_id, project_id, agent_id, title, archived_at, created_at, updated_at FROM conversation
 WHERE workspace_id = $1

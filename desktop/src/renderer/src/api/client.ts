@@ -430,7 +430,9 @@ export class HumanApi {
     })
   }
 
-  /** Replay every turn's transcript in order. Cursor = `<task_id>:<seq>`. */
+  /** Replay a conversation's transcript, latest window first. `after` = the
+   * previous page's next_after: fetch strictly OLDER rows (truncated pages
+   * chain older-wards until truncated=false). */
   async conversationMessages(conversationId: string, after?: string): Promise<ConversationMessagesResponse> {
     const query = after ? `?after=${encodeURIComponent(after)}` : ''
     return this.request<ConversationMessagesResponse>(this.wsPath(`/conversations/${conversationId}/messages${query}`))
