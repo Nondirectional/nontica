@@ -676,3 +676,47 @@ Conversations without a project (workspace level): nullable project_id + trigger
 ### Status
 
 [OK] **Completed**
+
+
+## Session 17: Agent 继承 Pi 扩展/Hook 与 MCP 继承缺陷修复
+<!-- trellis-session: v=2 fp=dac22d3a5585ae23 -->
+
+**Date**: 2026-11-30
+**Task**: Agent 继承 Pi 扩展/Hook 与 MCP 继承缺陷修复
+**Branch**: `feat/agent-inherit-pi-resources`
+
+### Summary
+
+为 Agent 新增 per-agent 开关 extensions_inherit_pi（默认关）：开启后 daemon 启动 pi 不再传 --no-extensions，从而加载 runtime 用户的 ~/.pi/agent/extensions、任务目录 .pi/extensions、settings packages、内置扩展与 extension 实现的 hooks。同时修复 11-29 的 mcp_inherit_pi 缺陷：--no-extensions 连 builtin:mcp 一起禁用，继承 MCP 从未真正可用；现在该分支显式追加 -e builtin:mcp。全链路 migration 011 → sqlc → handler → ClaimedTask → daemon → buildPiArgs → CLI → Desktop，README/spec 同步。根因发现：Pi 1.7.0 resource-loader.js 在 --no-extensions 下只加载显式 -e 列表，内置扩展也不自动启用。
+
+### Main Changes
+
+- internal/agent/pi.go buildPiArgs：--no-extensions 改为条件传入（!InheritPiExtensions）；MCP 四分支规则：MCPExtensionPath → -e builtin:mcp -e <path>；InheritPiMCP 且未继承扩展 → -e builtin:mcp；两者都继承 → 不加 MCP flag；否则 --no-mcp。TestPiArgs 13 子用例。
+- pkg/db：migration 011_agent_extensions_inherit_pi（BOOLEAN NOT NULL DEFAULT false）+ agent.sql CreateAgent/UpdateAgent（COALESCE narg 指针规则）+ sqlc 重新生成。
+- handler/protocol/daemon：POST/PATCH /api/agents 接受 extensions_inherit_pi（PATCH *bool 指针规则）；ClaimedTask.agent_extensions_inherit_pi（omitempty，旧 daemon 忽略）；ExecOptions.InheritPiExtensions。
+- CLI：agent create/update --extensions-inherit-pi / --extensions-inherit-pi-disabled（互斥校验）；agent list 新增 EXT 列（- / 继承）。
+- Desktop：Agent.extensions_inherit_pi、ExtensionsInheritSwitch「继承 Pi 扩展」（含风险提示）、AgentDialog diff-only PATCH、AgentsPage badge；10 个测试 fixture 补字段；新增 5 个测试。
+- 文档/spec：README argv 规则；backend quality-guidelines 新增 Pi extension inheritance 条目并修正 MCP 继承真实行为（此前描述与代码不符）；database-guidelines 补 011；frontend component-guidelines 补第三 gate。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `b849234` | feat(agent): inherit Pi extensions per agent and fix MCP inheritance |
+| `1680133` | chore(task): archive 11-30-agent-inherit-pi-resources |
+
+### Testing
+
+- [OK] 真实 Pi 1.7.0 实证（--mode rpc + get_commands）：A 全 false → 无 mcp/用户扩展命令（23）；B/F mcp_inherit_pi → mcp 存在（24）；C/E 两者 true → mcp + cache/btw/acp（39）；D 仅 extensions → 无 mcp、有用户扩展（38）；G 两者 true + 自定义 servers → 与 E 完全一致（mergePaths 去重）。
+- [OK] go build/vet/golangci-lint 全绿；go test -race ./... 带 DATABASE_URL（dev 库已应用 011）10 packages ok，TestAgentExtensionsInheritPiAPI 真实通过；darwin/windows 交叉 vet 通过。
+- [OK] desktop tsc 0 error、vitest 41 files / 513 passed、build OK；暂存树独立导出后再次验证 build/vet/tsc/TestPiArgs 以保证拆 hunk 提交自洽。
+- [OK] trellis-check（reviewer）独立复核 Pi 源码与实证行 → PASS；发现并修复 spec 条目拼接错误（M1）与 CLI 互斥校验顺序（m1）。
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- 合并 feat/agent-inherit-pi-resources 到 main（当前含本任务 + 11-30-simplify-task-list-ui 两个任务）。
+- 需要继承扩展/MCP 的 Agent 在 Desktop 或 CLI 中显式开启；默认关闭，现有 Agent 行为不变。
