@@ -1,0 +1,6 @@
+{"file":".trellis/spec/backend/database-guidelines.md","reason":"SQL 查询规范、make sqlc 重生成、转录重放设计段（本任务推翻旧 head 优先设计，需按新 tail 语义实现并完工后更新）"}
+{"file":".trellis/spec/backend/api-guidelines.md","reason":"REST handler 模式、错误码（404/400）与响应结构约定"}
+{"file":".trellis/spec/frontend/state-management.md","reason":"store 唯一、WS-only 数据源、ConversationView replay 拼接行为约定（本任务改变 replay 分页行为）"}
+{"file":".trellis/spec/frontend/hook-guidelines.md","reason":"async effect cancelled 守卫、hook 稳定引用要求（分页加载 effect 需遵守）"}
+{"file":".trellis/spec/frontend/type-safety.md","reason":"protocol.ts 镜像 Go wire 类型契约（响应字段不变，注释语义更新）"}
+{"file":".trellis/spec/frontend/component-guidelines.md","reason":"ConversationView 组件结构、窗口加载按钮交互模式（加载更早消息按钮对齐此模式）"}
