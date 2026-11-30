@@ -55,11 +55,16 @@ coverage.txt
 *.pid
 *.pid.lock
 
-# pi 本地配置（settings / extensions / prompts / agents，按机器、按人而异）
-/.pi/
+# Pi 工作区文件（含本机绝对路径，按机器而异）
+/workspace.json
+/.pi/workspace.json
 
-# agent 技能/配置目录（trellis 脚手架生成，可重新 init）
-/.agents/
+# 注意：以下 Trellis 生成的平台适配文件必须入库，不要忽略——
+# .trellis/.template-hashes.json 登记了它们的哈希，trellis update 据此追踪：
+#   .pi/{agents,extensions,prompts,skills,settings.json}  Pi 适配
+#   .agents/skills/trellis-*                                 Agent Skills 适配
+#   .codex/                                                 Codex 适配
+# 历史上的 /.pi/ 与 /.agents/ 忽略规则已移除（它们会让其他机器拿不到模板）。
 
 # pi-loop（多会话调度锁）。.pi-loop.json 是持久化任务定义，保留入库
 .pi-loop.json.lock
