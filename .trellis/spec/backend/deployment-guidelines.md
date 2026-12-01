@@ -21,6 +21,7 @@ make deploy                              /opt/nontica/  (compose project "nontic
 
 - **No Go toolchain / git on the server.** The rsync payload is the whole build context; the image is `FROM alpine:3.22` + `COPY` of two static binaries. Server-side build is seconds.
 - **Secrets live only in `/opt/nontica/.env`** (`POSTGRES_PASSWORD`, `DAEMON_TOKEN`, `HUMAN_TOKEN` = `openssl rand -hex 32`, `NONTICA_HOST`), mode 600, generated once by `make deploy-setup`, never rsynced, never in git. `DATABASE_URL` is assembled inside compose. `.env.example` carries placeholders only.
+- **`NONTICA_WORKSPACES_ROOT` is mandatory when the runtime daemon is not on the server host** (`internal/handler/paths.go` `workspacesRoot()`): a projectless conversation turn's `cwd = <root>/<workspace_id>` is derived by the **server** — the daemon only `MkdirAll`s the path it is handed. The container has `HOME=/root`, so without the override every projectless turn fails on a remote daemon with `create workspace dir: mkdir /root/.nontica: permission denied`. Point it at the runtime daemon's own `workspaces_root` (default `~/.nontica/workspaces` on that machine, e.g. `/home/non/.nontica/workspaces`); `setup-remote` asks for it and `docker-compose.prod.yml` passes it through. It is a **single-runtime** setting — with several runtimes only one can be right; the proper fix is daemon-side derivation of the projectless cwd (follow-up task).
 - **Env contract is `internal/config/config.go`, unchanged**: `DATABASE_URL` required, `BIND_ADDR=0.0.0.0` without `HUMAN_TOKEN` must fail in `Load()`, empty `DAEMON_TOKEN` rejects every daemon request. Do not "helpfully" default a token in compose.
 
 ## Reverse proxy: join the ERP network, never the loopback
@@ -71,6 +72,7 @@ The loopback publish stays for host-local debugging (`curl 127.0.0.1:8080/api/he
 
 ## Change checklist
 
+- Project `root_path` must be a directory on the **runtime daemon's** machine, never on the desktop's — the daemon `os.Stat`s it before starting pi and fails the task with `agent_error` / `project root_path does not exist on this runtime: <path>` (0 transcript rows; the replay keeps such turns visible since 12-01).
 - New env var for the server? → `internal/config/config.go` + `docker-compose.prod.yml` `environment:` + `.env.example` + README; the deploy is the only place prod env is declared.
 - New compose service? → add the `json-file` log block and an explicit `restart:`; only `server` joins the ERP network.
 - Renamed the ERP compose project? → `networks.erp.name` in `docker-compose.prod.yml`; `compose up` fails loudly when the external network is missing, which is the intended signal.
