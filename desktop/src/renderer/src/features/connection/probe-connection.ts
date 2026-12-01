@@ -3,7 +3,11 @@
 // Deliberately bypasses the HumanApi singleton: this talks to a URL the user
 // just typed, not to the supervisor-configured target. Two requests:
 // 1. GET /api/health — is anything nontica-ish listening? (unauthenticated)
-// 2. GET /api/runtimes with Bearer — does the token authenticate?
+// 2. GET /api/workspaces with Bearer — does the token authenticate?
+//    The workspace list is the one protected route that needs no workspace id
+//    (everything else lives under /api/workspaces/{id} since 11-29); the bare
+//    /api/runtimes this probe used to call is a 404 tombstone now, which the
+//    status mapping below would report as 「无法连接」for a perfectly good token.
 
 export type ProbeResult = 'ok' | 'unauthorized' | 'unreachable'
 
@@ -19,14 +23,14 @@ async function fetchStatus(url: string, token: string | null): Promise<number | 
 }
 
 /**
- * 'ok'           → health answers 2xx AND runtimes authenticates with the token
- * 'unauthorized' → health ok but runtimes says 401 (bad/missing token)
+ * 'ok'           → health answers 2xx AND workspaces authenticates with the token
+ * 'unauthorized' → health ok but workspaces says 401 (bad/missing token)
  * 'unreachable'  → nothing usable answered at that URL
  */
 export async function probeConnection(httpUrl: string, token: string | null): Promise<ProbeResult> {
   const health = await fetchStatus(`${httpUrl}/api/health`, null)
   if (health === null || health < 200 || health >= 300) return 'unreachable'
-  const runtimes = await fetchStatus(`${httpUrl}/api/runtimes`, token)
+  const runtimes = await fetchStatus(`${httpUrl}/api/workspaces`, token)
   if (runtimes === 401 || runtimes === 403) return 'unauthorized'
   if (runtimes === null || runtimes < 200 || runtimes >= 300) return 'unreachable'
   return 'ok'

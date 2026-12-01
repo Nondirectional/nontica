@@ -37,6 +37,60 @@ func TestRemovedTopLevelRoutesAre404(t *testing.T) {
 	}
 }
 
+// TestHealthRouteCarriesCORS pins the desktop connection probe's first hop.
+// The probe fetches /api/health cross-origin from the dev server
+// (http://[::1]:5173); without Access-Control-Allow-Origin Chromium discards
+// the response and fetch() throws, which the probe reports as 「无法连接到该
+// 地址」even though the server is reachable. The route used to be mounted on
+// the bare chi root, outside every group that carries HumanCORS.
+//
+// The handler itself needs a live pool (503 without one); this test only
+// pins the middleware, so it asserts on the CORS headers of the 503 the bare
+// Handler produces — and on the preflight, which short-circuits before the
+// handler runs at all.
+func TestHealthRouteCarriesCORS(t *testing.T) {
+	r := router(&handler.Handler{}, config.Config{HumanToken: "secret"})
+
+	// Preflight for the dev-server origin: answered by the middleware alone.
+	req := httptest.NewRequest(http.MethodOptions, "/api/health", nil)
+	req.Header.Set("Origin", "http://[::1]:5173")
+	req.Header.Set("Access-Control-Request-Method", http.MethodGet)
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("OPTIONS /api/health preflight: got %d, want 204", rec.Code)
+	}
+	if got := rec.Header().Get("Access-Control-Allow-Origin"); got != "http://[::1]:5173" {
+		t.Fatalf("preflight Allow-Origin must echo the loopback origin, got %q", got)
+	}
+
+	// Actual request from the dev-server origin: the handler's answer (503
+	// without a pool) must still carry the echo, or Chromium drops it.
+	req = httptest.NewRequest(http.MethodGet, "/api/health", nil)
+	req.Header.Set("Origin", "http://localhost:5173")
+	rec = httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+	if got := rec.Header().Get("Access-Control-Allow-Origin"); got != "http://localhost:5173" {
+		t.Fatalf("GET Allow-Origin must echo the loopback origin, got %q (status %d)", got, rec.Code)
+	}
+
+	// No Origin (CLI, docker healthcheck, packaged file:// Electron): no CORS headers.
+	rec = httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/health", nil))
+	if got := rec.Header().Get("Access-Control-Allow-Origin"); got != "" {
+		t.Fatalf("Allow-Origin must be absent without Origin, got %q", got)
+	}
+
+	// A foreign Origin gets no CORS grant.
+	req = httptest.NewRequest(http.MethodGet, "/api/health", nil)
+	req.Header.Set("Origin", "https://evil.example")
+	rec = httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+	if got := rec.Header().Get("Access-Control-Allow-Origin"); got != "" {
+		t.Fatalf("foreign Origin must not be granted, got ACAO %q", got)
+	}
+}
+
 // TestWorkspaceRoutesStillNeedAuth guards the tombstone block against being
 // mounted before HumanAuth: the live workspace routes keep rejecting a
 // token-less request when a token is configured.

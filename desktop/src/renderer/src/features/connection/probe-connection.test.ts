@@ -18,18 +18,20 @@ function stubFetch(statuses: Array<number | 'error'>): ReturnType<typeof vi.fn> 
 }
 
 describe('probeConnection', () => {
-  it('ok: health 200 + runtimes 200 with token', async () => {
+  it('ok: health 200 + workspaces 200 with token', async () => {
     const fetchMock = stubFetch([200, 200])
     expect(await probeConnection('http://10.147.17.1:8080', 'tok')).toBe('ok')
     const [healthUrl, healthInit] = fetchMock.mock.calls[0] as [string, RequestInit]
-    const [rtUrl, rtInit] = fetchMock.mock.calls[1] as [string, RequestInit]
+    const [wsUrl, wsInit] = fetchMock.mock.calls[1] as [string, RequestInit]
     expect(healthUrl).toBe('http://10.147.17.1:8080/api/health')
     expect(healthInit.headers).toEqual({})
-    expect(rtUrl).toBe('http://10.147.17.1:8080/api/runtimes')
-    expect(rtInit.headers).toEqual({ Authorization: 'Bearer tok' })
+    // Not /api/runtimes: that path moved under /api/workspaces/{id} and the
+    // bare one is a 404 tombstone — a good token must not read as 「无法连接」.
+    expect(wsUrl).toBe('http://10.147.17.1:8080/api/workspaces')
+    expect(wsInit.headers).toEqual({ Authorization: 'Bearer tok' })
   })
 
-  it('unauthorized: health ok but runtimes rejects the token', async () => {
+  it('unauthorized: health ok but workspaces rejects the token', async () => {
     stubFetch([200, 401])
     expect(await probeConnection('http://h:1', 'wrong')).toBe('unauthorized')
   })
@@ -44,7 +46,7 @@ describe('probeConnection', () => {
     expect(await probeConnection('http://h:1', null)).toBe('unreachable')
   })
 
-  it('unreachable: runtimes errors out unexpectedly', async () => {
+  it('unreachable: workspaces errors out unexpectedly', async () => {
     stubFetch([200, 500])
     expect(await probeConnection('http://h:1', 't')).toBe('unreachable')
   })

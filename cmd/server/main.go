@@ -104,7 +104,12 @@ func router(h *handler.Handler, cfg config.Config) http.Handler {
 	r := chi.NewRouter()
 	r.Use(chimw.RequestID, chimw.Recoverer)
 
-	r.Get("/api/health", h.Health)
+	// CORS on the health route too: the desktop's connection probe fetches it
+	// cross-origin from the dev server (http://[::1]:5173), and Chromium drops
+	// a response without Access-Control-Allow-Origin before the app ever sees
+	// it — which the probe then reports as "unreachable". Packaged Electron
+	// loads from file:// and sends no Origin, so it never exposed this.
+	r.With(appmw.HumanCORS()).Get("/api/health", h.Health)
 
 	// Human-side WebSocket. HumanAuthWS instead of HumanAuth: browser
 	// WebSocket clients cannot set the Authorization header, so a configured
