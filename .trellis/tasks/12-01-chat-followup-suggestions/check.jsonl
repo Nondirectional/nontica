@@ -1,0 +1,8 @@
+{"file": ".trellis/spec/backend/index.md", "reason": "后端质量检查项逐条过"}
+{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "核对 attribution 头、daemon API 错误码、goroutine 清理、日志键"}
+{"file": ".trellis/spec/backend/database-guidelines.md", "reason": "核对迁移与 sqlc 生成代码已提交"}
+{"file": ".trellis/spec/frontend/index.md", "reason": "前端质量检查项逐条过"}
+{"file": ".trellis/spec/frontend/component-guidelines.md", "reason": "核对 Conversation view 约定、diff-only PATCH、测试注意事项"}
+{"file": ".trellis/spec/frontend/state-management.md", "reason": "核对 store 新字段在 setCurrentWorkspace/removeProject/removeWorkspace/reset 中的清理与 revs 缓存键"}
+{"file": ".trellis/tasks/12-01-chat-followup-suggestions/prd.md", "reason": "逐条核对 AC1–AC13"}
+{"file": ".trellis/tasks/12-01-chat-followup-suggestions/design.md", "reason": "核对：ExecOptions 表（§4）、端点校验与 409 规则（§5）、pending seed 规则（§8）、失败模式（§10）"}

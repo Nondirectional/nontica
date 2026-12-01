@@ -1,0 +1,9 @@
+{"file": ".trellis/spec/backend/index.md", "reason": "后端开发前检查清单：sqlc generate、workspace scoping、commit→notify、terminal report 幂等、Multica attribution 头"}
+{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "§Attribution（移植 Multica 需版权头）、§Errors and status codes (daemon API)、§Process handling、§Goroutine hygiene in the daemon、§Agent instruction & task brief delivery（--append-system-prompt 文件由调用方清理）、§Testing rules"}
+{"file": ".trellis/spec/backend/database-guidelines.md", "reason": "新增迁移 012 的 up/down 写法、sqlc 查询命名与 COALESCE(sqlc.narg) 更新模式"}
+{"file": ".trellis/spec/frontend/index.md", "reason": "前端开发前检查清单"}
+{"file": ".trellis/spec/frontend/component-guidelines.md", "reason": "§Message stream、§Settings forms: diff-only PATCH、§Conversation view（StitchedTurn、useStickToBottom deps、409 toast、测试注意事项）"}
+{"file": ".trellis/spec/frontend/state-management.md", "reason": "RealtimeStore 的 getSnapshot 缓存键/revs 规则、applySnapshot 与 setCurrentWorkspace 清理范围、ws.ts 事件路由"}
+{"file": ".trellis/spec/frontend/type-safety.md", "reason": "shared/protocol.ts 新增类型的约束"}
+{"file": ".trellis/tasks/12-01-chat-followup-suggestions/prd.md", "reason": "D1–D3 决策、R1–R9 需求、AC1–AC13 验收标准"}
+{"file": ".trellis/tasks/12-01-chat-followup-suggestions/design.md", "reason": "唯一技术依据：daemon 一次性 pi 运行、task.followup_suggestions JSONB、两个 daemon 端点、ui:followup_suggestions 事件、客户端 store/pending 规则、ExecOptions 表"}
