@@ -111,6 +111,7 @@ export interface CreateAgentInput {
   mcp_enabled?: boolean
   mcp_inherit_pi?: boolean
   extensions_inherit_pi?: boolean
+  followup_suggestions?: boolean
 }
 
 /** All optional: PATCH sends only what changed. Empty string clears a text
@@ -128,6 +129,7 @@ export interface UpdateAgentInput {
   mcp_enabled?: boolean
   mcp_inherit_pi?: boolean
   extensions_inherit_pi?: boolean
+  followup_suggestions?: boolean
 }
 
 export interface CreateProjectInput {

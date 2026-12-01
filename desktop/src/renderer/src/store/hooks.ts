@@ -1,9 +1,9 @@
 // React bindings for RealtimeStore via useSyncExternalStore.
 
-import { useSyncExternalStore } from 'react'
+import { useEffect, useState, useSyncExternalStore } from 'react'
 import { realtimeStore } from './realtime'
 import { getLastApiErrorStatus, subscribeApiErrors } from '../api/client'
-import type { Agent, Conversation, Issue, Message, Project, Runtime, Task, Workspace } from '../../../shared/protocol'
+import type { Agent, Conversation, FollowupSuggestion, Issue, Message, Project, Runtime, Task, Workspace } from '../../../shared/protocol'
 import type { AppView, WsState } from './realtime'
 
 export function useTasks(): Task[] {
@@ -134,4 +134,32 @@ export function useSelectedConversationId(): string | null {
  *  and the live-message subscription). */
 export function useActiveConversationTurn(conversationId: string | null): Task | null {
   return useSyncExternalStore(realtimeStore.subscribe, () => realtimeStore.getActiveConversationTurn(conversationId))
+}
+
+// --- follow-up suggestions ----------------------------------------------------
+
+/** The pending skeleton is shown while the turn has no suggestions yet and
+ * the client's local wait (seeded when the watched turn finished, design §6)
+ * has not reached its deadline. Pure: `now` is injected for tests. */
+export function isFollowupPending(deadline: number | null, now: number): boolean {
+  return deadline !== null && now < deadline
+}
+
+/** Suggestions + pending skeleton state of one turn (null → nothing, no
+ * subscription). The deadline is absolute and lives in the store, so a
+ * remount does not restart the wait; the hook only re-evaluates `pending`
+ * when the deadline itself would flip it (one setTimeout, re-armed per
+ * store change, exactly at `deadline - Date.now()`). */
+export function useFollowupSuggestions(taskId: string | null): { suggestions: FollowupSuggestion[]; pending: boolean } {
+  const getDeadline = (): number | null => realtimeStore.getFollowupPending(taskId)
+  const deadline = useSyncExternalStore(realtimeStore.subscribe, getDeadline)
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    if (deadline === null || !isFollowupPending(deadline, Date.now())) return
+    const timer = window.setTimeout(() => setNow(Date.now()), Math.max(0, deadline - Date.now()))
+    return () => window.clearTimeout(timer)
+  }, [deadline])
+  const getSuggestions = (): FollowupSuggestion[] => realtimeStore.getFollowupSuggestions(taskId)
+  const suggestions = useSyncExternalStore(realtimeStore.subscribe, getSuggestions)
+  return { suggestions, pending: isFollowupPending(deadline, now) }
 }

@@ -4,11 +4,12 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { TooltipProvider } from '@non/ui'
 import { ApiError } from '../../api/client'
 import { ConversationList } from './ConversationList'
 import { ConversationView } from './ConversationView'
 import { realtimeStore } from '../../store/realtime'
-import type { Conversation, ConversationMessagesResponse, Message, Task } from '../../../../shared/protocol'
+import type { Agent, Conversation, ConversationMessagesResponse, Message, Task } from '../../../../shared/protocol'
 
 const { api, toast } = vi.hoisted(() => ({
   api: { conversationMessages: vi.fn(), sendMessage: vi.fn(), cancelTask: vi.fn().mockResolvedValue(undefined) },
@@ -74,6 +75,32 @@ const olderPage: ConversationMessagesResponse = {
   conversation_id: 'c1',
   tasks: [{ task_id: 't1', status: 'completed', messages: [msg(1, 'user', '你好', 't1'), msg(2, 'text', '在的', 't1')] }],
   truncated: false,
+}
+
+const suggestions = [
+  { label: '为什么？', prompt: '请详细解释为什么' },
+  { label: '怎么验证？', prompt: '我应该怎么验证' },
+]
+
+/** The conversation's agent with the follow-up suggestions switch on; an
+ * older server omits the flag, then the pending skeleton is never seeded. */
+function suggestAgent(followup: boolean): Agent {
+  return {
+    id: 'a1',
+    workspace_id: WID,
+    name: '助手',
+    provider: 'pi',
+    instruction: '',
+    extensions_inherit_pi: false,
+    followup_suggestions: followup,
+    skills: [],
+    mcp: [],
+    mcp_enabled: false,
+    mcp_inherit_pi: false,
+    max_concurrent_tasks: 1,
+    created_at: '2026-11-30T01:00:00Z',
+    updated_at: '2026-11-30T01:00:00Z',
+  }
 }
 
 function runningTurn(id: string, conversationId: string): Task {
@@ -308,5 +335,96 @@ describe('ConversationView', () => {
     expect(screen.getByRole('button', { name: '加载更早消息' })).toBeTruthy()
     expect(screen.getByText('新问题')).toBeTruthy()
     expect(screen.queryByText('你好')).toBeNull()
+  })
+
+  // Follow-up suggestions (12-01-chat-followup-suggestions): pills under a
+  // completed turn, inert while a turn runs, the local pending skeleton when
+  // the watched turn finishes with the agent's switch on, nothing under a
+  // failed turn. Tooltip content needs a Provider (the app mounts one).
+  describe('follow-up suggestions', () => {
+    const pill = (name: string) => screen.getByRole('button', { name })
+
+    it('renders replayed suggestions as pills under the completed turn; a click sends the prompt', async () => {
+      api.conversationMessages.mockResolvedValue({
+        ...replay,
+        tasks: [{ ...replay.tasks[0], followup_suggestions: suggestions }],
+      })
+      render(<TooltipProvider><ConversationView conversation={conversation('c1')} /></TooltipProvider>)
+      expect(await screen.findByText('在的')).toBeTruthy()
+      expect(screen.getByText('接下来可以问')).toBeTruthy()
+      expect(pill('为什么？').textContent).toBe('为什么？')
+      fireEvent.click(pill('怎么验证？'))
+      await waitFor(() => expect(api.sendMessage).toHaveBeenCalledWith('c1', { prompt: '我应该怎么验证' }))
+    })
+
+    it('keeps the pills inert while a turn is running', async () => {
+      api.conversationMessages.mockResolvedValue({
+        ...replay,
+        tasks: [{ ...replay.tasks[0], followup_suggestions: suggestions }],
+      })
+      render(<TooltipProvider><ConversationView conversation={conversation('c1')} /></TooltipProvider>)
+      expect(await screen.findByText('在的')).toBeTruthy()
+      expect(pill('为什么？')).toBeEnabled()
+      realtimeStore.upsertTask(runningTurn('t2', 'c1'))
+      await waitFor(() => expect(pill('为什么？')).toBeDisabled())
+      fireEvent.click(pill('为什么？'))
+      expect(api.sendMessage).not.toHaveBeenCalled()
+    })
+
+    it('seeds the pending skeleton when the watched turn completes with the agent switch on, until the frame lands', async () => {
+      realtimeStore.upsertAgent(suggestAgent(true))
+      api.sendMessage.mockResolvedValue({})
+      render(<TooltipProvider><ConversationView conversation={conversation('c1')} /></TooltipProvider>)
+      await screen.findByText('在的')
+      // The user sends a message; the turn goes live and is watched.
+      fireEvent.change(screen.getByPlaceholderText('给 Agent 发消息'), { target: { value: '下一题' } })
+      fireEvent.keyDown(screen.getByPlaceholderText('给 Agent 发消息'), { key: 'Enter' })
+      await waitFor(() => expect(api.sendMessage).toHaveBeenCalled())
+      realtimeStore.upsertTask(runningTurn('t2', 'c1'))
+      realtimeStore.appendMessages('t2', [msg(1, 'user', '下一题', 't2'), msg(2, 'text', '答完了', 't2')])
+      await screen.findByText('下一题')
+      expect(realtimeStore.getFollowupPending('t2')).toBeNull()
+      // The turn finishes: not active any more, status completed → the view
+      // refetches the replay (as before), which now carries the stored turn.
+      const finishedTurn = { task_id: 't2', status: 'completed', messages: [msg(1, 'user', '下一题', 't2'), msg(2, 'text', '答完了', 't2')] }
+      api.conversationMessages.mockResolvedValue({ ...replay, tasks: [...replay.tasks, finishedTurn] })
+      realtimeStore.upsertTask({ ...runningTurn('t2', 'c1'), status: 'completed' })
+      expect(await screen.findByText('正在生成后续提问建议…')).toBeTruthy()
+      expect(realtimeStore.getFollowupPending('t2')).not.toBeNull()
+      // The frame replaces the skeleton with pills (no extra request).
+      api.conversationMessages.mockClear()
+      realtimeStore.setFollowupSuggestions('t2', suggestions)
+      await waitFor(() => expect(pill('为什么？')).toBeTruthy())
+      expect(screen.queryByText('正在生成后续提问建议…')).toBeNull()
+      expect(realtimeStore.getFollowupPending('t2')).toBeNull()
+      expect(api.conversationMessages).not.toHaveBeenCalled()
+    })
+
+    it('does not seed the skeleton when the agent switch is off', async () => {
+      realtimeStore.upsertAgent(suggestAgent(false))
+      render(<TooltipProvider><ConversationView conversation={conversation('c1')} /></TooltipProvider>)
+      await screen.findByText('在的')
+      realtimeStore.upsertTask(runningTurn('t2', 'c1'))
+      realtimeStore.appendMessages('t2', [msg(1, 'user', '下一题', 't2')])
+      await screen.findByText('下一题')
+      realtimeStore.upsertTask({ ...runningTurn('t2', 'c1'), status: 'completed' })
+      await waitFor(() => expect(realtimeStore.getActiveConversationTurn('c1')).toBeNull())
+      expect(realtimeStore.getFollowupPending('t2')).toBeNull()
+      expect(screen.queryByText('正在生成后续提问建议…')).toBeNull()
+    })
+
+    it('renders no strip under a failed turn', async () => {
+      api.conversationMessages.mockResolvedValue({
+        ...replay,
+        tasks: [
+          { ...replay.tasks[0], followup_suggestions: suggestions },
+          { task_id: 't9', status: 'failed', messages: [msg(1, 'user', '坏问题', 't9')], followup_suggestions: suggestions },
+        ],
+      })
+      render(<TooltipProvider><ConversationView conversation={conversation('c1')} /></TooltipProvider>)
+      await screen.findByText('坏问题')
+      expect(document.querySelectorAll('[data-followup-suggestions]').length).toBe(1)
+      expect(screen.getAllByText('接下来可以问').length).toBe(1)
+    })
   })
 })

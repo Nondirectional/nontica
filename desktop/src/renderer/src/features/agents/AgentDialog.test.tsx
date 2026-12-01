@@ -200,6 +200,7 @@ describe('AgentDialog create', () => {
       mcp_enabled: false,
       mcp_inherit_pi: false,
       extensions_inherit_pi: false,
+      followup_suggestions: false,
     })
     await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false))
   })
@@ -275,6 +276,49 @@ describe('AgentDialog create', () => {
     fireEvent.click(screen.getByRole('switch', { name: '继承 Pi 扩展' }))
     fireEvent.click(screen.getByRole('button', { name: '保存' }))
     await waitFor(() => expect(updateAgentMock).toHaveBeenCalledWith('ag-1', { extensions_inherit_pi: false }))
+  })
+
+  it('renders the follow-up suggestions switch, off by default', () => {
+    renderDialog(null)
+    expect(screen.getByRole('switch', { name: '后续提问建议' })).not.toBeChecked()
+  })
+
+  it('edit: the follow-up suggestions switch reflects the loaded agent flag', () => {
+    renderDialog({ ...loaded, followup_suggestions: true })
+    expect(screen.getByRole('switch', { name: '后续提问建议' })).toBeChecked()
+  })
+
+  it('create: flipping the follow-up suggestions switch sends followup_suggestions: true', async () => {
+    renderDialog(null)
+    fireEvent.change(screen.getByLabelText(/^名称/), { target: { value: 'bot' } })
+    fireEvent.click(screen.getByRole('switch', { name: '后续提问建议' }))
+    fireEvent.click(screen.getByRole('button', { name: '创建' }))
+    await waitFor(() => expect(createAgentMock).toHaveBeenCalledTimes(1))
+    expect(createAgentMock).toHaveBeenCalledWith(
+      expect.objectContaining({ extensions_inherit_pi: false, followup_suggestions: true }),
+    )
+  })
+
+  it('edit: flipping the follow-up suggestions switch sends a diff-only patch with just that field', async () => {
+    renderDialog(loaded)
+    fireEvent.click(screen.getByRole('switch', { name: '后续提问建议' }))
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    await waitFor(() => expect(updateAgentMock).toHaveBeenCalledWith('ag-1', { followup_suggestions: true }))
+  })
+
+  it('edit: toggling off from a loaded true sends followup_suggestions: false', async () => {
+    renderDialog({ ...loaded, followup_suggestions: true })
+    fireEvent.click(screen.getByRole('switch', { name: '后续提问建议' }))
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    await waitFor(() => expect(updateAgentMock).toHaveBeenCalledWith('ag-1', { followup_suggestions: false }))
+  })
+
+  it('edit: an untouched follow-up suggestions switch is not in the PATCH body', async () => {
+    renderDialog({ ...loaded, followup_suggestions: true })
+    fireEvent.change(screen.getByLabelText(/^名称/), { target: { value: 'renamed' } })
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    // Only the changed field is sent; the untouched switch (loaded true) is absent.
+    await waitFor(() => expect(updateAgentMock).toHaveBeenCalledWith('ag-1', { name: 'renamed' }))
   })
 
   it('edit: flipping the inherit switch sends a diff-only patch', async () => {

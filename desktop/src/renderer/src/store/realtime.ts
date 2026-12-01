@@ -7,6 +7,7 @@
 import type {
   Agent,
   Conversation,
+  FollowupSuggestion,
   Issue,
   Message,
   Project,
@@ -113,6 +114,13 @@ function writeStoredWorkspaceId(id: string | null): void {
 interface StoreShape {
   tasks: Map<string, Task>
   messagesByTask: Map<string, Message[]>
+  /** Follow-up suggestions per turn (ui:followup_suggestions + replay seed).
+   * Workspace-scoped through the turn's task, like messagesByTask. */
+  followupSuggestions: Map<string, FollowupSuggestion[]>
+  /** Turns whose suggestions the client waits for locally: absolute deadline
+   * (epoch ms) of the pending skeleton (design §6). Cleared by the event,
+   * the deadline, a workspace switch or reset. */
+  followupPending: Map<string, number>
   runtimes: Map<string, Runtime>
   agents: Map<string, Agent>
   issues: Map<string, Issue>
@@ -149,6 +157,8 @@ export type AppView = 'tasks' | 'issues' | 'projects' | 'agents' | 'conversation
 const initialState: StoreShape = {
   tasks: new Map(),
   messagesByTask: new Map(),
+  followupSuggestions: new Map(),
+  followupPending: new Map(),
   runtimes: new Map(),
   agents: new Map(),
   issues: new Map(),
@@ -183,6 +193,7 @@ export class RealtimeStore {
     tasks: 0,
     task: 0,
     messages: 0,
+    followup: 0,
     runtimes: 0,
     agents: 0,
     issues: 0,
@@ -244,6 +255,21 @@ export class RealtimeStore {
   getMessages = (taskId: string | null): Message[] => {
     if (!taskId) return EMPTY_MESSAGES
     return this.getSnapshot(`messages:${taskId}`, 'messages', () => this.state.messagesByTask.get(taskId) ?? EMPTY_MESSAGES)
+  }
+
+  /** Suggestions of one turn; the same EMPTY array while it has none, so
+   * useSyncExternalStore sees a stable reference. */
+  getFollowupSuggestions = (taskId: string | null): FollowupSuggestion[] => {
+    if (!taskId) return EMPTY_FOLLOWUP_SUGGESTIONS
+    return this.getSnapshot(`followup:${taskId}`, 'followup', () =>
+    this.state.followupSuggestions.get(taskId) ?? EMPTY_FOLLOWUP_SUGGESTIONS,
+  )
+  }
+
+  /** Deadline (epoch ms) of the turn's pending skeleton, null when none. */
+  getFollowupPending = (taskId: string | null): number | null => {
+    if (!taskId) return null
+    return this.getSnapshot(`followup-pending:${taskId}`, 'followup', () => this.state.followupPending.get(taskId) ?? null)
   }
 
   getRuntimes = (): Runtime[] => this.getSnapshot('runtimes', 'runtimes', () => [...this.state.runtimes.values()])
@@ -366,6 +392,8 @@ export class RealtimeStore {
       currentWorkspaceId: id,
       tasks: new Map(),
       messagesByTask: new Map(),
+      followupSuggestions: new Map(),
+      followupPending: new Map(),
       agents: new Map(),
       issues: new Map(),
       projects: new Map(this.state.projects),
@@ -375,7 +403,7 @@ export class RealtimeStore {
       selectedConversationId: null,
       issueDetailClosed: false,
     }
-    this.bump('tasks', 'task', 'messages', 'agents', 'issues', 'conversations', 'conversation', 'currentWorkspace', 'projects', 'workspaces')
+    this.bump('tasks', 'task', 'messages', 'followup', 'agents', 'issues', 'conversations', 'conversation', 'currentWorkspace', 'projects', 'workspaces')
   }
 
   /** ui:snapshot replaces the workspace-scoped maps wholesale (对账). A frame
@@ -612,7 +640,13 @@ export class RealtimeStore {
     const projects = new Map(this.state.projects)
     projects.delete(id)
     const tasks = new Map(this.state.tasks)
-    for (const [tid, t] of tasks) if (t.project_id === id) tasks.delete(tid)
+    const cascadedTaskIds: string[] = []
+    for (const [tid, t] of tasks) {
+      if (t.project_id === id) {
+        tasks.delete(tid)
+        cascadedTaskIds.push(tid)
+      }
+    }
     const issues = new Map(this.state.issues)
     for (const [iid, i] of issues) if (i.project_id === id) issues.delete(iid)
     const conversations = new Map(this.state.conversations)
@@ -631,11 +665,25 @@ export class RealtimeStore {
       tasks,
       issues,
       conversations,
+      ...this.dropFollowup(cascadedTaskIds),
       selectedTaskId,
       selectedIssueId,
       selectedConversationId,
     }
-    this.bump('projects', 'tasks', 'task', 'issues', 'conversations', 'conversation')
+    this.bump('projects', 'tasks', 'task', 'issues', 'conversations', 'conversation', 'followup')
+  }
+
+  /** Suggestions + pending skeleton of the given turns (a cascade deleted
+   * their tasks). The same maps when nothing matched, so state stays put. */
+  private dropFollowup(taskIds: readonly string[]): Pick<StoreShape, 'followupSuggestions' | 'followupPending'> {
+    if (taskIds.length === 0) return { followupSuggestions: this.state.followupSuggestions, followupPending: this.state.followupPending }
+    const followupSuggestions = new Map(this.state.followupSuggestions)
+    const followupPending = new Map(this.state.followupPending)
+    for (const tid of taskIds) {
+      followupSuggestions.delete(tid)
+      followupPending.delete(tid)
+    }
+    return { followupSuggestions, followupPending }
   }
 
   /** ui:messages: append + seq dedupe for one task. */
@@ -647,6 +695,55 @@ export class RealtimeStore {
     messagesByTask.set(taskId, merged)
     this.state = { ...this.state, messagesByTask }
     this.bump('messages')
+  }
+
+  /** ui:followup_suggestions: the turn's suggestions as stored by the server
+   * (a copy — the frame object is not kept alive). `[]` is a real answer
+   * (generated, nothing to suggest) and resolves the pending skeleton just
+   * like a non-empty list. */
+  setFollowupSuggestions(taskId: string, list: FollowupSuggestion[]): void {
+    const followupSuggestions = new Map(this.state.followupSuggestions)
+    followupSuggestions.set(taskId, [...list])
+    const followupPending = new Map(this.state.followupPending)
+    followupPending.delete(taskId)
+    this.state = { ...this.state, followupSuggestions, followupPending }
+    this.bump('followup')
+  }
+
+  /** Replay seed (GET /conversations/{id}/messages): write the turns that
+   * carry stored suggestions, but NEVER overwrite a turn the map already
+   * knows — a live ui:followup_suggestions frame may have arrived before
+   * the HTTP answer and is the fresher value. Turns without the field are
+   * ignored (omitted = nothing stored, not "clear"). */
+  seedFollowupSuggestions(turns: ReadonlyArray<{ task_id: string; followup_suggestions?: FollowupSuggestion[] }>): void {
+    let changed = false
+    const followupSuggestions = new Map(this.state.followupSuggestions)
+    for (const turn of turns) {
+      if (!turn.followup_suggestions || followupSuggestions.has(turn.task_id)) continue
+      followupSuggestions.set(turn.task_id, [...turn.followup_suggestions])
+      changed = true
+    }
+    if (!changed) return
+    this.state = { ...this.state, followupSuggestions }
+    this.bump('followup')
+  }
+
+  /** The client watched this turn finish with the agent's switch on: show
+   * the skeleton until the frame lands or the deadline passes (design §6). */
+  markFollowupPending(taskId: string, deadlineMs: number): void {
+    if (this.state.followupPending.get(taskId) === deadlineMs) return
+    const followupPending = new Map(this.state.followupPending)
+    followupPending.set(taskId, deadlineMs)
+    this.state = { ...this.state, followupPending }
+    this.bump('followup')
+  }
+
+  clearFollowupPending(taskId: string): void {
+    if (!this.state.followupPending.has(taskId)) return
+    const followupPending = new Map(this.state.followupPending)
+    followupPending.delete(taskId)
+    this.state = { ...this.state, followupPending }
+    this.bump('followup')
   }
 
   /** Highest seq we hold for a task — used for the subscribe after_seq. */
@@ -664,6 +761,7 @@ export class RealtimeStore {
       tasks: 0,
       task: 0,
       messages: 0,
+      followup: 0,
       runtimes: 0,
       agents: 0,
       issues: 0,
@@ -681,6 +779,7 @@ export class RealtimeStore {
 }
 
 const EMPTY_MESSAGES: Message[] = []
+const EMPTY_FOLLOWUP_SUGGESTIONS: FollowupSuggestion[] = []
 
 /** App-wide singleton; providers wire the ws client into it. */
 export const realtimeStore = new RealtimeStore()

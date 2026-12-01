@@ -25,12 +25,14 @@ import {
   EventUIProject,
   EventUIProjectDeleted,
   EventUIConversation,
+  EventUIFollowupSuggestions,
   EventUIPing,
   EventUIPong,
   EventUISubscribe,
+  EventUIAgentDeleted,
   type UIServerFrame,
   type UIClientFrame,
-  EventUIAgentDeleted,
+  type FollowupSuggestion,
 } from '../../../shared/protocol'
 import { wsUrlFor } from '../../../shared/urls'
 import { backoffDelayMs } from '../../../main/supervisor-logic'
@@ -283,6 +285,22 @@ export class RealtimeClient {
       case EventUIConversation:
         this.opts.store.upsertConversation(frame.payload.conversation)
         break
+      case EventUIFollowupSuggestions: {
+        // Minimal shape guard: the store indexes by task_id and copies the
+        // list; a malformed frame must not throw inside the socket handler.
+        const payload: unknown = frame.payload
+        if (payload === null || typeof payload !== 'object') break
+        const { task_id, followup_suggestions } = payload as { task_id?: unknown; followup_suggestions?: unknown }
+        if (typeof task_id !== 'string' || !Array.isArray(followup_suggestions)) break
+        this.opts.store.setFollowupSuggestions(
+          task_id,
+          followup_suggestions.filter(
+            (s): s is FollowupSuggestion =>
+              typeof s === 'object' && s !== null && typeof s.label === 'string' && typeof s.prompt === 'string',
+          ),
+        )
+        break
+      }
       case EventUIPing:
         this.send({ type: EventUIPong })
         break

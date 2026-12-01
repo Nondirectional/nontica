@@ -9,6 +9,7 @@ import {
   EventUISnapshot,
   EventUITask,
   EventUIMessages,
+  EventUIFollowupSuggestions,
   EventUIRuntime,
   EventUIPing,
   EventUIPong,
@@ -369,6 +370,37 @@ describe('frames', () => {
       },
     })
     expect(store.getMessages('t1').map((m) => m.seq)).toEqual([1, 2])
+  })
+
+  it('routes a ui:followup_suggestions frame to the store and drops malformed ones', () => {
+    const env = makeEnv()
+    const store = env.store
+    store.setCurrentWorkspace(WID_A)
+    store.markFollowupPending('t1', Date.now() + 75_000)
+    const client = new RealtimeClient(env.opts(`ws://x/api/workspaces/${WID_A}/ws`))
+    client.connect()
+    const socket = FakeSocket.instances[0]
+    socket.open()
+
+    socket.receive({
+      type: EventUIFollowupSuggestions,
+      payload: {
+        task_id: 't1',
+        followup_suggestions: [
+          { label: '为什么？', prompt: '为什么是这样？' },
+          { label: 'bad', prompt: 42 },
+        ],
+      },
+    })
+    // The frame resolves the pending skeleton; entries with a wrong shape are dropped.
+    expect(store.getFollowupSuggestions('t1')).toEqual([{ label: '为什么？', prompt: '为什么是这样？' }])
+    expect(store.getFollowupPending('t1')).toBeNull()
+
+    // Malformed payloads must not throw nor write anything.
+    socket.receive({ type: EventUIFollowupSuggestions, payload: null })
+    socket.receive({ type: EventUIFollowupSuggestions, payload: { task_id: 7, followup_suggestions: [] } })
+    socket.receive({ type: EventUIFollowupSuggestions, payload: { task_id: 't2' } })
+    expect(store.getFollowupSuggestions('t2')).toEqual([])
   })
 
   it('routes ui:issue / ui:issue_deleted frames to the store', () => {

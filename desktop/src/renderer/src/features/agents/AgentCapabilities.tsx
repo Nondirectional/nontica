@@ -461,3 +461,21 @@ export function ExtensionsInheritSwitch({ checked, onChange, disabled }: MCPSwit
     </label>
   )
 }
+
+/** The follow-up suggestions row (12-01-chat-followup-suggestions): when on,
+ * the daemon runs one extra model call after each finished turn and the
+ * server stores up to three clickable follow-up questions under the reply.
+ * Off by default because of the extra call. */
+export function FollowupSuggestionsSwitch({ checked, onChange, disabled }: MCPSwitchProps) {
+  return (
+    <label className="flex items-center justify-between gap-3 rounded-md border border-border px-3 py-2">
+      <span className="flex flex-col">
+        <span className="text-sm">后续提问建议</span>
+        <span className="text-xs text-fg-muted">
+          开启后，每轮回复完成后会额外调用一次模型，在回复下方生成最多 3 个可点击的后续问题（默认关闭）
+        </span>
+      </span>
+      <Switch checked={checked} onCheckedChange={onChange} disabled={disabled} aria-label="后续提问建议" />
+    </label>
+  )
+}

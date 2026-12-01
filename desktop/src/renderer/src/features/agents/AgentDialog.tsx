@@ -21,6 +21,7 @@ import {
   MCPSwitch,
   MCPInheritSwitch,
   ExtensionsInheritSwitch,
+  FollowupSuggestionsSwitch,
   SkillsField,
   draftFromServer,
   firstSkillError,
@@ -54,6 +55,7 @@ export interface FormState {
   mcpEnabled: boolean
   mcpInheritPi: boolean
   extensionsInheritPi: boolean
+  followupSuggestions: boolean
 }
 
 export function emptyForm(): FormState {
@@ -69,6 +71,7 @@ export function emptyForm(): FormState {
     mcpEnabled: false,
     mcpInheritPi: false,
     extensionsInheritPi: false,
+    followupSuggestions: false,
   }
 }
 
@@ -86,6 +89,7 @@ function formFromAgent(agent: Agent | null): FormState {
     mcpEnabled: agent.mcp_enabled ?? false,
     mcpInheritPi: agent.mcp_inherit_pi ?? false,
     extensionsInheritPi: agent.extensions_inherit_pi ?? false,
+    followupSuggestions: agent.followup_suggestions ?? false,
   }
 }
 
@@ -116,6 +120,9 @@ export function diffAgentForm(initial: FormState, current: FormState): UpdateAge
   if (current.mcpInheritPi !== initial.mcpInheritPi) patch.mcp_inherit_pi = current.mcpInheritPi
   if (current.extensionsInheritPi !== initial.extensionsInheritPi) {
     patch.extensions_inherit_pi = current.extensionsInheritPi
+  }
+  if (current.followupSuggestions !== initial.followupSuggestions) {
+    patch.followup_suggestions = current.followupSuggestions
   }
   return patch
 }
@@ -209,6 +216,7 @@ export function AgentDialog({ open, onOpenChange, agent, runtimes }: AgentDialog
             mcp_enabled: form.mcpEnabled,
             mcp_inherit_pi: form.mcpInheritPi,
             extensions_inherit_pi: form.extensionsInheritPi,
+            followup_suggestions: form.followupSuggestions,
           } satisfies CreateAgentInput)
         : api.updateAgent(agent.id, patch ?? {})
     request
@@ -352,6 +360,10 @@ export function AgentDialog({ open, onOpenChange, agent, runtimes }: AgentDialog
         <ExtensionsInheritSwitch
           checked={form.extensionsInheritPi}
           onChange={(checked) => set('extensionsInheritPi', checked)}
+        />
+        <FollowupSuggestionsSwitch
+          checked={form.followupSuggestions}
+          onChange={(checked) => set('followupSuggestions', checked)}
         />
       </div>
     </AppDialog>

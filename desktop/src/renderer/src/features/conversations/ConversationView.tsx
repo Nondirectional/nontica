@@ -18,12 +18,14 @@ import type { UIEvent } from 'react'
 import { Badge, Button, ChatComposer, StatusDot, useStickToBottom, useToast } from '@non/ui'
 import { ApiError, getApi } from '../../api/client'
 import type { Conversation, ConversationMessagesResponse, ConversationTurnMessages } from '../../../../shared/protocol'
-import { useActiveConversationTurn, useMessages, useProject } from '../../store/hooks'
+import { useActiveConversationTurn, useAgents, useMessages, useProject } from '../../store/hooks'
+import { realtimeStore } from '../../store/realtime'
 import { formatRelativeTime } from '../tasks/relative-time'
 import { taskStatusView } from '../tasks/task-status'
 import { RoundSegmentsView, TaskTranscriptView } from '../tasks/MessageStream'
 import { layoutRounds, promptOnlySegment } from '../tasks/round-layout'
 import type { RoundSegment } from '../tasks/round-layout'
+import { FOLLOWUP_PENDING_MS, FollowupSuggestionsStrip } from './FollowupSuggestionsStrip'
 import { mergeTasks } from './replay-pages'
 
 interface ConversationViewProps {
@@ -55,6 +57,7 @@ const BOTTOM_FOLLOW_THRESHOLD_PX = 80
 export function ConversationView({ conversation }: ConversationViewProps) {
   const toast = useToast()
   const active = useActiveConversationTurn(conversation.id)
+  const agents = useAgents()
   const project = useProject(conversation.project_id)
   const [replay, setReplay] = useState<ConversationMessagesResponse | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
@@ -89,6 +92,7 @@ export function ConversationView({ conversation }: ConversationViewProps) {
         if (cancelled) return
         setReplay(res)
         setLoadedTasks((prev) => mergeTasks(prev, res.tasks, activeIdRef.current))
+        realtimeStore.seedFollowupSuggestions(res.tasks)
         setOlderCursor((prev) => (res.truncated ? (res.next_after ?? null) : prev === null ? null : prev))
         setLoadError(null)
       })
@@ -101,6 +105,26 @@ export function ConversationView({ conversation }: ConversationViewProps) {
   }, [conversation.id, activeId])
 
   const busy = active !== null
+
+  // Local pending seed (design §6): the turn this view was watching (the
+  // previous render's active turn) is no longer active and finished as
+  // 'completed' — and the conversation's agent has the switch on — → show
+  // the skeleton under it until the suggestions frame lands or the deadline
+  // passes. The frame may already have arrived (fast run): then the store
+  // holds the suggestions and the deadline is ignored by the hook.
+  const watchedRef = useRef<{ id: string; status: string } | null>(null)
+  const agentId = conversation.agent_id
+  useEffect(() => {
+    const watched = watchedRef.current
+    if (activeId !== null) {
+      watchedRef.current = { id: activeId, status: active?.status ?? 'running' }
+      return
+    }
+    watchedRef.current = null
+    if (watched === null || realtimeStore.getTask(watched.id)?.status !== 'completed') return
+    if (!agents.some((a) => a.id === agentId && a.followup_suggestions === true)) return
+    realtimeStore.markFollowupPending(watched.id, Date.now() + FOLLOWUP_PENDING_MS)
+  }, [activeId, active?.status, agentId, agents])
 
   // Merged transcript: the server's latest window refreshes the newest turns
   // (replay), already-paged older turns come from loadedTasks (kept by the
@@ -173,6 +197,7 @@ export function ConversationView({ conversation }: ConversationViewProps) {
     try {
       const res = await getApi().conversationMessages(conversation.id, olderCursor)
       setLoadedTasks((prev) => mergeTasks(prev, res.tasks, activeIdRef.current))
+      realtimeStore.seedFollowupSuggestions(res.tasks)
       setOlderCursor(res.truncated ? (res.next_after ?? null) : null)
     } catch (err: unknown) {
       toast.error(errorMessage(err, '加载更早消息失败'))
@@ -284,6 +309,9 @@ export function ConversationView({ conversation }: ConversationViewProps) {
                 ) : (
                   <TaskTranscriptView messages={turn.messages} streaming={turn.streaming} />
                 )}
+                {turn.status === 'completed' ? (
+                  <FollowupSuggestionsStrip taskId={turn.taskId} busy={busy} onPick={handleSend} />
+                ) : null}
               </li>
             ))}
           </ol>

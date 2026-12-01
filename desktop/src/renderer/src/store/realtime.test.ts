@@ -12,7 +12,8 @@ import {
   sortProjects,
   WORKSPACE_STORAGE_KEY,
 } from './realtime'
-import type { Agent, Conversation, Issue, Message, Project, Runtime, Task, Workspace } from '../../../shared/protocol'
+import { isFollowupPending } from './hooks'
+import type { Agent, Conversation, FollowupSuggestion, Issue, Message, Project, Runtime, Task, Workspace } from '../../../shared/protocol'
 
 const WID_A = '11111111-1111-4111-8111-111111111111'
 const WID_B = '22222222-2222-4222-8222-222222222222'
@@ -591,6 +592,123 @@ describe('wsEverOpened', () => {
     store.resetWsEverOpened()
     store.setWsState('open')
     expect(store.getWsEverOpened()).toBe(true)
+  })
+})
+
+describe('follow-up suggestions', () => {
+  const suggestions = (label: string): FollowupSuggestion[] => [{ label, prompt: `${label}？` }]
+
+  it('setFollowupSuggestions stores a copy and resolves the pending skeleton', () => {
+    const store = new RealtimeStore()
+    store.markFollowupPending('t1', 999)
+    expect(store.getFollowupPending('t1')).toBe(999)
+    const list = suggestions('A')
+    store.setFollowupSuggestions('t1', list)
+    expect(store.getFollowupSuggestions('t1')).toEqual(list)
+    // A copy: mutating the caller's array must not leak into the store.
+    expect(store.getFollowupSuggestions('t1')).not.toBe(list)
+    expect(store.getFollowupPending('t1')).toBeNull()
+    // `[]` is a real answer (generated, nothing to suggest): stored as-is and
+    // resolves the skeleton the same way.
+    store.markFollowupPending('t2', 1)
+    store.setFollowupSuggestions('t2', [])
+    expect(store.getFollowupSuggestions('t2')).toEqual([])
+    expect(store.getFollowupPending('t2')).toBeNull()
+  })
+
+  it('absent suggestions share one stable EMPTY reference', () => {
+    const store = new RealtimeStore()
+    const empty = store.getFollowupSuggestions('nope')
+    expect(empty).toEqual([])
+    store.upsertTask(task({ id: 'x' })) // unrelated bump
+    expect(store.getFollowupSuggestions('nope')).toBe(empty)
+    expect(store.getFollowupSuggestions(null)).toBe(empty)
+  })
+
+  it('markFollowupPending / clearFollowupPending manage the absolute deadline', () => {
+    const store = new RealtimeStore()
+    expect(store.getFollowupPending('t1')).toBeNull()
+    store.markFollowupPending('t1', 5_000)
+    expect(store.getFollowupPending('t1')).toBe(5_000)
+    store.markFollowupPending('t1', 6_000)
+    expect(store.getFollowupPending('t1')).toBe(6_000)
+    store.clearFollowupPending('t1')
+    expect(store.getFollowupPending('t1')).toBeNull()
+    store.clearFollowupPending('t1') // no-op
+    expect(store.getFollowupPending('t1')).toBeNull()
+    expect(store.getFollowupPending(null)).toBeNull()
+  })
+
+  it('seedFollowupSuggestions fills only unknown turns and ignores a missing field', () => {
+    const store = new RealtimeStore()
+    const live = suggestions('live')
+    store.setFollowupSuggestions('t1', live)
+    const stored = store.getFollowupSuggestions('t1')
+    store.seedFollowupSuggestions([
+      { task_id: 't1', followup_suggestions: suggestions('stale') },
+      { task_id: 't2', followup_suggestions: suggestions('from replay') },
+      { task_id: 't3' },
+      { task_id: 't4', followup_suggestions: [] },
+    ])
+    // The live frame is never overwritten by the replay (same reference as before the seed).
+    expect(store.getFollowupSuggestions('t1')).toBe(stored)
+    expect(store.getFollowupSuggestions('t2')).toEqual(suggestions('from replay'))
+    // Omitted = nothing stored: not seeded (so a later live frame is not
+    // blocked by an empty entry). An explicit [] is seeded (a real answer).
+    store.seedFollowupSuggestions([{ task_id: 't3', followup_suggestions: suggestions('later') }])
+    expect(store.getFollowupSuggestions('t3')).toEqual(suggestions('later'))
+    expect(store.getFollowupSuggestions('t4')).toEqual([])
+    // Seeding again does not replace t2 either.
+    store.seedFollowupSuggestions([{ task_id: 't2', followup_suggestions: suggestions('other') }])
+    expect(store.getFollowupSuggestions('t2')).toEqual(suggestions('from replay'))
+  })
+
+  it('a workspace switch clears both maps; applySnapshot keeps them', () => {
+    const store = new RealtimeStore()
+    store.setCurrentWorkspace(WID_A)
+    store.setFollowupSuggestions('t1', suggestions('A'))
+    store.markFollowupPending('t2', 1)
+    // Reconnect snapshot: transcripts survive, so do the suggestions.
+    store.applySnapshot({ workspace_id: WID_A, tasks: [], runtimes: [], agents: [] })
+    expect(store.getFollowupSuggestions('t1')).toEqual(suggestions('A'))
+    expect(store.getFollowupPending('t2')).toBe(1)
+    store.setCurrentWorkspace(WID_B)
+    expect(store.getFollowupSuggestions('t1')).toEqual([])
+    expect(store.getFollowupPending('t2')).toBeNull()
+  })
+
+  it('removeProject drops the suggestions of the cascaded tasks only', () => {
+    const store = new RealtimeStore()
+    store.setCurrentWorkspace(WID_A)
+    store.upsertProject(project('p1'))
+    store.upsertProject(project('p2'))
+    store.upsertTask(task({ id: 't-gone', project_id: 'p1' }))
+    store.upsertTask(task({ id: 't-keep', project_id: 'p2' }))
+    store.setFollowupSuggestions('t-gone', suggestions('gone'))
+    store.setFollowupSuggestions('t-keep', suggestions('keep'))
+    store.markFollowupPending('t-gone', 1)
+    store.markFollowupPending('t-keep', 2)
+    store.removeProject('p1')
+    expect(store.getFollowupSuggestions('t-gone')).toEqual([])
+    expect(store.getFollowupPending('t-gone')).toBeNull()
+    expect(store.getFollowupSuggestions('t-keep')).toEqual(suggestions('keep'))
+    expect(store.getFollowupPending('t-keep')).toBe(2)
+  })
+
+  it('reset clears both maps', () => {
+    const store = new RealtimeStore()
+    store.setFollowupSuggestions('t1', suggestions('A'))
+    store.markFollowupPending('t1', 1)
+    store.reset()
+    expect(store.getFollowupSuggestions('t1')).toEqual([])
+    expect(store.getFollowupPending('t1')).toBeNull()
+  })
+
+  it('isFollowupPending compares the absolute deadline against now', () => {
+    expect(isFollowupPending(null, 0)).toBe(false)
+    expect(isFollowupPending(100, 99)).toBe(true)
+    expect(isFollowupPending(100, 100)).toBe(false)
+    expect(isFollowupPending(100, 101)).toBe(false)
   })
 })
 

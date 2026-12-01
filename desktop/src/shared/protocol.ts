@@ -62,6 +62,10 @@ export interface Agent {
    * extensions. Extension code (including hooks) executes as the runtime
    * user. Independent of `mcp_inherit_pi`. */
   extensions_inherit_pi: boolean
+  /** Generate clickable follow-up questions under each finished turn.
+   * Optional on the wire: servers older than 12-01 omit it → treated as
+   * false. Independent of the other capability gates. */
+  followup_suggestions?: boolean
   created_at: string
   updated_at: string
 }
@@ -223,6 +227,7 @@ export const EventUIWorkspaceDeleted = 'ui:workspace_deleted'
 export const EventUIProject = 'ui:project'
 export const EventUIProjectDeleted = 'ui:project_deleted'
 export const EventUIConversation = 'ui:conversation'
+export const EventUIFollowupSuggestions = 'ui:followup_suggestions'
 export const EventUIPing = 'ui:ping'
 export const EventUIPong = 'ui:pong'
 export const EventUISubscribe = 'ui:subscribe'
@@ -274,6 +279,22 @@ export interface UIMessagesPayload {
   messages: Message[]
 }
 
+/** One clickable follow-up question under a finished turn. `label` is the
+ * short pill text; `prompt` is the full text a click sends as the user's
+ * next message. */
+export interface FollowupSuggestion {
+  label: string
+  prompt: string
+}
+
+/** ui:followup_suggestions: the suggestions the server stored for a turn,
+ * broadcast workspace-wide after the report was written. The array is always
+ * present; `[]` means generated with nothing to suggest. */
+export interface UIFollowupSuggestionsPayload {
+  task_id: string
+  followup_suggestions: FollowupSuggestion[]
+}
+
 /** ui:conversation: upsert the conversation (replace). Broadcast inside the
  * workspace only; the store keys conversations by id. */
 export interface UIConversationPayload {
@@ -285,6 +306,9 @@ export interface ConversationTurnMessages {
   task_id: string
   status: string
   messages: Message[]
+  /** Stored suggestions of this turn; omitted when it has none (never
+   * generated OR generated-empty) — a missing field means nothing to show. */
+  followup_suggestions?: FollowupSuggestion[]
 }
 
 /** GET /conversations/{id}/messages. Tail-first: the response holds the
@@ -318,6 +342,7 @@ export type UIServerFrame =
   | { type: typeof EventUIProject; payload: UIProjectPayload }
   | { type: typeof EventUIProjectDeleted; payload: UIProjectDeletedPayload }
   | { type: typeof EventUIConversation; payload: UIConversationPayload }
+  | { type: typeof EventUIFollowupSuggestions; payload: UIFollowupSuggestionsPayload }
   | { type: typeof EventUIPing; payload?: unknown }
 
 export type UIClientFrame =

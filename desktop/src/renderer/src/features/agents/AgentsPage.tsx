@@ -133,6 +133,7 @@ export function AgentsPage() {
                         ) : null}
                         {agent.mcp_inherit_pi && <Badge variant="success">继承 Pi MCP</Badge>}
                         {agent.extensions_inherit_pi && <Badge variant="success">继承 Pi 扩展</Badge>}
+                        {agent.followup_suggestions && <Badge variant="success">后续提问建议</Badge>}
                       </span>
                     </TableCell>
                     <TableCell className="text-fg-muted">{agent.model ?? '继承 runtime'}</TableCell>
