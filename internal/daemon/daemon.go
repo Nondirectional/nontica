@@ -70,8 +70,9 @@ type Daemon struct {
 	taskWG      sync.WaitGroup
 	activeTasks atomic.Int32
 
-	// rootCtx is the daemon lifetime context, stored so re-registration can
-	// run outside the call that noticed the dead runtime.
+	// rootCtx is the daemon lifetime context, stored so re-registration and
+	// post-turn follow-up generation can run outside the call that noticed
+	// the dead runtime / finished the task. Nil until Run.
 	rootCtx   context.Context
 	piVersion string
 
@@ -817,6 +818,24 @@ func (d *Daemon) handleTask(ctx context.Context, task protocol.ClaimedTask) {
 
 	taskLog.Info("agent finished", "status", result.Status, "duration_ms", result.DurationMs)
 	d.finishTask(ctx, task.ID, workDir, result, ctx.Err() != nil, taskLog)
+
+	// Follow-up suggestions (12-01-chat-followup-suggestions R9): a completed
+	// conversation turn on an agent with the switch on gets one session-free
+	// one-off run. It takes no task slot and is not counted in activeTasks,
+	// but taskWG makes shutdown wait for it and trackTaskProcess lets the
+	// shutdown kill it. It must outlive this task's ctx (cancelled by the
+	// caller on return), hence the daemon lifetime context.
+	if result.Status == agent.StatusCompleted && task.ConversationID != "" && task.AgentFollowupSuggestions {
+		followupCtx := d.rootCtx
+		if followupCtx == nil {
+			followupCtx = context.WithoutCancel(ctx)
+		}
+		d.taskWG.Add(1)
+		go func() {
+			defer d.taskWG.Done()
+			d.runFollowupSuggestions(followupCtx, task, workDir, taskLog)
+		}()
+	}
 }
 
 // interruptedFailure adjusts a failure report for a run cut short by the

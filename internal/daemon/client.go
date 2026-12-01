@@ -173,6 +173,26 @@ func (c *Client) GetTaskStatus(ctx context.Context, taskID string) (*protocol.Ta
 	return &out, nil
 }
 
+// FollowupContext fetches the server-rendered excerpt that feeds the one-off
+// follow-up generation of a completed conversation turn. 404 / 409 mean the
+// task is unknown, not a conversation turn or not completed: the caller
+// skips the run (design §10).
+func (c *Client) FollowupContext(ctx context.Context, taskID string) (*protocol.FollowupContextResponse, error) {
+	var out protocol.FollowupContextResponse
+	if err := c.getJSON(ctx, "/api/daemon/tasks/"+url.PathEscape(taskID)+"/followup_context", &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// ReportFollowupSuggestions stores the suggestions generated for one completed
+// conversation turn. It deliberately has no retry: a lost report only means
+// the UI skeleton times out, a 409 (turn no longer completed) and a 404
+// (old server without the endpoint) are dead ends by design.
+func (c *Client) ReportFollowupSuggestions(ctx context.Context, taskID string, req protocol.ReportFollowupSuggestionsRequest) error {
+	return c.postJSON(ctx, "/api/daemon/tasks/"+url.PathEscape(taskID)+"/followup_suggestions", req, nil)
+}
+
 // StartTask acknowledges a claim. A 409 means the claim generation is stale.
 func (c *Client) StartTask(ctx context.Context, taskID, runtimeID, dispatchedAt string) error {
 	err := c.postJSONRetry(ctx, "/api/daemon/tasks/"+url.PathEscape(taskID)+"/start",
