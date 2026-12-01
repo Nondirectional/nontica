@@ -149,8 +149,16 @@ export default function App() {
     [connectForWorkspace],
   )
 
+  // The list effect re-runs on httpUrl changes AND while the socket keeps
+  // retrying: a failed list fetch (StrictMode cancel, transient network, a
+  // deploy recreating the container) used to leave workspacesLoaded=false for
+  // good — the persisted id was never reconciled, the socket dialed a
+  // workspace that does not exist on this server (404), and the banner sat
+  // on 「无法连接」.
+  const listRetryTick = wsState === 'connecting' ? 0 : 1
   useEffect(() => {
     let cancelled = false
+    if (workspacesLoaded) return
     void window.nontica
       .getStatus()
       .then((s: SupervisorStatus) => {
@@ -188,9 +196,9 @@ export default function App() {
             if (!cancelled) setWorkspacesLoaded(true)
           })
           .catch(() => {
-            // Unreachable server: the connection banner already explains it;
-            // a retry happens on the next status change (effect re-runs).
-            // workspacesLoaded stays false on purpose (see above).
+            // Unreachable server: the connection banner already explains it.
+            // workspacesLoaded stays false on purpose; the effect re-runs on
+            // the next socket state change (see listRetryTick above).
           })
       })
       .catch(() => {
@@ -199,7 +207,7 @@ export default function App() {
     return () => {
       cancelled = true
     }
-  }, [status?.httpUrl])
+  }, [status?.httpUrl, listRetryTick, workspacesLoaded])
 
   // Effect C — supervisor/status wiring, keyed on httpUrl so it runs at
   // least once even when workspaceId never changes (a cold start with a
@@ -245,18 +253,34 @@ export default function App() {
       }
     })
 
+    const syncScoped = (s: SupervisorStatus | null): void => {
+      // A different server (local ↔ remote, or a new remote_url) owns a
+      // different workspace list: re-scope the persisted selection first so
+      // the socket below dials this server's id, never the other server's
+      // (which 404s and reads as 「无法连接」). A scope change also closes the
+      // live client — its workspace-scoped URL is stale.
+      if (s !== null && realtimeStore.setServerScope(s.httpUrl)) {
+        clientRef.current?.close()
+        clientRef.current = null
+        // The rows are gone too; the list effect refetches and reconciles the
+        // selection against the new server's list.
+        setWorkspacesLoaded(false)
+      }
+      sync(s)
+    }
+
     void window.nontica.getStatus().then((s: SupervisorStatus) => {
       if (cancelled || closedRef.current) return
       // Torn down between dial and open (StrictMode double-invoke): the
       // selection effect's cleanup already closed the previous client, and
       // this sync below re-dials for the one live effect instance.
       setStatus(s)
-      sync(s)
+      syncScoped(s)
     })
     unsubscribe = window.nontica.onStatus((s: SupervisorStatus) => {
       if (closedRef.current) return
       setStatus(s)
-      sync(s)
+      syncScoped(s)
     })
     return () => {
       cancelled = true

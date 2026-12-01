@@ -37,7 +37,6 @@ import {
 import { wsUrlFor } from '../../../shared/urls'
 import { backoffDelayMs } from '../../../main/supervisor-logic'
 import type { RealtimeStore } from '../store/realtime'
-import { WORKSPACE_STORAGE_KEY } from '../store/realtime'
 import type { SupervisorStatus } from '../../../shared/types'
 import { getApi, resetApiErrorStatus } from '../api/client'
 
@@ -189,6 +188,12 @@ export class RealtimeClient {
     ws.onclose = () => {
       if (this.socket !== ws) return
       this.socket = null
+      // A socket that never opened failed its handshake (404 unknown
+      // workspace, 401 bad token, TLS) — the banner only says 「无法连接」,
+      // so leave the URL (minus token) in the console for the devtools.
+      if (!this.closedByUs && !this.opts.store.getWsEverOpened()) {
+        console.warn('[nontica] websocket handshake failed', redactToken(this.opts.url))
+      }
       if (this.closedByUs) return
       const delay = backoffDelayMs(this.attempt)
       this.attempt = Math.min(this.attempt + 1, 30)
@@ -409,14 +414,14 @@ export function requestRealtimeRedial(): void {
  * client's workspaceId is kept in sync here — it is the single choke point
  * both the ws client and every dialog go through.
  */
+/** The WS URL with the ?token= query (if any) blanked — for logs only. */
+export function redactToken(url: string): string {
+  return url.replace(/([?&]token=)[^&]*/, '$1<redacted>')
+}
+
 export function switchWorkspace(store: RealtimeStore, workspaceId: string): RealtimeClient | null {
-  if (workspaceId === '') {
-    try {
-      window.localStorage.removeItem(WORKSPACE_STORAGE_KEY)
-    } catch {
-      // storage unavailable: selection stays in-memory
-    }
-  }
+  // setCurrentWorkspace owns persistence (bare key + per-server key), so the
+  // '' case clears both slots for the current server scope.
   store.setCurrentWorkspace(workspaceId)
   const api = getApi()
   api.setWorkspaceId(workspaceId)

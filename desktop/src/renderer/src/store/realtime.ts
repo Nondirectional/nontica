@@ -88,24 +88,41 @@ export function sortProjects(projects: Project[]): Project[] {
 }
 
 /**
- * localStorage key of the selected workspace. The store owns persistence so
+ * localStorage keys of the selected workspace. The store owns persistence so
  * every consumer (switcher, ws client) reads one value.
+ *
+ * Scoped per server since 12-01 (remote mode): a workspace id is only
+ * meaningful on the server that issued it. The old unscoped key survives as
+ * the「last server」slot so an upgrade keeps its selection; every write also
+ * lands under `WORKSPACE_STORAGE_KEY:<scope>` so local ↔ remote flips do not
+ * replay the other server's id (a 404 socket loop that read as 「无法连接」).
  */
 export const WORKSPACE_STORAGE_KEY = 'nontica.workspace_id'
+export const WORKSPACE_STORAGE_SCOPE_SEP = ':'
 
-function readStoredWorkspaceId(): string | null {
+function scopedWorkspaceKey(scope: string): string {
+  return scope === '' ? WORKSPACE_STORAGE_KEY : WORKSPACE_STORAGE_KEY + WORKSPACE_STORAGE_SCOPE_SEP + scope
+}
+
+function readStoredWorkspaceId(scope: string): string | null {
   try {
-    const raw = window.localStorage.getItem(WORKSPACE_STORAGE_KEY)
+    const scoped = scope === '' ? null : window.localStorage.getItem(scopedWorkspaceKey(scope))
+    const raw = scoped ?? window.localStorage.getItem(WORKSPACE_STORAGE_KEY)
     return raw !== null && raw !== '' ? raw : null
   } catch {
     return null
   }
 }
 
-function writeStoredWorkspaceId(id: string | null): void {
+function writeStoredWorkspaceId(id: string | null, scope: string): void {
   try {
-    if (id === null) window.localStorage.removeItem(WORKSPACE_STORAGE_KEY)
-    else window.localStorage.setItem(WORKSPACE_STORAGE_KEY, id)
+    if (id === null) {
+      window.localStorage.removeItem(WORKSPACE_STORAGE_KEY)
+      if (scope !== '') window.localStorage.removeItem(scopedWorkspaceKey(scope))
+      return
+    }
+    window.localStorage.setItem(WORKSPACE_STORAGE_KEY, id)
+    if (scope !== '') window.localStorage.setItem(scopedWorkspaceKey(scope), id)
   } catch {
     // storage unavailable (tests / privacy mode): selection stays in-memory
   }
@@ -164,7 +181,7 @@ const initialState: StoreShape = {
   issues: new Map(),
   workspaces: new Map(),
   projects: new Map(),
-  currentWorkspaceId: readStoredWorkspaceId(),
+  currentWorkspaceId: null,
   wsState: 'connecting',
   wsEverOpened: false,
   selectedTaskId: null,
@@ -180,7 +197,10 @@ export class RealtimeStore {
   /** The persisted workspace id is read per instance (and per reset), not
    *  once at module load: a store created after the selection was written
    *  must still see it. */
-  private state: StoreShape = { ...initialState, currentWorkspaceId: readStoredWorkspaceId() }
+  /** The server the selection belongs to ('' until the first status lands).
+   * See WORKSPACE_STORAGE_KEY for why persistence is scoped per server. */
+  private serverScope = ''
+  private state: StoreShape = { ...initialState, currentWorkspaceId: readStoredWorkspaceId('') }
   private listeners = new Set<() => void>()
   /**
    * Cached selector results keyed by selector name. Each key records the
@@ -383,9 +403,27 @@ export class RealtimeStore {
    * normalises to null (the deleted-workspace path back into onboarding).
    * Messages go too — transcripts are workspace-scoped via their tasks.
    */
+  /** Bind the selection to a server (status.httpUrl). A scope change means a
+   * different server: in-memory rows and the selection are dropped and the
+   * selection persisted for that server — if any — is restored. Returns true
+   * when the scope changed, so the caller can re-align the HTTP client and
+   * socket. Idempotent for the same scope. */
+  setServerScope(scope: string): boolean {
+    if (scope === this.serverScope) return false
+    this.serverScope = scope
+    this.state = { ...initialState, currentWorkspaceId: readStoredWorkspaceId(scope) }
+    this.cache.clear()
+    this.revisionBump()
+    return true
+  }
+
+  getServerScope(): string {
+    return this.serverScope
+  }
+
   setCurrentWorkspace(workspaceId: string): void {
     const id = workspaceId === '' ? null : workspaceId
-    writeStoredWorkspaceId(id)
+    writeStoredWorkspaceId(id, this.serverScope)
     if (this.state.currentWorkspaceId === id) return
     this.state = {
       ...this.state,
@@ -756,7 +794,7 @@ export class RealtimeStore {
    * tests must not leak a workspace id between cases). */
   reset(): void {
     this.state = { ...initialState, currentWorkspaceId: null }
-    writeStoredWorkspaceId(null)
+    writeStoredWorkspaceId(null, this.serverScope)
     this.revs = {
       tasks: 0,
       task: 0,

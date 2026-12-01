@@ -476,6 +476,97 @@ describe('App workspaces on a fresh server', () => {
     })
   })
 
+  it('retries the workspace list on the next socket cycle when the first fetch failed', async () => {
+    // The 12-01 remote-mode hang: the first list fetch was cancelled
+    // (StrictMode double-invoke → ERR_ABORTED), the persisted id belonged to
+    // the other server, and the socket 404'd forever because nothing ever
+    // refetched the list. The list effect must re-run while the socket keeps
+    // retrying, and reconcile once it lands.
+    realtimeStore.reset()
+    const localOnly = '11111111-1111-4111-8111-000000000000'
+    void realtimeStore.setCurrentWorkspace(localOnly)
+    const list = { id: 'ws-remote', name: '远程', created_at: '2026-11-29T00:00:00Z', updated_at: '2026-11-29T00:00:00Z' }
+    let attempts = 0
+    fetchMock.mockImplementation(async () => {
+      attempts += 1
+      if (attempts === 1) throw new DOMException('The operation was aborted.', 'AbortError')
+      return new Response(JSON.stringify({ workspaces: [list] }), { status: 200 })
+    })
+    renderApp()
+    // First attempt aborts (StrictMode double-invoke); the status null → real
+    // httpUrl hop already re-runs the effect, and every socket state change
+    // afterwards is another chance — so the list lands without a reload.
+    await vi.waitFor(() => {
+      expect(attempts).toBeGreaterThanOrEqual(2)
+    })
+    await vi.waitFor(() => {
+      expect(realtimeStore.getCurrentWorkspaceId()).toBe('ws-remote')
+    })
+    await vi.waitFor(() => {
+      expect(connectSpies.connectRealtime).toHaveBeenCalledWith(
+        'ws://127.0.0.1:18080/api/workspaces/ws-remote/ws',
+        realtimeStore,
+      )
+    })
+  })
+
+  it('re-scopes the persisted selection when the server changes (local ↔ remote)', async () => {
+    // A workspace id is only meaningful on the server that issued it. When
+    // the supervisor reports a different httpUrl the store must drop the
+    // other server's selection (and rows), and restore the one persisted for
+    // the new server — never dial the new server with the old id.
+    realtimeStore.reset()
+    realtimeStore.setCurrentWorkspace(WID) // the local server's workspace
+    window.localStorage.setItem('nontica.workspace_id:http://remote.example', 'ws-remote')
+    const localList = { id: WID, name: '本地', created_at: '2026-11-29T00:00:00Z', updated_at: '2026-11-29T00:00:00Z' }
+    const remoteList = { id: 'ws-remote', name: '远程', created_at: '2026-11-29T00:00:00Z', updated_at: '2026-11-29T00:00:00Z' }
+    fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+      const list = url.startsWith('http://remote.example') ? remoteList : localList
+      return new Response(JSON.stringify({ workspaces: [list] }), { status: 200 })
+    })
+    renderApp()
+    await vi.waitFor(() => {
+      expect(realtimeStore.getWorkspaces().map((w) => w.id)).toEqual([WID])
+    })
+    expect(realtimeStore.getCurrentWorkspaceId()).toBe(WID)
+    expect(realtimeStore.getServerScope()).toBe('http://127.0.0.1:18080')
+    // The user switches to remote: the supervisor pushes a NEW status object
+    // (same reference in the harness would be bailed out by React), and from
+    // now on getStatus answers with the remote server too.
+    const remoteStatus = {
+      ...bridge.status,
+      mode: 'remote' as const,
+      state: 'remote',
+      httpUrl: 'http://remote.example',
+      wsUrl: 'ws://remote.example/api/ws',
+    }
+    bridge.getStatus.mockImplementation(async () => remoteStatus)
+    try {
+      for (const cb of bridge.statusListeners) cb(remoteStatus)
+      await vi.waitFor(() => {
+        expect(realtimeStore.getServerScope()).toBe('http://remote.example')
+      })
+      // Restored from the remote-scoped slot, rows from the local server gone.
+      expect(realtimeStore.getCurrentWorkspaceId()).toBe('ws-remote')
+      await vi.waitFor(() => {
+        expect(realtimeStore.getWorkspaces().map((w) => w.id)).toEqual(['ws-remote'])
+      })
+      await vi.waitFor(() => {
+        expect(connectSpies.connectRealtime).toHaveBeenCalledWith(
+          'ws://remote.example/api/workspaces/ws-remote/ws',
+          realtimeStore,
+        )
+      })
+      // The local slot is untouched: switching back restores it.
+      expect(window.localStorage.getItem('nontica.workspace_id:http://127.0.0.1:18080')).toBe(WID)
+    } finally {
+      bridge.getStatus.mockImplementation(async () => bridge.status)
+      window.localStorage.removeItem('nontica.workspace_id:http://remote.example')
+      window.localStorage.removeItem('nontica.workspace_id:http://127.0.0.1:18080')
+    }
+  })
+
   it('picks the first workspace in the list effect itself when the persisted id is stale', async () => {
     // Regression: "每次启动都没有默认的工作区". Reconciling the selection
     // used to live only in a store subscriber (handleSnapshot), which is

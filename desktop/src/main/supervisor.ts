@@ -70,6 +70,12 @@ export class Supervisor {
   private procs: RunningProcs = { server: null, daemon: null }
   private starting = false
   private stopping = false
+  /** How start() was last invoked, so saveConfig() can re-run the full cycle. */
+  private startArgs: { packaged: boolean; resourcesPath: string; appPath: string } = {
+    packaged: false,
+    resourcesPath: '',
+    appPath: '',
+  }
   private seq = 0
 
   constructor(private readonly hooks: SupervisorHooks) {}
@@ -163,6 +169,7 @@ export class Supervisor {
   // --- lifecycle ---------------------------------------------------------------
 
   async start(packaged: boolean, resourcesPath: string, appPath: string): Promise<void> {
+    this.startArgs = { packaged, resourcesPath, appPath }
     if (this.starting) return
     this.starting = true
     try {
@@ -317,9 +324,22 @@ export class Supervisor {
   async saveConfig(patch: DesktopConfigPatch): Promise<PublicDesktopConfig | null> {
     const next = patchDesktopConfig(this.cfg, patch)
     if (!next) return null
+    const modeChanged = next.mode !== this.cfg.mode
     this.cfg = next
     await saveDesktopConfig(this.cfg)
-    // In remote mode this only refreshes the status (URLs may have changed);
+    // A mode flip (local ↔ remote) is a different topology, not a new URL:
+    // in local mode the server + daemon children are ours and still alive, and
+    // in remote mode the status is derived from the config. Leaving the
+    // supervisor as it was produced a hybrid — remote URLs in the status, local
+    // children running — and the renderer dialed the remote socket with the
+    // local server's persisted workspace id (404 forever, 「无法连接」). Do the
+    // full cycle here so the saved state is always coherent; the renderer does
+    // not need a separate 「重新连接」 for it.
+    if (modeChanged) {
+      await this.restart(this.startArgs.packaged, this.startArgs.resourcesPath, this.startArgs.appPath)
+      return publicConfig(this.cfg)
+    }
+    // Same mode, new URL/token: refresh the status (URLs may have changed);
     // the actual reconnect happens when the renderer calls restart().
     this.emit()
     return publicConfig(this.cfg)

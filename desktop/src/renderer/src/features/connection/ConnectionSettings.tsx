@@ -31,6 +31,9 @@ export function ConnectionSettings({ open, onOpenChange }: ConnectionSettingsPro
   const toast = useToast()
 
   const [mode, setMode] = useState<DesktopMode>('local')
+  // The mode the supervisor was in when the dialog loaded: saveConfig
+  // restarts the supervisor iff the saved mode differs from it.
+  const [savedMode, setSavedMode] = useState<DesktopMode>('local')
   const [remoteUrl, setRemoteUrl] = useState('')
   const [token, setToken] = useState('')
   const [hasHumanToken, setHasHumanToken] = useState(false)
@@ -49,6 +52,7 @@ export function ConnectionSettings({ open, onOpenChange }: ConnectionSettingsPro
     void window.nontica.getConfig().then((cfg: PublicDesktopConfig) => {
       if (cancelled) return // closed and re-opened before the first read resolved
       setMode(cfg.mode === 'remote' ? 'remote' : 'local')
+      setSavedMode(cfg.mode === 'remote' ? 'remote' : 'local')
       setRemoteUrl(cfg.remote_url)
       setHasHumanToken(cfg.has_human_token)
       setToken('')
@@ -91,7 +95,19 @@ export function ConnectionSettings({ open, onOpenChange }: ConnectionSettingsPro
           return
         }
         setSavedPatch(patch)
-        toast.success(mode === 'remote' ? '已保存。地址变化已即时生效；token 变更请点「重新连接」' : '已保存，重新连接后生效')
+        // saveConfig restarts the supervisor when the mode changed (local ↔
+        // remote): the new server is already in use after this resolves.
+        // A remote→remote address edit only re-emits status; a token change
+        // still needs the explicit redial.
+        const modeChanged = savedMode !== mode
+        toast.success(
+          modeChanged
+            ? '已保存并已切换到' + (mode === 'remote' ? '远程' : '本地') + '模式'
+            : mode === 'remote'
+              ? '已保存。地址变化已即时生效；token 变更请点「重新连接」'
+              : '已保存，重新连接后生效',
+        )
+        setSavedMode(mode)
       })
       .catch(() => toast.error('保存失败'))
       .finally(() => setSaving(false))

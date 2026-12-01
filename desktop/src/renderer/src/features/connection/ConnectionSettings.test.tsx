@@ -139,6 +139,9 @@ describe('ConnectionSettings', () => {
   })
 
   it('save sends the patch and reveals 重新连接 which calls restart()', async () => {
+    // Local → remote is a mode change: saveConfig itself restarts the
+    // supervisor, so the toast says the switch already happened. The banner
+    // + 重新连接 stay (a token edit still needs the explicit redial).
     mockBridge({ mode: 'local', remote_url: '', has_human_token: true })
     renderDialog()
     await waitFor(() => expect(getConfigMock).toHaveBeenCalled())
@@ -152,8 +155,7 @@ describe('ConnectionSettings', () => {
       remote_url: 'http://10.147.17.1:8080',
       human_token: 'tok-1',
     })
-    // Saved hint appears; reconnect button shows and closes via restart().
-    expect(screen.getByText('已保存，重新连接后生效。确认无误后点击「重新连接」。')).toBeInTheDocument()
+    expect(screen.getByText('已保存并已切换到远程模式')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '重新连接' })).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: '重新连接' }))
     await waitFor(() => expect(restartMock).toHaveBeenCalledTimes(1))
@@ -161,6 +163,16 @@ describe('ConnectionSettings', () => {
     // only re-emits the identical status): the explicit redial makes App
     // retarget the live client.
     expect(requestRealtimeRedialMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('a same-mode save (remote address edit) keeps the re-dial wording', async () => {
+    mockBridge({ mode: 'remote', remote_url: 'http://old.example:8080', has_human_token: true })
+    renderDialog()
+    await waitFor(() => expect(getConfigMock).toHaveBeenCalled())
+    fireEvent.change(screen.getByLabelText(/server 地址/), { target: { value: 'http://10.147.17.1:8080' } })
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    await waitFor(() => expect(saveConfigMock).toHaveBeenCalledTimes(1))
+    expect(screen.getByText('已保存。地址变化已即时生效；token 变更请点「重新连接」')).toBeInTheDocument()
   })
 
   it('a failed restart does not request a redial', async () => {
