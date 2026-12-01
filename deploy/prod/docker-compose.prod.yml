@@ -75,6 +75,15 @@ services:
       PORT: "8080"
       DAEMON_TOKEN: ${DAEMON_TOKEN:?需要在 .env 提供 DAEMON_TOKEN}
       HUMAN_TOKEN: ${HUMAN_TOKEN:?需要在 .env 提供 HUMAN_TOKEN}
+      # Projectless conversation turns get cwd = <workspaces root>/<workspace_id>
+      # derived HERE (internal/handler/paths.go); the runtime daemon only
+      # MkdirAll's it. In the container HOME=/root, which no daemon user can
+      # create — point it at the runtime daemon's own workspaces_root (the
+      # value in its ~/.nontica/config.yaml, default ~/.nontica/workspaces on
+      # that machine). Empty = ~/.nontica/workspaces, valid only when server
+      # and daemon share a host. Single-runtime deployments; multi-runtime
+      # needs daemon-side derivation (follow-up task).
+      NONTICA_WORKSPACES_ROOT: ${NONTICA_WORKSPACES_ROOT:-}
     depends_on:
       postgres:
         condition: service_healthy

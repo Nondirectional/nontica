@@ -14,6 +14,8 @@
 #   ROLLBACK        =previous 时走回滚：跳过编译与 rsync，把远端最新的
 #                   bin/backup-*/ 二进制拷回 bin/ 再 up（迁移只前滚，不自动 down）
 #   NONTICA_HOST    setup-remote 的对外域名；未设置则交互式询问
+#   NONTICA_WORKSPACES_ROOT  setup-remote 写进 .env 的 workspaces 根（runtime daemon 机器上的
+#                    ~/.nontica/workspaces 绝对路径）；未设置则交互式询问
 #   DEPLOY_HOST     从 deploy/.deploy.local 读取（gitignored；样例
 #                   deploy/.deploy.local.example）
 #
@@ -113,11 +115,22 @@ cmd_setup_remote() {
     read -r -p "nontica 对外域名（如 nontica.example.com）: " nontica_host
   fi
   valid_host "$nontica_host"
+  # 无 project 对话的 cwd 由 server 推导（<root>/<workspace_id>），容器里 HOME=/root
+  # 不可用，必须指向 runtime daemon 机器上的 ~/.nontica/workspaces（见 README）。
+  local workspaces_root="${NONTICA_WORKSPACES_ROOT:-}"
+  if [ -z "$workspaces_root" ]; then
+    read -r -p "runtime daemon 机器上的 workspaces 根（如 /home/non/.nontica/workspaces）: " workspaces_root
+  fi
+  case "$workspaces_root" in
+    /*) ;;
+    *) die "NONTICA_WORKSPACES_ROOT 必须是绝对路径：$workspaces_root" ;;
+  esac
   info "连接 $host 初始化 ${REMOTE_DIR}（.env 已存在则跳过，幂等）"
   warn "下面生成的三个 token 只显示这一次，请边看边存。"
-  ssh "$host" bash -s "$nontica_host" <<'REMOTE_SETUP'
+  ssh "$host" bash -s "$nontica_host" "$workspaces_root" <<'REMOTE_SETUP'
 set -euo pipefail
 host="$1"
+workspaces_root="$2"
 mkdir -p /opt/nontica
 if [ -f /opt/nontica/.env ]; then
   echo "已存在 /opt/nontica/.env —— 跳过生成（幂等）。"
@@ -129,6 +142,7 @@ umask 077
   echo "DAEMON_TOKEN=$(openssl rand -hex 32)"
   echo "HUMAN_TOKEN=$(openssl rand -hex 32)"
   echo "NONTICA_HOST=$host"
+  echo "NONTICA_WORKSPACES_ROOT=$workspaces_root"
 } > /opt/nontica/.env
 chmod 600 /opt/nontica/.env
 echo "---- /opt/nontica/.env（只显示这一次）----"

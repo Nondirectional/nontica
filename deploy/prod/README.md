@@ -73,6 +73,8 @@ ssh root@<服务器IP> 'docker compose -f /opt/nontica/docker-compose.prod.yml p
 - **`compose up` 报 external network `non-erp-prod_default` not found**：ERP 栈尚未启动、或其 compose 项目被改名。nontica 只按名字引用该网络，不会自己创建；先 `docker network ls` 确认名字，必要时改 `docker-compose.prod.yml` 的 `networks.erp.name`。
 - **镜像拉取 `not found` / 超时**：国内服务器常配了失效的 registry mirror。本机 `docker pull <image>` 后 `docker save <image> | gzip | ssh root@<服务器IP> 'gunzip | docker load'` 转存，compose 见镜像已在就不会再拉（本机是 Apple Silicon 时注意要转存多架构 manifest list，不要只存 arm64 层）。
 - **DNS 专属提示**：刚加的 A 记录可能还没传播；`dig +short` 已返回正确 IP 却仍不通，才是服务侧问题。
+- **对话轮次失败 `create workspace dir: mkdir /root/.nontica: permission denied`**：无 project 对话的 cwd 由 server 推导，容器里 HOME=/root。在服务器 `.env` 加 `NONTICA_WORKSPACES_ROOT=<runtime daemon 的 ~/.nontica/workspaces 绝对路径>`，重跑 `make deploy`。
+- **对话轮次失败 `project root_path does not exist on this runtime: …`**：project 的 `root_path` 必须是 **runtime daemon 机器上**的真实目录（不是 desktop 所在机器的路径）。在 desktop 里改 project 的根目录，或新建一个指向 runtime 本地路径的 project。
 - **migrate 失败阻塞 server 启动**：按设计如此。`docker logs nontica-migrate-1` 看迁移错误，修复后重跑 `make deploy`（迁移幂等，失败的那一步会重试）。
 - **与 ERP 共存**：nontica 只在标记段内做文章；`caddy reload` 校验失败时旧配置继续服务、ERP 站点不受影响；确需人工介入时先备份共享 Caddyfile 再改标记段。
 
@@ -81,4 +83,5 @@ ssh root@<服务器IP> 'docker compose -f /opt/nontica/docker-compose.prod.yml p
 两个功能均已上线（本部署不涉及客户端代码改动），把服务器 `.env` 里生成的 token 配进去即可：
 
 - **daemon**：`~/.nontica/config.yaml` 配 `server_url: https://<你的域名>` 与 `daemon_token: <.env 里的 DAEMON_TOKEN>`。token 不对时 server 拒绝一切 daemon 请求。
+- **`NONTICA_WORKSPACES_ROOT`（单 runtime 必配）**：无 project 的对话，其工作目录 `<root>/<workspace_id>` 由 **server** 推导（`internal/handler/paths.go`），daemon 只是 `MkdirAll` 它拿到的路径。server 在容器里 HOME=/root，推导出 `/root/.nontica/workspaces/<id>` 后 runtime 上的 daemon 会报 `create workspace dir: mkdir /root/.nontica: permission denied`。把服务器 `.env` 里的 `NONTICA_WORKSPACES_ROOT` 填成 runtime daemon 机器上的 `~/.nontica/workspaces` 绝对路径（如 `/home/non/.nontica/workspaces`，与 daemon 自己的 `workspaces_root` 一致），`make deploy` 后生效。多 runtime 时这个值只能对一台机器成立——根治需要 daemon 侧推导（后续任务）。
 - **desktop 远程模式**：连接设置里 `remote_url: https://<你的域名>` + `human_token: <.env 里的 HUMAN_TOKEN>`。server 非 loopback 绑定时 HUMAN_TOKEN 必填（生产即此形态），留空会拒绝启动。
