@@ -790,3 +790,30 @@ Conversations without a project (workspace level): nullable project_id + trigger
 ### Status
 
 [OK] **Completed**（真机复核 Step 7 转用户）
+
+
+## Session 21: Chat follow-up suggestions (Multica port)
+<!-- trellis-session: v=2 fp=53a67095ec6ada1b -->
+
+**Date**: 2026-12-01
+**Task**: Chat follow-up suggestions (Multica port)
+**Branch**: `feat/chat-followup-suggestions`
+
+### Summary
+
+Ported Multica's chat quick actions as follow-up suggestions: per-agent opt-in switch (claim-time read, migration 012), daemon-side one-off pi run after each completed conversation turn (no session/tools/MCP, thinking off, 60s bound, silent failures), two daemon endpoints (context excerpt + validated latest-wins storage with ui:followup_suggestions broadcast), replay carriage, and desktop pills with pending skeleton and agent-dialog switch. Reviewer's four pre-merge findings fixed (argv hard-off, timeouts, null list 400, balanced-block parser + 0.85 near-dup). Gates green: go build/vet/lint, go test -race, desktop 551 tests, tsc. Spec docs updated (backend quality/database, frontend state/component/type-safety). Known follow-ups: regenerate 换一批 deferred by design; one-off token usage logged not accounted; manual e2e proof pending (enable flag, send message, expect pills within 60s).
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `315d7de` | feat(db): add followup_suggestions agent flag and task storage |
+| `8eab8c2` | feat(server): followup context and suggestions daemon endpoints |
+| `487e513` | feat(daemon): one-off follow-up suggestion generation |
+| `30bcd98` | feat(desktop): follow-up suggestion pills under completed turns |
+| `c8b6f0f` | docs(spec): follow-up suggestion contracts |
+| `8ae814a` | chore(task): chat-followup-suggestions planning and progress |
+
+### Status
+
+[OK] **Completed**
