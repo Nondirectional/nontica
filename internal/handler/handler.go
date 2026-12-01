@@ -216,7 +216,10 @@ type agentResponse struct {
 	// ExtensionsInheritPi drops --no-extensions so pi loads the runtime user's
 	// and the task directory's extensions (hooks included), settings packages,
 	// and its builtin extensions.
-	ExtensionsInheritPi bool   `json:"extensions_inherit_pi"`
+	ExtensionsInheritPi bool `json:"extensions_inherit_pi"`
+	// FollowupSuggestions generates follow-up question suggestions after each
+	// completed chat turn (one extra model call per turn); off by default.
+	FollowupSuggestions bool   `json:"followup_suggestions"`
 	CreatedAt           string `json:"created_at"`
 	UpdatedAt           string `json:"updated_at"`
 }
@@ -271,6 +274,7 @@ func newAgentResponse(a db.Agent) agentResponse {
 		MCPEnabled:          a.McpEnabled,
 		MCPInheritPi:        a.McpInheritPi,
 		ExtensionsInheritPi: a.ExtensionsInheritPi,
+		FollowupSuggestions: a.FollowupSuggestions,
 		CreatedAt:           timestamp(a.CreatedAt),
 		UpdatedAt:           timestamp(a.UpdatedAt),
 	}

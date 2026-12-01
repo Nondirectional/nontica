@@ -211,3 +211,44 @@ func (q *Queries) ListTaskMessagesDesc(ctx context.Context, arg ListTaskMessages
 	}
 	return items, nil
 }
+
+const listTaskTextMessages = `-- name: ListTaskTextMessages :many
+SELECT id, task_id, seq, type, tool, call_id, content, input, output, output_truncated, created_at FROM task_message
+WHERE task_id = $1 AND type = 'text'
+ORDER BY seq ASC
+`
+
+// The said text of one turn in seq order: what the follow-up excerpt renders
+// as the 助手 block (12-01-chat-followup-suggestions). Tool and thinking rows
+// are skipped on purpose — the excerpt is plain text and cheap.
+func (q *Queries) ListTaskTextMessages(ctx context.Context, taskID pgtype.UUID) ([]TaskMessage, error) {
+	rows, err := q.db.Query(ctx, listTaskTextMessages, taskID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []TaskMessage{}
+	for rows.Next() {
+		var i TaskMessage
+		if err := rows.Scan(
+			&i.ID,
+			&i.TaskID,
+			&i.Seq,
+			&i.Type,
+			&i.Tool,
+			&i.CallID,
+			&i.Content,
+			&i.Input,
+			&i.Output,
+			&i.OutputTruncated,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}

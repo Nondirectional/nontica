@@ -26,6 +26,7 @@ type Agent struct {
 	SystemKey           pgtype.Text
 	WorkspaceID         pgtype.UUID
 	ExtensionsInheritPi bool
+	FollowupSuggestions bool
 }
 
 type AgentRuntime struct {
@@ -79,34 +80,36 @@ type Project struct {
 }
 
 type Task struct {
-	ID                pgtype.UUID
-	AgentID           pgtype.UUID
-	RuntimeID         pgtype.UUID
-	Source            string
-	Status            string
-	Priority          int32
-	Prompt            string
-	Cwd               string
-	Model             pgtype.Text
-	ThinkingLevel     pgtype.Text
-	SessionID         pgtype.Text
-	WorkDir           pgtype.Text
-	Attempt           int32
-	MaxAttempts       int32
-	ParentTaskID      pgtype.UUID
-	FailureReason     pgtype.Text
-	Result            []byte
-	Error             pgtype.Text
-	CreatedAt         pgtype.Timestamptz
-	DispatchedAt      pgtype.Timestamptz
-	StartedAt         pgtype.Timestamptz
-	CompletedAt       pgtype.Timestamptz
-	CancelRequestedAt pgtype.Timestamptz
-	ContextFiles      []byte
-	IssueID           pgtype.UUID
-	ProjectID         pgtype.UUID
-	WorkspaceID       pgtype.UUID
-	ConversationID    pgtype.UUID
+	ID                    pgtype.UUID
+	AgentID               pgtype.UUID
+	RuntimeID             pgtype.UUID
+	Source                string
+	Status                string
+	Priority              int32
+	Prompt                string
+	Cwd                   string
+	Model                 pgtype.Text
+	ThinkingLevel         pgtype.Text
+	SessionID             pgtype.Text
+	WorkDir               pgtype.Text
+	Attempt               int32
+	MaxAttempts           int32
+	ParentTaskID          pgtype.UUID
+	FailureReason         pgtype.Text
+	Result                []byte
+	Error                 pgtype.Text
+	CreatedAt             pgtype.Timestamptz
+	DispatchedAt          pgtype.Timestamptz
+	StartedAt             pgtype.Timestamptz
+	CompletedAt           pgtype.Timestamptz
+	CancelRequestedAt     pgtype.Timestamptz
+	ContextFiles          []byte
+	IssueID               pgtype.UUID
+	ProjectID             pgtype.UUID
+	WorkspaceID           pgtype.UUID
+	ConversationID        pgtype.UUID
+	FollowupSuggestions   []byte
+	FollowupSuggestionsAt pgtype.Timestamptz
 }
 
 type TaskMessage struct {

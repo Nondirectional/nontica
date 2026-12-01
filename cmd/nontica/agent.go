@@ -109,6 +109,8 @@ type agentUpdateFlags struct {
 	mcpInheritPiDisabled        bool
 	extensionsInheritPi         bool
 	extensionsInheritPiDisabled bool
+	followupSuggestions         bool
+	followupSuggestionsDisabled bool
 }
 
 // buildAgentUpdateBody maps changed CLI flags onto the PATCH request body:
@@ -159,6 +161,9 @@ func buildAgentUpdateBody(flags *pflag.FlagSet, f agentUpdateFlags) (map[string]
 	if f.extensionsInheritPi && f.extensionsInheritPiDisabled {
 		return nil, errors.New("--extensions-inherit-pi 与 --extensions-inherit-pi-disabled 不能同时使用")
 	}
+	if f.followupSuggestions && f.followupSuggestionsDisabled {
+		return nil, errors.New("--followup-suggestions 与 --followup-suggestions-disabled 不能同时使用")
+	}
 	if flags.Changed("mcp-inherit-pi") {
 		body["mcp_inherit_pi"] = true
 	} else if flags.Changed("mcp-inherit-pi-disabled") {
@@ -168,6 +173,11 @@ func buildAgentUpdateBody(flags *pflag.FlagSet, f agentUpdateFlags) (map[string]
 		body["extensions_inherit_pi"] = true
 	} else if flags.Changed("extensions-inherit-pi-disabled") {
 		body["extensions_inherit_pi"] = false
+	}
+	if flags.Changed("followup-suggestions") {
+		body["followup_suggestions"] = true
+	} else if flags.Changed("followup-suggestions-disabled") {
+		body["followup_suggestions"] = false
 	}
 	if flags.Changed("mcp-enabled") {
 		body["mcp_enabled"] = true
@@ -220,6 +230,8 @@ func newAgentUpdateCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&flags.mcpInheritPiDisabled, "mcp-inherit-pi-disabled", false, "do not inherit the runtime user's Pi MCP config")
 	cmd.Flags().BoolVar(&flags.extensionsInheritPi, "extensions-inherit-pi", false, "let pi load the runtime user's extensions/hooks (drops --no-extensions)")
 	cmd.Flags().BoolVar(&flags.extensionsInheritPiDisabled, "extensions-inherit-pi-disabled", false, "do not inherit the runtime user's Pi extensions")
+	cmd.Flags().BoolVar(&flags.followupSuggestions, "followup-suggestions", false, "generate follow-up question suggestions after each completed chat turn")
+	cmd.Flags().BoolVar(&flags.followupSuggestionsDisabled, "followup-suggestions-disabled", false, "do not generate follow-up suggestions")
 	return cmd
 }
 
@@ -235,6 +247,7 @@ func newAgentCreateCmd() *cobra.Command {
 	var mcpEnabled bool
 	var mcpInheritPi bool
 	var extensionsInheritPi bool
+	var followupSuggestions bool
 
 	cmd := &cobra.Command{
 		Use:   "create <name>",
@@ -277,6 +290,9 @@ func newAgentCreateCmd() *cobra.Command {
 			if extensionsInheritPi {
 				body["extensions_inherit_pi"] = true
 			}
+			if followupSuggestions {
+				body["followup_suggestions"] = true
+			}
 			ws, err := resolveWorkspaceRef(cmd.Context(), client, workspaceRefFromCmd(cmd))
 			if err != nil {
 				return err
@@ -300,6 +316,7 @@ func newAgentCreateCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&mcpEnabled, "mcp-enabled", false, "connect the agent's MCP servers at task start (off by default)")
 	cmd.Flags().BoolVar(&mcpInheritPi, "mcp-inherit-pi", false, "let pi load the runtime user's ~/.pi/agent/mcp.json instead of --no-mcp (off by default)")
 	cmd.Flags().BoolVar(&extensionsInheritPi, "extensions-inherit-pi", false, "let pi load the runtime user's extensions/hooks instead of --no-extensions (off by default)")
+	cmd.Flags().BoolVar(&followupSuggestions, "followup-suggestions", false, "generate follow-up question suggestions after each completed chat turn (off by default)")
 	return cmd
 }
 
@@ -324,12 +341,12 @@ func newAgentListCmd() *cobra.Command {
 				fmt.Println("no agents")
 				return nil
 			}
-			fmt.Printf("%-36s %-16s %-5s %-8s %-8s %-12s %-4s %-3s %-4s %-8s %s\n", "ID", "NAME", "KEY", "MODEL", "THINK", "RUNTIME", "INSTR", "SK", "MCP", "EXT", "MAX")
+			fmt.Printf("%-36s %-16s %-5s %-8s %-8s %-12s %-4s %-3s %-4s %-8s %-8s %s\n", "ID", "NAME", "KEY", "MODEL", "THINK", "RUNTIME", "INSTR", "SK", "MCP", "EXT", "FOLLOWUP", "MAX")
 			for _, agent := range out.Agents {
 				// KEY is the identity of a server-owned agent; "-" for user agents.
-				fmt.Printf("%-36s %-16s %-5s %-8s %-8s %-12s %-4s %-3d %-8s %-4s %d\n",
+				fmt.Printf("%-36s %-16s %-5s %-8s %-8s %-12s %-4s %-3d %-8s %-4s %-4s %d\n",
 					agent.ID, agent.Name, valueOr(&agent.SystemKey, "-"), valueOr(agent.Model, "-"), valueOr(agent.ThinkingLevel, "-"),
-					shortID(agent.RuntimeID), instructionMark(agent.Instruction), len(agent.Skills), mcpMark(agent), extensionsMark(agent), agent.MaxConcurrentTasks)
+					shortID(agent.RuntimeID), instructionMark(agent.Instruction), len(agent.Skills), mcpMark(agent), extensionsMark(agent), followupMark(agent), agent.MaxConcurrentTasks)
 			}
 			return nil
 		},
@@ -366,6 +383,16 @@ func mcpMark(agent agentView) string {
 func extensionsMark(agent agentView) string {
 	if agent.ExtensionsInheritPi {
 		return "继承"
+	}
+	return "-"
+}
+
+// followupMark renders the FOLLOWUP column: "on" when the agent generates
+// follow-up question suggestions after each completed chat turn, "-"
+// otherwise.
+func followupMark(agent agentView) string {
+	if agent.FollowupSuggestions {
+		return "on"
 	}
 	return "-"
 }

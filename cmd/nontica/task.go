@@ -458,6 +458,7 @@ type agentView struct {
 	MCPEnabled          bool             `json:"mcp_enabled"`
 	MCPInheritPi        bool             `json:"mcp_inherit_pi"`
 	ExtensionsInheritPi bool             `json:"extensions_inherit_pi"`
+	FollowupSuggestions bool             `json:"followup_suggestions"`
 }
 
 func truncate(s string, limit int) string {

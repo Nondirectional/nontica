@@ -243,3 +243,24 @@ WHERE id IN (
     FOR UPDATE SKIP LOCKED
 )
 RETURNING *;
+
+-- name: SetTaskFollowupSuggestions :one
+-- Stores one generation on a conversation turn. The WHERE clause is the 409
+-- rule: a task that is not a conversation turn or not completed matches zero
+-- rows, so the handler answers 409 instead of writing suggestions on a failed
+-- or standalone task. One generation per turn, latest wins — the UPDATE
+-- overwrites whatever an earlier report stored.
+UPDATE task
+SET followup_suggestions = @followup_suggestions::jsonb, followup_suggestions_at = now()
+WHERE id = @id AND conversation_id IS NOT NULL AND status = 'completed'
+RETURNING *;
+
+-- name: ListConversationTasksTail :many
+-- The latest @lim turns of a conversation, newest first. This is the input of
+-- the server-rendered excerpt for the follow-up generation (design §3), which
+-- fills from the newest turn backwards under its row / char caps and then
+-- reverses to chronological order.
+SELECT * FROM task
+WHERE conversation_id = @conversation_id
+ORDER BY created_at DESC, id DESC
+LIMIT @lim;

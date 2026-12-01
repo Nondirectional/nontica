@@ -64,3 +64,11 @@ SELECT * FROM task_message
 WHERE task_id = @task_id AND (sqlc.narg('after_seq')::int4 IS NULL OR seq < sqlc.narg('after_seq'))
 ORDER BY seq DESC
 LIMIT @max_rows;
+
+-- name: ListTaskTextMessages :many
+-- The said text of one turn in seq order: what the follow-up excerpt renders
+-- as the 助手 block (12-01-chat-followup-suggestions). Tool and thinking rows
+-- are skipped on purpose — the excerpt is plain text and cheap.
+SELECT * FROM task_message
+WHERE task_id = @task_id AND type = 'text'
+ORDER BY seq ASC;

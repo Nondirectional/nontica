@@ -43,6 +43,10 @@ type createAgentRequest struct {
 	// inside the pi process under the runtime user's identity, so inheriting
 	// it is an explicit operator decision per agent.
 	ExtensionsInheritPi bool `json:"extensions_inherit_pi"`
+	// FollowupSuggestions is the per-agent opt-in switch for follow-up question
+	// suggestions after each completed chat turn. Off by default: every
+	// completed conversation turn then costs one extra model call.
+	FollowupSuggestions bool `json:"followup_suggestions"`
 }
 
 // CreateAgent creates a reusable agent configuration. The agent joins the
@@ -84,6 +88,7 @@ func (h *Handler) CreateAgent(w http.ResponseWriter, r *http.Request) {
 		WorkspaceID:         ws.ID,
 		McpInheritPi:        req.MCPInheritPi,
 		ExtensionsInheritPi: req.ExtensionsInheritPi,
+		FollowupSuggestions: req.FollowupSuggestions,
 		Name:                name,
 		Provider:            "pi",
 		Model:               pgtype.Text{String: req.Model, Valid: req.Model != ""},
@@ -146,6 +151,8 @@ type updateAgentRequest struct {
 	MCPInheritPi *bool `json:"mcp_inherit_pi"`
 	// ExtensionsInheritPi flips the extension-inherit gate when present.
 	ExtensionsInheritPi *bool `json:"extensions_inherit_pi"`
+	// FollowupSuggestions flips the switch when present.
+	FollowupSuggestions *bool `json:"followup_suggestions"`
 }
 
 // updateAgentParams turns a PATCH body into sqlc params. A nil request field
@@ -204,6 +211,9 @@ func updateAgentParams(req updateAgentRequest) (db.UpdateAgentParams, error) {
 	}
 	if req.ExtensionsInheritPi != nil {
 		params.ExtensionsInheritPi = pgtype.Bool{Bool: *req.ExtensionsInheritPi, Valid: true}
+	}
+	if req.FollowupSuggestions != nil {
+		params.FollowupSuggestions = pgtype.Bool{Bool: *req.FollowupSuggestions, Valid: true}
 	}
 	// runtime_id is resolved by the caller: the empty string unbinds, a real
 	// id must be checked against the DB first.

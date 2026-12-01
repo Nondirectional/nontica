@@ -30,6 +30,8 @@ func newUpdateFlagSetForTest(t *testing.T, args ...string) (*pflag.FlagSet, agen
 	fs.BoolVar(&flags.mcpInheritPiDisabled, "mcp-inherit-pi-disabled", false, "")
 	fs.BoolVar(&flags.extensionsInheritPi, "extensions-inherit-pi", false, "")
 	fs.BoolVar(&flags.extensionsInheritPiDisabled, "extensions-inherit-pi-disabled", false, "")
+	fs.BoolVar(&flags.followupSuggestions, "followup-suggestions", false, "")
+	fs.BoolVar(&flags.followupSuggestionsDisabled, "followup-suggestions-disabled", false, "")
 	if err := fs.Parse(args); err != nil {
 		t.Fatalf("parse flags: %v", err)
 	}
@@ -137,6 +139,29 @@ func TestBuildAgentUpdateBodyExtensionsInheritPi(t *testing.T) {
 	}
 }
 
+func TestBuildAgentUpdateBodyFollowupSuggestions(t *testing.T) {
+	fs, flags := newUpdateFlagSetForTest(t, "--followup-suggestions")
+	body, err := buildAgentUpdateBody(fs, flags)
+	if err != nil {
+		t.Fatalf("buildAgentUpdateBody: %v", err)
+	}
+	if body["followup_suggestions"] != true {
+		t.Fatalf("followup_suggestions = %v, want true", body["followup_suggestions"])
+	}
+	fs, flags = newUpdateFlagSetForTest(t, "--followup-suggestions-disabled")
+	body, err = buildAgentUpdateBody(fs, flags)
+	if err != nil {
+		t.Fatalf("buildAgentUpdateBody: %v", err)
+	}
+	if body["followup_suggestions"] != false {
+		t.Fatalf("followup_suggestions = %v, want false", body["followup_suggestions"])
+	}
+	fs, flags = newUpdateFlagSetForTest(t, "--followup-suggestions", "--followup-suggestions-disabled")
+	if _, err := buildAgentUpdateBody(fs, flags); err == nil {
+		t.Fatal("want an error when both followup flags are set")
+	}
+}
+
 func TestMCPMark(t *testing.T) {
 	tests := []struct {
 		name  string
@@ -170,6 +195,24 @@ func TestExtensionsMark(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			if got := extensionsMark(tt.agent); got != tt.want {
 				t.Fatalf("extensionsMark = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestFollowupMark(t *testing.T) {
+	tests := []struct {
+		name  string
+		agent agentView
+		want  string
+	}{
+		{name: "off", agent: agentView{}, want: "-"},
+		{name: "on", agent: agentView{FollowupSuggestions: true}, want: "on"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := followupMark(tt.agent); got != tt.want {
+				t.Fatalf("followupMark = %q, want %q", got, tt.want)
 			}
 		})
 	}

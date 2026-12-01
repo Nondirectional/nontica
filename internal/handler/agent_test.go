@@ -191,6 +191,11 @@ func TestUpdateAgentParams(t *testing.T) {
 			want: db.UpdateAgentParams{ExtensionsInheritPi: pgtype.Bool{Bool: true, Valid: true}},
 		},
 		{
+			name: "followup_suggestions is passed through",
+			req:  updateAgentRequest{FollowupSuggestions: &mcpEnabledTrue},
+			want: db.UpdateAgentParams{FollowupSuggestions: pgtype.Bool{Bool: true, Valid: true}},
+		},
+		{
 			name: "absent skills / mcp keys leave the columns unchanged",
 			req:  updateAgentRequest{Name: strPtr("renamed")},
 			want: db.UpdateAgentParams{Name: pgtype.Text{String: "renamed", Valid: true}},
@@ -278,5 +283,62 @@ func TestAgentExtensionsInheritPiAPI(t *testing.T) {
 	}
 	if updated.Name != "ext-inherit-renamed" {
 		t.Fatalf("name = %q, want ext-inherit-renamed", updated.Name)
+	}
+}
+
+// TestAgentFollowupSuggestionsAPI pins the followup_suggestions contract end
+// to end, the same pointer rule as extensions_inherit_pi: the create body
+// defaults it to false and echoes true when set, the PATCH flips it, an
+// omitted PATCH key keeps the stored value, an explicit false clears it.
+// DB-backed like the rest of the handler suite; it skips without DATABASE_URL.
+func TestAgentFollowupSuggestionsAPI(t *testing.T) {
+	pool := newTestPool(t)
+	notifier := &fakeNotifier{}
+	_, q, router := newUIHandler(t, pool, notifier)
+	env := seedEnv(t, q, 1, 1)
+	agentsPath := wsPrefix(env) + "/agents"
+
+	// Create without the key: default false.
+	rec := postJSON(t, router, agentsPath, `{"name":"followup-default"}`)
+	requireStatus(t, rec, http.StatusCreated)
+	created := decodeBody[agentResponse](t, rec)
+	if created.FollowupSuggestions {
+		t.Fatal("created agent has followup_suggestions = true, want default false")
+	}
+
+	// Create with the key: echoed true.
+	rec = postJSON(t, router, agentsPath, `{"name":"followup-on","followup_suggestions":true}`)
+	requireStatus(t, rec, http.StatusCreated)
+	created = decodeBody[agentResponse](t, rec)
+	if !created.FollowupSuggestions {
+		t.Fatal("create echo followup_suggestions = false, want true")
+	}
+	path := agentsPath + "/" + created.ID
+
+	// PATCH false clears it.
+	rec = requestJSON(t, router, http.MethodPatch, path, `{"followup_suggestions":false}`)
+	requireStatus(t, rec, http.StatusOK)
+	updated := decodeBody[agentResponse](t, rec)
+	if updated.FollowupSuggestions {
+		t.Fatal("PATCH false left followup_suggestions = true")
+	}
+
+	// PATCH true flips it back on.
+	rec = requestJSON(t, router, http.MethodPatch, path, `{"followup_suggestions":true}`)
+	requireStatus(t, rec, http.StatusOK)
+	updated = decodeBody[agentResponse](t, rec)
+	if !updated.FollowupSuggestions {
+		t.Fatal("PATCH true left followup_suggestions = false")
+	}
+
+	// PATCH omitting the key keeps the stored value.
+	rec = requestJSON(t, router, http.MethodPatch, path, `{"name":"followup-renamed"}`)
+	requireStatus(t, rec, http.StatusOK)
+	updated = decodeBody[agentResponse](t, rec)
+	if !updated.FollowupSuggestions {
+		t.Fatal("PATCH without the key dropped followup_suggestions")
+	}
+	if updated.Name != "followup-renamed" {
+		t.Fatalf("name = %q, want followup-renamed", updated.Name)
 	}
 }
