@@ -8,7 +8,7 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-1.md`
-- **Total Sessions**: 22
+- **Total Sessions**: 23
 - **Last Active**: 2026-12-01
 <!-- @@@/auto:current-status -->
 
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-1.md` | ~841 | Active |
+| `journal-1.md` | ~864 | Active |
 <!-- @@@/auto:active-documents -->
 
 ---
@@ -29,6 +29,7 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 23 | 2026-12-01 | Prod deploy follow-ups: daemon on 4090D, desktop remote-mode fixes | `d53b547`, `bec4a6e` | `main` |
 | 22 | 2026-12-01 | Server cloud deploy: docker compose prod stack + make deploy | `5199b63` | `main` |
 | 21 | 2026-12-01 | Chat follow-up suggestions (Multica port) | `315d7de`, `8eab8c2`, `487e513`, `30bcd98`, `c8b6f0f`, `8ae814a` | `feat/chat-followup-suggestions` |
 | 19 | 2026-11-30 | 任务详情消息流回放修复 + Trellis 适配入库 + activity-rollup 收尾合并 | `957fe0b`, `fca2087`, `440971b`, `0c23b0c` | `main` |

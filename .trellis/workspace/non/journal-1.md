@@ -839,3 +839,26 @@ Shipped nontica to the Debian cloud host as a 3-container compose stack (postgre
 ### Status
 
 [OK] **Completed**
+
+
+## Session 23: Prod deploy follow-ups: daemon on 4090D, desktop remote-mode fixes
+<!-- trellis-session: v=2 fp=f8170d8e003b4707 -->
+
+**Date**: 2026-12-01
+**Task**: Prod deploy follow-ups: daemon on 4090D, desktop remote-mode fixes
+**Branch**: `main`
+
+### Summary
+
+Deployed the daemon to 4090D (non@10.100.1.32): cross-built nontica linux/amd64 to ~/.local/bin, ~/.nontica/config.yaml (prod daemon_token + human_token, absolute pi_executable because the systemd user unit freezes PATH at enable time, device_name 4090D), nontica daemon autostart enable+start inside an nvm login shell; runtime shows online (pi 1.7.0, 17 models). Then chased 'desktop cannot reach the prod server' for too long in the wrong direction (SNI/ClientHello/ICP filtering theories — all wrong; curl-LibreSSL RSTs on that SNI are real but irrelevant to Electron/Go). Real causes were three software bugs, all fixed and deployed: (1) GET /api/health was mounted outside HumanCORS so the dev-mode renderer's cross-origin read got no ACAO and the probe said unreachable; (2) the connection probe still called GET /api/runtimes, a 404 tombstone since 11-29, so a valid token read as unreachable — now GET /api/workspaces; (3) supervisor.saveConfig left a local→remote hybrid state, the list effect never retried a failed fetch, and the persisted workspace id was not scoped per server — a 404 socket loop. Lesson captured in spec (backend quality §CORS, frontend state-management): when Chromium cannot connect but curl/openssl/node can, suspect CORS/path first. Deploy artifacts: make deploy ~5s; prod at https://nontica.nondirectional.bond (LE cert). Open: 4090D's office network intermittently RSTs *.nondirectional.bond TLS (needs on-site check / ZT fallback), deploy-e2e test workspace still in the prod DB.
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `d53b547` | fix: desktop remote-mode connection probe against the prod server |
+| `bec4a6e` | fix(desktop): survive a local→remote switch without a reload |
+
+### Status
+
+[OK] **Completed**
