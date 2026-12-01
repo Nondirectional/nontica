@@ -862,3 +862,26 @@ Deployed the daemon to 4090D (non@10.100.1.32): cross-built nontica linux/amd64 
 ### Status
 
 [OK] **Completed**
+
+
+## Session 24: Prod conversation fixes: row-less failed turns, workspaces root for a remote runtime
+<!-- trellis-session: v=2 fp=db9d4dfd0640023c -->
+
+**Date**: 2026-12-01
+**Task**: Prod conversation fixes: row-less failed turns, workspaces root for a remote runtime
+**Branch**: `main`
+
+### Summary
+
+Two 'send a message and it vanishes / fails' reports against the prod server, both data+code: (1) a turn that fails before its first transcript row (daemon os.Stat on project.root_path fails before pi starts) was skipped by both the replay and ConversationView — now replayed with prompt/failure_reason/error and rendered as bubble + failure note (8a76688); mergeTasks must spread the turn or the metadata is lost across pages. (2) projectless turns derive cwd on the SERVER (paths.go), and the container's HOME=/root gave /root/.nontica/workspaces/<id> which the 4090D daemon cannot create — NONTICA_WORKSPACES_ROOT now flows through .env/compose/setup-remote and points at the runtime daemon's ~/.nontica/workspaces (0152815); single-runtime only, daemon-side derivation is the follow-up. Also PATCHed e2e-project root_path to /home/non/Projects/nontica and verified a real pi turn completes on 4090D (projectless probe: '在线，探测收到 ✅'). Lessons: server-derived paths assume co-location; test helpers that finish a turn (send()) hide claim ordering; the replay response is oldest-first.
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `8a76688` | fix(conversation): keep row-less failed turns in the replay and the view |
+| `0152815` | fix(deploy): NONTICA_WORKSPACES_ROOT for the prod server |
+
+### Status
+
+[OK] **Completed**
