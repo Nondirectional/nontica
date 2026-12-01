@@ -1,0 +1,4 @@
+{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "Verify the agent_start branch removal keeps the message-kind contract: no MessageStatus producer left, TestPiUserMessageReported-style pins for message_start untouched."}
+{"file": ".trellis/spec/backend/error-handling.md", "reason": "Check that no error path or watchdog relied on the removed status row (lastActivity is refreshed per parsed record, independent of forwarded messages)."}
+{"file": ".trellis/spec/frontend/component-guidelines.md", "reason": "Check layoutRounds against the documented fold rules and the three R3 cases (legacy running dropped, status-only round kept, status interleaved with work dropped)."}
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "Quality gate for the renderer change: typecheck + vitest, pure-function tests next to the .ts sibling."}

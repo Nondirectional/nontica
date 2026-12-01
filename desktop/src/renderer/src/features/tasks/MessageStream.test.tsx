@@ -152,15 +152,19 @@ describe('MessageStream transcript rendering', () => {
 
   it('collapses the activity list to the newest 15 rows with 展开全部 / 收起', () => {
     const messages: Message[] = [msg({ type: 'user', content: 'q' })]
+    // Alternating thinking / text rows, not status: status is a fallback
+    // dropped once the round owns the tool row below
+    // (12-02-drop-running-status-row), and same-kind neighbours merge into one
+    // activity, so only the alternation keeps one row per step (26 rows).
     for (let i = 1; i <= ACTIVITY_WINDOW + 10; i++) {
-      messages.push(msg({ type: 'status', content: `步骤 ${i}` }))
+      messages.push(msg({ type: i % 2 === 0 ? 'thinking' : 'text', content: `步骤 ${i}` }))
     }
     messages.push(msg({ type: 'tool_use', tool: 'read', call_id: 'c1', input: { path: '/a' } }))
     pushMessages('t-render', messages)
     const { container } = render(<MessageStream taskId="t-render" />)
 
     const rows = () => container.querySelectorAll('[data-activity]:not([data-activity="error"])')
-    // Collapsed: newest 15 (statuses 12..25 + the tool row), the older rows
+    // Collapsed: newest 15 (rows 12..25 + the tool row), the older rows
     // are hidden. Row textContent doubles (summary + expanded body stay
     // mounted), so compare the trimmed single line via each row's summary
     // span instead.

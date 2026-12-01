@@ -235,6 +235,35 @@ func TestPiUserMessageReported(t *testing.T) {
 	})
 }
 
+// TestPiAgentStartForwardsNoMessage pins the agent_start branch of
+// PiBackend.Execute's event switch as silent. The switch is inline and cannot
+// be fed an event from a unit test, so the guard reads the source: the branch
+// must not forward a transcript row again (12-02-drop-running-status-row).
+func TestPiAgentStartForwardsNoMessage(t *testing.T) {
+	// Reads the source file (not a compiled unit), so it relies on `go test`
+	// running the binary with the package directory as CWD.
+	src, err := os.ReadFile("pi.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const label = `case "agent_start":`
+	start := strings.Index(string(src), label)
+	if start < 0 {
+		t.Fatalf("case %q not found in pi.go; update TestPiAgentStartForwardsNoMessage if the label changed", "agent_start")
+	}
+	branch := string(src[start:])
+	// The switch is nested two levels deep (func body → for body), so a
+	// sibling case label starts with three tabs after the newline; cases are
+	// separated by a blank line, so fold those first.
+	branch = strings.ReplaceAll(branch, "\n\n", "\n")
+	if next := strings.Index(branch[1:], "\n\t\t\tcase "); next >= 0 {
+		branch = branch[:next+1]
+	}
+	if strings.Contains(branch, "trySend(msgCh") || strings.Contains(branch, "MessageStatus") {
+		t.Fatal("agent_start must not forward a transcript row; it rendered as a meaningless「执行过程 · 共 1 条 / running」block in every tool-less turn (12-02-drop-running-status-row)")
+	}
+}
+
 func TestPiStreamEventParse(t *testing.T) {
 	turnRaw := []byte(`{"type":"turn_end","message":{"role":"assistant","model":"anthropic/claude","stopReason":"error","errorMessage":"provider exploded","usage":{"input":10,"output":5,"cacheRead":3,"cacheWrite":2,"totalTokens":20}}}`)
 	var turn piStreamEvent

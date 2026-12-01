@@ -152,12 +152,12 @@ describe('layoutRounds', () => {
     expect(rounds[0].errors).toHaveLength(1)
   })
 
-  it('collects status rows as status activities', () => {
+  it('drops a status row next to a reply (status is an empty-round fallback)', () => {
+    // 11-30 treated status as an ordinary activity; 12-02 made it a fallback
+    // for an empty round. The reply text is this tool-less round's result, so
+    // the status row — the round's only activity — is dropped.
     const rounds = layoutRounds([msg({ type: 'status', content: '已开始执行' }), msg({ type: 'text', content: 'ok' })])
-    expect(acts(rounds[0])).toEqual(['status'])
-    if (rounds[0].activities[0].kind === 'status') {
-      expect(rounds[0].activities[0].content).toBe('已开始执行')
-    }
+    expect(acts(rounds[0])).toEqual([])
     expect(rounds[0].result).toBe('ok')
   })
 
@@ -198,6 +198,36 @@ describe('layoutRounds', () => {
     expect(round.resultRange?.firstSeq).toBe(5)
     expect(round.resultRange?.lastSeq).toBe(6)
     expect(round.resultRange?.lastAt).toBe('2026-01-01T00:00:06Z')
+  })
+})
+
+// Status rows are a fallback for an empty round, not a peer of thinking /
+// tool / text (12-02-drop-running-status-row): kept only while the round has
+// no other activity AND no result, dropped otherwise.
+describe('layoutRounds status fallback', () => {
+  it('drops a legacy "running" status row once the round has real content', () => {
+    // The screenshot's shape: a tool-less reply whose only activity is the
+    // legacy row. The text is the round's result (D4), so the drop must be
+    // keyed on result too, not only on activities.
+    const rounds = layoutRounds([msg({ type: 'user', content: 'q' }), msg({ type: 'status', content: 'running' }), msg({ type: 'text', content: 'hi' })])
+    expect(acts(rounds[0])).toEqual([])
+    expect(rounds[0].result).toBe('hi')
+  })
+
+  it('drops a status row interleaved with real work', () => {
+    const rounds = layoutRounds([
+      msg({ type: 'user', content: 'q' }),
+      msg({ type: 'thinking', content: 't' }),
+      msg({ type: 'status', content: 's' }),
+      msg({ type: 'tool_use', tool: 'read', call_id: 'c1', input: { path: '/a' } }),
+    ])
+    expect(acts(rounds[0])).toEqual(['thinking', 'tool'])
+  })
+
+  it('keeps every status row of an empty round', () => {
+    const rounds = layoutRounds([msg({ type: 'status', content: 'a' }), msg({ type: 'status', content: 'b' })])
+    expect(acts(rounds[0])).toEqual(['status', 'status'])
+    expect(rounds[0].result).toBe('')
   })
 })
 

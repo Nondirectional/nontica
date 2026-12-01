@@ -1,11 +1,21 @@
 // Round layout for the message stream: splits one task's seq-ascending
 // Message[] into rounds (a user message opens a new round), and inside each
 // round separates the AGENT PROCESS (thinking / tool calls / intermediate
-// text / status → the activity list) from the RESULT (all text after the
-// last tool call → the final assistant reply, rendered as Markdown) —
-// decision D4 of 11-30-activity-rollup-result-split. Errors are pulled out
-// of the flow entirely so the 15-row activity window can never scroll the
-// failure reason away (AC4).
+// text → the activity list) from the RESULT (all text after the last tool
+// call → the final assistant reply, rendered as Markdown) — decision D4 of
+// 11-30-activity-rollup-result-split. Errors are pulled out of the flow
+// entirely so the 15-row activity window can never scroll the failure
+// reason away (AC4).
+//
+// `status` rows are a FALLBACK for an empty round, not a peer of
+// thinking / tool / text: a round keeps them only while it has no other
+// activity AND no result (a status-only round still shows its status lines,
+// e.g. pi died before any content); otherwise every status row of that round
+// is dropped (12-02-drop-running-status-row). Keyed on BOTH activities and
+// `result` because a tool-less round's reply text is `result`, not an
+// activity —「[user, status running, text hi]」is the exact shape of the
+// screenshot's「执行过程 · 共 1 条 / running」bug. Legacy「running」rows
+// from before that task disappear at render time without a DB migration.
 //
 // Pure render-layer merge (same E1 stance as the old groupTurns it replaces):
 // store, protocol and DB keep the raw per-delta rows. The fold mirrors
@@ -103,6 +113,9 @@ export function layoutRounds(messages: Message[]): RoundSegment[] {
     // `startCurrent` mutates it; readers copy to a local first because TS
     // narrows a closure-mutated let to never at use sites after a null path.
     let current: { kind: 'thinking' | 'text'; id: string; content: string; range: TurnRange } | null = null
+    // Positions of the status rows pushed below; dropped after the fold when
+    // the round turned out to own real work (status is a fallback only).
+    const statusIndices: number[] = []
 
     const startCurrent = (kind: 'thinking' | 'text', m: Message): void => {
       const activity: Activity =
@@ -160,7 +173,9 @@ export function layoutRounds(messages: Message[]): RoundSegment[] {
           break
         }
         case 'status': {
-          // Stream-level event: its own activity, no merge interruption.
+          // Stream-level event: its own activity, no merge interruption. A
+          // fallback row — see the statusIndices drop after the loop.
+          statusIndices.push(round.activities.length)
           round.activities.push({ kind: 'status', id: item.message.id, content: item.message.content ?? '', range: single(item.message) })
           break
         }
@@ -174,6 +189,15 @@ export function layoutRounds(messages: Message[]): RoundSegment[] {
         case 'user':
           break // bucketed above; unreachable
       }
+    }
+    // Status rows are only an EMPTY round's fallback: once the round owns any
+    // thinking / tool / text activity, or has a result (a tool-less round's
+    // reply is result, not an activity), every status row of the round is
+    // dropped.
+    const hasRealWork = round.activities.length > statusIndices.length || round.result !== ''
+    if (statusIndices.length > 0 && hasRealWork) {
+      const drop = new Set(statusIndices)
+      round.activities = round.activities.filter((_, i) => !drop.has(i))
     }
     current = null
   }

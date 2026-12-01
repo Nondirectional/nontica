@@ -1,0 +1,4 @@
+{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "§Message kinds (line ~77): status/error are run-level stream events, one Message per pi delta; protocol.TaskMessage.Type is a plain string. Governs removing the agent_start status producer without touching protocol/DB."}
+{"file": ".trellis/spec/backend/index.md", "reason": "Backend layer index: Go conventions, test layout (table tests, gating), where agent/ code lives."}
+{"file": ".trellis/spec/frontend/component-guidelines.md", "reason": "§Message stream: layoutRounds fold rules — status/error are stream-level events that never interrupt a merge; ActivityRollup header renders on activities.length>0. R3 changes the status fold to a fallback-only rule."}
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "Frontend test conventions for pure .ts siblings (round-layout.test.ts) — the R3 rule must land with unit cases."}

@@ -440,7 +440,11 @@ func (b *piBackend) Execute(ctx context.Context, prompt string, opts ExecOptions
 				}
 
 			case "agent_start":
-				trySend(msgCh, Message{Type: MessageStatus, Content: "running"})
+				// Deliberately silent: agent_start is a protocol boundary only. The
+				// idle watchdog refreshes lastActivity per parsed record (the
+				// lastActivity.Store above), so it never depended on a forwarded row,
+				// and a status row here rendered as a meaningless「执行过程 · 共 1 条 /
+				// running」block in every tool-less turn (12-02-drop-running-status-row).
 
 			case "message_start":
 				// Report the text Pi actually started processing as a user row so

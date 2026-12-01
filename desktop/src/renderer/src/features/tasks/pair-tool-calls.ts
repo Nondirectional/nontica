@@ -79,8 +79,11 @@ function toPlainItem(m: Message): StreamItem {
       // Must be recognized before the status fallback or the transcript
       // would render the user's own words as a grey system line.
       return { kind: 'user', message: m }
+    // Unknown types degrade to a status line rather than disappearing. Since
+    // 12-02 that status row is only kept by an otherwise-empty round (dropped
+    // as soon as the round has real content), so an unknown type next to text
+    // vanishes instead of showing as a grey line — extend the union above.
     default:
-      // Unknown types degrade to a status line rather than disappearing.
       return { kind: 'status', message: m }
   }
 }
