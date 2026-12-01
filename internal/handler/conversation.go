@@ -86,6 +86,14 @@ type conversationTaskMessages struct {
 	TaskID   string            `json:"task_id"`
 	Status   string            `json:"status"`
 	Messages []messageResponse `json:"messages"`
+	// Prompt and Error let the view render a turn that ended before its first
+	// transcript row (a missing project root_path fails the task before pi
+	// starts, so there is no user row either). Without them such a turn was
+	// invisible in the conversation and a failed send looked like「发一条消息」
+	// again (12-01).
+	Prompt         string            `json:"prompt"`
+	FailureReason string            `json:"failure_reason,omitempty"`
+	Error          string            `json:"error,omitempty"`
 	// FollowupSuggestions is the list stored for a completed turn (NULL = never
 	// generated, omitted; [] = generated-empty, also omitted by omitempty).
 	FollowupSuggestions []protocol.FollowupSuggestion `json:"followup_suggestions,omitempty"`
@@ -601,7 +609,16 @@ func (h *Handler) ConversationMessages(w http.ResponseWriter, r *http.Request) {
 				// earliest row delivered so far — stop walking.
 				break
 			}
-			continue // a task without transcript rows is not part of the replay
+			// A turn with no transcript rows still takes part in the replay
+			// (since 12-01): it is how a failed-before-start turn stays visible
+			// in the conversation. It costs nothing against the row cap — there
+			// are no rows. Not when the cursor sits inside this very task: that
+			// page already carries every row it has, and re-emitting it empty
+			// would duplicate the turn on the client.
+			if !cursorKnown || i != start || !after.Valid {
+				buf = append(buf, filledTask{task: t, msgs: nil})
+			}
+			continue
 		}
 		remaining -= len(msgs)
 		// DESC fetch: the last row of this batch is the oldest one delivered
@@ -630,6 +647,9 @@ func (h *Handler) ConversationMessages(w http.ResponseWriter, r *http.Request) {
 			TaskID:              uuidString(buf[i].task.ID),
 			Status:              buf[i].task.Status,
 			Messages:            messageResponses(msgs),
+			Prompt:              buf[i].task.Prompt,
+			FailureReason:       buf[i].task.FailureReason.String,
+			Error:               buf[i].task.Error.String,
 			FollowupSuggestions: decodeFollowupSuggestions(buf[i].task),
 		})
 	}

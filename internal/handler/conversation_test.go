@@ -401,7 +401,10 @@ func TestConversationMessagesReplay(t *testing.T) {
 	if len(out.Tasks[0].Messages) != 3 || len(out.Tasks[1].Messages) != 1 || out.Tasks[1].Messages[0].Seq != 1 {
 		t.Fatalf("cursor rows = %+v / %+v", out.Tasks[0].Messages, out.Tasks[1].Messages)
 	}
-	// Cursor inside the second task at seq 1 → only the first task.
+	// Cursor inside the second task at seq 1 → only the first task with
+	// rows. The second task itself is NOT replayed here: the cursor sits on
+	// its own row, and a task with no rows older than the cursor must not be
+	// re-emitted as an empty turn (it would duplicate the page before).
 	rec = getJSON(t, router, wsPrefix(env)+"/conversations/"+conv.ID+"/messages?after="+second.ID+":1")
 	requireStatus(t, rec, http.StatusOK)
 	out = decodeBody[conversationMessagesResponse](t, rec)
@@ -440,6 +443,45 @@ func TestConversationMessagesReplay(t *testing.T) {
 		t.Fatalf("empty replay = %+v", out)
 	}
 
+	// A turn that failed before its first transcript row (the daemon's
+	// os.Stat on project.root_path fails before pi starts, so there is no
+	// user row either) must still be in the replay, with its prompt and
+	// error — the conversation view has nothing else to show for it. It was
+	// skipped until 12-01, which made a failed send vanish and the view
+	// fall back to「发一条消息开始对话」. Send it raw (no finishTurn) so it
+	// stays queued for the claim below.
+	rec = postJSON(t, router, wsPrefix(env)+"/conversations/"+conv.ID+"/messages", `{"prompt":"会失败的一轮"}`)
+	requireStatus(t, rec, http.StatusCreated)
+	failed := decodeBody[taskResponse](t, rec)
+	// The real daemon fails this case after StartTask (os.Stat runs before pi
+	// launches), so mirror that: claim → start → fail with no transcript row.
+	claimed := claimOne(t, router, seededDaemonID(context.Background(), t, q, env.RuntimeID), env.RuntimeID)
+	if len(claimed.Tasks) != 1 || claimed.Tasks[0].ID != failed.ID {
+		t.Fatalf("claim picked %+v, want the queued turn %s", claimed.Tasks, failed.ID)
+	}
+	startClaimedRun(t, q, failed.ID)
+	rec = postJSON(t, router, "/api/daemon/tasks/"+failed.ID+"/fail",
+		`{"failure_reason":"agent_error","error":"project root_path does not exist on this runtime: /tmp/nontica-e2e-cwd"}`)
+	requireStatus(t, rec, http.StatusOK)
+	rec = getJSON(t, router, wsPrefix(env)+"/conversations/"+conv.ID+"/messages")
+	requireStatus(t, rec, http.StatusOK)
+	out = decodeBody[conversationMessagesResponse](t, rec)
+	// The response is oldest-first (the DESC-filled buffer is reversed), so
+	// the failed turn is the LAST entry, with no rows after the older turns.
+	if out.Truncated || len(out.Tasks) != 3 || out.Tasks[2].TaskID != failed.ID || out.Tasks[2].Status != "failed" {
+		t.Fatalf("replay after failed turn = %+v", out)
+	}
+	if len(out.Tasks[2].Messages) != 0 || out.Tasks[2].Prompt != "会失败的一轮" {
+		t.Fatalf("failed turn must carry prompt and no rows: %+v", out.Tasks[2])
+	}
+	if out.Tasks[2].FailureReason != "agent_error" || !strings.Contains(out.Tasks[2].Error, "root_path does not exist") {
+		t.Fatalf("failed turn must carry failure_reason and error: %+v", out.Tasks[2])
+	}
+	// Older turns still lead with their transcript and a prompt of their own.
+	if out.Tasks[0].TaskID != first.ID || len(out.Tasks[0].Messages) != 3 || out.Tasks[0].Prompt != "一" {
+		t.Fatalf("older turns before failed one = %+v", out.Tasks[0])
+	}
+
 	// Truncation: the limit is a package variable; shrink it for these checks.
 	t.Run("truncated", func(t *testing.T) {
 		restore := conversationReplayLimit
@@ -447,11 +489,13 @@ func TestConversationMessagesReplay(t *testing.T) {
 		t.Cleanup(func() { conversationReplayLimit = restore })
 		// Default request fills the window from the LATEST turn: the whole
 		// second task (2 rows), the first task is cut entirely. The newest
-		// turn being inside the window is the whole point of the fix.
+		// turn being inside the window is the whole point of the fix. The
+		// row-less failed turn rides along above the window (oldest-first
+		// output puts it last) and costs nothing against the cap.
 		rec := getJSON(t, router, wsPrefix(env)+"/conversations/"+conv.ID+"/messages")
 		requireStatus(t, rec, http.StatusOK)
 		out := decodeBody[conversationMessagesResponse](t, rec)
-		if !out.Truncated || out.NextAfter != second.ID+":1" || len(out.Tasks) != 1 || out.Tasks[0].TaskID != second.ID {
+		if !out.Truncated || out.NextAfter != second.ID+":1" || len(out.Tasks) != 2 || out.Tasks[0].TaskID != second.ID || out.Tasks[1].TaskID != failed.ID {
 			t.Fatalf("truncated replay = %+v", out)
 		}
 		if msgs := out.Tasks[0].Messages; len(msgs) != 2 || msgs[0].Seq != 1 || msgs[1].Seq != 2 {
@@ -478,21 +522,27 @@ func TestConversationMessagesReplay(t *testing.T) {
 			}
 			after = out.NextAfter
 		}
-		// limit 2, 5 rows → exactly 3 pages (2+2+1). The middle page proves a
+		// limit 2, 5 rows → exactly 3 row pages (2+2+1). The middle page proves a
 		// task can be split across pages at its own boundary: the walk returns
-		// the older task's newest rows first, then its oldest row.
-		if len(pages) != 3 {
-			t.Fatalf("continued pages = %d, want 3", len(pages))
+		// the older task's newest rows first, then its oldest row. The row-less
+		// failed turn shows up in the first page only (later pages start below
+		// it), so the first page holds [second, failed] and the 4th entry
+		// overall is the row-less turn.
+		if len(pages) != 4 {
+			t.Fatalf("continued pages = %d, want 4 (3 row pages + the row-less turn)", len(pages))
+		}
+		if pages[1].TaskID != failed.ID || len(pages[1].Messages) != 0 {
+			t.Fatalf("tail page carries the row-less failed turn = %+v", pages[1])
 		}
 		if pages[0].TaskID != second.ID || len(pages[0].Messages) != 2 {
 			t.Fatalf("tail page = %+v", pages[0])
 		}
-		if pages[1].TaskID != first.ID || len(pages[1].Messages) != 2 ||
-			pages[1].Messages[0].Seq != 2 || pages[1].Messages[1].Seq != 3 {
-			t.Fatalf("middle page = %+v", pages[1])
+		if pages[2].TaskID != first.ID || len(pages[2].Messages) != 2 ||
+			pages[2].Messages[0].Seq != 2 || pages[2].Messages[1].Seq != 3 {
+			t.Fatalf("middle page = %+v", pages[2])
 		}
-		if pages[2].TaskID != first.ID || len(pages[2].Messages) != 1 || pages[2].Messages[0].Seq != 1 {
-			t.Fatalf("oldest page = %+v", pages[2])
+		if pages[3].TaskID != first.ID || len(pages[3].Messages) != 1 || pages[3].Messages[0].Seq != 1 {
+			t.Fatalf("oldest page = %+v", pages[3])
 		}
 	})
 
@@ -567,8 +617,8 @@ func TestConversationMessagesReplay(t *testing.T) {
 		rec := getJSON(t, router, wsPrefix(env)+"/conversations/"+conv.ID+"/messages")
 		requireStatus(t, rec, http.StatusOK)
 		out := decodeBody[conversationMessagesResponse](t, rec)
-		if out.Truncated || out.NextAfter != "" || len(out.Tasks) != 2 ||
-			len(out.Tasks[0].Messages) != 3 || len(out.Tasks[1].Messages) != 2 {
+		if out.Truncated || out.NextAfter != "" || len(out.Tasks) != 3 ||
+			len(out.Tasks[0].Messages) != 3 || len(out.Tasks[1].Messages) != 2 || len(out.Tasks[2].Messages) != 0 {
 			t.Fatalf("exact-fit replay = %+v", out)
 		}
 	})

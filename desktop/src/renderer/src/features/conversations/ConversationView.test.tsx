@@ -146,6 +146,37 @@ describe('ConversationView', () => {
     expect(screen.queryByTestId('conversation-active-status')).toBeNull()
   })
 
+  it('keeps a turn that failed before its first transcript row (prompt bubble + why)', async () => {
+    // 12-01: a missing project root_path fails the task before pi starts, so
+    // the replay carries the turn with messages: [] plus prompt/error. The
+    // view used to drop every row-less turn, which made the failed send
+    // vanish and the view fall back to「发一条消息开始对话」.
+    api.conversationMessages.mockResolvedValue({
+      conversation_id: 'c1',
+      tasks: [
+        { task_id: 't1', status: 'completed', messages: [msg(1, 'user', '你好', 't1'), msg(2, 'text', '在的', 't1')] },
+        {
+          task_id: 't2',
+          status: 'failed',
+          messages: [],
+          prompt: '在当前目录创建 hello.txt',
+          failure_reason: 'agent_error',
+          error: 'project root_path does not exist on this runtime: /tmp/nontica-e2e-cwd',
+        },
+        { task_id: 't3', status: 'completed', messages: [] },
+      ],
+      truncated: false,
+    } satisfies ConversationMessagesResponse)
+    render(<ConversationView conversation={conversation('c1')} />)
+    expect(await screen.findByText('在当前目录创建 hello.txt')).toBeTruthy()
+    const note = screen.getByTestId('conversation-turn-note')
+    expect(note.textContent).toContain('这一轮执行失败')
+    expect(screen.getByTestId('conversation-turn-error').textContent).toContain('root_path does not exist')
+    // A completed turn with no rows has nothing to show and stays hidden.
+    expect(document.querySelector('[data-turn-status="completed"]')).toBeTruthy() // t1
+    expect(document.querySelectorAll('ol > li').length).toBe(2)
+  })
+
   it('shows a busy status and renders the live turn from the store', async () => {
     render(<ConversationView conversation={conversation('c1')} />)
     await screen.findByText('你好')

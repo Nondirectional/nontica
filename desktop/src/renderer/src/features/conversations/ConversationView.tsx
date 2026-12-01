@@ -43,6 +43,11 @@ interface StitchedTurn {
   /** Queued-turn fallback: synthesized rounds when no message row exists yet. */
   synthesized: RoundSegment[] | null
   streaming: boolean
+  /** How a row-less failed/cancelled turn ended (replay carries them since
+   * 12-01); shown next to the failure note because there is no transcript
+   * row that could carry the reason. */
+  error?: string | null
+  failureReason?: string | null
 }
 
 function errorMessage(err: unknown, fallback: string): string {
@@ -141,7 +146,29 @@ export function ConversationView({ conversation }: ConversationViewProps) {
   const turns = useMemo<StitchedTurn[]>(() => {
     const out: StitchedTurn[] = []
     for (const turn of mergedTasks) {
-      if (turn.task_id === activeId || turn.messages.length === 0) continue
+      if (turn.task_id === activeId) continue
+      if (turn.messages.length === 0) {
+        // A turn with no transcript rows is only worth a row when it ended
+        // badly: the daemon fails a task whose project root_path is missing
+        // BEFORE pi starts, so neither a user nor an assistant row exists.
+        // Dropping it made the send vanish and the view fall back to「发一条
+        // 消息开始对话」(12-01). Show the prompt bubble plus the failure note;
+        // a completed turn without rows has nothing to say.
+        if (turn.status !== 'failed' && turn.status !== 'cancelled') continue
+        const prompt = turn.prompt?.trim() ?? ''
+        out.push({
+          taskId: turn.task_id,
+          status: turn.status,
+          createdAt: '',
+          nodeKey: '',
+          messages: [],
+          synthesized: prompt !== '' ? promptOnlySegment(prompt) : null,
+          streaming: false,
+          error: turn.error ?? null,
+          failureReason: turn.failure_reason ?? null,
+        })
+        continue
+      }
       const rounds = layoutRounds(turn.messages)
       if (rounds.length === 0) continue
       out.push({
@@ -302,13 +329,21 @@ export function ConversationView({ conversation }: ConversationViewProps) {
                 {turn.status === 'failed' || turn.status === 'cancelled' ? (
                   <p className="text-xs text-fg-muted" data-testid="conversation-turn-note">
                     {turn.status === 'failed' ? '这一轮执行失败' : '这一轮已取消'}
+                    {turn.error != null && turn.error !== '' ? (
+                      <>
+                        {'：'}
+                        <span className="font-mono" data-testid="conversation-turn-error">
+                          {turn.error}
+                        </span>
+                      </>
+                    ) : null}
                   </p>
                 ) : null}
                 {turn.synthesized !== null ? (
                   <RoundSegmentsView rounds={turn.synthesized} />
-                ) : (
+                ) : turn.messages.length > 0 ? (
                   <TaskTranscriptView messages={turn.messages} streaming={turn.streaming} />
-                )}
+                ) : null}
                 {turn.status === 'completed' ? (
                   <FollowupSuggestionsStrip taskId={turn.taskId} busy={busy} onPick={handleSend} />
                 ) : null}

@@ -306,6 +306,13 @@ export interface ConversationTurnMessages {
   task_id: string
   status: string
   messages: Message[]
+  /** The turn's prompt and how it ended (since 12-01): a turn that failed
+   * before its first transcript row — a missing project root_path fails the
+   * task before pi starts, so there is no user row either — arrives with
+   * `messages: []` and only these fields to show. */
+  prompt?: string
+  failure_reason?: string
+  error?: string
   /** Stored suggestions of this turn; omitted when it has none (never
    * generated OR generated-empty) — a missing field means nothing to show. */
   followup_suggestions?: FollowupSuggestion[]

@@ -40,7 +40,9 @@ export function mergeTasks(
     if (turn.task_id === skipTaskId) continue
     const known = byId.get(turn.task_id)
     if (known !== undefined) {
-      byId.set(turn.task_id, { task_id: turn.task_id, status: turn.status, messages: mergeMessages(known.messages, turn.messages) })
+      // Keep the per-turn metadata (prompt / failure_reason / error) from the
+      // newer page; only the rows are merged.
+      byId.set(turn.task_id, { ...turn, messages: mergeMessages(known.messages, turn.messages) })
       continue
     }
     byId.set(turn.task_id, turn)
