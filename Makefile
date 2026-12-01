@@ -9,7 +9,7 @@ export DATABASE_URL
 export DAEMON_TOKEN
 export PORT
 
-.PHONY: build build-cli build-server build-migrate build-desktop desktop-dev desktop-dist test lint sqlc migrate migrate-down dev-up dev-down run-server fmt vet
+.PHONY: build build-cli build-server build-migrate build-desktop desktop-dev desktop-dist test lint sqlc migrate migrate-down dev-up dev-down run-server fmt vet deploy-setup deploy
 
 ## build: compile every package
 build:
@@ -84,3 +84,12 @@ run-server:
 ## fmt: format Go sources
 fmt:
 	$(GO) fmt ./...
+
+## deploy-setup: 首次在服务器上生成 /opt/nontica/.env 并回显一次性 token
+deploy-setup:
+	./scripts/deploy.sh setup-remote
+
+## deploy: 交叉编译 → rsync 服务器 → compose up → Caddy 同步 → 健康验证（幂等）
+## 交叉编译（含 go PATH 自愈）由 scripts/deploy.sh 完成，本目标只做转发，不重复编译
+deploy:
+	./scripts/deploy.sh deploy

@@ -92,3 +92,7 @@ node_modules/
 
 # 注：.trellis/ 自己的运行时状态（.runtime/、.developer、任务内 *.tmp 等）
 # 由 .trellis/.gitignore 负责，不在此重复。
+
+# 部署：本地交叉编译产物与真实部署目标/密钥，不入库
+/deploy/.deploy.local
+/deploy/prod/.env

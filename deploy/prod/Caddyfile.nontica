@@ -1,0 +1,25 @@
+# deploy/prod/Caddyfile.nontica — nontica 站点块模板（不是可直接生效的 Caddyfile）。
+#
+# 用法：scripts/deploy.sh 在部署时读取服务器 /opt/nontica/.env 的 NONTICA_HOST，
+# 把 __NONTICA_HOST__ sed 渲染成真实域名，然后同步进 ERP 共享 Caddyfile
+# （/opt/non-erp/deploy/prod/Caddyfile）：无标记 → 时间戳备份后追加本段；
+# 已有标记且内容有变化 → 只替换 # BEGIN/END nontica 标记之间的部分；
+# 无变化 → 什么都不动。本段由脚本幂等维护，勿手改（改了也会在下次部署被覆盖）。
+#
+# 为什么是 __NONTICA_HOST__ 占位、而不是 Caddy 的 {$NONTICA_HOST}：共享 Caddyfile
+# 由 ERP 的 caddy 容器（non-erp-prod-caddy-1）读取，它的环境里并没有
+# NONTICA_HOST —— 未定义的 {$VAR} 会把站点地址渲染成空字符串，让整份配置
+# reload 失败（殃及 ERP 自己的站点）。所以域名在同步前就渲染死。
+#
+# 路由形态：caddy 容器与 server 同在 external 网络 non-erp-prod_default 上，
+# 按容器名直连 nontica-server-1:8080（docker-compose.prod.yml 把 server 加入该网络；
+# 127.0.0.1:8080 的 loopback publish 只供宿主本地排查）。
+# 为什么不走 172.17.0.1：那是 docker0 网关，ERP caddy 在 non-erp-prod_default 网桥上，
+# 且 Docker 28+ 对 loopback publish 有 per-network hairpin 隔离，兄弟 compose 不可达。
+# WS upgrade 由 caddy 自动透传，daemon WS 心跳保活不受影响。
+# BEGIN nontica
+__NONTICA_HOST__ {
+	encode gzip
+	reverse_proxy nontica-server-1:8080
+}
+# END nontica

@@ -9,7 +9,7 @@
 
 | Piece | Choice | Where |
 |---|---|---|
-| Database | PostgreSQL 17 (docker compose, port **5433**) | `deploy/docker-compose.yml` |
+| Database | PostgreSQL 17 (docker compose, port **5433**; prod: `postgres:17-alpine` with no host port, see [Deployment Guidelines](./deployment-guidelines.md)) | `deploy/docker-compose.yml` / `deploy/prod/docker-compose.prod.yml` |
 | Driver | `github.com/jackc/pgx/v5` (`pgxpool`) | `cmd/server/main.go`, `internal/service` |
 | Query generator | `sqlc` v1.31, `engine: postgresql`, `sql_package: pgx/v5` | `sqlc.yaml` |
 | Migrations | Numbered SQL files, `go:embed`-ded into `cmd/migrate` | `pkg/db/migrations/NNN_*.up.sql` / `.down.sql` |

@@ -15,6 +15,7 @@
 - [ ] Adding a human-API route or handler? Read [Quality Guidelines](./quality-guidelines.md#workspace-scoping-since-11-29-workspace-project) §Workspace scoping — everything except `GET|POST /api/workspaces` lives under `/api/workspaces/{workspace_id}` behind `RequireWorkspace`; load rows with the `…InWorkspace` queries (cross-workspace → 404), notify with the row's `workspace_id`, and never accept `cwd` in a body
 - [ ] Touching the human API's HTTP surface (routes, methods, headers)? Read [Quality Guidelines](./quality-guidelines.md#human-side-websocket-get-apiws-internaluiws) §Human-side WebSocket → CORS — a route without an OPTIONS answer breaks every dev-mode write
 - [ ] Touching listener / env config (`BIND_ADDR`, `HUMAN_TOKEN`, sweeper knobs)? Read [Quality Guidelines](./quality-guidelines.md#listener-exposure-internalconfigconfiggo-since-11-26-server-expose) §Listener exposure — non-loopback without a token must fail in `Load()`
+- [ ] Touching `deploy/`, `scripts/deploy.sh`, `Makefile` deploy targets, or adding a server env var / compose service? Read [Deployment Guidelines](./deployment-guidelines.md) — prod env is declared only in `docker-compose.prod.yml` + `.env.example`; reverse proxy joins the ERP network by name (never the loopback publish); `deploy.sh` has the UTF-8 `$var（` rule and server-side health/DNS checks
 
 ## Quality Check
 
@@ -35,4 +36,5 @@
 | [Error Handling](./error-handling.md) | Daemon API status-code matrix lives in Quality §Errors | Partial |
 | [Quality Guidelines](./quality-guidelines.md) | Toolchain, layout, attribution, cancellation/process/goroutine/logging rules, review-derived rules, §Listener exposure (`IsLoopbackBind` + sweeper knobs), §Daemon autostart contract (mechanism selection, `Restart=on-failure` rationale, escaping) | Filled |
 | [Logging Guidelines](./logging-guidelines.md) | Keys and levels live in Quality §Logging | Partial |
+| [Deployment Guidelines](./deployment-guidelines.md) | Prod compose stack (`deploy/prod/`), one-command `make deploy` flow, Caddy append protocol, external-network reverse proxy (why loopback publish is unreachable from a sibling compose), `deploy.sh` rules (UTF-8 `$var（`, server-side health/DNS), host ops facts (registry transfer, Apple Silicon manifest gotcha), client hookup | Filled |
 | [Human-side WebSocket](./quality-guidelines.md#human-side-websocket-get-apiws-internaluiws) | `internal/uiws` hub, `ui:*` frames, hook rule (commit → notify), snapshot ordering, auth + origin | Filled |

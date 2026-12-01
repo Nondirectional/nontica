@@ -1,0 +1,102 @@
+# deploy/prod/docker-compose.prod.yml — nontica 生产栈（在服务器 /opt/nontica/ 下运行）。
+#
+# 三容器流水线：postgres（唯一数据 owner）→ migrate（oneshot，schema_migrations
+# 版本表保证重复部署幂等）→ server（migrate exit 0 之后才被拉起）。
+#
+# 端口策略：
+#   - postgres 故意没有 ports: —— 数据库只活在 compose 内网，宿主/公网都摸不到（R8）。
+#     需要连库排查时用 docker compose exec postgres psql -U nontica，不要临时开端口。
+#   - server 发布 127.0.0.1:8080 仅供宿主本地排查（curl 127.0.0.1:8080）；对外唯一入口
+#     是既有 ERP 的容器化 Caddy（80/443），它通过 external 网络按容器名直连
+#     nontica-server-1:8080（Docker 28+ 的 loopback publish 对兄弟 compose 网桥不可达，
+#     172.17.0.1 路由在本机 linkdown —— 见任务 design.md §1.a）。宿主对外网卡不监听。
+#   - 三个服务 json-file 日志都封顶 10m × 3，防 slog 长跑把小盘吃满（AC6）。
+#
+# 密钥全部来自服务器端 /opt/nontica/.env（make deploy-setup 生成，永不入 git、
+# 永不被 rsync 覆盖）；DATABASE_URL 在 compose 内拼装，避免多一份会漂移的密钥拷贝。
+
+name: nontica
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: nontica
+      POSTGRES_USER: nontica
+      # openssl rand -hex 32 生成（setup-remote 自动完成）
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?需要在 .env 提供 POSTGRES_PASSWORD}
+    volumes:
+      - nontica_pg:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U nontica -d nontica"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 10s
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  migrate:
+    # 与 server 共用同一个镜像（同一 Dockerfile），只覆写 command
+    build:
+      context: .
+    command: ["/nontica-migrate"]
+    environment:
+      DATABASE_URL: "postgres://nontica:${POSTGRES_PASSWORD}@postgres:5432/nontica"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    # oneshot：跑完即退；重复部署时靠 schema_migrations 幂等跳过已应用的版本
+    restart: "no"
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  server:
+    build:
+      context: .
+    ports:
+      - "127.0.0.1:8080:8080"
+    networks:
+      - default
+      # ERP 的 caddy 容器所在网络（external：由 ERP compose 拥有，这里只加入）。
+      # Caddy 按容器名 nontica-server-1:8080 反代。
+      - erp
+    environment:
+      DATABASE_URL: "postgres://nontica:${POSTGRES_PASSWORD}@postgres:5432/nontica"
+      # 容器内必须绑 0.0.0.0，宿主侧只发 loopback（见上方端口策略）
+      BIND_ADDR: "0.0.0.0"
+      PORT: "8080"
+      DAEMON_TOKEN: ${DAEMON_TOKEN:?需要在 .env 提供 DAEMON_TOKEN}
+      HUMAN_TOKEN: ${HUMAN_TOKEN:?需要在 .env 提供 HUMAN_TOKEN}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/api/health"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+      start_period: 15s
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  nontica_pg:
+
+networks:
+  erp:
+    name: non-erp-prod_default
+    external: true
