@@ -767,3 +767,26 @@ Conversations without a project (workspace level): nullable project_id + trigger
 ### Status
 
 [OK] **Completed**
+
+
+## Session 20: 冷启动已持久化 workspace 初始化修复（acp_delegate worker/reviewer 流水线）
+<!-- trellis-session: v=2 fp=coldstart-ws-init-1201 -->
+
+**Date**: 2026-12-01
+**Task**: 修复冷启动时已持久化的 workspace 选中态未初始化（无 socket、HTTP client 无 workspace）
+**Branch**: `main`
+
+### Summary
+
+用户报告：重启应用后顶栏下拉无选中态、任务列表有「工作」数据但其他页面提示「未选择 workspace」、重选「工作」无反应、选「个人」后恢复。排查确认持久化 id 有效（leveldb + DB 双核实），根因三条叠加：①App.tsx 把 status 订阅 / handleSnapshot / HTTP client 对齐全绑在 `[workspaceId]` effect 上，持久化 id 有效时该 effect 只在 mount 跑一次且此时 status 未到，`getApi().workspaceId` 整个会话保持 null；②`getCurrentWorkspace` 只盯 `currentWorkspace` revision，列表到达后缓存 null 不失效 → 无标签、无勾选、同 id early-return 不重渲染；③`connectRealtime` 对每个 `running` 推送都 `serverChanged()`，握手上踢 socket（日志 7–9ms 抖动）。修法：App.tsx 拆为 Effect C（`[status?.httpUrl]`：getStatus→sync、唯一 onStatus 订阅、handleSnapshot、HTTP 对齐、onRealtimeRedial）+ Effect B（`[workspaceId]`：纯 socket 生命周期）；store `getSnapshot` 支持多 kind、`getCurrentWorkspace` 双 revision；ws.ts status 监听边沿触发 + 显式 `requestRealtimeRedial()` 通道（remote 模式「重新连接」走它，因 supervisor 只重发同 state）。全程按全局 AGENTS.md 用 acp_delegate：worker 实施（343K tokens），reviewer 独立审查（439K tokens）给出 3 个 SHOULD-FIX——S1 本地模式 restart 会双重重拨（加 `mode === 'remote'` 门控 + 新增守卫测试，突变验证通过）；S2 PRD 根因「effect 一次都不运行」机制不准确（突变验证：旧 App.tsx 上 connectRealtime 断言仍过，只有 getApi 对齐断言失败）——已修正 PRD 与测试注释；S3 `closedRef` 跨 effect 耦合（移出 `connectForWorkspace`，只留异步路径）。最终 tsc 0 错、523 passed / 7 skipped。提交 9366193，归档 e38ff21。electron.vite.config.ts 按约定留工作区。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `9366193` | fix(desktop): initialise the persisted workspace on a cold start |
+| `e38ff21` | chore(task): archive 12-01-cold-start-persisted-workspace-init |
+
+### Status
+
+[OK] **Completed**（真机复核 Step 7 转用户）
