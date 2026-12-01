@@ -713,6 +713,52 @@ func TestClaimCarriesConversationID(t *testing.T) {
 	}
 }
 
+// TestClaimCarriesAgentFollowupSuggestions pins R1d: the claimed turn
+// carries the agent's switch as read at claim time. The agent starts with
+// the default (off), a PATCH flips it on, and the next claimed turn says so.
+func TestClaimCarriesAgentFollowupSuggestions(t *testing.T) {
+	pool := newTestPool(t)
+	_, q, router := newUIHandler(t, pool, &fakeNotifier{})
+	env := seedEnv(t, q, 4, 4)
+	ctx := context.Background()
+	daemonID := seededDaemonID(ctx, t, q, env.RuntimeID)
+	rec := postJSON(t, router, wsPrefix(env)+"/conversations",
+		fmt.Sprintf(`{"project_id":%q,"agent_id":%q}`, uuidString(env.Project.ID), uuidString(env.Agent.ID)))
+	requireStatus(t, rec, http.StatusCreated)
+	conv := decodeBody[conversationResponse](t, rec)
+
+	// Switch off (the column default): the claim carries false. The turn is
+	// then driven to completion so the conversation's one-active-task guard
+	// lets the second message through.
+	rec = postJSON(t, router, wsPrefix(env)+"/conversations/"+conv.ID+"/messages", `{"prompt":"first"}`)
+	requireStatus(t, rec, http.StatusCreated)
+	claimed := claimOne(t, router, daemonID, env.RuntimeID)
+	if len(claimed.Tasks) != 1 {
+		t.Fatalf("first claim returned %d tasks, want 1", len(claimed.Tasks))
+	}
+	if claimed.Tasks[0].AgentFollowupSuggestions {
+		t.Fatal("claimed turn has agent_followup_suggestions = true, want false before the switch is on")
+	}
+	startClaimedRun(t, q, claimed.Tasks[0].ID)
+	rec = postJSON(t, router, "/api/daemon/tasks/"+claimed.Tasks[0].ID+"/complete", `{"output":"ok"}`)
+	requireStatus(t, rec, http.StatusOK)
+
+	// Turn the switch on through the human API, then send the next turn.
+	rec = requestJSON(t, router, http.MethodPatch, wsPrefix(env)+"/agents/"+uuidString(env.Agent.ID), `{"followup_suggestions":true}`)
+	requireStatus(t, rec, http.StatusOK)
+	rec = postJSON(t, router, wsPrefix(env)+"/conversations/"+conv.ID+"/messages", `{"prompt":"second"}`)
+	requireStatus(t, rec, http.StatusCreated)
+	task := decodeBody[taskResponse](t, rec)
+
+	claimed = claimOne(t, router, daemonID, env.RuntimeID)
+	if len(claimed.Tasks) != 1 || claimed.Tasks[0].ID != task.ID {
+		t.Fatalf("second claim = %+v, want task %s", claimed.Tasks, task.ID)
+	}
+	if !claimed.Tasks[0].AgentFollowupSuggestions {
+		t.Fatal("claimed turn has agent_followup_suggestions = false, want true after the PATCH")
+	}
+}
+
 // TestProjectlessTriggerSemantics pins the 010 trigger contract: a
 // project-less conversation may only take project-less tasks, a project-bound
 // conversation only tasks of its own project, and the mixed pairs are

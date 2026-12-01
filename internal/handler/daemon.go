@@ -402,6 +402,7 @@ func (h *Handler) buildClaimedTasks(ctx context.Context, tasks []db.Task) ([]pro
 			AgentMCPEnabled:          agent.McpEnabled,
 			AgentMCPInheritPi:        agent.McpInheritPi,
 			AgentExtensionsInheritPi: agent.ExtensionsInheritPi,
+			AgentFollowupSuggestions: agent.FollowupSuggestions,
 			DispatchedAt:             timestamp(task.DispatchedAt),
 		})
 	}

@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"nontica/internal/protocol"
 	db "nontica/pkg/db/generated"
 )
 
@@ -85,6 +86,9 @@ type conversationTaskMessages struct {
 	TaskID   string            `json:"task_id"`
 	Status   string            `json:"status"`
 	Messages []messageResponse `json:"messages"`
+	// FollowupSuggestions is the list stored for a completed turn (NULL = never
+	// generated, omitted; [] = generated-empty, also omitted by omitempty).
+	FollowupSuggestions []protocol.FollowupSuggestion `json:"followup_suggestions,omitempty"`
 }
 
 // conversationMessagesResponse concatenates the conversation's task
@@ -623,9 +627,10 @@ func (h *Handler) ConversationMessages(w http.ResponseWriter, r *http.Request) {
 			msgs[l], msgs[r] = msgs[r], msgs[l]
 		}
 		out.Tasks = append(out.Tasks, conversationTaskMessages{
-			TaskID:   uuidString(buf[i].task.ID),
-			Status:   buf[i].task.Status,
-			Messages: messageResponses(msgs),
+			TaskID:              uuidString(buf[i].task.ID),
+			Status:              buf[i].task.Status,
+			Messages:            messageResponses(msgs),
+			FollowupSuggestions: decodeFollowupSuggestions(buf[i].task),
 		})
 	}
 	writeJSON(w, http.StatusOK, out)

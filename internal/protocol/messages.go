@@ -46,6 +46,9 @@ const (
 	EventUIPing         = "ui:ping"
 	EventUIPong         = "ui:pong"
 	EventUISubscribe    = "ui:subscribe"
+	// EventUIFollowupSuggestions pushes the list generated for one completed
+	// conversation turn (12-01-chat-followup-suggestions).
+	EventUIFollowupSuggestions = "ui:followup_suggestions"
 )
 
 // ServerCapabilityRPCV1 marks a server that understands the RPC-style daemon
@@ -115,6 +118,15 @@ type UIMessagesPayload struct {
 type UISubscribePayload struct {
 	TaskID   string `json:"task_id"`
 	AfterSeq int32  `json:"after_seq"`
+}
+
+// UIFollowupSuggestionsPayload pushes the suggestions generated for one
+// completed conversation turn (12-01-chat-followup-suggestions). Scoped to the
+// task's workspace like the task / messages frames; broadcast after the
+// storing UPDATE committed.
+type UIFollowupSuggestionsPayload struct {
+	TaskID              string               `json:"task_id"`
+	FollowupSuggestions []FollowupSuggestion `json:"followup_suggestions"`
 }
 
 // TaskAvailablePayload wakes a daemon so it claims work. It is content-free:
@@ -331,6 +343,11 @@ type ClaimedTask struct {
 	// derives the pi session file from it so every turn of the conversation
 	// resumes the same context, and injects the issue tools extension.
 	ConversationID string `json:"conversation_id,omitempty"`
+	// AgentFollowupSuggestions is the agent's switch read at claim time: when
+	// true the daemon runs one session-free follow-up generation after this
+	// turn completes (12-01-chat-followup-suggestions). A toggle that lands
+	// mid-conversation therefore takes effect from the next claimed turn.
+	AgentFollowupSuggestions bool `json:"agent_followup_suggestions,omitempty"`
 	// WorkspaceID / ProjectID scope the issue tools a conversation turn gets
 	// (they call the human API, which routes by workspace id).
 	WorkspaceID  string `json:"workspace_id,omitempty"`
@@ -450,6 +467,34 @@ type Supplement struct {
 // AckSupplementRequest acknowledges delivery of a steering message.
 type AckSupplementRequest struct {
 	Status string `json:"status"`
+}
+
+// FollowupSuggestion is one clickable follow-up under an assistant reply: a
+// short label for the pill and the prompt sent as the next user message.
+type FollowupSuggestion struct {
+	Label  string `json:"label"`
+	Prompt string `json:"prompt"`
+}
+
+// FollowupContextResponse is the input of the daemon-side follow-up run: the
+// conversation the turn belongs to and the server-rendered excerpt used
+// verbatim as that one-off run's user message.
+type FollowupContextResponse struct {
+	TaskID         string `json:"task_id"`
+	ConversationID string `json:"conversation_id"`
+	Prompt         string `json:"prompt"`
+}
+
+// ReportFollowupSuggestionsRequest stores the suggestions generated for one
+// completed conversation turn. Always an array (empty = generated, nothing
+// suggested); never null.
+type ReportFollowupSuggestionsRequest struct {
+	Suggestions []FollowupSuggestion `json:"suggestions"`
+}
+
+// ReportFollowupSuggestionsResponse echoes the stored list.
+type ReportFollowupSuggestionsResponse struct {
+	Suggestions []FollowupSuggestion `json:"followup_suggestions"`
 }
 
 // AgentDeletedPayload tells UI clients to drop an agent from their map. It is

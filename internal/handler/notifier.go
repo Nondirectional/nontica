@@ -39,6 +39,7 @@ type Notifier interface {
 	NotifyIssueUpserted(workspaceID string, issue issueResponse)
 	NotifyIssueDeleted(workspaceID, id string)
 	NotifyConversationUpserted(workspaceID string, c conversationResponse)
+	NotifyFollowupSuggestions(workspaceID, taskID string, suggestions []protocol.FollowupSuggestion)
 	NotifyWorkspaceUpserted(ws workspaceResponse)
 	NotifyWorkspaceDeleted(id string)
 	NotifyProjectUpserted(p projectResponse)
@@ -62,6 +63,8 @@ func (noopNotifier) NotifyWorkspaceUpserted(workspaceResponse)               {}
 func (noopNotifier) NotifyWorkspaceDeleted(string)                           {}
 func (noopNotifier) NotifyProjectUpserted(projectResponse)                   {}
 func (noopNotifier) NotifyProjectDeleted(string, string)                     {}
+func (noopNotifier) NotifyFollowupSuggestions(string, string, []protocol.FollowupSuggestion) {
+}
 
 func orNoop(n Notifier) Notifier {
 	if n == nil {
@@ -352,6 +355,21 @@ func (n *HubNotifier) NotifyConversationUpserted(workspaceID string, c conversat
 	}
 	if frame, ok := uiFrame(protocol.EventUIConversation, protocol.UIConversationPayload{
 		Conversation: mustMarshalRaw(c),
+	}); ok {
+		n.ui.BroadcastToWorkspace(workspaceID, frame)
+	}
+}
+
+// NotifyFollowupSuggestions pushes the suggestions generated for one completed
+// conversation turn to the turn's workspace; called after the storing UPDATE
+// committed so a client that refetches on receipt sees them in replay too.
+func (n *HubNotifier) NotifyFollowupSuggestions(workspaceID, taskID string, suggestions []protocol.FollowupSuggestion) {
+	if n.ui == nil {
+		return
+	}
+	if frame, ok := uiFrame(protocol.EventUIFollowupSuggestions, protocol.UIFollowupSuggestionsPayload{
+		TaskID:              taskID,
+		FollowupSuggestions: suggestions,
 	}); ok {
 		n.ui.BroadcastToWorkspace(workspaceID, frame)
 	}

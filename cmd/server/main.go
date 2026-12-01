@@ -228,6 +228,8 @@ func router(h *handler.Handler, cfg config.Config) http.Handler {
 		r.Post("/tasks/{id}/start", h.StartTask)
 		r.Post("/tasks/{id}/messages", h.ReportTaskMessages)
 		r.Post("/tasks/{id}/complete", h.CompleteTask)
+		r.Get("/tasks/{id}/followup_context", h.FollowupContext)
+		r.Post("/tasks/{id}/followup_suggestions", h.ReportFollowupSuggestions)
 		r.Post("/tasks/{id}/fail", h.FailTask)
 		r.Post("/tasks/{id}/cancel-ack", h.AckTaskCancelled)
 		r.Post("/tasks/{id}/supplements/claim", h.ClaimTaskSupplements)

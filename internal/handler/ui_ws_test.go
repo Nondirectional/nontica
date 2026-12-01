@@ -53,6 +53,15 @@ type fakeNotifier struct {
 	projects               []projectResponse
 	deletedProjects        []string
 	conversations          []conversationResponse
+	followupCalls          []followupCall
+}
+
+// followupCall records one NotifyFollowupSuggestions call: the routing
+// workspace, the turn and the list pushed (12-01-chat-followup-suggestions).
+type followupCall struct {
+	workspaceID string
+	taskID      string
+	suggestions []protocol.FollowupSuggestion
 }
 
 func (f *fakeNotifier) NotifyTaskAvailable(string, string)  {}
@@ -124,6 +133,18 @@ func (f *fakeNotifier) NotifyConversationUpserted(_ string, c conversationRespon
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.conversations = append(f.conversations, c)
+}
+func (f *fakeNotifier) NotifyFollowupSuggestions(workspaceID, taskID string, suggestions []protocol.FollowupSuggestion) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.followupCalls = append(f.followupCalls, followupCall{workspaceID, taskID, suggestions})
+}
+
+// followupCallsSnapshot returns the recorded NotifyFollowupSuggestions calls.
+func (f *fakeNotifier) followupCallsSnapshot() []followupCall {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]followupCall(nil), f.followupCalls...)
 }
 
 func (f *fakeNotifier) taskCalls() int {
@@ -304,6 +325,8 @@ func newUIHandler(t *testing.T, pool *pgxpool.Pool, notifier *fakeNotifier) (*Ha
 	})
 	r.Post("/api/daemon/tasks/{id}/start", h.StartTask)
 	r.Post("/api/daemon/tasks/{id}/complete", h.CompleteTask)
+	r.Get("/api/daemon/tasks/{id}/followup_context", h.FollowupContext)
+	r.Post("/api/daemon/tasks/{id}/followup_suggestions", h.ReportFollowupSuggestions)
 	r.Post("/api/daemon/tasks/{id}/cancel-ack", h.AckTaskCancelled)
 	r.Post("/api/daemon/tasks/claim", h.ClaimTasks)
 	r.Post("/api/daemon/tasks/{id}/messages", h.ReportTaskMessages)
@@ -969,6 +992,86 @@ func TestNotifyConversationUpsertedFrameShape(t *testing.T) {
 		t.Fatalf("conversation row = %+v", row)
 	}
 	_ = pool
+}
+
+// TestNotifyFollowupSuggestionsFrameShape pins the ui:followup_suggestions
+// wire shape (12-01-chat-followup-suggestions): HubNotifier wraps the list in
+// protocol.UIFollowupSuggestionsPayload ({"task_id", "followup_suggestions":
+// [{"label", "prompt"}]}) and only the turn's workspace receives it. An
+// unwrapped or differently-keyed payload silently breaks the desktop store,
+// which reads payload.task_id and payload.followup_suggestions.
+func TestNotifyFollowupSuggestionsFrameShape(t *testing.T) {
+	hub := uiws.NewHub(slog.New(slog.NewTextHandler(io.Discard, nil)))
+	hub.SetSnapshotFunc(func(_ context.Context, _ string) ([]byte, error) {
+		return json.Marshal(protocol.Message{
+			Type:    protocol.EventUISnapshot,
+			Payload: mustMarshalRaw(protocol.UISnapshotPayload{WorkspaceID: "ws-a"}),
+		})
+	})
+	var upgraded atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r = r.WithContext(uiws.WithWorkspaceID(r.Context(), "ws-a"))
+		upgraded.Store(hub.HandleWebSocket(w, r))
+	}))
+	t.Cleanup(func() {
+		hub.Close()
+		srv.Close()
+	})
+
+	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http") + "/ws"
+	conn, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	if err != nil {
+		t.Fatalf("dial %s: %v", wsURL, err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	deadline := time.Now().Add(3 * time.Second)
+	for hub.ClientCount() == 0 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if hub.ClientCount() != 1 {
+		t.Fatalf("client count = %d, want 1", hub.ClientCount())
+	}
+
+	// The path under test: a stored list reaching the hub for its workspace.
+	notifier := NewHubNotifier(nil, hub)
+	notifier.NotifyFollowupSuggestions("ws-a", "task-1", []protocol.FollowupSuggestion{
+		{Label: "为什么", Prompt: "为什么选这个方案？"},
+		{Label: "风险", Prompt: "这个方案有哪些风险？"},
+	})
+
+	msg := mustReadWsFrame(t, conn)
+	if msg.Type == protocol.EventUISnapshot {
+		msg = mustReadWsFrame(t, conn)
+	}
+	if msg.Type != protocol.EventUIFollowupSuggestions {
+		t.Fatalf("frame type = %q, want %q", msg.Type, protocol.EventUIFollowupSuggestions)
+	}
+	// Decode the wire bytes twice: once typed (what Go consumers use) and
+	// once generic, to pin the key names the desktop store reads.
+	var payload protocol.UIFollowupSuggestionsPayload
+	if err := json.Unmarshal(msg.Payload, &payload); err != nil {
+		t.Fatalf("unmarshal payload %s: %v", msg.Payload, err)
+	}
+	if payload.TaskID != "task-1" || len(payload.FollowupSuggestions) != 2 {
+		t.Fatalf("payload = %+v", payload)
+	}
+	if payload.FollowupSuggestions[0].Label != "为什么" || payload.FollowupSuggestions[0].Prompt != "为什么选这个方案？" {
+		t.Fatalf("suggestion[0] = %+v", payload.FollowupSuggestions[0])
+	}
+	var generic map[string]json.RawMessage
+	if err := json.Unmarshal(msg.Payload, &generic); err != nil {
+		t.Fatalf("unmarshal generic payload %s: %v", msg.Payload, err)
+	}
+	if _, ok := generic["task_id"]; !ok {
+		t.Fatalf("payload lacks task_id: %s", msg.Payload)
+	}
+	var list []map[string]string
+	if err := json.Unmarshal(generic["followup_suggestions"], &list); err != nil || len(list) != 2 {
+		t.Fatalf("followup_suggestions is not an array of objects: %s (%v)", generic["followup_suggestions"], err)
+	}
+	if list[1]["label"] != "风险" || list[1]["prompt"] != "这个方案有哪些风险？" {
+		t.Fatalf("suggestion[1] = %+v", list[1])
+	}
 }
 
 // mustReadWsFrame reads and decodes one data frame from a test websocket.
