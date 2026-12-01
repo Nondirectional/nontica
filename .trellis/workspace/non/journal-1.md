@@ -817,3 +817,25 @@ Ported Multica's chat quick actions as follow-up suggestions: per-agent opt-in s
 ### Status
 
 [OK] **Completed**
+
+
+## Session 22: Server cloud deploy: docker compose prod stack + make deploy
+<!-- trellis-session: v=2 fp=b5917cf8be6c3733 -->
+
+**Date**: 2026-12-01
+**Task**: Server cloud deploy: docker compose prod stack + make deploy
+**Branch**: `main`
+
+### Summary
+
+Shipped nontica to the Debian cloud host as a 3-container compose stack (postgres:17-alpine no host port / migrate oneshot gate / server) behind the co-hosted ERP Caddy. make deploy = cross-compile → rsync → compose up → Caddy marker-section sync + reload → server-side health check (~5 s on redeploy). Verified AC1-AC3, AC5, AC6, AC2; AC7 partial (server restart → daemon auto-reconnect). Design pivots recorded in design.md §1.a: loopback publish 172.17.0.1/127.0.0.1 is unreachable from a sibling compose (docker0 linkdown + Docker 28+ per-network hairpin), so server joins non-erp-prod_default as external network and Caddy proxies nontica-server-1:8080 by name; verify_health runs on the server because the dev box's transparent proxy fake-ip DNS makes every local curl lie. Gotchas captured in backend/deployment-guidelines.md: bash $var（ UTF-8 unbound-variable bug, postgres:17-alpine missing from CN mirror (docker save multi-arch manifest from Apple Silicon), PI_CODING_AGENT_DIR must be an absolute path for isolated-HOME pi e2e. Domain nontica.nondirectional.bond (LE cert), server root@47.113.180.54, 1.6G RAM, ERP cohost.
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `5199b63` | feat(deploy): docker compose prod stack + one-command deploy |
+
+### Status
+
+[OK] **Completed**
