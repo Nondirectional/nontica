@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import {
   Badge,
@@ -36,7 +36,13 @@ import { realtimeStore } from './store/realtime'
 import { supervisorStateLabel } from './store/status-labels'
 import type { SupervisorStatus } from '../../shared/types'
 import { LogDrawer } from './components/LogDrawer'
-import { connectRealtime, switchWorkspace, workspaceWsUrl, type RealtimeClient } from './realtime/ws'
+import {
+  connectRealtime,
+  onRealtimeRedial,
+  switchWorkspace,
+  workspaceWsUrl,
+  type RealtimeClient,
+} from './realtime/ws'
 import { getApi } from './api/client'
 import { hostLabel, wsUrlFor } from '../../shared/urls'
 import type { Task } from '../../shared/protocol'
@@ -55,10 +61,12 @@ import { OnboardingPage } from './features/workspace/OnboardingPage'
  * App shell (Multica-style, design 11-29-desktop-ui-layout):
  *   [AppRail 56px] [WindowToolbar 40px]
  *                  [MainCanvas: SidebarPanel | content column]
- * Owns the single RealtimeClient per workspace: mounted once per workspace
- * selection, retargeted when the supervisor hands out a new wsUrl and
- * re-created when the user switches workspace (the socket URL carries the
- * workspace id). No workspace yet → the onboarding page replaces the canvas.
+ * Owns the single RealtimeClient per workspace. Two effects split the job
+ * (task 12-01-cold-start-persisted-workspace-init): the status effect (keyed
+ * on the supervisor's httpUrl) owns subscriptions + the first sync + the
+ * HTTP-client alignment and runs even when the selection never changes; the
+ * selection effect (keyed on workspaceId) is pure socket lifecycle. No
+ * workspace yet → the onboarding page replaces the canvas.
  */
 export default function App() {
   const [status, setStatus] = useState<SupervisorStatus | null>(null)
@@ -89,16 +97,57 @@ export default function App() {
   const view = useView()
   const sidebar = useSidebarState('nontica.sidebar.tasks')
   const clientRef = useRef<RealtimeClient | null>(null)
+  // Torn-down flag for the status effect (below). Only the status effect's
+  // ASYNC paths (getStatus / onStatus callbacks) check it — a promise that
+  // resolves after the effect was cleaned up must not touch state or dial.
+  // The selection effect dials synchronously inside its own setup, so it
+  // never consults this flag (no teardown window can exist there).
+  const closedRef = useRef(false)
   const platform = typeof navigator !== 'undefined' ? navigator.platform : undefined
 
-  // Workspace selection effect: the first snapshot decides the workspace when
-  // nothing is persisted yet (pick the first); the socket (re)connects for
-  // the selected workspace whenever status or the selection changes.
+  // Latest supervisor status for the effects below (refs, not closures, so a
+  // callback created by one effect can read a status set by another).
   const statusRef = useRef<SupervisorStatus | null>(null)
   const snapshotHandlerRef = useRef<(() => void) | null>(null)
   useEffect(() => {
     statusRef.current = status
   }, [status])
+
+  // Shared socket plumbing (task 12-01-cold-start-persisted-workspace-init).
+  // Stable callbacks reading only refs + the store singleton: both effects
+  // below call them, and neither needs to re-run when they are re-created.
+  const connectForWorkspace = useCallback((s: SupervisorStatus, wid: string): void => {
+    if (clientRef.current !== null) {
+      // Same workspace + same base URL → keep the live socket (its own
+      // status listener handles retargets); otherwise rebuild.
+      const target = workspaceWsUrl(s.wsUrl, realtimeStore)
+      if (clientRef.current.url !== target) {
+        clientRef.current.close()
+        clientRef.current = null
+      } else {
+        return
+      }
+    }
+    clientRef.current = connectRealtime(wsUrlFor(s.wsUrl, wid), realtimeStore)
+  }, [])
+
+  const sync = useCallback(
+    (s: SupervisorStatus | null): void => {
+      const wid = realtimeStore.getCurrentWorkspaceId()
+      // Align the HTTP client with the store's selection (cheap, idempotent):
+      // on a cold start with a persisted id the singleton never saw a
+      // switchWorkspace call, and every page would throw 未选择 workspace.
+      if (wid !== null && getApi().getWorkspaceId() !== wid) getApi().setWorkspaceId(wid)
+      if (s !== null && wid !== null) {
+        connectForWorkspace(s, wid)
+      } else if (clientRef.current !== null) {
+        // No workspace selected (onboarding): no workspace-scoped socket.
+        clientRef.current.close()
+        clientRef.current = null
+      }
+    },
+    [connectForWorkspace],
+  )
 
   useEffect(() => {
     let cancelled = false
@@ -152,10 +201,14 @@ export default function App() {
     }
   }, [status?.httpUrl])
 
+  // Effect C — supervisor/status wiring, keyed on httpUrl so it runs at
+  // least once even when workspaceId never changes (a cold start with a
+  // VALID persisted id used to skip every of these registrations because
+  // the old `[workspaceId]` effect was the only place doing them).
   useEffect(() => {
     let unsubscribe: (() => void) | undefined
     let cancelled = false
-    let closed = false
+    closedRef.current = false
 
     const handleSnapshot = (): void => {
       // Store bump with no selection and a known workspace: take the first
@@ -173,58 +226,64 @@ export default function App() {
     snapshotHandlerRef.current = handleSnapshot
     const offSnapshot = realtimeStore.subscribe(handleSnapshot)
 
-    const connectForWorkspace = (s: SupervisorStatus, wid: string): void => {
-      if (clientRef.current !== null) {
-        // Same workspace + same base URL → keep the live socket (its own
-        // status listener handles retargets); otherwise rebuild.
-        const target = workspaceWsUrl(s.wsUrl, realtimeStore)
-        if (clientRef.current.url !== target) {
-          clientRef.current.close()
-          clientRef.current = null
-        } else {
-          return
-        }
-      }
-      const client = connectRealtime(wsUrlFor(s.wsUrl, wid), realtimeStore)
-      if (closed) {
-        // Effect was torn down while getStatus() was in flight (StrictMode
-        // double-invoke): don't leave a client alive after close().
-        client.close()
-        return
-      }
-      clientRef.current = client
-    }
+    // Align the HTTP client right away too: the list effect's reconcile can
+    // call getApi() before any status lands.
+    const id = realtimeStore.getCurrentWorkspaceId()
+    if (id !== null && getApi().getWorkspaceId() !== id) getApi().setWorkspaceId(id)
 
-    const sync = (s: SupervisorStatus | null): void => {
-      const wid = realtimeStore.getCurrentWorkspaceId()
-      if (s !== null && wid !== null) {
-        connectForWorkspace(s, wid)
-      } else if (clientRef.current !== null) {
-        // No workspace selected (onboarding): no workspace-scoped socket.
-        clientRef.current.close()
-        clientRef.current = null
+    // Manual redial channel — REMOTE mode only. Its 重新连接 makes the
+    // supervisor re-emit the identical `remote` status, so the status edge
+    // in connectRealtime never fires; retarget to the same URL re-dials and
+    // clears the HTTP error state. Local mode is excluded on purpose:
+    // restart() there goes stopped → … → running, which the edge trigger
+    // already turns into exactly one redial — a second retarget here would
+    // kick that socket mid-handshake and flash 「无法连接」.
+    const offRedial = onRealtimeRedial(() => {
+      const s = statusRef.current
+      if (s !== null && s.mode === 'remote') {
+        clientRef.current?.retarget(workspaceWsUrl(s.wsUrl, realtimeStore))
       }
-    }
+    })
 
     void window.nontica.getStatus().then((s: SupervisorStatus) => {
-      if (cancelled || closed) return
+      if (cancelled || closedRef.current) return
+      // Torn down between dial and open (StrictMode double-invoke): the
+      // selection effect's cleanup already closed the previous client, and
+      // this sync below re-dials for the one live effect instance.
       setStatus(s)
       sync(s)
     })
     unsubscribe = window.nontica.onStatus((s: SupervisorStatus) => {
-      if (closed) return
+      if (closedRef.current) return
       setStatus(s)
       sync(s)
     })
     return () => {
       cancelled = true
-      closed = true
+      closedRef.current = true
       offSnapshot()
       unsubscribe?.()
+      offRedial()
+    }
+  }, [status?.httpUrl, sync])
+
+  // Effect B — pure socket lifecycle, keyed on the selection. No getStatus,
+  // no onStatus, no store subscription: a cold start with a valid persisted
+  // id never changes workspaceId, and dialing must not depend on it.
+  useEffect(() => {
+    const s = statusRef.current
+    if (s !== null && workspaceId !== null) {
+      connectForWorkspace(s, workspaceId)
+    } else if (clientRef.current !== null) {
+      // No workspace selected (onboarding): no workspace-scoped socket.
+      clientRef.current.close()
+      clientRef.current = null
+    }
+    return () => {
       clientRef.current?.close()
       clientRef.current = null
     }
-  }, [workspaceId])
+  }, [workspaceId, connectForWorkspace])
 
   // Replay the transcript when the selected task changes
   // (11-30-fix-task-detail-message-replay, spec hook-guidelines.md §WS client

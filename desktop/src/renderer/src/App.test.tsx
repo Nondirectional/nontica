@@ -11,12 +11,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { ConfirmProvider, ToastProvider, TooltipProvider } from '@non/ui'
 import App from './App'
+import { getApi } from './api/client'
 import { realtimeStore } from './store/realtime'
 import type { Agent, Message, Runtime, Task } from '../../shared/protocol'
 
 // Hoisted mock surface: the preload bridge (window.nontica) and the WS
 // client. App must render without a real Electron main process.
-const { bridge, connectSpies } = vi.hoisted(() => {
+const { bridge, connectSpies, redialSpies } = vi.hoisted(() => {
   const status = {
     state: 'running',
     mode: 'local',
@@ -26,7 +27,14 @@ const { bridge, connectSpies } = vi.hoisted(() => {
   }
   const noop = (): void => {}
   return {
+    redialSpies: {
+      // Effect C registers its handler here; tests capture it to drive the
+      // manual-redial channel (remote-mode 重新连接) without going through
+      // ConnectionSettings.
+      handler: null as (() => void) | null,
+    },
     bridge: {
+      status,
       getStatus: vi.fn(async () => status),
       onStatus: vi.fn((cb: (s: typeof status) => void) => {
         bridge.statusListeners.add(cb)
@@ -44,9 +52,14 @@ const { bridge, connectSpies } = vi.hoisted(() => {
       probeConnection: vi.fn(async () => ({ ok: true }) as never),
     },
     connectSpies: {
-      connectRealtime: vi.fn(() => ({
+      connectRealtime: vi.fn((url: string) => ({
+        // Real clients expose the dialed URL (realtime/ws.ts `get url()`);
+        // connectForWorkspace compares it against the current target to
+        // keep the live socket instead of rebuilding it.
+        url,
         close: vi.fn(),
         subscribe: vi.fn(),
+        retarget: vi.fn(),
       })),
       switchWorkspace: vi.fn((store: { setCurrentWorkspace: (id: string) => void }, id: string) => {
         store.setCurrentWorkspace(id)
@@ -61,7 +74,18 @@ vi.mock('./realtime/ws', () => ({
   // The switcher calls switchWorkspace (store + api client + App effect);
   // keep it a spy so the test can assert the id that was switched to.
   switchWorkspace: connectSpies.switchWorkspace,
-  // App imports only connectRealtime; other modules import the type only.
+  // Effect C registers the manual-redial channel; the factory returns the
+  // unsubscribe so StrictMode's double-invoke cannot leave a handler behind.
+  onRealtimeRedial: (handler: () => void) => {
+    redialSpies.handler = handler
+    return () => {
+      if (redialSpies.handler === handler) redialSpies.handler = null
+    }
+  },
+  requestRealtimeRedial: vi.fn(),
+  // Mirrors the real workspaceWsUrl: the workspace id rides inside the URL.
+  workspaceWsUrl: (baseUrl: string, store: { getCurrentWorkspaceId: () => string | null }) =>
+    baseUrl.replace(/\/api\/ws(\?.*)?$/, `/api/workspaces/${store.getCurrentWorkspaceId() ?? ''}/ws$1`),
 }))
 
 // The app lists workspaces once per server URL on mount (a fresh server has
@@ -76,6 +100,12 @@ beforeEach(() => {
   connectSpies.connectRealtime.mockClear()
   vi.mocked(connectSpies.connectRealtime).mockClear()
   connectSpies.switchWorkspace.mockClear()
+  // The status object is shared across tests (getStatus / onStatus return the
+  // same reference); a test that flips it to remote must not leak that into
+  // the next one.
+  bridge.status.state = 'running'
+  bridge.status.mode = 'local'
+  redialSpies.handler = null
   fetchMock = vi.fn(async () => new Response(JSON.stringify({ workspaces: [] }), { status: 200 }))
   vi.stubGlobal('fetch', fetchMock)
 })
@@ -520,6 +550,94 @@ describe('App workspaces on a fresh server', () => {
       )
     })
     expect(window.localStorage.getItem('nontica.workspace_id')).toBe('ws-other')
+  })
+})
+
+describe('App cold start with a valid persisted selection (12-01-cold-start-persisted-workspace-init)', () => {
+  beforeEach(() => {
+    // Simulate the persisted-id cold start: localStorage holds a VALID id
+    // and the server's list still contains the row. The old structure put
+    // the onStatus subscription, handleSnapshot and — crucially — the
+    // HTTP-client alignment only inside the [workspaceId] effect's closure,
+    // where the alignment ran once at mount BEFORE the list arrived and
+    // never again: the socket did connect (via the same effect's one mount
+    // run), but getApi() stayed null and the switcher's cached selection
+    // stayed null → 未选择 workspace + no re-response on re-selecting.
+    // The alignment / aria-current assertions below are the regression
+    // guards (mutation-checked: they fail on the pre-change App.tsx).
+    fetchMock.mockImplementation(async () =>
+      new Response(
+        JSON.stringify({
+          workspaces: [{ id: WID, name: 'main', created_at: '2026-11-26T10:00:00Z', updated_at: '2026-11-26T10:00:00Z' }],
+        }),
+        { status: 200 },
+      ),
+    )
+  })
+
+  it('dials the socket and aligns the HTTP client without any selection change', async () => {
+    expect(realtimeStore.getCurrentWorkspaceId()).toBe(WID) // non-null from render #1
+    renderApp()
+    await vi.waitFor(() => {
+      expect(connectSpies.connectRealtime).toHaveBeenCalledWith(
+        'ws://127.0.0.1:18080/api/workspaces/' + WID + '/ws',
+        realtimeStore,
+      )
+    })
+    // The singleton HTTP client must target the persisted workspace, or every
+    // page throws ApiError('未选择 workspace').
+    expect(getApi().getWorkspaceId()).toBe(WID)
+    // The switcher shows the persisted selection without waiting for a
+    // snapshot (getCurrentWorkspace must invalidate its startup null when
+    // the list effect upserts the row).
+    expect(screen.getByRole('button', { name: '切换 workspace' }).textContent).toContain('main')
+    fireEvent.click(screen.getByRole('button', { name: '切换 workspace' }))
+    const list = await screen.findByRole('list', { name: 'workspace 列表' })
+    const item = list.querySelector<HTMLButtonElement>(`button[data-workspace-id="${WID}"]`)
+    if (!item) throw new Error('workspace item not found')
+    expect(item).toHaveAttribute('aria-current')
+  })
+
+  it('re-selecting the persisted id is a benign no-op (no throw, selection stays)', async () => {
+    renderApp()
+    await vi.waitFor(() => {
+      expect(connectSpies.connectRealtime).toHaveBeenCalledWith(
+        'ws://127.0.0.1:18080/api/workspaces/' + WID + '/ws',
+        realtimeStore,
+      )
+    })
+    fireEvent.click(screen.getByRole('button', { name: '切换 workspace' }))
+    const list = await screen.findByRole('list', { name: 'workspace 列表' })
+    const item = list.querySelector<HTMLButtonElement>(`button[data-workspace-id="${WID}"]`)
+    if (!item) throw new Error('workspace item not found')
+    // isCurrent is true, so the switcher won't even call onSwitch — the
+    // observable outcome is what matters: same label, same id everywhere.
+    expect(item).toHaveAttribute('aria-current')
+    fireEvent.click(item)
+    expect(realtimeStore.getCurrentWorkspaceId()).toBe(WID)
+    expect(realtimeStore.getCurrentWorkspace()?.name).toBe('main')
+    expect(getApi().getWorkspaceId()).toBe(WID)
+    expect(screen.getByRole('button', { name: '切换 workspace' }).textContent).toContain('main')
+  })
+
+  it('manual redial retargets only in remote mode (local restart rides the status edge)', async () => {
+    renderApp()
+    await vi.waitFor(() => expect(connectSpies.connectRealtime).toHaveBeenCalled())
+    const client = vi.mocked(connectSpies.connectRealtime).mock.results[0].value
+    expect(redialSpies.handler).not.toBeNull()
+    // Local mode: restart() itself pushes stopped → running, which the
+    // status edge in connectRealtime turns into one redial; a retarget here
+    // would kick that socket mid-handshake (review S1).
+    redialSpies.handler?.()
+    expect(client.retarget).not.toHaveBeenCalled()
+    // Remote mode: the supervisor only re-emits the identical status, so
+    // the explicit channel is the one and only redial path.
+    bridge.status.mode = 'remote'
+    bridge.status.state = 'remote'
+    for (const cb of bridge.statusListeners) cb(bridge.status)
+    redialSpies.handler?.()
+    expect(client.retarget).toHaveBeenCalledTimes(1)
+    expect(client.retarget).toHaveBeenLastCalledWith('ws://127.0.0.1:18080/api/workspaces/' + WID + '/ws')
   })
 })
 

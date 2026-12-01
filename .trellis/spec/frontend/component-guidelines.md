@@ -194,9 +194,20 @@ The daemon persists **one row per pi delta** (`internal/agent/pi.go` forwards ev
   the socket itself.
 - **`OnboardingPage`** replaces the whole canvas while `workspacesLoaded && workspaces.length === 0`.
   One input, one button; on success `setCurrentWorkspace` + `getApi().setWorkspaceId` — `App`'s `[workspaceId]`
-  effect dials the socket. There is deliberately no workspace socket before a selection exists (the socket
+  effect (pure socket lifecycle, see below) dials the socket through `connectForWorkspace` once a status is
+  available. There is deliberately no workspace socket before a selection exists (the socket
   URL carries the id; the server has no implicit workspace, W8), so `showOnboarding` must **not** depend on
   `wsState === 'open'` — it never would be.
+- **`App`'s two-effect split (12-01-cold-start-persisted-workspace-init)**: the status effect (keyed on
+  `status?.httpUrl`) unconditionally registers `window.nontica.onStatus`, runs the first `getStatus()` +
+  `sync`, subscribes `realtimeStore`'s `handleSnapshot`, aligns `getApi().setWorkspaceId` with the persisted
+  selection, and registers `onRealtimeRedial`; the selection effect (keyed on `[workspaceId]`) is **pure
+  socket lifecycle** (`connectForWorkspace` / close). The split exists because a cold start with a VALID
+  persisted id never changes `workspaceId` — when these registrations lived inside the `[workspaceId]`
+  effect, that cold start had no socket, no status subscription, and an unaligned HTTP client (every page
+  threw `未选择 workspace`). `connectForWorkspace` / `sync` are stable component-scope callbacks reading
+  `statusRef` / `clientRef` so both effects share them; the torn-down flag (`closedRef`) lives at component
+  scope too, since the client can be created from either effect.
 - **Where the first workspace list comes from**: `App.tsx` has a one-shot effect keyed on `status?.httpUrl`
   that calls `getApi().listWorkspaces()` (`GET /api/workspaces`) and `upsertWorkspace`s every row. It is a
   single read per server URL, not polling (D2 holds); afterwards the **global** `ui:workspace` /
@@ -205,7 +216,7 @@ The daemon persists **one row per pi delta** (`internal/agent/pi.go` forwards ev
   (`setCurrentWorkspace('')`), and the **same effect** then lands the selection itself: no selection after
   reconcile + a non-empty list → `switchWorkspace(store, list[0].id)` (the first listed workspace; an empty
   list leaves the selection cleared so onboarding takes over). Do not move this back into the store-subscribed
-  `handleSnapshot` alone: that subscriber is unregistered while its own `[workspaceId]` effect re-runs, which
+  `handleSnapshot` alone: that subscriber is unregistered while its own `[status?.httpUrl]` effect re-runs, which
   is exactly the window a stale-id clear opens on a cold start — the app then sat on 「选择一个 workspace」
   with no snapshot ever arriving (no socket without a selection; bug 「每次启动都没有默认的工作区」,
   2026-11-30). `handleSnapshot` keeps the same rule as the fallback for rows that arrive later as global

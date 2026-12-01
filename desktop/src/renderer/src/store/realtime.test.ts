@@ -456,6 +456,22 @@ describe('workspaces / projects / switching', () => {
     expect(window.localStorage.getItem(WORKSPACE_STORAGE_KEY)).toBeNull()
   })
 
+  // Regression (12-01-cold-start-persisted-workspace-init): on a cold start
+  // with a persisted id the startup lookup returns null before any row
+  // exists; the list effect's upsertWorkspace must invalidate that null.
+  it('getCurrentWorkspace recomputes when the persisted row is upserted later', () => {
+    const store = new RealtimeStore()
+    store.setCurrentWorkspace(WID_A)
+    expect(store.getCurrentWorkspace()).toBeNull()
+    store.upsertWorkspace(workspace(WID_A, 'alpha'))
+    expect(store.getCurrentWorkspace()?.id).toBe(WID_A)
+    // Stable reference across an unrelated bump, or useSyncExternalStore
+    // would loop.
+    const row = store.getCurrentWorkspace()
+    store.upsertTask(task({ id: 't1' }))
+    expect(store.getCurrentWorkspace()).toBe(row)
+  })
+
   it('sortProjects is newest-first and stable', () => {
     const sorted = sortProjects([
       project('a', WID_A, '2026-11-28T00:00:00Z'),

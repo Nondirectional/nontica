@@ -178,7 +178,7 @@ export class RealtimeStore {
    * (e.g. runtimes) does not invalidate another's cached array (design §3.1:
    * stable references for unrelated updates).
    */
-  private cache = new Map<string, { rev: number; value: unknown }>()
+  private cache = new Map<string, { rev: number | readonly number[]; value: unknown }>()
   private revs = {
     tasks: 0,
     task: 0,
@@ -213,11 +213,22 @@ export class RealtimeStore {
     }
   }
 
-  private getSnapshot<T>(key: string, kind: keyof typeof this.revs, compute: () => T): T {
+  private getSnapshot<T>(
+    key: string,
+    kind: keyof typeof this.revs | readonly (keyof typeof this.revs)[],
+    compute: () => T,
+  ): T {
+    // A selector may read several collections (e.g. the current workspace
+    // depends on both the selection and the rows map). Cache hits require
+    // EVERY kind's revision to match; the stored rev mirrors that array.
+    const kinds = typeof kind === 'string' ? [kind] : kind
     const hit = this.cache.get(key)
-    if (hit && hit.rev === this.revs[kind]) return hit.value as T
+    if (hit) {
+      const revs = hit.rev
+      if (typeof revs !== 'number' && kinds.every((k, i) => revs[i] === this.revs[k])) return hit.value as T
+    }
     const value = compute()
-    this.cache.set(key, { rev: this.revs[kind], value })
+    this.cache.set(key, { rev: kinds.map((k) => this.revs[k]), value })
     return value
   }
 
@@ -323,16 +334,20 @@ export class RealtimeStore {
 
   getCurrentWorkspaceId = (): string | null => this.state.currentWorkspaceId
 
-  // Cached against the `currentWorkspace` revision, NOT `workspaces`: the row
-  // object is looked up by id, and setCurrentWorkspace bumps only
-  // `currentWorkspace`. With the `workspaces` key the cache hit returned the
-  // previous workspace after a switch, so useSyncExternalStore saw an
-  // unchanged snapshot and nothing re-rendered (switcher label, pages, all
-  // stuck on the old workspace).
+  // Cached against BOTH `currentWorkspace` and `workspaces`: setCurrentWorkspace
+  // bumps the former, upsertWorkspace (the list effect's global ui:workspace
+  // frames) bumps the latter. On a cold start with a persisted id the startup
+  // lookup returns null before any row exists; that null must be invalidated
+  // when the list effect upserts the row, or the switcher never shows the
+  // selection (task 12-01-cold-start-persisted-workspace-init).
   getCurrentWorkspace = (): Workspace | null => {
     const id = this.state.currentWorkspaceId
     if (!id) return null
-    return this.getSnapshot('currentWorkspace', 'currentWorkspace', () => this.state.workspaces.get(id) ?? null)
+    return this.getSnapshot(
+      'currentWorkspace',
+      ['currentWorkspace', 'workspaces'] as const,
+      () => this.state.workspaces.get(id) ?? null,
+    )
   }
 
   /**

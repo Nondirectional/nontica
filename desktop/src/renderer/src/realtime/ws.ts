@@ -334,23 +334,54 @@ export function connectRealtime(url: string, store: RealtimeStore, opts?: Partia
   // dialed URL, so retarget comparisons and re-dials must go through
   // workspaceWsUrl() with the store's current selection.
   let statusBaseWsUrl = url
+  // Edge-triggered redial (task 12-01-cold-start-persisted-workspace-init):
+  // re-dial only on a non-live → live transition. A running → running (or
+  // running → degraded) re-emit is NOT a redial — it used to kick the socket
+  // out of its handshake, causing a connected/disconnected churn in the
+  // server log. `liveSeen` starts false, so the FIRST live push after
+  // connect still redials once (covers the daemon-just-restarted case).
+  let liveSeen = false
   client.attachStatusChannel((status: SupervisorStatus) => {
     // The supervisor retargeted us (remote switch, port change): dial the new
     // URL instead of re-connecting to the old one.
     if (status.wsUrl !== statusBaseWsUrl) {
       statusBaseWsUrl = status.wsUrl
       client.retarget(workspaceWsUrl(status.wsUrl, store))
+      liveSeen = true
       return
     }
-    // Reconnect eagerly when the server process came back (fresh start), and
-    // when the user asks a remote client to "重新连接": the supervisor only
-    // re-emits the same URL there, so this is the one place a manual redial
-    // can come from.
-    if (status.state === 'running' || status.state === 'degraded' || status.state === 'remote') {
+    // A non-live → live transition means the server process came back
+    // (fresh start): reconnect eagerly. Manual redials go through the
+    // explicit requestRealtimeRedial() channel instead — a remote-mode
+    // 重新连接 only re-emits the identical state, so it would never trip
+    // this edge.
+    const live = status.state === 'running' || status.state === 'degraded' || status.state === 'remote'
+    if (live && !liveSeen) {
+      liveSeen = true
       client.serverChanged()
+      return
     }
+    if (!live) liveSeen = false
   })
   return client
+}
+
+// Explicit redial channel for out-of-band requests (the tray / settings
+// dialog's 「重新连接」 in remote mode, where the supervisor only re-emits
+// the identical state and the status edge above never fires). Single
+// subscriber: App is the only registrant; the registration is cancellable
+// so StrictMode's double-invoke cannot leave a stale handler behind.
+let redialHandler: (() => void) | null = null
+
+export function onRealtimeRedial(handler: () => void): () => void {
+  redialHandler = handler
+  return () => {
+    if (redialHandler === handler) redialHandler = null
+  }
+}
+
+export function requestRealtimeRedial(): void {
+  redialHandler?.()
 }
 
 /**

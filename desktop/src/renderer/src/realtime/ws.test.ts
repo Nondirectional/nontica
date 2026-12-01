@@ -3,7 +3,7 @@
 // workspace/project frames, ping/pong and server-restart reconnect.
 
 import { describe, expect, it, beforeEach, vi } from 'vitest'
-import { RealtimeClient, connectRealtime, workspaceWsUrl, type WSClientOptions } from './ws'
+import { onRealtimeRedial, RealtimeClient, connectRealtime, requestRealtimeRedial, workspaceWsUrl, type WSClientOptions } from './ws'
 import { RealtimeStore, WORKSPACE_STORAGE_KEY } from '../store/realtime'
 import {
   EventUISnapshot,
@@ -581,17 +581,55 @@ describe('status channel semantics', () => {
     return { push: (status) => listener?.(status), unsubscribed: () => unsubscribed }
   }
 
-  it('remote re-emit with the same URL redials (manual 重新连接 from the tray)', () => {
+  it('the first live push after connect redials exactly once (daemon came back)', () => {
     const env = makeEnv()
     const bridge = withBridge()
     const url = `ws://remote/api/workspaces/${WID_A}/ws`
     const client = connectRealtime(url, env.store, env.opts(url))
-    const first = FakeSocket.instances[0]
-    bridge.push({ state: 'remote', wsUrl: url })
-    expect(first.closed).toBe(true)
+    // Two identical live pushes in a row: only the non-live → live EDGE
+    // redials. Re-emitting the same state while live must NOT kick the
+    // socket out of its handshake (the 7–9ms churn this rule fixes).
+    bridge.push({ state: 'running', wsUrl: url })
+    bridge.push({ state: 'running', wsUrl: url })
+    expect(FakeSocket.instances).toHaveLength(2)
     expect(FakeSocket.instances[1].url).toBe(url)
+    // running → degraded (still live) is not an edge either.
+    bridge.push({ state: 'degraded', wsUrl: url })
+    expect(FakeSocket.instances).toHaveLength(2)
     client.close()
     expect(bridge.unsubscribed()).toBe(1)
+  })
+
+  it('a non-live push re-arms the edge: stopped → running redials once more', () => {
+    const env = makeEnv()
+    const bridge = withBridge()
+    const url = `ws://remote/api/workspaces/${WID_A}/ws`
+    const client = connectRealtime(url, env.store, env.opts(url))
+    bridge.push({ state: 'running', wsUrl: url })
+    expect(FakeSocket.instances).toHaveLength(2)
+    bridge.push({ state: 'stopped', wsUrl: url })
+    expect(FakeSocket.instances).toHaveLength(2)
+    bridge.push({ state: 'running', wsUrl: url })
+    expect(FakeSocket.instances).toHaveLength(3)
+    expect(FakeSocket.instances[2].url).toBe(url)
+    client.close()
+  })
+
+  it('requestRealtimeRedial dials through the registered handler, unsubscribe disarms it', () => {
+    const calls: string[] = []
+    const off = onRealtimeRedial(() => calls.push('dial'))
+    requestRealtimeRedial()
+    expect(calls).toEqual(['dial'])
+    off()
+    requestRealtimeRedial()
+    expect(calls).toEqual(['dial'])
+    // Re-registering replaces the single subscriber; the old unsubscribe
+    // must not clear the new handler.
+    const offB = onRealtimeRedial(() => calls.push('dial-b'))
+    off()
+    requestRealtimeRedial()
+    expect(calls).toEqual(['dial', 'dial-b'])
+    offB()
   })
 
   it('a changed base wsUrl retargets to the CURRENT workspace-scoped socket', () => {

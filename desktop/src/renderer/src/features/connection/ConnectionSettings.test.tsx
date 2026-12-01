@@ -8,11 +8,18 @@ import { ConnectionSettings } from './ConnectionSettings'
 import { ToastProvider } from '@non/ui'
 import type { PublicDesktopConfig } from '../../../../shared/types'
 
-const { getConfigMock, saveConfigMock, restartMock, probeFetchMock } = vi.hoisted(() => ({
+const { getConfigMock, saveConfigMock, restartMock, probeFetchMock, requestRealtimeRedialMock } = vi.hoisted(() => ({
   getConfigMock: vi.fn(),
   saveConfigMock: vi.fn(),
   restartMock: vi.fn(),
   probeFetchMock: vi.fn(),
+  requestRealtimeRedialMock: vi.fn(),
+}))
+
+// ConnectionSettings only touches the redial channel; everything else in
+// realtime/ws stays unmocked-but-unimported here.
+vi.mock('../../realtime/ws', () => ({
+  requestRealtimeRedial: requestRealtimeRedialMock,
 }))
 
 const baseConfig: PublicDesktopConfig = {
@@ -47,6 +54,7 @@ beforeEach(() => {
   saveConfigMock.mockReset()
   restartMock.mockReset()
   probeFetchMock.mockReset()
+  requestRealtimeRedialMock.mockReset()
   saveConfigMock.mockResolvedValue({ ...baseConfig, mode: 'remote', remote_url: 'http://10.147.17.1:8080' })
   restartMock.mockResolvedValue(undefined)
   Object.defineProperty(window, 'nontica', {
@@ -149,6 +157,24 @@ describe('ConnectionSettings', () => {
     expect(screen.getByRole('button', { name: '重新连接' })).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: '重新连接' }))
     await waitFor(() => expect(restartMock).toHaveBeenCalledTimes(1))
+    // The restart alone does nothing to a remote-mode socket (the supervisor
+    // only re-emits the identical status): the explicit redial makes App
+    // retarget the live client.
+    expect(requestRealtimeRedialMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('a failed restart does not request a redial', async () => {
+    mockBridge({ mode: 'local', remote_url: '', has_human_token: true })
+    restartMock.mockRejectedValue(new Error('restart failed'))
+    renderDialog()
+    await waitFor(() => expect(getConfigMock).toHaveBeenCalled())
+    chooseMode('远程客户端')
+    fireEvent.change(screen.getByLabelText(/server 地址/), { target: { value: 'http://10.147.17.1:8080' } })
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    await waitFor(() => expect(saveConfigMock).toHaveBeenCalledTimes(1))
+    fireEvent.click(screen.getByRole('button', { name: '重新连接' }))
+    await waitFor(() => expect(restartMock).toHaveBeenCalledTimes(1))
+    expect(requestRealtimeRedialMock).not.toHaveBeenCalled()
   })
 
   it('saveConfig returning null surfaces the failure toast (no reconnect)', async () => {

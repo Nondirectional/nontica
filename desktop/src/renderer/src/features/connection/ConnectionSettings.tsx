@@ -6,6 +6,7 @@
 import { useEffect, useState } from 'react'
 import { AppDialog, Banner, Button, FormField, Input, Select, SelectItem, useToast } from '@non/ui'
 import { probeConnection, validateRemoteUrl } from './probe-connection'
+import { requestRealtimeRedial } from '../../realtime/ws'
 import type { ProbeResult } from './probe-connection'
 import type { DesktopConfigPatch, PublicDesktopConfig } from '../../../../shared/types'
 import type { DesktopMode } from '../../../../shared/types'
@@ -102,6 +103,10 @@ export function ConnectionSettings({ open, onOpenChange }: ConnectionSettingsPro
       .then(() => {
         setSavedPatch(null)
         onOpenChange(false)
+        // The supervisor only re-emits the identical status in remote mode,
+        // so the status edge in connectRealtime never fires — ask App for an
+        // explicit redial instead (12-01-cold-start-persisted-workspace-init).
+        requestRealtimeRedial()
       })
       .catch(() => toast.error('重新连接失败'))
   }
