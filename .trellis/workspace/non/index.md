@@ -8,8 +8,8 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-1.md`
-- **Total Sessions**: 24
-- **Last Active**: 2026-12-01
+- **Total Sessions**: 25
+- **Last Active**: 2026-12-02
 <!-- @@@/auto:current-status -->
 
 ---
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-1.md` | ~887 | Active |
+| `journal-1.md` | ~909 | Active |
 <!-- @@@/auto:active-documents -->
 
 ---
@@ -29,6 +29,7 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 25 | 2026-12-02 | Drop the agent_start running status row from the transcript | `f24fe0e` | `main` |
 | 24 | 2026-12-01 | Prod conversation fixes: row-less failed turns, workspaces root for a remote runtime | `8a76688`, `0152815` | `main` |
 | 23 | 2026-12-01 | Prod deploy follow-ups: daemon on 4090D, desktop remote-mode fixes | `d53b547`, `bec4a6e` | `main` |
 | 22 | 2026-12-01 | Server cloud deploy: docker compose prod stack + make deploy | `5199b63` | `main` |

@@ -885,3 +885,25 @@ Two 'send a message and it vanishes / fails' reports against the prod server, bo
 ### Status
 
 [OK] **Completed**
+
+
+## Session 25: Drop the agent_start running status row from the transcript
+<!-- trellis-session: v=2 fp=206276ab6a63526d -->
+
+**Date**: 2026-12-02
+**Task**: Drop the agent_start running status row from the transcript
+**Branch**: `main`
+
+### Summary
+
+Fixed the meaningless「执行过程 · 共 1 条 / running」block rendered above every tool-less reply. Root cause: pi.go forwarded a status row on agent_start and, in a round without tools, all reply text goes to result (D4) so that row was the round's only activity. Backend: agent_start is now silent (the idle watchdog refreshes lastActivity per parsed record, never depended on the row); TestPiAgentStartForwardsNoMessage source-guards the branch. Frontend: status rows are an empty round's fallback in round-layout.ts — dropped once the round has any other activity OR a non-empty result; keyed on both because a tool-less reply is result, not an activity (the first design keyed on activities only and would not have fixed the screenshot). Legacy persisted rows vanish at render time, no DB migration. Windowing test fixture switched to alternating thinking/text rows (consecutive thinking deltas merge). Lesson: the pre-existing round-layout test at :155 encoded the opposite assumption (status as an ordinary activity next to a reply); when a fix's rule conflicts with an existing test, check whether the test's input shape is the bug's own shape before preserving it.
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `f24fe0e` | fix(transcript): drop the meaningless「执行过程 · 共 1 条 / running」block |
+
+### Status
+
+[OK] **Completed**
