@@ -77,6 +77,43 @@ The daemon persists **one row per pi delta** (`internal/agent/pi.go` forwards ev
   Information that no longer has a column (status label / agent / `#attempt` / created time)
   goes into the row `title` so it stays reachable on hover; `StatusDot` already renders an
   `sr-only` label, so the status text never needs to be visible inline.
+- **Multi-select row shape** (since 12-02-archive-bulk; `TaskList.tsx`, `ConversationList.tsx`): HTML
+  forbids a `<button>` inside a `<button>`, so when a list gains checkboxes the row becomes
+  `<li>` → [`<Checkbox>` when `selecting`] + the **unchanged** inner `<button aria-current
+  data-<kind>-selected>`. Never move `aria-current` / `data-task-selected` onto the `<li>` or the
+  Checkbox — the existing row tests and the selected-row styling key on the inner button. The
+  Checkbox is the kit `Checkbox` (Radix wrapper, root is a `<button>`, controlled `checked` /
+  `onCheckedChange` / `disabled`) with `aria-label="选择任务 <summary>"`; on the **active** Tabs it is
+  `disabled` for non-terminal tasks (`isTaskSelectable(task, tab)` in `task-status.ts` — the server
+  would 409 anyway, D2), on the 已归档 Tab it is always enabled. Conversations have no gate (a busy
+  conversation is the server's 409 and the bulk loop reports it as 跳过).
+- **`useBulkSelection` + `BulkActionBar`** (`features/shared/bulk-selection.tsx`): one hook per list
+  (`{mode, selected: ReadonlySet<K>, enter, exit, toggle, selectAll(ids), clear, isSelected}`; the Set
+  is copy-on-write so `isSelected`/`selected` are stable references) and one bar (`Checkbox` 全选 →
+  「已选 n 项」 → `Button` 「归档 (n)」/「恢复 (n)」 disabled at 0 or while busy → `IconButton` 退出多选;
+  testids `bulk-action-bar` / `bulk-select-all` / `bulk-action` / `bulk-cancel`). The 多选 toggle is an
+  `IconButton` with `aria-pressed` beside 新建 in **both** `SidebarPanel.actions` and
+  `SidebarCollapsedBar.actions`; the `selecting` flag is owned by the page (`App` for tasks,
+  `ConversationsPage`) and the Set by the list. **Switching Tabs exits multi-select** (`bulk.exit()` +
+  the guarded `onToggleSelecting()` in `onValueChange`), because the action label differs per Tab
+  (归档 vs 恢复) and a stale Set would act on rows the user can no longer see.
+- **Radix Tabs fires `onValueChange` TWICE per pointer click** (`@radix-ui/react-tabs` 1.2.x: the
+  Trigger's `mousedown` handler calls `focus()` first — automatic activation → `onValueChange` — then
+  activates itself → second `onValueChange`). With React batching both run before a re-render, so any
+  side effect beyond `setState` executes twice against the **same stale closure**: an `onToggleSelecting()`
+  flip-flops back and the mode "revives". This reproduces in a real browser, not only in jsdom.
+  Rule: a Tabs `onValueChange` that does more than set state must be idempotent — both lists keep a
+  `lastFilterRef = useRef(filter)` and `return` early when `next === lastFilterRef.current` before
+  running side effects (`TaskList.tsx`, `ConversationList.tsx`). A test that enters multi-select, ticks a
+  row and switches Tab must assert the bar is gone (it would fail without the guard).
+- **Archived Tab** is a separate data source, not a filter over the store (archived rows are not in the
+  store — `state-management.md` §Archived rows): `useArchivedTasks` / `useArchivedConversations`
+  REST pages with 「正在加载…」 / `EmptyState` 「没有已归档的任务」/「没有已归档的对话」. Labels: task Tabs
+  全部/进行中/已完成/失败/已取消/已归档, conversation Tabs 活跃/已归档. Toast copy: full success
+  「已归档 n 条」/「已恢复 n 条」, partial 「归档 n 条，跳过 m 条」/「恢复 n 条，跳过 m 条」. Archive is
+  initiated **only** from the list (no per-row or detail-pane archive button, D8); `TaskDetail` shows a
+  `Banner` 「该任务已归档」 (`data-testid="task-archived-banner"`) with 取消 disabled as the CLI-archive
+  defence path.
 
 ## Settings forms: one create / edit dialog, diff-only PATCH (`features/agents/AgentDialog.tsx`)
 

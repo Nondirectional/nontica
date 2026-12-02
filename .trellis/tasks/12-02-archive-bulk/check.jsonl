@@ -1,0 +1,5 @@
+{"file": ".trellis/tasks/12-02-archive-bulk/prd.md", "reason": "AC1–AC11 are the acceptance oracle; D2 (terminal-only 409), D4 (archived rows not in snapshot), D6 (no batch endpoint), D8 (selection cleared iff selected ∈ archived set) are the behaviours to verify against code"}
+{"file": ".trellis/tasks/12-02-archive-bulk/design.md", "reason": "§3 tri-state archived semantics with DIFFERENT defaults (tasks: unset=all, conversations: unset=active) — verify both regression tests exist; §4 idempotent 204 and restore-404-on-unarchived; §6.2 store rules; §8 compatibility (old desktop keeps working)"}
+{"file": ".trellis/spec/backend/index.md", "reason": "§Quality Check full gate list to re-run at review time"}
+{"file": ".trellis/spec/frontend/index.md", "reason": "§Quality Check: pnpm -C desktop typecheck (0 errors), test, build (.cjs main/preload); UI copy Simplified Chinese; no new ipcRenderer usage"}
+{"file": ".trellis/spec/backend/database-guidelines.md", "reason": "Verify migration 013 up/down pair parses under sqlc, the narg cast pattern is used, and no FK was added (convention: application-level relationships)"}

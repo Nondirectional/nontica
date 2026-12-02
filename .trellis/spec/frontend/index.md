@@ -8,6 +8,7 @@
 - [ ] Touching the main process (supervisor / IPC / tray)? Read [Directory Structure](./directory-structure.md) §Process boundary and §Security baseline — `sandbox: true` + `contextIsolation: true` are non-negotiable
 - [ ] Changing how the desktop reaches the server (`bind_addr`, `mode`, `remote_url`, URLs, probes, CSP)? Read [Directory Structure](./directory-structure.md) §Server address + the CSP bullet — every local dial goes through `connectableHost`; `connect-src` is open by scheme and locked by `csp.test.ts`
 - [ ] Touching task/runtime data? Read [State Management](./state-management.md) — WS events are the only source of truth, HTTP polling is forbidden (D2)
+- [ ] Adding archive / restore, a 已归档 Tab, multi-select rows, or a Tabs `onValueChange` with side effects? Read [State Management](./state-management.md) §Archived rows (archived frames leave the active maps; archived rows are Tab-local REST state) and [Component Guidelines](./component-guidelines.md) §Styling rules → multi-select row shape, `useBulkSelection`/`BulkActionBar`, and the Radix Tabs double-`onValueChange` guard
 - [ ] Adding a UI control? Read [Component Guidelines](./component-guidelines.md) — `@non/ui` first, business widgets live under `features/`
 - [ ] Writing any hook or async effect? Read [Hook Guidelines](./hook-guidelines.md) — `useSyncExternalStore` selectors must be stable
 - [ ] Read [Type Safety](./type-safety.md) — `shared/protocol.ts` mirrors the Go wire types; drift is a bug

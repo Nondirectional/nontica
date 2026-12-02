@@ -20,7 +20,7 @@ Generated code lives in `pkg/db/generated/` and is **committed**. Run `make sqlc
 
 ## Migrations
 
-- File naming: `NNN_short_name.up.sql` + matching `.down.sql`. Applied so far: `001_init`, `002_agent_capabilities` (adds `agent.instruction / skills / mcp / mcp_enabled`), `008_workspace_project` (workspace / project two-level entities; see the FK note below), `011_agent_extensions_inherit_pi` (adds `agent.extensions_inherit_pi`; `012_followup_suggestions` (adds `agent.followup_suggestions BOOLEAN NOT NULL DEFAULT false`, and `task.followup_suggestions JSONB` + `task.followup_suggestions_at TIMESTAMPTZ`; NULL vs `[]` on the JSONB column is the distinction "never generated" vs "generated, nothing suggested").
+- File naming: `NNN_short_name.up.sql` + matching `.down.sql`. Applied so far: `001_init`, `002_agent_capabilities` (adds `agent.instruction / skills / mcp / mcp_enabled`), `008_workspace_project` (workspace / project two-level entities; see the FK note below), `011_agent_extensions_inherit_pi` (adds `agent.extensions_inherit_pi`; `012_followup_suggestions` (adds `agent.followup_suggestions BOOLEAN NOT NULL DEFAULT false`, and `task.followup_suggestions JSONB` + `task.followup_suggestions_at TIMESTAMPTZ`; NULL vs `[]` on the JSONB column is the distinction "never generated" vs "generated, nothing suggested"), `013_task_archive` (adds `task.archived_at TIMESTAMPTZ` + index `task_archived_idx ON task (workspace_id, archived_at DESC)`; see §Archive layer below).
 - `sqlc.yaml` points `schema` at the **directory** `pkg/db/migrations` (relative path only — sqlc appends it to the config's directory, an absolute path doubles). sqlc v1.31 reads every `*.sql` in order **including the `.down.sql` files**; `DROP COLUMN IF EXISTS` on a column the up file just added parses fine, so keep up/down pairs side by side and never add a down statement sqlc cannot parse (e.g. `DROP TABLE` of a table later files reference).
 - `make migrate` / `make migrate-down` wrap `go run ./cmd/migrate`. Applied versions are recorded in `schema_migrations(version, applied_at)`.
 - **No foreign keys** between domain tables (inherited from Multica). Relationships are application-level; `ON DELETE CASCADE` is therefore unavailable, so cleanup code must delete children explicitly (`task_message`, `task_supplement` before `task`).
@@ -156,6 +156,58 @@ Callers that read the agent row by task (`NotifyRetryQueued`, `ClaimTasks`'s ret
 - `ListTasks` takes `sqlc.narg('hide_conversations')::boolean` (PRD D10): `ui:snapshot` and `GET /tasks` default to `true` (chat turns are hidden from the task list); `include_conversations=1` / `task list --all` pass `false`. Any new `ListTasks` call site must decide explicitly — the zero value of `pgtype.Bool{}` means **not** hidden.
 - Transcript replay (`GET /conversations/{id}/messages`) is **tail-first** (since 11-30-fix-conversation-replay-truncation): it walks `ListConversationTasksDesc` (`ORDER BY created_at DESC, id DESC`) newest-wards and fills the row cap `conversationReplayLimit = 5000` from the LATEST turn backwards with `ListTaskMessagesDesc` (`sqlc.narg('after_seq')::int4` — see the gotcha table — plus `LIMIT @max_rows`), overfetching by one row to detect truncation without an extra probe. The buffer is reversed before responding: tasks old→new, each task's messages seq ascending — the fill direction flipped, the wire order did not. When older rows exist beyond the cap, `truncated: true` + `next_after = "<task_id>:<seq>"` name the **earliest delivered row**; `?after=` pages strictly **older-wards** (the cursor task is located by position in the DESC list, not by created_at — same-millisecond turns would replay twice). The old head-first fill answered the OLDEST window, so a >5000-row conversation silently dropped the newest turns the user was reading — the exact bug this fixed.
 - **Follow-up suggestion storage** (since `12-01-chat-followup-suggestions`): `task.followup_suggestions` JSONB (`[{"label","prompt"}]`, max 3) + `task.followup_suggestions_at`. Written ONLY by the daemon report endpoint through `SetTaskFollowupSuggestions` — its `WHERE id=@id AND conversation_id IS NOT NULL AND status='completed'` is the CAS that guarantees no non-completed or non-conversation row ever carries suggestions; zero rows → 409, and the handler never distinguishes "unknown id" from "not eligible" (no existence leak on a daemon endpoint). Repeat reports overwrite (latest wins) and re-broadcast; there is no history and no human-API write path. `agent.followup_suggestions` is FK-free per-agent state read at claim time; turning it off never deletes stored rows (R1d).
+
+---
+
+### Archive layer: soft delete for `task` and `conversation` (since 12-02-archive-bulk)
+
+Both lists hide rows the user no longer wants to see by setting `archived_at = now()`; nothing is ever deleted. `conversation.archived_at` arrived with `009_conversation`, `task.archived_at` with `013_task_archive`. **Issue has no archive** (its `open → done` workflow is the equivalent; `DeleteIssue` stays a hard delete).
+
+Signatures (`pkg/db/queries/task.sql`, `conversation.sql`):
+
+```sql
+-- name: ArchiveTask :one
+UPDATE task SET archived_at = now()
+WHERE id = @id AND archived_at IS NULL AND status IN ('completed', 'failed', 'cancelled')
+RETURNING *;
+-- name: RestoreTask :one
+UPDATE task SET archived_at = NULL WHERE id = @id AND archived_at IS NOT NULL RETURNING *;
+-- name: RestoreConversation :one
+UPDATE conversation SET archived_at = NULL, updated_at = now() WHERE id = @id AND archived_at IS NOT NULL RETURNING *;
+```
+
+Contracts:
+- **Terminal-only archive for tasks.** The `status IN (…)` predicate is the atomic guard: the handler pre-checks the loaded row (`loadTaskInWorkspace` → 409 `task is not terminal; cancel it first` before touching the DB), and if the status changed between that load and the UPDATE the predicate makes the UPDATE return no row. The handler maps `pgx.ErrNoRows` to **204** when the loaded row was already archived (idempotent, **no push**) and to the **same 409** otherwise. Never rely on the handler check alone — a queued task can be claimed between the two statements. `RestoreTask` / `RestoreConversation` have no status guard (any archived row is restorable).
+- **Restore on an unarchived row = 404, not 200.** `RestoreX :one` returns no row and the client cannot distinguish "not archived" from "nothing to restore"; the desktop only offers restore on rows it loaded from the archived Tab, so this is a double-click race at worst. The bulk loop (`Promise.allSettled`) counts it as a skipped entry.
+- `RestoreConversation` bumps `updated_at` so the row re-enters the active list at the top (`ORDER BY updated_at DESC`). `RestoreTask` does not bump anything — the task list is `created_at DESC`.
+- **Tri-state `archived` list filter, and the unset default differs per table.** Both `ListTasks` and `ListConversations` take `sqlc.narg('archived')::boolean` (sqlc generates `pgtype.Bool`; fill with `pgtype.Bool{Bool: v, Valid: true}`). The shared handler helper `parseTriStateBool(r, name) (*bool, error)` (`internal/handler/handler.go`) accepts `1|true` / `0|false`, returns `(nil, nil)` when absent and `"<name> must be 1 or 0"` otherwise (handler → 400).
+
+| `archived` | `ListTasks` | `ListConversations` |
+|---|---|---|
+| unset / NULL | **all rows** (CLI `task list` keeps listing archived rows) | **active only** (today's behaviour preserved) |
+| `false` | active only | active only |
+| `true` | archived only, `ORDER BY archived_at DESC` | archived only, `ORDER BY archived_at DESC` |
+
+  SQL shape: `AND (sqlc.narg('archived')::boolean IS NULL OR (archived_at IS NOT NULL) = sqlc.narg('archived')::boolean)` and `ORDER BY CASE WHEN sqlc.narg('archived')::boolean IS TRUE THEN archived_at END DESC NULLS LAST, created_at DESC` (tasks; conversations tie-break on `updated_at DESC, id`). Conversations add the explicit unset branch `(sqlc.narg('archived')::boolean IS NULL AND archived_at IS NULL) OR (… IS NOT NULL AND (archived_at IS NOT NULL) = …)`. The asymmetry is deliberate: the task side had no archive before 013 so "all" is the compatible default; the conversation side always hid archived rows so "active" is. Any new `ListTasks` / `ListConversations` call site must set `Archived` explicitly (same rule as `hide_conversations`: the zero `pgtype.Bool{}` means **unset**, i.e. all rows / active rows respectively).
+- `ui:snapshot` lists tasks with `Archived: pgtype.Bool{Bool: false, Valid: true}` (`internal/handler/ui_ws.go`) — the snapshot carries **active rows only** (D4); archived rows are fetched lazily over REST by the desktop 已归档 Tab. `CountActiveConversationsByAgent` and `ConversationHasActiveTask` are untouched (they already filter on `archived_at IS NULL` / task status).
+
+Tests (`internal/handler/task_archive_test.go`, `conversation_test.go`, `ui_ws_test.go`; all DB-skip without `DATABASE_URL`): `TestTaskArchiveAndRestore` (204 + one `ui:task` frame with `archived=true` / `archived_at` set; running → 409 exact message, no frame; second archive → 204, no second frame; restore → 200 `archived=false` + frame; restore unarchived → 404), `TestArchiveTaskSQLStatusPredicate` (a direct `q.ArchiveTask` on a queued row returns `pgx.ErrNoRows`), `TestListTasksArchivedFilter` (two archived rows come back `archived_at DESC`; unset → all; `archived=0` → active; `archived=maybe` → 400), `TestSnapshotExcludesArchivedTasks`, `TestConversationRestoreAndList` (two archived rows, DESC order asserted, `archived=0` excludes them).
+
+Wrong vs correct:
+
+```go
+// WRONG: check-then-update without a status predicate — a queued task claimed by the
+// scheduler between the load and the UPDATE gets archived while running.
+if !isTerminal(task.Status) { writeError(w, 409, ...) }
+q.ArchiveTask(ctx, id) // WHERE id=@id AND archived_at IS NULL  ← no status guard
+
+// CORRECT: same handler flow, but the UPDATE carries the guard and ErrNoRows is classified.
+updated, err := q.ArchiveTask(ctx, id) // WHERE … AND status IN (terminal)
+if errors.Is(err, pgx.ErrNoRows) {
+    if task.ArchivedAt.Valid { w.WriteHeader(204); return } // idempotent, no push
+    writeError(w, 409, "task is not terminal; cancel it first"); return
+}
+```
 
 ---
 
