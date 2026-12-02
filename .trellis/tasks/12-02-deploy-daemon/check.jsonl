@@ -1,0 +1,2 @@
+{"file": ".trellis/spec/backend/deployment-guidelines.md", "reason": "Verify deploy-daemon follows the same rules: ${var}（ escaping, gate before compile, backup keep-5, health check with retry window, ROLLBACK=previous parity"}
+{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "Verify the script uses reset-failed + systemctl --user restart and never autostart enable"}

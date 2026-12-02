@@ -9,7 +9,7 @@ export DATABASE_URL
 export DAEMON_TOKEN
 export PORT
 
-.PHONY: build build-cli build-server build-migrate build-desktop desktop-dev desktop-dist test lint sqlc migrate migrate-down dev-up dev-down run-server fmt vet deploy-setup deploy
+.PHONY: build build-cli build-server build-migrate build-desktop desktop-dev desktop-dist test lint sqlc migrate migrate-down dev-up dev-down run-server fmt vet deploy-setup deploy deploy-daemon
 
 ## build: compile every package
 build:
@@ -93,3 +93,8 @@ deploy-setup:
 ## 交叉编译（含 go PATH 自愈）由 scripts/deploy.sh 完成，本目标只做转发，不重复编译
 deploy:
 	./scripts/deploy.sh deploy
+
+## deploy-daemon: 交叉编译 cmd/nontica → 上传 DAEMON_HOST → sha256 校验 → 备份 → restart → 等 daemon registered
+## 目标机从 deploy/.deploy.local 的 DAEMON_HOST 读取；回滚：ROLLBACK=previous make deploy-daemon
+deploy-daemon:
+	./scripts/deploy.sh deploy-daemon

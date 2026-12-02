@@ -9,15 +9,21 @@
 #   setup-remote    首次初始化：在服务器上生成 /opt/nontica/.env
 #                   （POSTGRES_PASSWORD / DAEMON_TOKEN / HUMAN_TOKEN 用 openssl rand -hex 32，
 #                    NONTICA_HOST 为你的域名；chmod 600；只回显一次，请立刻保存）
+#   deploy-daemon   交叉编译 runtime daemon（cmd/nontica，linux/amd64）并滚动升级到 DAEMON_HOST：
+#                   上传为 nontica.new → sha256 校验 → 备份旧二进制（保留 5 份）→ mv 换入
+#                   → systemctl --user reset-failed + restart → 等待 journal 出现 daemon registered。
+#                   回滚：ROLLBACK=previous ./scripts/deploy.sh deploy-daemon
 #
 # 环境变量：
 #   ROLLBACK        =previous 时走回滚：跳过编译与 rsync，把远端最新的
 #                   bin/backup-*/ 二进制拷回 bin/ 再 up（迁移只前滚，不自动 down）
+#                   （deploy-daemon 同理：跳过编译与上传，恢复最新的 nontica.bak-*）
 #   NONTICA_HOST    setup-remote 的对外域名；未设置则交互式询问
 #   NONTICA_WORKSPACES_ROOT  setup-remote 写进 .env 的 workspaces 根（runtime daemon 机器上的
 #                    ~/.nontica/workspaces 绝对路径）；未设置则交互式询问
 #   DEPLOY_HOST     从 deploy/.deploy.local 读取（gitignored；样例
 #                   deploy/.deploy.local.example）
+#   DAEMON_HOST     同上，deploy-daemon 的目标机（runtime daemon，如 non@10.100.1.32）
 #
 # 远端布局：/opt/nontica/{Dockerfile,docker-compose.prod.yml,.env.example,
 #           Caddyfile.nontica,bin/{nontica-server,nontica-migrate,backup-*/},
@@ -45,7 +51,11 @@ warn()  { echo "$(color '1;33' '⚠') $*" >&2; }
 die()   { echo "$(color '1;31' '✘') $*" >&2; exit 1; }
 need()  { command -v "$1" >/dev/null 2>&1 || die "缺少命令 $1（检查 PATH）"; }
 
-usage() { sed -n '2,26p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
+# 头注释块（第 2 行起、到首个非注释行之前）就是 --help 文本，按前缀计算范围，
+# 加行不用手调 sed 区间。空行写成单独一个 `#`。
+usage() {
+  awk 'NR == 1 { next } !/^#/ { exit } { sub(/^# ?/, ""); print }' "${BASH_SOURCE[0]}"
+}
 
 # ---- 公共 ----------------------------------------------------------
 
@@ -55,6 +65,16 @@ deploy_host() {
   local h
   h="$(grep -E '^DEPLOY_HOST=' "$DEPLOY_LOCAL" | head -1 | cut -d= -f2- | tr -d '[:space:]')"
   [ -n "$h" ] || die "$DEPLOY_LOCAL 中没有 DEPLOY_HOST=root@<server>"
+  printf '%s' "$h"
+}
+
+# deploy-daemon 的目标机：deploy/.deploy.local 里的一行 DAEMON_HOST=<user>@<host>（runtime
+# daemon 机器，systemd user unit nontica-daemon.service）。缺值在编译前就失败（同 .env 门禁）。
+daemon_host() {
+  [ -f "$DEPLOY_LOCAL" ] || die "DAEMON_HOST 未设置：请在 deploy/.deploy.local 中添加 DAEMON_HOST=<user>@<host>（runtime daemon 机器，例如 non@10.100.1.32）"
+  local h
+  h="$(grep -E '^DAEMON_HOST=' "$DEPLOY_LOCAL" | head -1 | cut -d= -f2- | tr -d '[:space:]')"
+  [ -n "$h" ] || die "DAEMON_HOST 未设置：请在 deploy/.deploy.local 中添加 DAEMON_HOST=<user>@<host>（runtime daemon 机器，例如 non@10.100.1.32）"
   printf '%s' "$h"
 }
 
@@ -314,6 +334,184 @@ REMOTE_RB
   ok "回滚完成。注意：数据结构只前滚不回退（需要的话手动 migrate -down，见 deploy/prod/README.md）"
 }
 
+# ---- deploy-daemon（runtime daemon 升级）----------------------------
+
+DAEMON_UNIT=nontica-daemon.service
+DAEMON_SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=10)
+
+# 等待 daemon 重新注册：unit 先要 active，然后 60s 内 journalctl 里要出现本次重启之后的
+# `daemon registered` / `daemon re-registered`（probeBackend 先跑，注册行晚于进程启动，
+# 所以不能只看 active）。每次轮询一次 ssh 同时取回 active 状态与注册行。
+wait_daemon_registered() {
+  local host="$1" restart_epoch="$2" state line out deadline ssh_failures=0
+  info "等待 ${DAEMON_UNIT} 重新注册（最多 60s）"
+  deadline=$((SECONDS + 60))
+  while ((SECONDS < deadline)); do
+    out="$(ssh "${DAEMON_SSH_OPTS[@]}" "$host" bash -s -- "$restart_epoch" <<'REMOTE_POLL'
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+state="$(systemctl --user is-active nontica-daemon.service 2>/dev/null || true)"
+line="$(journalctl --user -u nontica-daemon --since "@$1" --no-pager -o cat 2>/dev/null | grep -E 'msg="daemon (re-)?registered"' | tail -n 1)"
+printf 'state=%s\n' "$state"
+printf 'line=%s\n' "$line"
+REMOTE_POLL
+)" || true
+    state="$(printf '%s\n' "$out" | sed -n 's/^state=//p')"
+    line="$(printf '%s\n' "$out" | sed -n 's/^line=//p')"
+    if [ -z "$out" ]; then
+      # ssh 整体失败（网络/密钥）时 out 为空；不提示会静默等满 60s
+      ssh_failures=$((ssh_failures + 1))
+      warn "ssh $host 失败，重试中（${ssh_failures}/3）"
+      if [ "$ssh_failures" -ge 3 ]; then
+        die "连续 3 次无法连接 ${host}；daemon 状态未知。回滚：ROLLBACK=previous ./scripts/deploy.sh deploy-daemon"
+      fi
+    else
+      ssh_failures=0
+    fi
+    if [ "$state" = active ] && [ -n "$line" ]; then
+      ok "daemon 已注册：$line"
+      return 0
+    fi
+    sleep 2
+  done
+  warn "60s 内未等到 ${DAEMON_UNIT} 重新注册（state=${state:-unknown}）"
+  info "最近 20 行 journal："
+  ssh "${DAEMON_SSH_OPTS[@]}" "$host" 'export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"; journalctl --user -u nontica-daemon -n 20 --no-pager -o cat' >&2 \
+    || warn "无法拉取 $host 的 journal"
+  die "daemon 升级后未注册。回滚：ROLLBACK=previous ./scripts/deploy.sh deploy-daemon"
+}
+
+# 远端：校验 sha256 → 备份旧二进制（保留 5 份）→ mv 换入 → reset-failed + restart。
+# stdout 最后一行是 restart_epoch=<epoch>，供本地解析。引号 heredoc，本地不展开任何东西。
+# 返回非 0 时上游 die；远端 stderr 原样透传。
+daemon_swap_remote() {
+  local host="$1" sha="$2" ts="$3"
+  ssh "${DAEMON_SSH_OPTS[@]}" "$host" bash -s -- "$sha" "$ts" <<'REMOTE_SWAP'
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+set -euo pipefail
+sha_expected="$1"
+ts="$2"
+cd ~/.local/bin
+actual="$(sha256sum nontica.new | awk '{print $1}')"
+if [ "$actual" != "$sha_expected" ]; then
+  echo "sha256 mismatch: expected $sha_expected got $actual" >&2
+  exit 3
+fi
+if [ -f nontica ]; then
+  cp -p nontica "nontica.bak-$ts"
+  echo "已备份 → nontica.bak-$ts"
+fi
+mv -f nontica.new nontica
+chmod +x nontica
+# 备份轮转：按文件名升序（ts 是 %Y%m%d-%H%M%S，字典序=时间序；不用 ls -t，同一秒内
+# 做的备份 mtime 不可区分）。保留最新 5 份 = 删掉升序列表里除最后 5 个以外的头部。
+# 用 set -- 而不是 head -n -5（BSD head 不支持负数）；bash 3.2 / sh 均可。
+set -- nontica.bak-*
+[ -e "$1" ] || shift
+while [ "$#" -gt 5 ]; do
+  rm -f -- "$1"
+  echo "已清理旧备份 → $1"
+  shift
+done
+echo "swapped=1"
+systemctl --user reset-failed nontica-daemon.service || true
+systemctl --user restart nontica-daemon.service
+# epoch 在 restart 返回之后取：旧进程若恰有 in-flight 的 reregister() 在被 SIGTERM 前打出
+# `daemon re-registered`，不会落进 --since 窗口（journalctl --since 边界包含）
+restart_epoch="$(date +%s)"
+echo "restart_epoch=$restart_epoch"
+REMOTE_SWAP
+}
+
+cmd_deploy_daemon() {
+  local host; host="$(daemon_host)"
+  need ssh; need scp; need shasum
+  if [ "${ROLLBACK:-}" = "previous" ]; then
+    rollback_daemon "$host"
+    return
+  fi
+  heal_go_path
+
+  local ts bin_dir bin sha out restart_epoch
+  ts="$(date +%Y%m%d-%H%M%S)"
+  bin_dir="$DIST"
+  bin="$DIST/nontica"
+
+  # 1. 交叉编译（与 server 二进制同一配方）
+  info "交叉编译 runtime daemon → $bin_dir/"
+  mkdir -p "$bin_dir"
+  CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags='-s -w' -o "$bin" ./cmd/nontica
+
+  # 2. 本地 sha256（macOS 自带 shasum，不依赖 sha256sum）
+  sha="$(shasum -a 256 "$bin" | awk '{print $1}')"
+  info "本地 sha256：$sha"
+
+  # 3. 上传为临时名 + 远端校验/备份/换入/重启（一次 ssh）
+  info "上传 → $host:~/.local/bin/nontica.new"
+  ssh "${DAEMON_SSH_OPTS[@]}" "$host" 'mkdir -p ~/.local/bin' \
+    || die "无法连接 $host 或创建 ~/.local/bin（检查 DAEMON_HOST 与 ssh 密钥）"
+  scp "${DAEMON_SSH_OPTS[@]}" "$bin" "$host:.local/bin/nontica.new" \
+    || die "上传失败 → $host:.local/bin/nontica.new"
+  info "远端校验 sha256 → 备份旧二进制 → 换入 → restart ${DAEMON_UNIT}"
+  out="$(daemon_swap_remote "$host" "$sha" "$ts")" || true
+  restart_epoch="$(printf '%s\n' "$out" | sed -n 's/^restart_epoch=//p')"
+  if [ -z "$restart_epoch" ]; then
+    printf '%s\n' "$out" >&2
+    if printf '%s\n' "$out" | grep -q '^swapped=1$'; then
+      # 二进制已换入、服务未重启（典型：unit 不存在，从未 autostart enable）。
+      # shellcheck disable=SC2088  # 路径在远端主机上，~ 不应在此展开
+      die "~/.local/bin/nontica 已替换但 ${DAEMON_UNIT} 未能重启（见上方 systemctl 报错）。回滚：ROLLBACK=previous ./scripts/deploy.sh deploy-daemon"
+    fi
+    die "远端换入失败（上方为远端输出；nontica.new 已留在远端，修复后重跑）"
+  fi
+  printf '%s\n' "$out" | grep -v -e '^restart_epoch=' -e '^swapped=1$' || true
+
+  # 4. 健康验证：active + 本次重启后出现 daemon registered
+  wait_daemon_registered "$host" "$restart_epoch"
+
+  ok "runtime daemon 升级完成：$host ~/.local/bin/nontica（sha256 ${sha:0:12}…，备份 nontica.bak-${ts}）"
+  echo
+  echo "  看日志   : ssh $host journalctl --user -u nontica-daemon -n 50 --no-pager -o cat"
+  echo "  回滚     : ROLLBACK=previous ./scripts/deploy.sh deploy-daemon"
+}
+
+# ROLLBACK=previous：恢复远端最新的 nontica.bak-*（拷贝而非移走，可再次回滚）
+rollback_daemon() {
+  local host="$1" out restart_epoch restored_sha
+  info "ROLLBACK=previous：跳过编译与上传，恢复远端最新的 nontica.bak-*"
+  out="$(ssh "${DAEMON_SSH_OPTS[@]}" "$host" bash -s <<'REMOTE_ROLLBACK'
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+set -euo pipefail
+cd ~/.local/bin
+# 按文件名取最新（字典序=时间序；同秒内 mtime 不可区分，不用 ls -t）
+latest="$(ls -1 nontica.bak-* 2>/dev/null | tail -n 1 || true)"
+if [ -z "$latest" ]; then
+  echo "没有可回滚的备份（~/.local/bin/nontica.bak-*）" >&2
+  exit 3
+fi
+echo "回滚源：~/.local/bin/$latest"
+# 与升级路径同一原子换入：直接 cp 覆盖正在运行的二进制会 ETXTBSY（Text file busy），
+# 这正是回滚最常见的场景——新进程活着但没注册成功。
+cp -p "$latest" nontica.tmp
+chmod +x nontica.tmp
+mv -f nontica.tmp nontica
+echo "restored_sha=$(sha256sum nontica | awk '{print $1}')"
+systemctl --user reset-failed nontica-daemon.service || true
+systemctl --user restart nontica-daemon.service
+restart_epoch="$(date +%s)"
+echo "restart_epoch=$restart_epoch"
+REMOTE_ROLLBACK
+)" || { printf '%s\n' "$out" >&2; die "回滚失败（上方为远端输出）"; }
+  restart_epoch="$(printf '%s\n' "$out" | sed -n 's/^restart_epoch=//p')"
+  if [ -z "$restart_epoch" ]; then
+    printf '%s\n' "$out" >&2
+    die "回滚失败（远端没有返回 restart_epoch）"
+  fi
+  printf '%s\n' "$out" | grep -v -e '^restart_epoch=' || true
+  restored_sha="$(printf '%s\n' "$out" | sed -n 's/^restored_sha=//p')"
+  wait_daemon_registered "$host" "$restart_epoch"
+  ok "回滚完成：$host ~/.local/bin/nontica（sha256 ${restored_sha:0:12}…，源 $(printf '%s\n' "$out" | sed -n 's/^回滚源：//p')）"
+}
+
 # ---- 入口 ----------------------------------------------------------
 
 main() {
@@ -322,6 +520,7 @@ main() {
   case "$cmd" in
     setup-remote)   cmd_setup_remote "$@" ;;
     deploy)         cmd_deploy "$@" ;;
+    deploy-daemon)  cmd_deploy_daemon "$@" ;;
     -h|--help|help) usage ;;
     *)              die "未知命令：${cmd}（--help 查看用法）" ;;
   esac

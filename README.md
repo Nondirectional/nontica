@@ -60,6 +60,8 @@ mkdir -p ~/.nontica && cp /tmp/nontica.yaml ~/.nontica/config.yaml
 ./bin/nontica daemon autostart start                                   # 仅 systemd：现在就拉起（之后 kill -9 也会自动重启）
 ./bin/nontica daemon autostart status --json                           # present / enabled / managed / mechanism / location / command
 ./bin/nontica daemon autostart disable                                 # 卸载注册；不会停止正在运行的 daemon
+# 升级 daemon（已用 autostart 常驻的 linux 机器）：make deploy-daemon —— 编译 → 上传 DAEMON_HOST → 备份 → restart → 等 daemon registered
+# 回滚：ROLLBACK=previous make deploy-daemon。升级不要重跑 autostart enable（会重写 unit 的 PATH）
 
 # 终端 3：提交任务（先有 workspace 和 project，任务才有所属的目录）
 ./bin/nontica workspace create personal

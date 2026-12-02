@@ -1,3 +1,6 @@
 # deploy/.deploy.local —— 部署目标（真实文件已被 .gitignore 忽略，绝不入库）。
 # 一行：DEPLOY_HOST=root@<你的服务器IP>。scripts/deploy.sh 与 make deploy 均从这里读取目标。
 DEPLOY_HOST=root@<your-server-ip>
+# runtime daemon 机器（systemd user unit nontica-daemon.service），`make deploy-daemon` 的目标。
+# 缺省时 make deploy-daemon 会在编译前直接报错。
+DAEMON_HOST=<user>@<runtime-host>
