@@ -72,6 +72,7 @@ func run() error {
 	}
 
 	go startRuntimeSweeper(ctx, h, cfg)
+	go startAutoRunScheduler(ctx, h)
 
 	serverErr := make(chan error, 1)
 	go func() {
