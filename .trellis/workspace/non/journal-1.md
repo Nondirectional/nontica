@@ -1006,3 +1006,46 @@ Conversation agent gained list_projects / update_project / delete_project in the
 ### Next Steps
 
 - .trellis/tasks/12-02-idle-auto-run is in planning (unrelated, untouched this session)
+
+## 2026-12-02 · 闲时自动推进 issue（auto-run）— 12-02-idle-auto-run
+
+### Summary
+
+Workspace 级闲时窗口 + issue 显式 `auto_run` 开关：server 每 30s 在配置时区下判定闲时，按 `created_at` 升序为 `auto_run=true AND status='open'` 的 issue 入队 `source='auto'` 的 run，在途自动 run 数低于 `max_in_flight`（1–10，缺省 2）才补；daemon 对 `source='auto'` 的任务追加「无人值守」简报段。实现修正了两处设计：入队事务内用 CAS 把 issue 推到 `in_progress` 作为调度器去重（否则两个 tick 之间会重复入队，claim 期的 `advanceIssueOnStart` 退化为静默 no-op），并补上状态机缺口 `in_progress → open`（要求无活跃 run，否则 409）——失败 run 停在 `in_progress` 的 issue 由此「还回队列」，下个窗口再跑。reviewer 抓到的 blocker（入队后不发 `ui:issue` 帧，桌面一直显示「待处理」）、`max_in_flight` 缺省 Go=1/TS=2 不一致、down 迁移在有 auto 行时必失败、TS `isIdleAt` 对坏时区 fail-open 等均已修复并补测试。
+
+### Main Changes
+
+- pkg/db: migration 014（`issue.auto_run`、`workspace.auto_run_config` JSONB、`task_source_check` 加 'auto'；down 在存在 auto task 时 RAISE）；sqlc `ListOpenAutoRunIssues` / `CountActiveAutoRunTasks` / `ListWorkspacesWithAutoRun`，`UpdateWorkspace` 的 `set_auto_run_config` CASE 整体替换
+- internal/handler: autorun.go（`AutoRunConfig` / 严格 `validateAutoRunConfig` / `IsIdleAt` / `EnqueueAutoRun` / `AutoRunTick`）；issue.go 抽 `enqueueIssueRun` + `issueRunParams.AdvanceIssue`，提交后 `ui:task` + `ui:issue`；task.go 抽 `resolveAgentForTaskCtx`；workspace.go PATCH `auto_run_config`
+- internal/service: `humanIssueTransitions` 加 in_progress→open
+- cmd/server: autorun_scheduler.go（`runAutoRunTick(ctx, h, now)` 可注入时间）
+- internal/protocol + daemon: `ClaimedTask.Source`（omitempty，老 daemon 忽略）→ `taskBriefUnattended`
+- cmd/nontica: `issue update --auto-run|--no-auto-run [--title][--description]`，list/show AUTO 标记；`workspace show` 打印配置
+- desktop: `lib/autoRun.ts`（`isIdleAt` / `nextBoundary` / `normaliseAutoRunConfig`，Intl hourCycle h23 按配置时区）、`useNow(30_000)`、`features/autorun/IdleAutoRunDialog.tsx`（WorkspaceSwitcher 入口，徽标按表单态每 30s 刷新）、issue 列表/详情「自动推进」开关、`issueActions` 加「还回队列」
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `844e799` | chore(task): archive 12-02-idle-auto-run |
+| `d8230a1` | docs: idle auto-run contract in spec, README, task artifacts |
+| `e30e123` | feat(desktop): idle auto-run settings dialog, issue auto-run toggle, in_progress → open action |
+| `fc3b379` | feat(cli): issue update --auto-run, AUTO marker; workspace show prints auto_run_config |
+| `441114d` | feat(daemon): unattended brief paragraph for source=auto tasks |
+| `c768e84` | feat(server): idle auto-run scheduler — 30s tick, per-workspace in-flight throttle |
+| `b07c6ca` | feat(api): idle auto-run — issue auto_run flag, workspace auto_run_config, migration 014 |
+
+### Testing
+
+- [OK] go build / vet / golangci-lint 0 issues；`go test -race -count=1 ./...` 10 包 ok（新增 handler 7 个 DB 测试 + 45 纯单元、daemon 简报测试、service 转移测试；跨 GOOS vet）
+- [OK] desktop tsc 0 errors；vitest 48 files / 652 passed / 7 skipped（autoRun 12、IdleAutoRunDialog 8、WorkspaceSwitcher 3、useNow 3、issue 开关/动作各 +）
+
+### Status
+
+[OK] **Completed** — 7 commits on main，任务已归档（`archive/2026-12/12-02-idle-auto-run`）
+
+### Next Steps
+
+- 未做的 nit：WorkspaceSwitcher 裸 `<button>` → `@non/ui` IconButton；`issue.go` 中文错误文案
+- 若要「窗口结束取消 queued 自动 run」，是 PRD 明确 Out of Scope，需新任务
+
