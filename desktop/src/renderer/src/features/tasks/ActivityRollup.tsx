@@ -5,14 +5,18 @@
 // one-line summary and expands (Disclosure) to its full content: thinking /
 // text → pre-wrap full text, tool → INPUT/OUTPUT detail (JsonView / output
 // pre / 已截断 / 无结果 / 无调用 badges, migrated from the old ToolRow).
-// Errors never enter this list (they render below the result, outside the
-// window — AC4).
+// Consecutive same-tool calls arrive pre-grouped by layoutRounds as ONE
+// `tool_group` row (12-02-group-consecutive-tool-calls):「bash ×3  ls -la ·
+// rg foo · cat bar.ts」, expanding to the member `ActivityRow`s (each keeps
+// its own Disclosure + INPUT/OUTPUT). A group with a member still waiting for
+// its result starts expanded (D5). Errors never enter this list (they render
+// below the result, outside the window — AC4).
 
 import { memo, useState } from 'react'
 import { Badge, Button, Disclosure, IconBrain, IconChat, IconInfo, IconPipeline, JsonView } from '@non/ui'
 import type { Message } from '../../../../shared/protocol'
 import { truncate } from './pair-tool-calls'
-import type { Activity } from './round-layout'
+import type { Activity, ToolActivity } from './round-layout'
 
 /** Collapsed state shows only the newest N activity rows. */
 export const ACTIVITY_WINDOW = 15
@@ -30,6 +34,7 @@ export function summarizeForList(content: string): string {
 const ICONS = {
   thinking: IconBrain,
   tool: IconPipeline,
+  tool_group: IconPipeline,
   text: IconChat,
   status: IconInfo,
 } as const
@@ -70,16 +75,24 @@ const ActivityRow = memo(function ActivityRow({ activity }: ActivityRowProps) {
   const [open, setOpen] = useState(false)
   const Icon = ICONS[activity.kind]
 
+  if (activity.kind === 'tool_group') {
+    return <ToolGroupRow activity={activity} Icon={Icon} />
+  }
+
   let summary: string
   switch (activity.kind) {
     case 'tool':
       summary = activity.summary
       break
     case 'status':
+    case 'thinking':
+    case 'text':
       summary = summarizeForList(activity.content)
       break
-    default:
-      summary = summarizeForList(activity.content)
+    default: {
+      const _exhaustive: never = activity
+      return _exhaustive
+    }
   }
 
   return (
@@ -107,6 +120,74 @@ const ActivityRow = memo(function ActivityRow({ activity }: ActivityRowProps) {
     </li>
   )
 })
+
+interface ToolGroupRowProps {
+  activity: Extract<Activity, { kind: 'tool_group' }>
+  Icon: typeof IconPipeline
+}
+
+/**
+ * One collapsed run of consecutive same-tool calls. Uncontrolled Disclosure
+ * with `defaultOpen` =「a member has no result yet」(D5). The `<li>` is keyed
+ * by ActivityRollup on `activity.id` (the first member's id), so across
+ * messages changes — layoutRounds rebuilds every activity object — React
+ * keeps this DOM node and the user's manual open/closed choice survives the
+ * stream; the fresh defaultOpen only applies on a real (re)mount.
+ */
+const ToolGroupRow = memo(function ToolGroupRow({ activity, Icon }: ToolGroupRowProps) {
+  const { tool, tools } = activity
+  const name = tool !== null && tool !== '' ? tool : '工具调用'
+  // Each member summary is already "tool arg" (toolCallSummary): strip the
+  // leading tool name so the line reads「bash ×3  ls -la · rg foo」, not
+  //「bash ×3  bash ls · bash rg」. Members without an argument contribute
+  // nothing — an all-argless run shows just the name and the ×N badge.
+  const parts = tools.map((t) => stripToolName(t.summary, t.tool)).filter((p) => p !== '')
+  const summary = truncate(parts.join(' · '), 60)
+  const pending = tools.some((t) => t.result === null)
+
+  return (
+    <li className="py-0.5" data-activity="tool_group">
+      <Disclosure
+        defaultOpen={pending}
+        variant="plain"
+        summary={
+          <span className="flex min-w-0 items-center gap-2">
+            <Icon size={14} className="shrink-0 text-fg-subtle" />
+            <span className="shrink-0 text-xs text-fg-muted">{name}</span>
+            <Badge variant="neutral">×{tools.length}</Badge>
+            {summary !== '' ? <span className="min-w-0 truncate text-xs text-fg-muted">{summary}</span> : null}
+            <GroupBadges tools={tools} />
+          </span>
+        }
+      >
+        <ol className="flex flex-col">
+          {tools.map((t) => (
+            <ActivityRow key={t.id} activity={t} />
+          ))}
+        </ol>
+      </Disclosure>
+    </li>
+  )
+})
+
+/** `bash ls -la` + `bash` → `ls -la`; a summary without the prefix is returned as is. */
+function stripToolName(summary: string, tool: string | null): string {
+  if (tool === null || tool === '') return summary
+  if (summary === tool) return ''
+  return summary.startsWith(`${tool} `) ? summary.slice(tool.length + 1) : summary
+}
+
+/** Group-level roll-up of the member badges: any truncated output → 已截断, any missing result → 无结果. */
+function GroupBadges({ tools }: { tools: ToolActivity[] }) {
+  const truncated = tools.some((t) => t.result?.output_truncated === true)
+  const pending = tools.some((t) => t.result === null)
+  return (
+    <span className="flex shrink-0 items-center gap-1">
+      {truncated ? <Badge variant="warning">已截断</Badge> : null}
+      {pending ? <Badge variant="neutral">无结果</Badge> : null}
+    </span>
+  )
+}
 
 function ToolBadges({ use, result }: { use: Message | null; result: Message | null }) {
   return (

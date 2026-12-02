@@ -231,6 +231,139 @@ describe('layoutRounds status fallback', () => {
   })
 })
 
+// 12-02-group-consecutive-tool-calls: a run of ≥2 CONSECUTIVE tool
+// activities with the same tool name collapses into one tool_group; text /
+// thinking / status separate runs, a single call stays a plain tool row.
+describe('layoutRounds tool grouping', () => {
+  function use(tool: string | null, callId: string, input: Record<string, string>): Message {
+    return msg({ type: 'tool_use', tool, call_id: callId, input })
+  }
+
+  function groupsOf(round: RoundSegment): Array<{ tool: string | null; length: number }> {
+    return round.activities
+      .filter((a): a is Extract<typeof a, { kind: 'tool_group' }> => a.kind === 'tool_group')
+      .map((g) => ({ tool: g.tool, length: g.tools.length }))
+  }
+
+  it('groups three consecutive same-tool calls into one tool_group (AC1)', () => {
+    const rounds = layoutRounds([use('bash', 'c1', { command: 'ls' }), use('bash', 'c2', { command: 'rg foo' }), use('bash', 'c3', { command: 'cat bar.ts' })])
+    expect(acts(rounds[0])).toEqual(['tool_group'])
+    expect(groupsOf(rounds[0])).toEqual([{ tool: 'bash', length: 3 }])
+    const group = rounds[0].activities[0]
+    if (group.kind === 'tool_group') {
+      // id = first member's id (= its call_id, see the stable-key test below); members are the original tool activities.
+      expect(group.id).toBe('c1')
+      expect(group.tools.map((t) => t.kind)).toEqual(['tool', 'tool', 'tool'])
+      expect(group.tools.map((t) => t.summary)).toEqual(['bash ls', 'bash rg foo', 'bash cat bar.ts'])
+    }
+  })
+
+  it('does not merge across a different tool name (AC1)', () => {
+    const rounds = layoutRounds([use('bash', 'c1', { command: 'a' }), use('read', 'c2', { path: '/f' }), use('bash', 'c3', { command: 'b' })])
+    expect(acts(rounds[0])).toEqual(['tool', 'tool', 'tool'])
+  })
+
+  it('does not merge across intermediate text (AC1)', () => {
+    const rounds = layoutRounds([use('bash', 'c1', { command: 'a' }), msg({ type: 'text', content: '中间说明' }), use('bash', 'c2', { command: 'b' })])
+    expect(acts(rounds[0])).toEqual(['tool', 'text', 'tool'])
+  })
+
+  it('keeps a single call as a plain tool row — no ×1 (AC1, D2a)', () => {
+    const rounds = layoutRounds([use('bash', 'c1', { command: 'a' })])
+    expect(acts(rounds[0])).toEqual(['tool'])
+  })
+
+  it('yields one group per run: [read a, read b, bash c, bash d] → read group + bash group (AC1)', () => {
+    const rounds = layoutRounds([
+      use('read', 'c1', { path: '/a' }),
+      use('read', 'c2', { path: '/b' }),
+      use('bash', 'c3', { command: 'c' }),
+      use('bash', 'c4', { command: 'd' }),
+    ])
+    expect(acts(rounds[0])).toEqual(['tool_group', 'tool_group'])
+    expect(groupsOf(rounds[0])).toEqual([
+      { tool: 'read', length: 2 },
+      { tool: 'bash', length: 2 },
+    ])
+  })
+
+  it('a dropped status row does not split a run (AC2)', () => {
+    // The round owns real work, so the status row is dropped; grouping runs
+    // AFTER the drop, so the two bash calls are still consecutive.
+    const rounds = layoutRounds([use('bash', 'c1', { command: 'a' }), msg({ type: 'status', content: 'running' }), use('bash', 'c2', { command: 'b' })])
+    expect(acts(rounds[0])).toEqual(['tool_group'])
+    expect(groupsOf(rounds[0])).toEqual([{ tool: 'bash', length: 2 }])
+  })
+
+  it('a kept status row (empty round) is a separator, not a group member', () => {
+    // Only status rows → no real work → they are kept and stay plain rows.
+    const rounds = layoutRounds([msg({ type: 'status', content: 'running' }), msg({ type: 'status', content: 'still running' })])
+    expect(acts(rounds[0])).toEqual(['status', 'status'])
+  })
+
+  it('leaves the result anchor untouched: [bash a, bash b, text 回复] → group + result (AC3)', () => {
+    const rounds = layoutRounds([use('bash', 'c1', { command: 'a' }), use('bash', 'c2', { command: 'b' }), msg({ type: 'text', content: '回复' })])
+    expect(acts(rounds[0])).toEqual(['tool_group'])
+    expect(rounds[0].activities).toHaveLength(1)
+    expect(rounds[0].result).toBe('回复')
+    expect(rounds[0].resultRange?.firstSeq).toBe(3)
+  })
+
+  it('groups two calls whose tool name is missing (both null count as equal)', () => {
+    const rounds = layoutRounds([use(null, 'c1', { command: 'a' }), use(null, 'c2', { command: 'b' })])
+    expect(acts(rounds[0])).toEqual(['tool_group'])
+    expect(groupsOf(rounds[0])).toEqual([{ tool: null, length: 2 }])
+  })
+
+  it('pairs a result-first tool call before grouping (order-free pairing still applies)', () => {
+    const rounds = layoutRounds([
+      msg({ type: 'tool_result', tool: 'bash', call_id: 'c2', output: 'b-out' }),
+      use('bash', 'c1', { command: 'a' }),
+      use('bash', 'c2', { command: 'b' }),
+    ])
+    expect(acts(rounds[0])).toEqual(['tool_group'])
+    const group = rounds[0].activities[0]
+    if (group.kind === 'tool_group') {
+      // Stream order of first appearance: c2 (result-first), then c1, then
+      // c2's use fills the existing slot — two members, c2 keeps its result.
+      expect(group.tools.map((t) => t.use?.call_id)).toEqual(['c2', 'c1'])
+      expect(group.tools[0].result?.output).toBe('b-out')
+    }
+  })
+
+  it('keys a tool row by call_id so a result-first arrival never flips its id (stable React key)', () => {
+    // tool_result lands BEFORE tool_use: at this point the row's only id source is the result row.
+    const before = layoutRounds([msg({ type: 'tool_result', tool: 'bash', call_id: 'c9', output: 'out' })])
+    expect(acts(before[0])).toEqual(['tool'])
+    expect(before[0].activities[0].id).toBe('c9')
+
+    // The tool_use arrives (a NEW message id): the row id and therefore the
+    // group's id must stay put, or the keyed <li> remounts and the user's
+    // open/closed choice on the group is lost mid-stream.
+    const after = layoutRounds([
+      msg({ type: 'tool_result', tool: 'bash', call_id: 'c9', output: 'out' }),
+      use('bash', 'c8', { command: 'first' }),
+      use('bash', 'c9', { command: 'second' }),
+    ])
+    expect(after[0].activities[0].id).toBe('c9')
+    expect(after[0].activities[0].kind).toBe('tool_group')
+
+    // Rows without a call_id fall back to the message id, use first.
+    const bareUse1 = msg({ type: 'tool_use', tool: 'bash', input: { command: 'x' } })
+    const bareUse2 = msg({ type: 'tool_use', tool: 'bash', input: { command: 'y' } })
+    const bare = layoutRounds([bareUse1, bareUse2])
+    expect(bare[0].activities.map((a) => a.id)).toEqual([bareUse1.id])
+    if (bare[0].activities[0].kind === 'tool_group') expect(bare[0].activities[0].tools.map((t) => t.id)).toEqual([bareUse1.id, bareUse2.id])
+  })
+
+  it('does not group across rounds (a user message opens a new round)', () => {
+    const rounds = layoutRounds([use('bash', 'c1', { command: 'a' }), msg({ type: 'user', content: 'next' }), use('bash', 'c2', { command: 'b' })])
+    expect(rounds).toHaveLength(2)
+    expect(acts(rounds[0])).toEqual(['tool'])
+    expect(acts(rounds[1])).toEqual(['tool'])
+  })
+})
+
 describe('promptOnlySegment', () => {
   it('synthesizes one user-only round for the queued-turn fallback', () => {
     const rounds = promptOnlySegment('第三题')

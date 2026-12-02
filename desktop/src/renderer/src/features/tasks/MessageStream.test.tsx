@@ -288,3 +288,151 @@ describe('MessageStream transcript rendering', () => {
     expect(activity?.textContent).toContain('行 500')
   })
 })
+
+// 12-02-group-consecutive-tool-calls: consecutive same-tool calls collapse to
+// ONE「bash ×N  a · b · c」row that expands to the per-call ActivityRows.
+describe('MessageStream tool grouping', () => {
+  function bash(callId: string, command: string, output?: string): Message[] {
+    const rows = [msg({ type: 'tool_use', tool: 'bash', call_id: callId, input: { command } })]
+    if (output !== undefined) rows.push(msg({ type: 'tool_result', tool: 'bash', call_id: callId, output }))
+    return rows
+  }
+
+  function listRows(container: HTMLElement): Element[] {
+    // DIRECT children of the activity list only — a closed <details> keeps
+    // its member tool rows in the DOM, so a nested query would over-count.
+    return [...container.querySelectorAll('[data-activity-list] > ol > [data-activity]')]
+  }
+
+  it('collapses three bash calls into one group row with ×3 and the three summaries (AC4)', () => {
+    pushMessages('t-render', [
+      msg({ type: 'user', content: 'q' }),
+      ...bash('c1', 'ls -la', 'a'),
+      ...bash('c2', 'rg foo', 'b'),
+      ...bash('c3', 'cat bar.ts', 'c'),
+    ])
+    const { container } = render(<MessageStream taskId="t-render" />)
+    const groups = container.querySelectorAll('[data-activity="tool_group"]')
+    expect(groups).toHaveLength(1)
+    const group = groups[0] as HTMLElement
+    expect(group.textContent).toContain('bash')
+    expect(group.textContent).toContain('×3')
+    expect(group.textContent).toContain('ls -la')
+    expect(group.textContent).toContain('rg foo')
+    expect(group.textContent).toContain('cat bar.ts')
+    // Collapsed summary line: icon + name + badge + ONE truncated span
+    // reading「ls -la · rg foo · cat bar.ts」— the leading tool name is NOT
+    // repeated per member.
+    const summary = group.querySelector('summary span.truncate')
+    expect(summary?.textContent).toBe('ls -la · rg foo · cat bar.ts')
+    // Closed: members are in the DOM but inside a non-open <details>.
+    const details = group.querySelector(':scope > details')
+    expect(details?.hasAttribute('open')).toBe(false)
+
+    // Expand the group → exactly three tool rows.
+    fireEvent.click(group.querySelector('summary') as HTMLElement)
+    expect(details?.hasAttribute('open')).toBe(true)
+    const members = group.querySelectorAll(':scope > details > div > ol > [data-activity="tool"]')
+    expect(members).toHaveLength(3)
+
+    // Each member keeps its own Disclosure + INPUT/OUTPUT detail.
+    fireEvent.click(members[1].querySelector('summary') as HTMLElement)
+    expect(members[1].textContent).toContain('OUTPUT')
+    expect(members[1].textContent).toContain('rg foo')
+    expect(members[1].textContent).toContain('b')
+  })
+
+  it('a fully resolved group starts closed, a group with a pending member starts open (AC6)', () => {
+    pushMessages('t-done', [msg({ type: 'user', content: 'q' }), ...bash('c1', 'ls', 'a'), ...bash('c2', 'pwd', '/tmp')])
+    const { container, unmount } = render(<MessageStream taskId="t-done" />)
+    expect(container.querySelector('[data-activity="tool_group"] > details')?.hasAttribute('open')).toBe(false)
+    unmount()
+
+    pushMessages('t-pending', [msg({ type: 'user', content: 'q' }), ...bash('c1', 'ls', 'a'), ...bash('c2', 'sleep 9')])
+    const second = render(<MessageStream taskId="t-pending" />)
+    const pending = second.container.querySelector('[data-activity="tool_group"]')
+    expect(pending?.querySelector(':scope > details')?.hasAttribute('open')).toBe(true)
+    // Group-level badge roll-up: a member without result → 无结果 on the group row.
+    expect(pending?.querySelector('summary')?.textContent).toContain('无结果')
+    expect(second.container.querySelectorAll('[data-activity-list] > ol > [data-activity="tool_group"]')).toHaveLength(1)
+  })
+
+  it('rolls 已截断 up to the group row when any member output is truncated', () => {
+    pushMessages('t-render', [
+      msg({ type: 'user', content: 'q' }),
+      ...bash('c1', 'ls', 'a'),
+      msg({ type: 'tool_use', tool: 'bash', call_id: 'c2', input: { command: 'cat big.log' } }),
+      msg({ type: 'tool_result', tool: 'bash', call_id: 'c2', output: 'partial…', output_truncated: true }),
+    ])
+    const { container } = render(<MessageStream taskId="t-render" />)
+    expect(container.querySelector('[data-activity="tool_group"] > details > summary')?.textContent).toContain('已截断')
+  })
+
+  it('shows only the name and ×N when no member has an argument (no dangling · separator)', () => {
+    pushMessages('t-render', [
+      msg({ type: 'user', content: 'q' }),
+      ...bash('c1', '', 'a'),
+      ...bash('c2', '', 'b'),
+    ])
+    const { container } = render(<MessageStream taskId="t-render" />)
+    const summary = container.querySelector('[data-activity="tool_group"] > details > summary')
+    expect(summary?.textContent).toContain('×2')
+    expect(summary?.textContent).not.toContain('·')
+    // No empty truncating span either: badge is the last text-bearing child before the roll-up badges.
+    expect(summary?.querySelectorAll('span.truncate')).toHaveLength(0)
+  })
+
+  it('counts groups, not members, towards the 15-row window (AC5)', () => {
+    // 16 INDEPENDENT pairs of bash calls. Pairs must be separated by a
+    // non-tool activity or they would merge into ONE ×32 run (that IS the
+    // rule — 32 consecutive bash calls are a single group); a thinking row
+    // is the separator. The header therefore counts 16 groups + 16 thinking
+    // rows = 32 activities, NOT the 32 member tool calls + 16 = 48 that the
+    // ungrouped layout would show, and the collapsed window holds exactly
+    // ACTIVITY_WINDOW direct rows.
+    const messages: Message[] = [msg({ type: 'user', content: 'q' })]
+    for (let i = 1; i <= 16; i++) {
+      messages.push(msg({ type: 'thinking', content: `想 ${i}` }), ...bash(`g${i}a`, `ls ${i}a`, 'x'), ...bash(`g${i}b`, `cat ${i}b`, 'y'))
+    }
+    pushMessages('t-render', messages)
+    const { container } = render(<MessageStream taskId="t-render" />)
+    const direct = listRows(container)
+    expect(direct).toHaveLength(ACTIVITY_WINDOW)
+    const header = container.querySelector('[data-activity-list]')?.textContent ?? ''
+    expect(header).toContain('共 32 条')
+    expect(header).toContain('展开全部')
+    // The window's newest 15 rows alternate thinking / group, so 15 direct
+    // rows = 7 thinking + 8 groups (the older 8 thinking + 8 groups are
+    // hidden) — and the nested member rows (closed <details>) are NOT
+    // counted, which is the point of AC5.
+    expect(direct.filter((r) => r.getAttribute('data-activity') === 'tool_group')).toHaveLength(8)
+    expect(direct.filter((r) => r.getAttribute('data-activity') === 'thinking')).toHaveLength(7)
+    expect(direct.every((r) => r.getAttribute('data-activity') !== 'tool')).toBe(true)
+    // Only the 8 in-window groups mount their members (8 × 2 = 16 member
+    // rows, inside closed <details>); the hidden groups are not rendered.
+    expect(container.querySelectorAll('[data-activity="tool"]').length).toBe(16)
+
+    fireEvent.click(screen.getByRole('button', { name: '展开全部' }))
+    expect(listRows(container)).toHaveLength(32)
+    expect(listRows(container).filter((r) => r.getAttribute('data-activity') === 'tool_group')).toHaveLength(16)
+    fireEvent.click(screen.getByRole('button', { name: '收起' }))
+    expect(listRows(container)).toHaveLength(ACTIVITY_WINDOW)
+  })
+
+  it('merges 32 consecutive bash calls into ONE group (the rule, not 16 groups)', () => {
+    // The literal AC5 fixture「16 组 bash ×2 = 32 tool rows」without any
+    // separator is a single consecutive run — one ×32 group, header 共 1 条.
+    const messages: Message[] = [msg({ type: 'user', content: 'q' })]
+    for (let i = 1; i <= 16; i++) {
+      messages.push(...bash(`g${i}a`, `ls ${i}a`, 'x'), ...bash(`g${i}b`, `cat ${i}b`, 'y'))
+    }
+    pushMessages('t-render', messages)
+    const { container } = render(<MessageStream taskId="t-render" />)
+    expect(container.querySelectorAll('[data-activity="tool_group"]')).toHaveLength(1)
+    expect(container.querySelector('[data-activity="tool_group"] > details > summary')?.textContent).toContain('×32')
+    expect(container.querySelector('[data-activity-list]')?.textContent).toContain('共 1 条')
+    expect(container.querySelector('[data-activity="tool_group"] > details > summary span.truncate')?.textContent).toBe(
+      'ls 1a · cat 1b · ls 2a · cat 2b · ls 3a · cat 3b · ls 4a · c…',
+    )
+  })
+})

@@ -29,6 +29,16 @@
 //     text/thinking merge (unlike groupTurns's hard system separator).
 // Because the anchor needs the round's LAST tool position, items are bucketed
 // per round first, then folded — a single pass cannot see the future.
+//
+// Consecutive same-tool calls collapse into ONE `tool_group` row
+// (12-02-group-consecutive-tool-calls): a run of ≥2 adjacent `tool`
+// activities with an equal `tool` name becomes a single `tool_group` (id =
+// first member's id, `tools` = the run); a run of exactly 1 stays a plain
+// `tool` (no ×1). Any non-tool activity (text / thinking / status) is a
+// separator, and different tool names never merge. The grouping runs AFTER
+// the status drop so a dropped status row cannot split a run, and it only
+// re-groups the activity list — `result` / `errors` / the lastToolIndex
+// anchor are computed before it and stay untouched.
 
 import type { Message } from '../../../../shared/protocol'
 import { pairToolCalls, toolCallSummary } from './pair-tool-calls'
@@ -46,8 +56,19 @@ export interface TurnRange {
 export type Activity =
   | { kind: 'thinking'; id: string; content: string; range: TurnRange }
   | { kind: 'text'; id: string; content: string; range: TurnRange }
-  | { kind: 'tool'; id: string; tool: string | null; summary: string; use: Message | null; result: Message | null }
+  | ToolActivity
+  | { kind: 'tool_group'; id: string; tool: string | null; tools: ToolActivity[] }
   | { kind: 'status'; id: string; content: string; range: TurnRange }
+
+/** One paired tool call (a `tool_use` / `tool_result` pair, either half may be missing). */
+export interface ToolActivity {
+  kind: 'tool'
+  id: string
+  tool: string | null
+  summary: string
+  use: Message | null
+  result: Message | null
+}
 
 /** An error row, rendered below the result block outside the window. */
 export interface RoundError {
@@ -134,7 +155,11 @@ export function layoutRounds(messages: Message[]): RoundSegment[] {
           const tool = item.use?.tool ?? item.result?.tool ?? null
           round.activities.push({
             kind: 'tool',
-            id: item.use?.id ?? item.result?.id ?? '',
+            // Pairing key first: a tool_result can arrive BEFORE its tool_use
+            // (pairToolCalls fills `use` later), and the row's React key must
+            // not flip with arrival order — a tool_group keyed on its first
+            // member would otherwise remount and lose the user's open state.
+            id: item.use?.call_id ?? item.result?.call_id ?? item.use?.id ?? item.result?.id ?? '',
             tool,
             summary: toolCallSummary(tool, item.use?.input),
             use: item.use,
@@ -199,9 +224,46 @@ export function layoutRounds(messages: Message[]): RoundSegment[] {
       const drop = new Set(statusIndices)
       round.activities = round.activities.filter((_, i) => !drop.has(i))
     }
+    // Group consecutive same-tool runs LAST, after the status drop: a dropped
+    // status row must not split what is really a consecutive run (AC2).
+    round.activities = groupConsecutiveTools(round.activities)
     current = null
   }
   return rounds
+}
+
+/**
+ * Collapse every run of ≥2 CONSECUTIVE `tool` activities whose `tool` name
+ * is equal (both null counts as equal) into ONE `tool_group`. Stable single
+ * pass: a run of exactly 1 stays a plain `tool` (no ×1, D2a); any non-tool
+ * activity and a different tool name both end the current run. Grouping is
+ * by tool NAME only — `read ×3` says more than「工具 ×3」(D2), and all tools
+ * are treated alike (D3).
+ */
+export function groupConsecutiveTools(activities: Activity[]): Activity[] {
+  const out: Activity[] = []
+  let run: ToolActivity[] = []
+  const flush = (): void => {
+    if (run.length >= 2) {
+      out.push({ kind: 'tool_group', id: run[0].id, tool: run[0].tool, tools: run })
+    } else if (run.length === 1) {
+      out.push(run[0])
+    }
+    run = []
+  }
+  for (const activity of activities) {
+    if (activity.kind !== 'tool') {
+      flush()
+      out.push(activity)
+      continue
+    }
+    if (run.length > 0 && run[run.length - 1].tool !== activity.tool) {
+      flush()
+    }
+    run.push(activity)
+  }
+  flush()
+  return out
 }
 
 /**
