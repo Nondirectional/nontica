@@ -664,6 +664,7 @@ func (d *Daemon) handleTask(ctx context.Context, task protocol.ClaimedTask) {
 		conversation: task.ConversationID != "",
 		issueTools:   issueToolsEnabled,
 		projectless:  task.ConversationID != "" && task.ProjectID == "",
+		unattended:   task.Source == "auto",
 	})
 	if err != nil {
 		taskLog.Error("write task prompt files failed", "error", err)

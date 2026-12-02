@@ -16,6 +16,11 @@ import (
 // context files or whether the cwd is a git repository at all.
 const taskBriefHeader = "You are an agent scheduled by nontica. Work only inside this directory. When the task is complete, report the result in your final message."
 
+// taskBriefUnattended is appended to the scheduled-task preamble for runs the
+// idle auto-run scheduler created (task.source = "auto", 014): no human is
+// watching, so the agent must not stop to wait for answers.
+const taskBriefUnattended = " This run was started unattended by the idle auto-run scheduler: no human is available to answer follow-up questions. Take the most reasonable interpretation of the task and keep going — do not stop to wait for anyone. Record your conclusions, decisions and anything a human should review in your final message. Stay within the scope of the issue description; do not expand it."
+
 // conversationBriefPrefix replaces the scheduled-task preamble for a
 // conversation turn (since 11-29-agent-chat). A turn is one user message in a
 // multi-turn chat: the agent answers in place instead of "completing a task",
@@ -54,6 +59,9 @@ type briefOptions struct {
 	// (an issue needs a project); the project tools take a project_id and
 	// stay available.
 	projectless bool
+	// unattended is set for auto-run runs (task.source = "auto"): the brief
+	// tells the agent no human will answer follow-ups.
+	unattended bool
 }
 
 // writePromptFiles materializes the task brief and the agent instruction as
@@ -103,9 +111,13 @@ func writePromptFiles(logger *slog.Logger, task protocol.ClaimedTask, opts brief
 }
 
 // taskBrief picks the preamble: the scheduled-task one, or the conversation
-// one when the turn belongs to a conversation.
+// one when the turn belongs to a conversation. Auto-run runs (unattended)
+// add the no-human-watching paragraph.
 func taskBrief(task protocol.ClaimedTask, opts briefOptions) string {
 	if task.ConversationID == "" {
+		if opts.unattended {
+			return taskBriefHeader + taskBriefUnattended
+		}
 		return taskBriefHeader
 	}
 	if opts.projectless {
