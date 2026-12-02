@@ -1,0 +1,2 @@
+{"file": ".trellis/spec/frontend/component-guidelines.md", "reason": "§Message stream: status = empty-round fallback rule (12-02-drop-running-status-row), pair-tool-calls unknown→status symptom, RoundSegmentView/TaskTranscriptView memo contract — this task extends the rule with a running trailing-round clause"}
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "Renderer testing conventions (vitest layout, data-testid usage) and TypeScript rules for the new layoutRounds options arg"}

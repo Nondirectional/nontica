@@ -23,6 +23,12 @@ interface MessageStreamProps {
   taskId: string
   /** True while the task is running: the last round's result gets a cursor. */
   streaming?: boolean
+  /**
+   * True while the owning task is running — hides a status-only trailing
+   * round's rollup. Distinct from `streaming`, which only draws the cursor
+   * on a non-empty result.
+   */
+  running?: boolean
 }
 
 interface TaskTranscriptViewProps {
@@ -30,6 +36,12 @@ interface TaskTranscriptViewProps {
   messages: Message[]
   /** True while the owning task is running: the last non-empty result gets a cursor. */
   streaming?: boolean
+  /**
+   * True while the owning task is running — hides a status-only trailing
+   * round's rollup. Distinct from `streaming`, which only draws the cursor
+   * on a non-empty result.
+   */
+  running?: boolean
 }
 
 /** `seq 7` for a single message, `seq 7–12` for a merged block (hover layer). */
@@ -126,16 +138,16 @@ export function RoundSegmentsView({ rounds, streaming }: { rounds: RoundSegment[
  * messages array, everything else skips the re-render.
  */
 export const TaskTranscriptView = memo(
-  function TaskTranscriptView({ messages, streaming }: TaskTranscriptViewProps) {
-    const segments = useMemo(() => layoutRounds(messages), [messages])
+  function TaskTranscriptView({ messages, streaming, running }: TaskTranscriptViewProps) {
+    const segments = useMemo(() => layoutRounds(messages, { running }), [messages, running])
     return <RoundSegmentsView rounds={segments} streaming={streaming} />
   },
-  (prev, next) => prev.messages === next.messages && prev.streaming === next.streaming,
+  (prev, next) => prev.messages === next.messages && prev.streaming === next.streaming && prev.running === next.running,
 )
 
 const BOTTOM_THRESHOLD_PX = 80
 
-export function MessageStream({ taskId, streaming }: MessageStreamProps) {
+export function MessageStream({ taskId, streaming, running }: MessageStreamProps) {
   const messages = useMessages(taskId)
   const [visibleCount, setVisibleCount] = useState(WINDOW_STEP)
   const [autoScroll, setAutoScroll] = useState(true)
@@ -197,7 +209,7 @@ export function MessageStream({ taskId, streaming }: MessageStreamProps) {
         {messages.length === 0 ? (
           <div className="py-6 text-center text-xs text-fg-subtle">暂无消息</div>
         ) : (
-          <TaskTranscriptView messages={visible} streaming={streaming} />
+          <TaskTranscriptView messages={visible} streaming={streaming} running={running} />
         )}
       </div>
       {!autoScroll ? (

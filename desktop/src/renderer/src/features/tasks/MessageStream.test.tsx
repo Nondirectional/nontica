@@ -289,6 +289,37 @@ describe('MessageStream transcript rendering', () => {
   })
 })
 
+// 12-02-streaming-status-flash: a running task whose only rows are user + a
+// legacy「running」status renders no「执行过程」rollup until the first delta
+// lands; a finished turn with the same rows keeps the block (nothing else to
+// show). The user bubble is unaffected.
+describe('MessageStream status-only trailing round', () => {
+  const rows = [msg({ type: 'user', content: 'hi' }), msg({ type: 'status', content: 'running' })]
+
+  it('hides the status-only rollup of a running task (AC1)', () => {
+    pushMessages('t-render', rows)
+    const { container } = render(<MessageStream taskId="t-render" streaming running />)
+    expect(screen.queryByText(/执行过程/)).toBeNull()
+    expect(container.querySelector('[data-activity-list]')).toBeNull()
+    expect(container.querySelectorAll('[data-activity]')).toHaveLength(0)
+    // Nothing else is hidden — the user bubble still renders.
+    expect(screen.getByTestId('user-bubble')).toHaveTextContent('hi')
+  })
+
+  it('keeps the status-only rollup when the task is not running (AC2)', () => {
+    pushMessages('t-render', rows)
+    const { container } = render(<MessageStream taskId="t-render" running={false} />)
+    expect(container.querySelector('[data-activity-list]')?.textContent).toContain('执行过程 · 共 1 条')
+    expect(container.querySelector('[data-activity="status"]')).not.toBeNull()
+
+    // Omitted prop = not running, same result.
+    pushMessages('t-omitted', rows.map((m) => ({ ...m, task_id: 't-omitted' })))
+    cleanup()
+    const omitted = render(<MessageStream taskId="t-omitted" />)
+    expect(omitted.container.querySelector('[data-activity-list]')?.textContent).toContain('执行过程 · 共 1 条')
+  })
+})
+
 // 12-02-group-consecutive-tool-calls: consecutive same-tool calls collapse to
 // ONE「bash ×N  a · b · c」row that expands to the per-call ActivityRows.
 describe('MessageStream tool grouping', () => {

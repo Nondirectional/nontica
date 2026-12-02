@@ -331,7 +331,7 @@ function TaskDetailView({ task, onClose }: { task: Task; onClose?: () => void })
         {/* Message stream */}
         <div className="mt-6">
           <h3 className="mb-2 text-xs font-medium text-fg-subtle">消息流</h3>
-          <MessageStream taskId={task.id} streaming={task.status === 'running'} />
+          <MessageStream taskId={task.id} streaming={task.status === 'running'} running={task.status === 'running'} />
         </div>
       </div>
 

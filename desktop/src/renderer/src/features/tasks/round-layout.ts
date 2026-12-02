@@ -39,6 +39,14 @@
 // the status drop so a dropped status row cannot split a run, and it only
 // re-groups the activity list — `result` / `errors` / the lastToolIndex
 // anchor are computed before it and stay untouched.
+//
+// While the owning task is RUNNING (`options.running`), the TRAILING round
+// also hides a status-only, result-less round (12-02-streaming-status-
+// flash): that round is still streaming, its first text / thinking / tool
+// delta is merely not there yet, and the legacy「running」row would otherwise
+// draw「执行过程 · 共 1 条」for a few hundred milliseconds and then vanish
+// with the first delta (or stay forever when the reply never arrives). Only
+// the last bucket qualifies — a finished round has nothing else to show.
 
 import type { Message } from '../../../../shared/protocol'
 import { pairToolCalls, toolCallSummary } from './pair-tool-calls'
@@ -86,6 +94,19 @@ export interface RoundSegment {
   errors: RoundError[]
 }
 
+/** `layoutRounds` options. */
+export interface LayoutRoundsOptions {
+  /**
+   * True while the owning TASK is still running. The trailing round (the
+   * last bucket only) then also drops its status rows while it has neither
+   * real work nor a result: the round is still streaming and the status-only
+   * block would flash until the first delta lands. Non-trailing rounds and
+   * non-running turns keep the fallback (a finished status-only turn still
+   * shows its status lines — there is nothing else to show).
+   */
+  running?: boolean
+}
+
 /**
  * Layout seq-ascending messages into rounds. Consecutive same-kind text /
  * thinking chunks concatenate WITHOUT separators — pi deltas are raw slices
@@ -93,7 +114,7 @@ export interface RoundSegment {
  * their merge (per-kind activities stay independent); status and error rows
  * never break a merge (stream-level events, not content separators).
  */
-export function layoutRounds(messages: Message[]): RoundSegment[] {
+export function layoutRounds(messages: Message[], options?: LayoutRoundsOptions): RoundSegment[] {
   // Bucket the paired items per round; a user item opens a new bucket. A
   // leading round without a user message keeps user: null (E4 legacy tasks).
   const buckets: { user: Message | null; items: StreamItem[] }[] = []
@@ -109,7 +130,9 @@ export function layoutRounds(messages: Message[]): RoundSegment[] {
   }
 
   const rounds: RoundSegment[] = []
-  for (const bucket of buckets) {
+  for (let b = 0; b < buckets.length; b++) {
+    const bucket = buckets[b]
+    const isLastRound = b === buckets.length - 1
     const round: RoundSegment = {
       user: bucket.user !== null ? { content: bucket.user.content ?? '', range: single(bucket.user) } : null,
       activities: [],
@@ -218,9 +241,12 @@ export function layoutRounds(messages: Message[]): RoundSegment[] {
     // Status rows are only an EMPTY round's fallback: once the round owns any
     // thinking / tool / text activity, or has a result (a tool-less round's
     // reply is result, not an activity), every status row of the round is
-    // dropped.
+    // dropped. A running turn's TRAILING round additionally hides a
+    // status-only, result-less round: it is still streaming, not finished
+    // (the user bubble stays — only the rollup is hidden).
+    const trailingAndRunning = options?.running === true && isLastRound
     const hasRealWork = round.activities.length > statusIndices.length || round.result !== ''
-    if (statusIndices.length > 0 && hasRealWork) {
+    if (statusIndices.length > 0 && (hasRealWork || trailingAndRunning)) {
       const drop = new Set(statusIndices)
       round.activities = round.activities.filter((_, i) => !drop.has(i))
     }

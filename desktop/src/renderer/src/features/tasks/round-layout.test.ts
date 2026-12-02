@@ -364,6 +364,72 @@ describe('layoutRounds tool grouping', () => {
   })
 })
 
+// 12-02-streaming-status-flash: while the owning task is RUNNING, the
+// TRAILING round also hides a status-only, result-less round — it is still
+// streaming, so the legacy「running」row would flash「执行过程 · 共 1 条」
+// until the first delta lands. Every other case keeps the fallback rule.
+describe('layoutRounds running option', () => {
+  it('drops a status-only trailing round of a running turn (AC1)', () => {
+    const rounds = layoutRounds([msg({ type: 'user', content: 'q' }), msg({ type: 'status', content: 'running' })], { running: true })
+    expect(rounds).toHaveLength(1)
+    expect(rounds[0].user?.content).toBe('q')
+    expect(rounds[0].activities).toEqual([])
+    expect(rounds[0].result).toBe('')
+  })
+
+  it('keeps the same status-only round when the turn is not running (AC2)', () => {
+    const rounds = layoutRounds([msg({ type: 'user', content: 'q' }), msg({ type: 'status', content: 'running' })])
+    expect(rounds).toHaveLength(1)
+    expect(acts(rounds[0])).toEqual(['status'])
+    expect(rounds[0].result).toBe('')
+  })
+
+  it('keeps the drop once the first text lands: running + [user, status, text] → [] / result (AC3, pin)', () => {
+    const rounds = layoutRounds(
+      [msg({ type: 'user', content: 'q' }), msg({ type: 'status', content: 'running' }), msg({ type: 'text', content: 'hi' })],
+      { running: true },
+    )
+    expect(acts(rounds[0])).toEqual([])
+    expect(rounds[0].result).toBe('hi')
+  })
+
+  it('keeps real work: running + [user, status, tool_use] → [tool] (AC3, pin)', () => {
+    const rounds = layoutRounds(
+      [
+        msg({ type: 'user', content: 'q' }),
+        msg({ type: 'status', content: 'running' }),
+        msg({ type: 'tool_use', tool: 'bash', call_id: 'c1', input: { command: 'ls' } }),
+      ],
+      { running: true },
+    )
+    expect(acts(rounds[0])).toEqual(['tool'])
+  })
+
+  it('leaves a NON-trailing status-only round untouched (AC4)', () => {
+    // Only the last bucket qualifies: the first round is finished and its
+    // status lines are all it has to show.
+    const rounds = layoutRounds(
+      [
+        msg({ type: 'user', content: 'q' }),
+        msg({ type: 'status', content: 'a' }),
+        msg({ type: 'user', content: 'again' }),
+        msg({ type: 'text', content: 'x' }),
+      ],
+      { running: true },
+    )
+    expect(rounds).toHaveLength(2)
+    expect(acts(rounds[0])).toEqual(['status'])
+    expect(rounds[0].result).toBe('')
+    expect(rounds[1].result).toBe('x')
+  })
+
+  it('drops the status once the round has a result, running or not (hasRealWork, pin)', () => {
+    const rows = [msg({ type: 'user', content: 'q' }), msg({ type: 'status', content: 'running' }), msg({ type: 'text', content: 'done' })]
+    expect(acts(layoutRounds(rows, { running: true })[0])).toEqual([])
+    expect(acts(layoutRounds(rows)[0])).toEqual([])
+  })
+})
+
 describe('promptOnlySegment', () => {
   it('synthesizes one user-only round for the queued-turn fallback', () => {
     const rounds = promptOnlySegment('第三题')

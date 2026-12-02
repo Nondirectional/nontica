@@ -142,7 +142,7 @@ function RunRow({ index, task, expanded, onToggle }: RunRowProps) {
               </MetaRow>
             ) : null}
           </dl>
-          <MessageStream taskId={task.id} streaming={task.status === 'running'} />
+          <MessageStream taskId={task.id} streaming={task.status === 'running'} running={task.status === 'running'} />
         </div>
       ) : null}
     </div>

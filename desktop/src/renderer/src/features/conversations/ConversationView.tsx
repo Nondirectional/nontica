@@ -43,6 +43,8 @@ interface StitchedTurn {
   /** Queued-turn fallback: synthesized rounds when no message row exists yet. */
   synthesized: RoundSegment[] | null
   streaming: boolean
+  /** True while the owning task is running: a status-only trailing round hides its rollup (12-02-streaming-status-flash). */
+  running: boolean
   /** How a row-less failed/cancelled turn ended (replay carries them since
    * 12-01); shown next to the failure note because there is no transcript
    * row that could carry the reason. */
@@ -164,11 +166,16 @@ export function ConversationView({ conversation }: ConversationViewProps) {
           messages: [],
           synthesized: prompt !== '' ? promptOnlySegment(prompt) : null,
           streaming: false,
+          running: false,
           error: turn.error ?? null,
           failureReason: turn.failure_reason ?? null,
         })
         continue
       }
+      // Finished turn: laid out WITHOUT the running option on purpose — a
+      // status-only round of a finished turn keeps its block (AC2). The
+      // rounds here only decide emptiness; TaskTranscriptView re-lays out
+      // for rendering with the turn's own `running` flag.
       const rounds = layoutRounds(turn.messages)
       if (rounds.length === 0) continue
       out.push({
@@ -179,12 +186,13 @@ export function ConversationView({ conversation }: ConversationViewProps) {
         messages: turn.messages,
         synthesized: null,
         streaming: false,
+        running: false,
       })
     }
     // The active turn is always shown, even before the daemon reports the
     // first `user` row: otherwise "send" gives no feedback while queued.
     if (activeId !== null) {
-      const liveRounds = layoutRounds(liveMessages)
+      const liveRounds = layoutRounds(liveMessages, { running: active?.status === 'running' })
       // Queued-turn fallback: synthesize a user-only round from the prompt.
       // Rendered through the same RoundSegmentViews so the bubble is
       // identical; dropped once the real user row arrives (liveRounds then
@@ -206,6 +214,7 @@ export function ConversationView({ conversation }: ConversationViewProps) {
             messages: liveMessages,
             synthesized,
             streaming: liveMessages.length > 0 && liveRounds.length > 0 && last.result !== '' && active?.status === 'running',
+            running: active?.status === 'running',
           })
         }
       }
@@ -342,7 +351,7 @@ export function ConversationView({ conversation }: ConversationViewProps) {
                 {turn.synthesized !== null ? (
                   <RoundSegmentsView rounds={turn.synthesized} />
                 ) : turn.messages.length > 0 ? (
-                  <TaskTranscriptView messages={turn.messages} streaming={turn.streaming} />
+                  <TaskTranscriptView messages={turn.messages} streaming={turn.streaming} running={turn.running} />
                 ) : null}
                 {turn.status === 'completed' ? (
                   <FollowupSuggestionsStrip taskId={turn.taskId} busy={busy} onPick={handleSend} />
