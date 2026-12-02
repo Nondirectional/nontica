@@ -177,8 +177,9 @@ func TestWritePromptFilesConversationBrief(t *testing.T) {
 }
 
 // TestWritePromptFilesProjectlessBrief pins R4: the turn of a project-less
-// conversation is told it runs in the workspace directory and gets only the
-// two tools that work without a project (never the create_issue line).
+// conversation is told it runs in the workspace directory and gets every tool
+// except create_issue (an issue needs a project); the project tools are
+// advertised in both variants.
 func TestWritePromptFilesProjectlessBrief(t *testing.T) {
 	task := protocol.ClaimedTask{ID: "turn-1", Prompt: "帮我建个项目", ConversationID: "conv-1"}
 	read := func(opts briefOptions) string {
@@ -208,10 +209,28 @@ func TestWritePromptFilesProjectlessBrief(t *testing.T) {
 		hasTools := strings.Contains(brief, conversationBriefProjectlessTools)
 		hasNoTools := strings.Contains(brief, conversationBriefNoTools)
 		if opts.issueTools && (!hasTools || hasNoTools) {
-			t.Fatalf("[%s] brief must mention create_project / run_issue and not the no-tools notice:\n%s", name, brief)
+			t.Fatalf("[%s] brief must mention the project tools and not the no-tools notice:\n%s", name, brief)
 		}
 		if !opts.issueTools && (hasTools || !hasNoTools) {
 			t.Fatalf("[%s] brief must carry the no-tools notice and not the tools line:\n%s", name, brief)
 		}
+	}
+}
+
+// TestConversationBriefMentionsProjectTools pins R5: both tool lines name the
+// project tools, and the no-tools notice covers them too.
+func TestConversationBriefMentionsProjectTools(t *testing.T) {
+	for name, brief := range map[string]string{
+		"tools":       conversationBriefTools,
+		"projectless": conversationBriefProjectlessTools,
+	} {
+		for _, want := range []string{"list_projects", "update_project", "delete_project", "确认", "不可恢复"} {
+			if !strings.Contains(brief, want) {
+				t.Fatalf("%s brief lacks %q", name, want)
+			}
+		}
+	}
+	if !strings.Contains(conversationBriefNoTools, "修改 / 删除项目") {
+		t.Fatalf("no-tools notice must name project changes:\n%s", conversationBriefNoTools)
 	}
 }

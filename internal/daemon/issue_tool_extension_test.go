@@ -62,9 +62,21 @@ func TestWriteIssueToolExtension(t *testing.T) {
 		`name: 'create_issue',`,
 		`name: 'run_issue',`,
 		`name: 'create_project',`,
+		`name: 'list_projects',`,
+		`name: 'update_project',`,
+		`name: 'delete_project',`,
 		`project_id: projectId,`,
 		`default_agent_id: agentId,`,
 		`'/api/workspaces/' + workspaceId + '/projects',`,
+		`'/api/workspaces/' + workspaceId + '/projects/' + id,`,
+		`method: 'GET' });`,
+		`method: 'PATCH',`,
+		`method: 'DELETE' });`,
+		`'project_id is required'`,
+		`nothing to update: pass name, root_path or instruction`,
+		`if (Object.keys(body).length === 0) {`,
+		`No projects in this workspace yet.`,
+		`return 'Deleted project ' + id + '.';`,
 		`signal: AbortSignal.timeout(requestTimeoutMs),`,
 		`prompt: { type: 'string'`,
 		`来源：对话 `,
@@ -112,9 +124,11 @@ func TestExtensionPaths(t *testing.T) {
 	}
 }
 
-// TestIssueToolExtensionProjectless pins R4: a project-less conversation gets
-// run_issue and create_project only — create_issue needs a project_id the
-// conversation does not have, so registering it would only produce 400s.
+// TestIssueToolExtensionProjectless pins R4: a project-less conversation does
+// not get create_issue — it needs a project_id the conversation does not have,
+// so registering it would only produce 400s. The project tools (list / update
+// / delete) take a project_id instead of relying on the conversation's, so
+// they are registered either way.
 func TestIssueToolExtensionProjectless(t *testing.T) {
 	src := issueToolExtensionBody(IssueToolConfig{
 		ServerURL:      "http://127.0.0.1:18080",
@@ -125,7 +139,14 @@ func TestIssueToolExtensionProjectless(t *testing.T) {
 		ConversationID: "cv-1",
 		AgentID:        "ag-1",
 	})
-	for _, want := range []string{`name: 'run_issue',`, `name: 'create_project',`, `const projectId = "";`} {
+	for _, want := range []string{
+		`name: 'run_issue',`,
+		`name: 'create_project',`,
+		`name: 'list_projects',`,
+		`name: 'update_project',`,
+		`name: 'delete_project',`,
+		`const projectId = "";`,
+	} {
 		if !strings.Contains(src, want) {
 			t.Fatalf("project-less extension lacks %s", want)
 		}
@@ -133,9 +154,16 @@ func TestIssueToolExtensionProjectless(t *testing.T) {
 	if strings.Contains(src, `name: 'create_issue'`) {
 		t.Fatal("project-less extension must not register create_issue")
 	}
-	// A project-bound conversation still gets all three.
+	// A project-bound conversation still gets all six.
 	withProject := issueToolExtensionBody(IssueToolConfig{ProjectID: "pr-1"})
-	for _, want := range []string{`name: 'create_issue',`, `name: 'run_issue',`, `name: 'create_project',`} {
+	for _, want := range []string{
+		`name: 'create_issue',`,
+		`name: 'run_issue',`,
+		`name: 'create_project',`,
+		`name: 'list_projects',`,
+		`name: 'update_project',`,
+		`name: 'delete_project',`,
+	} {
 		if !strings.Contains(withProject, want) {
 			t.Fatalf("project-bound extension lacks %s", want)
 		}
