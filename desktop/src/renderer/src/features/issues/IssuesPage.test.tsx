@@ -60,6 +60,7 @@ function run(id: string, issueId: string, status: Task['status'], createdAt: str
     workspace_id: WID,
     project_id: 'p1',
     source: 'api',
+    archived: false,
     status,
     priority: 0,
     prompt: 'p',

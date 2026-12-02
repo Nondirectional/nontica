@@ -83,6 +83,7 @@ function run(partial: Partial<Task> & { id: string }): Task {
     workspace_id: WID,
     project_id: 'p1',
     source: 'api',
+    archived: false,
     status: 'completed',
     priority: 0,
     prompt: 'first pass',

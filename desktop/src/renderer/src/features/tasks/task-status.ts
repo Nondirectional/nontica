@@ -51,10 +51,23 @@ export function taskStatusView(task: Pick<Task, 'status' | 'cancel_requested_at'
   }
 }
 
-/** Filter values for the TaskList tabs. */
-export type TaskFilter = 'all' | 'active' | 'completed' | 'failed' | 'cancelled'
+/** Filter values for the TaskList tabs. 'archived' is the dedicated
+ * 已归档 tab — its data source is a REST fetch, not the active list, so
+ * matchTaskFilter('archived') only guarantees consistency for rows that
+ * carry archived===true. */
+export type TaskFilter = 'all' | 'active' | 'completed' | 'failed' | 'cancelled' | 'archived'
 
-export function matchTaskFilter(task: Pick<Task, 'status' | 'cancel_requested_at'>, filter: TaskFilter): boolean {
+type BaseTaskFilter = Exclude<TaskFilter, 'archived'>
+
+export function matchTaskFilter(
+  task: Pick<Task, 'status' | 'cancel_requested_at' | 'archived'>,
+  filter: TaskFilter,
+): boolean {
+  if (filter === 'archived') return task.archived === true
+  return matchBaseTaskFilter(task, filter as BaseTaskFilter)
+}
+
+function matchBaseTaskFilter(task: Pick<Task, 'status' | 'cancel_requested_at'>, filter: BaseTaskFilter): boolean {
   switch (filter) {
     case 'all':
       return true
@@ -75,10 +88,19 @@ export const TASK_FILTER_OPTIONS: { value: TaskFilter; label: string }[] = [
   { value: 'completed', label: '已完成' },
   { value: 'failed', label: '失败' },
   { value: 'cancelled', label: '已取消' },
+  { value: 'archived', label: '已归档' },
 ]
 
 /** Filters + sort combine into the visible list. Pure so the UI layer stays thin. */
 export function filterTasks(tasks: Task[], filter: TaskFilter): Task[] {
   if (filter === 'all') return tasks
   return tasks.filter((t) => matchTaskFilter(t, filter))
+}
+
+/** Rows the user may check on the given tab: terminal rows on the active
+ * tabs (D2/R10 — never archive a queued/running/dispatched row), every row
+ * on the archived tab (its rows are all restorable). */
+export function isTaskSelectable(task: Task, filter: TaskFilter): boolean {
+  if (filter === 'archived') return true
+  return isTerminalStatus(task.status)
 }

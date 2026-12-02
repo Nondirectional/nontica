@@ -12,7 +12,13 @@ import { realtimeStore } from '../../store/realtime'
 import type { Agent, Conversation, ConversationMessagesResponse, Message, Task } from '../../../../shared/protocol'
 
 const { api, toast } = vi.hoisted(() => ({
-  api: { conversationMessages: vi.fn(), sendMessage: vi.fn(), cancelTask: vi.fn().mockResolvedValue(undefined) },
+  api: {
+    conversationMessages: vi.fn(),
+    sendMessage: vi.fn(),
+    cancelTask: vi.fn().mockResolvedValue(undefined),
+    // ConversationList's archived-tab fetch (rendered by these tests).
+    listConversations: vi.fn().mockResolvedValue([]),
+  },
   toast: { error: vi.fn(), success: vi.fn(), info: vi.fn(), warning: vi.fn() },
 }))
 
@@ -111,6 +117,7 @@ function runningTurn(id: string, conversationId: string): Task {
     workspace_id: WID,
     project_id: 'p1',
     source: 'api',
+    archived: false,
     status: 'running',
     priority: 0,
     prompt: '再来',
@@ -287,7 +294,7 @@ describe('ConversationView', () => {
   it('labels a project-less conversation as 工作区 in the list', () => {
     realtimeStore.upsertConversation({ ...conversation('c1'), project_id: null })
     realtimeStore.upsertConversation({ ...conversation('c2'), project_id: 'p1' })
-    render(<ConversationList onNewConversation={() => {}} />)
+    render(<ConversationList onNewConversation={() => {}} selecting={false} onToggleSelecting={() => {}} />)
     expect(screen.getByText('工作区')).toBeTruthy()
     expect(screen.getByText('对话')).toBeTruthy()
   })

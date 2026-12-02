@@ -548,6 +548,18 @@ export class RealtimeStore {
     this.bump('tasks', 'task')
   }
 
+  /** ui:task with archived=true: the active task map carries active rows
+   * only, so the row leaves the map; if it was selected, auto-close the
+   * detail pane (D8). No-op when the row is already gone and unselected. */
+  removeTaskFromList(id: string): void {
+    if (!this.state.tasks.has(id) && this.state.selectedTaskId !== id) return
+    const tasks = new Map(this.state.tasks)
+    tasks.delete(id)
+    const selectedTaskId = this.state.selectedTaskId === id ? null : this.state.selectedTaskId
+    this.state = { ...this.state, tasks, selectedTaskId }
+    this.bump('tasks', 'task')
+  }
+
   upsertRuntime(rt: Runtime): void {
     const runtimes = new Map(this.state.runtimes)
     runtimes.set(rt.id, rt)
@@ -606,15 +618,19 @@ export class RealtimeStore {
     this.bump('conversations', 'conversation')
   }
 
-  /** An archived conversation disappears from the list; keep the row so an
-   * open chat can still render it as read-only and fall back gracefully. */
+  /** ui:conversation with archived=true routes here (realtime/ws.ts mirrors
+   *  the ui:task branch): the row disappears from the active list — kept so
+   *  an open chat can still render it as read-only (ConversationView's
+   *  defence path) — and a matching selection is cleared so the page falls
+   *  back to the first active row (D8). */
   removeConversationFromList(id: string): void {
     const existing = this.state.conversations.get(id)
     const conversations = new Map(this.state.conversations)
     if (existing) conversations.set(id, { ...existing, archived: true })
     else conversations.delete(id)
-    // Selection is kept so the open view can show the archived state.
-    this.state = { ...this.state, conversations }
+    const selectedConversationId =
+      this.state.selectedConversationId === id ? null : this.state.selectedConversationId
+    this.state = { ...this.state, conversations, selectedConversationId }
     this.bump('conversations', 'conversation')
   }
 

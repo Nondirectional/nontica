@@ -5,6 +5,7 @@ import {
   Banner,
   Button,
   EmptyState,
+  IconCheck,
   IconInbox,
   IconChat,
   IconDept,
@@ -89,6 +90,11 @@ export default function App() {
   const [workspacesLoaded, setWorkspacesLoaded] = useState(false)
   const [newTaskOpen, setNewTaskOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
+  // Task multi-select mode: owned here so both the expanded panel and the
+  // collapsed bar's header IconButtons render the same state; the selection
+  // set itself lives in TaskList (useBulkSelection).
+  const [tasksSelecting, setTasksSelecting] = useState(false)
+  const toggleTasksSelecting = useCallback(() => setTasksSelecting((s) => !s), [])
   // Must be the reactive hook: reading realtimeStore.getSelectedTaskId()
   // directly captured the first-render value (null) forever, so clicking a
   // row updated the store but never re-rendered the detail pane.
@@ -442,24 +448,52 @@ export default function App() {
                 state={sidebar}
                 title="任务"
                 actions={
-                  <IconButton aria-label="新建任务" variant="active" size="md" onClick={() => setNewTaskOpen(true)}>
-                    <IconPlus />
-                  </IconButton>
+                  <>
+                    <IconButton
+                      aria-label={tasksSelecting ? '退出多选' : '多选'}
+                      aria-pressed={tasksSelecting}
+                      variant={tasksSelecting ? 'active' : 'ghost'}
+                      size="md"
+                      onClick={toggleTasksSelecting}
+                    >
+                      <IconCheck />
+                    </IconButton>
+                    <IconButton aria-label="新建任务" variant="active" size="md" onClick={() => setNewTaskOpen(true)}>
+                      <IconPlus />
+                    </IconButton>
+                  </>
                 }
               >
                 <TaskList
                   selectedTaskId={selectedTaskId}
                   onSelect={(id) => realtimeStore.selectTask(id)}
                   onNewTask={() => setNewTaskOpen(true)}
+                  selecting={tasksSelecting}
+                  onToggleSelecting={toggleTasksSelecting}
                 />
               </SidebarPanel>
               <div className="relative flex min-w-0 flex-1 flex-col overflow-hidden">
                 {sidebar.hidden && (
-                  <SidebarCollapsedBar state={sidebar} title="任务" actions={
-                    <IconButton aria-label="新建任务" variant="active" size="md" onClick={() => setNewTaskOpen(true)}>
-                      <IconPlus />
-                    </IconButton>
-                  } />
+                  <SidebarCollapsedBar
+                    state={sidebar}
+                    title="任务"
+                    actions={
+                      <>
+                        <IconButton
+                          aria-label={tasksSelecting ? '退出多选' : '多选'}
+                          aria-pressed={tasksSelecting}
+                          variant={tasksSelecting ? 'active' : 'ghost'}
+                          size="md"
+                          onClick={toggleTasksSelecting}
+                        >
+                          <IconCheck />
+                        </IconButton>
+                        <IconButton aria-label="新建任务" variant="active" size="md" onClick={() => setNewTaskOpen(true)}>
+                          <IconPlus />
+                        </IconButton>
+                      </>
+                    }
+                  />
                 )}
                 <TaskDetailOrEmpty selectedTask={selectedTask} />
               </div>

@@ -46,6 +46,7 @@ function runningTask(): Task {
     workspace_id: 'ws-1',
     project_id: 'p-1',
     source: 'api',
+    archived: false,
     status: 'running',
     priority: 0,
     prompt: '跑一个长任务',
@@ -278,5 +279,19 @@ describe('TaskDetail context files (11-28-task-context-files)', () => {
   it('omits the row when the task has no context files', () => {
     renderDetail(terminalTask())
     expect(screen.queryByText('上下文文件')).toBeNull()
+  })
+})
+
+describe('TaskDetail archived read-only (12-02-archive-bulk)', () => {
+  it('shows the archived banner and disables the cancel button for an archived task', () => {
+    renderDetail({ ...runningTask(), archived: true, archived_at: '2026-12-02T00:00:00Z' })
+    expect(screen.getByTestId('task-archived-banner')).toHaveTextContent('该任务已归档')
+    const cancel = screen.getByRole('button', { name: '取消任务' })
+    expect((cancel as HTMLButtonElement).disabled).toBe(true)
+  })
+
+  it('does not show the banner for a live task', () => {
+    renderDetail(runningTask())
+    expect(screen.queryByTestId('task-archived-banner')).toBeNull()
   })
 })

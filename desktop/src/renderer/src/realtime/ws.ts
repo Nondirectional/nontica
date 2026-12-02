@@ -247,7 +247,10 @@ export class RealtimeClient {
         }
         break
       case EventUITask:
-        this.opts.store.upsertTask(frame.payload)
+        // Archived rows leave the active task map (and auto-close the detail
+        // pane when selected); live rows upsert as usual.
+        if (frame.payload.archived) this.opts.store.removeTaskFromList(frame.payload.id)
+        else this.opts.store.upsertTask(frame.payload)
         break
       case EventUIMessages:
         this.opts.store.appendMessages(frame.payload.task_id, frame.payload.messages)
@@ -288,7 +291,11 @@ export class RealtimeClient {
         this.opts.store.removeProject(frame.payload.id)
         break
       case EventUIConversation:
-        this.opts.store.upsertConversation(frame.payload.conversation)
+        // Mirror of the ui:task branch: an archived conversation leaves the
+        // active list (clearing a matching selection), live rows upsert as
+        // usual. Restore frames carry archived=false and still upsert.
+        if (frame.payload.conversation.archived) this.opts.store.removeConversationFromList(frame.payload.conversation.id)
+        else this.opts.store.upsertConversation(frame.payload.conversation)
         break
       case EventUIFollowupSuggestions: {
         // Minimal shape guard: the store indexes by task_id and copies the

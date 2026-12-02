@@ -9,6 +9,7 @@ function task(partial: Partial<Task>): Task {
     workspace_id: 'ws-1',
     project_id: 'p-1',
     source: 'api',
+    archived: false,
     status: 'queued',
     priority: 0,
     prompt: 'p',
@@ -101,5 +102,11 @@ describe('filterTasks / matchTaskFilter', () => {
     expect(filterTasks(tasks, 'completed').map((t) => t.id)).toEqual(['4'])
     expect(filterTasks(tasks, 'failed').map((t) => t.id)).toEqual(['5'])
     expect(filterTasks(tasks, 'cancelled').map((t) => t.id)).toEqual(['6'])
+  })
+
+  it('「已归档」matches only archived rows (12-02-archive-bulk)', () => {
+    expect(matchTaskFilter(task({ id: '9', status: 'completed', archived: true }), 'archived')).toBe(true)
+    expect(matchTaskFilter(task({ id: '9', status: 'completed', archived: false }), 'archived')).toBe(false)
+    expect(filterTasks(tasks, 'archived')).toHaveLength(0)
   })
 })

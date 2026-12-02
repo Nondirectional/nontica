@@ -1,12 +1,18 @@
 // Conversations page (chat view): master-detail inside the shell's
-// SidebarPanel — left the conversation list (+ new / archive actions), right
-// the ConversationView. Conversations are loaded over REST on mount and
+// SidebarPanel — left the conversation list (+ new / multi-select actions),
+// right the ConversationView. Conversations are loaded over REST on mount and
 // whenever the workspace changes (they are not part of ui:snapshot); later
 // changes arrive via the WS ui:conversation push.
+//
+// Multi-select (12-02-archive-bulk): the header toggle owns only the mode
+// flag; the selection set lives in ConversationList (useBulkSelection), and
+// the bulk archive/restore loops run there too. The store is never written
+// optimistically — the WS layer routes archived ui:conversation frames
+// through removeConversationFromList, which clears a matching selection at
+// the frame level, and the page's fallback picks the first active row (D8).
 
-import { useEffect, useMemo, useState } from 'react'
-import { EmptyState, IconPlus, IconButton } from '@non/ui'
-import { useToast } from '@non/ui'
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import { EmptyState, IconCheck, IconPlus, IconButton, useToast } from '@non/ui'
 import { SidebarCollapsedBar, SidebarPanel } from '../../components/shell/SidebarPanel'
 import { useSidebarState } from '../../components/shell/useSidebarState'
 import { ApiError, getApi } from '../../api/client'
@@ -22,6 +28,10 @@ export function ConversationsPage() {
   const conversations = useConversations()
   const storeSelectedId = useSelectedConversationId()
   const [newOpen, setNewOpen] = useState(false)
+  // Multi-select mode: the flag lives here (both header IconButtons render
+  // it), the selection set itself lives in ConversationList.
+  const [selecting, setSelecting] = useState(false)
+  const toggleSelecting = useCallback(() => setSelecting((s) => !s), [])
 
   // Load the list on workspace change AND after every applied ui:snapshot
   // (initial connect + reconnects): frames broadcast while disconnected were
@@ -48,21 +58,39 @@ export function ConversationsPage() {
   }, [workspaceId, snapshotRevision])
 
   // Same fallback rule as the issues page: explicit close → empty pane,
-  // otherwise the stored selection, otherwise the first row.
+  // otherwise the stored selection, otherwise the first row. An archived
+  // row never satisfies the !c.archived guard: the WS layer clears the
+  // store selection for archived frames (removeConversationFromList), so
+  // the pane falls back (D8).
   const selected = useMemo(() => conversations.find((c) => c.id === storeSelectedId && !c.archived) ?? null, [conversations, storeSelectedId])
   const effective = selected ?? conversations.find((c) => !c.archived) ?? null
 
   const sidebar = useSidebarState('nontica.sidebar.conversations')
   const newAction = (
-    <IconButton aria-label="新建对话" variant="active" size="md" onClick={() => setNewOpen(true)}>
-      <IconPlus />
-    </IconButton>
+    <>
+      <IconButton
+        aria-label={selecting ? '退出多选' : '多选'}
+        aria-pressed={selecting}
+        variant={selecting ? 'active' : 'ghost'}
+        size="md"
+        onClick={toggleSelecting}
+      >
+        <IconCheck />
+      </IconButton>
+      <IconButton aria-label="新建对话" variant="active" size="md" onClick={() => setNewOpen(true)}>
+        <IconPlus />
+      </IconButton>
+    </>
   )
 
   return (
     <>
       <SidebarPanel state={sidebar} title="对话" actions={newAction}>
-        <ConversationList onNewConversation={() => setNewOpen(true)} />
+        <ConversationList
+          onNewConversation={() => setNewOpen(true)}
+          selecting={selecting}
+          onToggleSelecting={toggleSelecting}
+        />
       </SidebarPanel>
       <div className="relative flex min-w-0 flex-1 flex-col overflow-hidden">
         {sidebar.hidden && <SidebarCollapsedBar state={sidebar} title="对话" actions={newAction} />}

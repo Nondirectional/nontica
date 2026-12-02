@@ -149,6 +149,7 @@ function task(id: string, prompt: string): Task {
     workspace_id: WID,
     project_id: 'p1',
     source: 'api',
+    archived: false,
     status: 'queued',
     priority: 0,
     prompt,
@@ -763,5 +764,62 @@ describe('App selection → subscribe replay wiring (11-30-fix-task-detail-messa
       realtimeStore.selectTask(null)
     })
     expect(subscribe).not.toHaveBeenCalled()
+  })
+})
+
+describe('App archive wiring (12-02-archive-bulk, AC9)', () => {
+  it('archiving the selected row empties the detail pane once the archived frame lands', async () => {
+    snapshot({
+      tasks: [task('task-aaaa-1111', 'first prompt'), { ...task('task-bbbb-2222', 'second prompt'), status: 'completed' }],
+      runtimes: [runtime],
+      agents: [agent],
+    })
+    renderApp()
+    // A terminal row shows a cancel confirm; fire it through the store API
+    // the way the real bulk loop does (archiveTask → DELETE 204).
+    act(() => {
+      realtimeStore.selectTask('task-bbbb-2222')
+    })
+    expect(screen.getByText('消息流')).toBeInTheDocument()
+
+    // The bulk loop's DELETE succeeds against the stubbed fetch…
+    fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      if (init?.method === 'DELETE' && url.endsWith('/api/workspaces/' + WID + '/tasks/task-bbbb-2222')) {
+        return new Response(null, { status: 204 })
+      }
+      return new Response(JSON.stringify({ workspaces: [] }), { status: 200 })
+    })
+    await act(async () => {
+      await getApi().archiveTask('task-bbbb-2222')
+    })
+    expect(fetchMock.mock.calls.some(([u, i]) => String(u).endsWith('/tasks/task-bbbb-2222') && (i as RequestInit | undefined)?.method === 'DELETE')).toBe(true)
+
+    // …then the server's archived ui:task frame lands (ws.ts routes it to
+    // removeTaskFromList): the row disappears and the selection clears, so
+    // the detail pane falls back to the empty state (AC9, D8).
+    act(() => {
+      realtimeStore.removeTaskFromList('task-bbbb-2222')
+    })
+    expect(screen.getByText('选择一个任务查看详情')).toBeInTheDocument()
+    expect(screen.queryByText('消息流')).toBeNull()
+  })
+
+  it('archiving a NON-selected row keeps the detail pane (AC9)', () => {
+    snapshot({
+      tasks: [{ ...task('task-aaaa-1111', 'first prompt'), status: 'completed' }, { ...task('task-bbbb-2222', 'second prompt'), status: 'completed' }],
+      runtimes: [runtime],
+      agents: [agent],
+    })
+    renderApp()
+    act(() => {
+      realtimeStore.selectTask('task-aaaa-1111')
+    })
+    expect(screen.getByText('消息流')).toBeInTheDocument()
+    act(() => {
+      realtimeStore.removeTaskFromList('task-bbbb-2222')
+    })
+    expect(screen.getByText('消息流')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /first prompt/ })).toBeInTheDocument()
   })
 })

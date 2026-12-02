@@ -152,6 +152,12 @@ export interface Task {
   issue_id?: string | null
   /** Set when the task is one turn of a conversation; absent otherwise. */
   conversation_id?: string | null
+  /** True once the task has been archived (soft-deleted). Live task lists
+   * exclude archived rows; an archived row arrives via ui:task and is dropped
+   * from the active map. RFC3339 timestamp; absent before completion.
+   * Mirrors taskResponse.archived / archived_at (omitempty). */
+  archived: boolean
+  archived_at?: string | null
 }
 
 /** A conversation: a remembered sequence of turns inside one project — or, when

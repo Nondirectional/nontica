@@ -9,6 +9,7 @@ function task(partial: Partial<Task>): Task {
     workspace_id: 'ws-1',
     project_id: 'p-1',
     source: 'api',
+    archived: false,
     status: 'failed',
     priority: 0,
     prompt: 'p',

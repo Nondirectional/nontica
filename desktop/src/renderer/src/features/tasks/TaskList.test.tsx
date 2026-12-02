@@ -8,13 +8,32 @@
 
 import { describe, expect, it, vi, beforeEach } from 'vitest'
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import type { ReactElement } from 'react'
 import { TaskList } from './TaskList'
 import { realtimeStore } from '../../store/realtime'
+import { ApiError } from '../../api/client'
 import type { Task } from '../../../../shared/protocol'
+
+const { toastError, toastSuccess, toastWarning, archiveTask, restoreTask, listTasks } = vi.hoisted(() => ({
+  toastError: vi.fn(),
+  toastSuccess: vi.fn(),
+  toastWarning: vi.fn(),
+  archiveTask: vi.fn(),
+  restoreTask: vi.fn(),
+  listTasks: vi.fn(),
+}))
 
 vi.mock('@non/ui', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@non/ui')>()
-  return { ...actual, useToast: () => ({ error: vi.fn(), success: vi.fn(), info: vi.fn(), warning: vi.fn() }) }
+  return {
+    ...actual,
+    useToast: () => ({ error: toastError, success: toastSuccess, info: vi.fn(), warning: toastWarning }),
+  }
+})
+
+vi.mock('../../api/client', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../api/client')>()
+  return { ...actual, getApi: () => ({ ...actual.getApi(), listTasks, archiveTask, restoreTask }) }
 })
 
 const WID = '11111111-1111-4111-8111-111111111111'
@@ -26,6 +45,7 @@ function task(over: Partial<Task> = {}): Task {
     workspace_id: WID,
     project_id: 'p-1',
     source: 'api',
+    archived: false,
     status: 'running',
     priority: 0,
     prompt: '修复登录页的报错',
@@ -45,13 +65,30 @@ function selectTab(name: string): void {
   fireEvent.click(tab)
 }
 
-function renderList(props: Partial<{ selectedTaskId: string | null; onSelect: (id: string) => void; onNewTask: () => void }> = {}): void {
-  const { selectedTaskId = null, onSelect = vi.fn(), onNewTask = vi.fn(), ...rest } = props
+function renderList(
+  props: Partial<{
+    selectedTaskId: string | null
+    onSelect: (id: string) => void
+    onNewTask: () => void
+    selecting: boolean
+    onToggleSelecting: () => void
+  }> = {},
+): void {
+  const {
+    selectedTaskId = null,
+    onSelect = vi.fn(),
+    onNewTask = vi.fn(),
+    selecting = false,
+    onToggleSelecting = vi.fn(),
+    ...rest
+  } = props
   render(
     <TaskList
       selectedTaskId={selectedTaskId}
       onSelect={onSelect}
       onNewTask={onNewTask}
+      selecting={selecting}
+      onToggleSelecting={onToggleSelecting}
       {...(rest as object)}
     />,
   )
@@ -168,5 +205,208 @@ describe('TaskList light rows (11-30-simplify-task-list-ui)', () => {
     expect(screen.queryByRole('list', { name: '任务列表' })).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: /新建任务/ }))
     expect(onNewTask).toHaveBeenCalledTimes(1)
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Archive & bulk-archive (12-02-archive-bulk)
+
+beforeEach(() => {
+  archiveTask.mockReset()
+  restoreTask.mockReset()
+  listTasks.mockReset()
+  toastError.mockReset()
+  toastSuccess.mockReset()
+  toastWarning.mockReset()
+  // The archived tab's REST fetch runs on every mount; default to an empty list.
+  listTasks.mockResolvedValue([])
+})
+
+function flushArchived(seed: Task[]): void {
+  listTasks.mockResolvedValue(seed)
+}
+
+describe('TaskList archive tab (12-02-archive-bulk)', () => {
+  it('renders REST archived rows after the fetch resolves, then the empty state when none', async () => {
+    flushArchived([task({ id: 'task-arch-01', status: 'completed', prompt: '旧任务一' })])
+    seedTasks([])
+    renderList()
+    selectTab('已归档')
+    expect(await screen.findByRole('button', { name: /旧任务一/ })).toBeInTheDocument()
+    cleanup()
+    flushArchived([])
+    seedTasks([])
+    renderList()
+    selectTab('已归档')
+    expect(await screen.findByText('没有已归档的任务')).toBeInTheDocument()
+  })
+
+  it('shows 正在加载… while the archived fetch is in flight', () => {
+    listTasks.mockImplementation(() => new Promise<Task[]>(() => {}))
+    seedTasks([])
+    renderList()
+    selectTab('已归档')
+    expect(screen.getByText('正在加载…')).toBeInTheDocument()
+  })
+
+  it('fetches with archived=1&limit=200 and toasts fetch errors', async () => {
+    flushArchived([])
+    seedTasks([])
+    renderList()
+    selectTab('已归档')
+    await screen.findByText('没有已归档的任务')
+    expect(listTasks).toHaveBeenCalledWith({ archived: true, limit: 200 })
+    cleanup()
+    listTasks.mockRejectedValue(new ApiError('boom', 500))
+    seedTasks([])
+    renderList()
+    selectTab('已归档')
+    await vi.waitFor(() => expect(toastError).toHaveBeenCalledWith('boom'))
+  })
+})
+
+describe('TaskList bulk selection (12-02-archive-bulk)', () => {
+  it('checkbox is disabled for a non-terminal row on an active tab and enabled on 已归档', async () => {
+    seedTasks([task({ id: 'task-run-0001', status: 'running', prompt: '运行中的任务' })])
+    renderList({ selecting: true })
+    const row = screen.getByRole('button', { name: /运行中的任务/ }).closest('li')!
+    expect((within(row).getByRole('checkbox') as HTMLInputElement).disabled).toBe(true)
+    cleanup()
+    flushArchived([task({ id: 'task-arch-01', status: 'completed', prompt: '旧任务一' })])
+    seedTasks([])
+    renderList({ selecting: true })
+    selectTab('已归档')
+    const archivedRow = (await screen.findByRole('button', { name: /旧任务一/ })).closest('li')!
+    expect((within(archivedRow).getByRole('checkbox') as HTMLInputElement).disabled).toBe(false)
+  })
+
+  it('bulk archive fires one DELETE per selected row and toasts the summary', async () => {
+    archiveTask.mockResolvedValue(undefined)
+    seedTasks([
+      task({ id: 'task-done-01', status: 'completed', prompt: '任务甲' }),
+      task({ id: 'task-done-02', status: 'completed', prompt: '任务乙' }),
+    ])
+    // Stateful harness: onToggleSelecting must actually flip the prop, the
+    // way App does, so the bar disappears after a successful run.
+    let selecting = true
+    const view = render(
+      <TaskList
+        selectedTaskId={null}
+        onSelect={vi.fn()}
+        onNewTask={vi.fn()}
+        selecting
+        onToggleSelecting={() => {
+          selecting = !selecting
+          view.rerender(
+            <TaskList
+              selectedTaskId={null}
+              onSelect={vi.fn()}
+              onNewTask={vi.fn()}
+              selecting={selecting}
+              onToggleSelecting={() => {
+                selecting = !selecting
+                view.rerender(
+                  <TaskList
+                    selectedTaskId={null}
+                    onSelect={vi.fn()}
+                    onNewTask={vi.fn()}
+                    selecting={selecting}
+                    onToggleSelecting={() => {}}
+                  />,
+                )
+              }}
+            />,
+          )
+        }}
+      />,
+    )
+    fireEvent.click(screen.getByTestId('bulk-select-all'))
+    fireEvent.click(screen.getByTestId('bulk-action'))
+    await vi.waitFor(() => expect(archiveTask).toHaveBeenCalledTimes(2))
+    expect(archiveTask).toHaveBeenCalledWith('task-done-01')
+    expect(archiveTask).toHaveBeenCalledWith('task-done-02')
+    await vi.waitFor(() => expect(toastSuccess).toHaveBeenCalledWith('已归档 2 条'))
+    // Selection mode exits after a successful run.
+    await vi.waitFor(() => expect(screen.queryByTestId('bulk-action-bar')).toBeNull())
+  })
+
+  it('勾选 1/N 行后归档只请求被勾选的行', async () => {
+    archiveTask.mockResolvedValue(undefined)
+    seedTasks([
+      task({ id: 'task-done-01', status: 'completed', prompt: '任务甲' }),
+      task({ id: 'task-done-02', status: 'completed', prompt: '任务乙' }),
+      task({ id: 'task-done-03', status: 'completed', prompt: '任务丙' }),
+    ])
+    renderList({ selecting: true })
+    // Tick ONLY the first row's checkbox.
+    const firstRow = screen.getByRole('button', { name: /任务甲/ }).closest('li')!
+    fireEvent.click(within(firstRow).getByRole('checkbox'))
+    fireEvent.click(screen.getByTestId('bulk-action'))
+    await vi.waitFor(() => expect(archiveTask).toHaveBeenCalledTimes(1))
+    expect(archiveTask).toHaveBeenCalledWith('task-done-01')
+    expect(archiveTask).not.toHaveBeenCalledWith('task-done-02')
+    expect(archiveTask).not.toHaveBeenCalledWith('task-done-03')
+  })
+
+  it('switching tabs exits multi-select: checkboxes disappear and the count resets', async () => {
+    seedTasks([
+      task({ id: 'task-done-01', status: 'completed', prompt: '任务甲' }),
+      task({ id: 'task-done-02', status: 'completed', prompt: '任务乙' }),
+    ])
+    // Stateful harness: onToggleSelecting must actually flip the prop, the
+    // way App does, so exiting the mode really clears the checkboxes.
+    let selecting = true
+    const harness = (depth = 0): ReactElement => (
+      <TaskList
+        selectedTaskId={null}
+        onSelect={vi.fn()}
+        onNewTask={vi.fn()}
+        selecting={selecting}
+        onToggleSelecting={() => {
+          selecting = !selecting
+          if (depth < 4) view.rerender(harness(depth + 1))
+        }}
+      />
+    )
+    const view = render(harness())
+    // Tick one row to enter the "some checked" state.
+    const firstRow = screen.getByRole('button', { name: /任务甲/ }).closest('li')!
+    fireEvent.click(within(firstRow).getByRole('checkbox'))
+    expect(screen.getByTestId('bulk-action-bar')).toBeInTheDocument()
+    expect(screen.getByTestId('bulk-action-bar')).toHaveTextContent('已选 1 项')
+    // Switching tab leaves multi-select: the bar and checkboxes are gone.
+    selectTab('已归档')
+    await vi.waitFor(() => expect(screen.queryByTestId('bulk-action-bar')).toBeNull())
+    expect(screen.queryAllByRole('checkbox')).toHaveLength(0)
+    // Back to 全部: no checkboxes without re-entering select mode — the
+    // mode flag was released, not just the selection cleared.
+    selectTab('全部')
+    expect(
+      within(screen.getByRole('list', { name: '任务列表' })).queryAllByRole('checkbox'),
+    ).toHaveLength(0)
+    // Re-entering select mode starts from an empty selection set.
+    selecting = false
+    view.rerender(harness(0))
+    selecting = true
+    view.rerender(harness(0))
+    expect(screen.getByTestId('bulk-action-bar')).toBeInTheDocument()
+    expect(screen.getByTestId('bulk-action-bar')).toHaveTextContent('已选 0 项')
+  })
+
+  it('bulk restore on 已归档 calls restoreTask and reports skips', async () => {
+    restoreTask.mockRejectedValueOnce(new ApiError('nope', 404))
+    restoreTask.mockResolvedValueOnce({})
+    flushArchived([
+      task({ id: 'task-arch-01', status: 'completed', prompt: '旧任务一' }),
+      task({ id: 'task-arch-02', status: 'failed', prompt: '旧任务二' }),
+    ])
+    seedTasks([])
+    renderList({ selecting: true })
+    selectTab('已归档')
+    await screen.findByRole('button', { name: /旧任务一/ })
+    fireEvent.click(screen.getByTestId('bulk-select-all'))
+    fireEvent.click(screen.getByTestId('bulk-action'))
+    await vi.waitFor(() => expect(restoreTask).toHaveBeenCalledTimes(2))
+    await vi.waitFor(() => expect(toastWarning).toHaveBeenCalledWith('恢复 1 条，跳过 1 条'))
   })
 })

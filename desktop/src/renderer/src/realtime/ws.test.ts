@@ -147,6 +147,7 @@ function snapshotFrame(tasks: Task[]): { type: string; payload: unknown } {
 }
 
 const task = (id: string, status = 'queued'): Task => ({
+  archived: false,
   id,
   agent_id: 'a',
   workspace_id: WID_A,

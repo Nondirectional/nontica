@@ -32,6 +32,7 @@ function turn(id: string, conversationId: string, status: Task['status']): Task 
     workspace_id: WID_A,
     project_id: 'p1',
     source: 'api',
+    archived: false,
     status,
     priority: 0,
     prompt: 'hi',

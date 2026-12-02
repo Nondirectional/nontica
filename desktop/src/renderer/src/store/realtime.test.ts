@@ -13,6 +13,8 @@ import {
   WORKSPACE_STORAGE_KEY,
 } from './realtime'
 import { isFollowupPending } from './hooks'
+import { RealtimeClient } from '../realtime/ws'
+import { EventUIConversation, EventUITask } from '../../../shared/protocol'
 import type { Agent, Conversation, FollowupSuggestion, Issue, Message, Project, Runtime, Task, Workspace } from '../../../shared/protocol'
 
 const WID_A = '11111111-1111-4111-8111-111111111111'
@@ -24,6 +26,7 @@ function task(partial: Partial<Task> & { id: string }): Task {
     workspace_id: WID_A,
     project_id: 'p1',
     source: 'api',
+    archived: false,
     status: 'queued',
     priority: 0,
     prompt: 'do things',
@@ -727,5 +730,116 @@ describe('pure helpers', () => {
   it('mergeMessages returns the same array when incoming is empty', () => {
     const existing = [msg(1)]
     expect(mergeMessages(existing, [])).toBe(existing)
+  })
+})
+
+describe('archive: store rules (12-02-archive-bulk)', () => {
+  it('removeTaskFromList drops the row, clears a matching selection and keeps another one', () => {
+    const store = new RealtimeStore()
+    store.setCurrentWorkspace(WID_A)
+    store.applySnapshot({
+      workspace_id: WID_A,
+      tasks: [task({ id: 't1', status: 'completed' }), task({ id: 't2', status: 'completed' })],
+      runtimes: [],
+      agents: [],
+    })
+    store.selectTask('t1')
+    store.removeTaskFromList('t1')
+    expect(store.getTasks().map((t) => t.id)).toEqual(['t2'])
+    expect(store.getSelectedTaskId()).toBeNull()
+    // A selection pointing elsewhere survives.
+    store.selectTask('t2')
+    store.removeTaskFromList('t3')
+    expect(store.getSelectedTaskId()).toBe('t2')
+    expect(store.getTasks()).toHaveLength(1)
+  })
+
+  it('removeTaskFromList bumps the task and tasks revisions', () => {
+    const store = new RealtimeStore()
+    store.setCurrentWorkspace(WID_A)
+    store.upsertTask(task({ id: 't1', status: 'completed' }))
+    const beforeTasks = store.getTasksRevision()
+    store.removeTaskFromList('t1')
+    expect(store.getTasksRevision()).toBe(beforeTasks + 1)
+    expect(store.getTask('t1')).toBeNull()
+  })
+
+  it('removeTaskFromList is a no-op for an unknown, unselected id', () => {
+    const store = new RealtimeStore()
+    store.setCurrentWorkspace(WID_A)
+    store.upsertTask(task({ id: 't1', status: 'completed' }))
+    const beforeTasks = store.getTasksRevision()
+    store.removeTaskFromList('missing')
+    expect(store.getTasksRevision()).toBe(beforeTasks)
+    expect(store.getTask('t1')).toBeDefined()
+  })
+
+  it('archived ui:task removes the row and clears the selection; unarchived frames still upsert', () => {
+    const store = new RealtimeStore()
+    store.setCurrentWorkspace(WID_A)
+    const client = new RealtimeClient({ url: 'ws://example.test/ws', store })
+    client.handleFrame({ type: EventUITask, payload: task({ id: 't1', status: 'completed' }) })
+    client.handleFrame({ type: EventUITask, payload: task({ id: 't2', status: 'completed' }) })
+    store.selectTask('t1')
+    client.handleFrame({
+      type: EventUITask,
+      payload: task({ id: 't1', status: 'completed', archived: true, archived_at: '2026-12-02T00:00:00Z' }),
+    })
+    expect(store.getTasks().map((t) => t.id)).toEqual(['t2'])
+    expect(store.getSelectedTaskId()).toBeNull()
+    // Regression: a live (unarchived) frame still upserts.
+    client.handleFrame({ type: EventUITask, payload: task({ id: 't2', status: 'failed' }) })
+    expect(store.getTask('t2')?.status).toBe('failed')
+  })
+
+  it('archived ui:conversation removes the row and clears the selection; unarchived frames still upsert', () => {
+    const store = new RealtimeStore()
+    store.setCurrentWorkspace(WID_A)
+    const client = new RealtimeClient({ url: 'ws://example.test/ws', store })
+    client.handleFrame({ type: EventUIConversation, payload: { conversation: conversation('c1') } })
+    client.handleFrame({ type: EventUIConversation, payload: { conversation: conversation('c2') } })
+    store.selectConversation('c1')
+    client.handleFrame({
+      type: EventUIConversation,
+      payload: { conversation: { ...conversation('c1'), archived: true } },
+    })
+    expect(store.getSelectedConversationId()).toBeNull()
+    // The row stays flagged so an open chat renders the read-only path.
+    expect(store.getConversation('c1')?.archived).toBe(true)
+    // Regression: a live (unarchived) frame still upserts — e.g. restores.
+    client.handleFrame({ type: EventUIConversation, payload: { conversation: conversation('c2') } })
+    expect(store.getConversation('c2')?.archived).toBe(false)
+    // A DIFFERENT conversation being archived leaves the selection alone.
+    store.selectConversation('c2')
+    client.handleFrame({
+      type: EventUIConversation,
+      payload: { conversation: { ...conversation('c1'), archived: true } },
+    })
+    expect(store.getSelectedConversationId()).toBe('c2')
+  })
+
+  it('removeConversationFromList keeps the archived row, clears a matching selection and leaves another alone', () => {
+    const store = new RealtimeStore()
+    store.setCurrentWorkspace(WID_A)
+    store.upsertConversation(conversation('c1'))
+    store.upsertConversation(conversation('c2'))
+    store.selectConversation('c1')
+    store.removeConversationFromList('c1')
+    // The row stays flagged so ConversationView can render the defence path.
+    expect(store.getConversation('c1')?.archived).toBe(true)
+    expect(store.getSelectedConversationId()).toBeNull()
+    store.selectConversation('c2')
+    store.removeConversationFromList('c9')
+    expect(store.getSelectedConversationId()).toBe('c2')
+  })
+
+  it('setConversations still retains known archived rows of the current workspace', () => {
+    const store = new RealtimeStore()
+    store.setCurrentWorkspace(WID_A)
+    store.upsertConversation(conversation('c1'))
+    store.removeConversationFromList('c1')
+    store.setConversations([conversation('c2')])
+    expect(store.getConversations().map((c) => c.id)).toEqual(['c2', 'c1'])
+    expect(store.getConversation('c1')?.archived).toBe(true)
   })
 })

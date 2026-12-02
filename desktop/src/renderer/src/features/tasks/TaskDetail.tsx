@@ -143,6 +143,12 @@ function TaskDetailView({ task, onClose }: { task: Task; onClose?: () => void })
   const status = taskStatusView(task)
   const cancelPending = isCancelRequested(task)
   const terminal = isTerminalStatus(task.status)
+  // Archived tasks are terminal, so the action bar below never renders for
+  // them — the cancel button's archived guard is belt-and-braces (the daemon
+  // already refuses a non-terminal archive with 409), not the primary
+  // defence. The row only appears here while the archive push is in flight —
+  // the store drops it right after and the pane falls back to the empty
+  // state (D8).
 
   const [steerText, setSteerText] = useState('')
   const [cancelling, setCancelling] = useState(false)
@@ -233,6 +239,11 @@ function TaskDetailView({ task, onClose }: { task: Task; onClose?: () => void })
               <IconAlertTriangle size={16} className="mt-0.5 shrink-0" />
               <span className="break-words whitespace-pre-wrap">{task.error}</span>
             </span>
+          </Banner>
+        ) : null}
+        {task.archived ? (
+          <Banner tone="info" data-testid="task-archived-banner">
+            该任务已归档
           </Banner>
         ) : null}
         {task.status === 'failed' ? <FailureBanner task={task} /> : null}
@@ -342,7 +353,7 @@ function TaskDetailView({ task, onClose }: { task: Task; onClose?: () => void })
             variant="danger-text"
             size="sm"
             loading={cancelling || cancelPending}
-            disabled={cancelPending}
+            disabled={cancelPending || task.archived}
             onClick={handleCancel}
           >
             {cancelPending ? '取消中…' : '取消任务'}
