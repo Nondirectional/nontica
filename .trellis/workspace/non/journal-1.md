@@ -931,3 +931,40 @@ Lessons: (1) reviewer 抓到的真 bug——tool 行 id 原为 `use.id ?? result
 ### Status
 
 [OK] **Completed** — AC9 真机验收待用户确认
+
+
+## Session 27: deploy-daemon + streaming status flash (12-02)
+<!-- trellis-session: v=2 fp=6a32227dae3251be -->
+
+**Date**: 2026-12-02
+**Task**: deploy-daemon + streaming status flash (12-02)
+**Branch**: `main`
+
+### Summary
+
+Shipped two follow-ups of the running-row fix: (1) make deploy-daemon — scripts/deploy.sh cross-builds cmd/nontica for linux/amd64, uploads to DAEMON_HOST (deploy/.deploy.local, gated before the compile), verifies sha256, backs up keep-5 by name, swaps atomically and restarts the systemd user unit (never autostart enable), health = fresh daemon registered line within 60 s, ROLLBACK=previous via tmp+mv; verified live on 4090D over 4 restarts. (2) layoutRounds({ running }) hides the status-only trailing round of a running turn so a legacy running row no longer flashes the 执行过程 block before the first delta; new running prop distinct from streaming.
+
+### Main Changes
+
+- scripts/deploy.sh deploy-daemon + Makefile + deploy docs/spec; round-layout.ts LayoutRoundsOptions.running, MessageStream/TaskTranscriptView running prop, ConversationView/TaskDetail/IssueDetail pass status==='running'
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `a8c60e7` | feat(deploy): deploy-daemon — ship the runtime daemon binary from scripts/deploy.sh |
+| `ca5054c` | chore(task): archive 12-02-deploy-daemon |
+| `dd2437b` | fix(transcript): hide the status-only rollup of a running turn's trailing round |
+| `55c570e` | chore(task): archive 12-02-streaming-status-flash |
+
+### Testing
+
+- [OK] bash -n/shellcheck/UTF-8 scan; real deploy-daemon + ROLLBACK on non@10.100.1.32 (unit sha unchanged, 4 restarts); tsc + vitest 22 files/247 tests; red-test verified for AC1
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- Optional: typing indicator for the empty-result phase of a running turn; user to visually confirm in the desktop that the running block is gone
