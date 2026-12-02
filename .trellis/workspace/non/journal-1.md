@@ -907,3 +907,27 @@ Fixed the meaningless「执行过程 · 共 1 条 / running」block rendered abo
 ### Status
 
 [OK] **Completed**
+
+## Session 26: Group consecutive same-tool calls into one expandable transcript row
+<!-- trellis-session: v=2 fp=group-consecutive-tool-calls-1202 -->
+
+**Date**: 2026-12-02
+**Task**: 合并连续命令执行为一行（可展开）
+**Branch**: `main`
+
+### Summary
+
+「执行过程」列表里 agent 连续执行的多条命令（bash ls → bash rg → bash cat）每条各占一行，淹没思考 / 中间结论。纯渲染层修复：`round-layout.ts` 在 fold 末尾、status 丢弃**之后**调用新的 `groupConsecutiveTools()`，把连续 ≥2 个同名 tool activity 折成一个 `tool_group { id, tool, tools }`（1 个仍为 `tool`，不显示 ×1；text / thinking / status / 不同工具名都是分隔符；按工具名分组是因为「read ×5」比「工具 ×5」信息量大；所有工具一视同仁）。`ActivityRollup.tsx` 新增 `ToolGroupRow`：非受控 Disclosure，summary = 图标 + 工具名 + `×N` Badge + 去前缀的成员概要 ` · ` 串联截 60，组级徽标汇总 已截断 / 无结果；有成员 `result === null` 时默认展开；展开后是嵌套 `<ol>` 里的成员 `ActivityRow`，保留各自的 INPUT/OUTPUT。窗口和「共 N 条」按组计数。决策：先丢 status 再分组（残留 status 不能切断分组）；组跑完**不**自动收起（非受控 `defaultOpen` 只在挂载时生效，强制收起会打断正在读输出的用户）。
+
+Lessons: (1) reviewer 抓到的真 bug——tool 行 id 原为 `use.id ?? result.id`，但 pi 允许 `tool_result` 先于 `tool_use` 到达（`pairToolCalls` 按 `call_id` 无序配对），id 随到达顺序翻转 → 组的 React key 变 → `<li>` 重挂载 → 用户手动展开/收起状态在流式中丢失。修复为配对键优先 `use.call_id ?? result.call_id ?? …`。凡是「以对象 id 作 key 且对象会被流式重建」的地方，key 必须来自不随到达顺序变化的字段。(2) jsdom 里关闭的 `<details>` 仍保留子树，`[data-activity]` 后代选择器会多数嵌套的成员行——测试须只数 `[data-activity-list] > ol > [data-activity]` 直接子行。(3) acp_delegate 同步等待有 10 分钟上限，worker 在打印最终报告时被切断但产物已落盘——超时后先看 git status / session.jsonl 再决定是否重派。(4) 并行任务（deploy-daemon）在同工作区留下未提交改动，提交时必须按文件 `git add`，不能 `git add -A`。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `6f17503` | feat(transcript): group consecutive same-tool calls into one expandable row |
+| `2b43f5b` | chore(task): archive 12-02-group-consecutive-tool-calls |
+
+### Status
+
+[OK] **Completed** — AC9 真机验收待用户确认
