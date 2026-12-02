@@ -64,6 +64,9 @@ func (h *Handler) buildSnapshot(ctx context.Context, workspaceID string) ([]byte
 		Lim:               snapshotTaskLimit,
 		Off:               0,
 		HideConversations: pgtype.Bool{Bool: true, Valid: true},
+		// Active rows only (PRD D4): archived tasks stay behind their lazy
+		// REST list instead of riding every snapshot.
+		Archived: pgtype.Bool{Bool: false, Valid: true},
 	})
 	if err != nil {
 		return nil, err

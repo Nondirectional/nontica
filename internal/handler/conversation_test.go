@@ -1065,3 +1065,87 @@ func TestClaimProjectlessTurnCarriesCwdOnly(t *testing.T) {
 		t.Fatalf("project fields must stay empty: %q / %+v", got.ProjectInstruction, got.ProjectContextFiles)
 	}
 }
+
+// TestConversationRestoreAndList pins the restore endpoint (no lock, no
+// active-task guard — the mirror of archive without its FOR UPDATE) and the
+// archived tri-state of ListConversations, whose UNSET default stays
+// active-only exactly like the pre-013 behaviour.
+func TestConversationRestoreAndList(t *testing.T) {
+	pool := newTestPool(t)
+	notifier := &fakeNotifier{}
+	_, q, router := newUIHandler(t, pool, notifier)
+	env := seedEnv(t, q, 4, 4)
+
+	conv := newConversation(t, router, env, "restore me")
+	rec := requestJSON(t, router, http.MethodDelete, wsPrefix(env)+"/conversations/"+conv.ID, "")
+	requireStatus(t, rec, http.StatusNoContent)
+
+	// Restore → 200 with archived=false, a moved updated_at and one
+	// ui:conversation frame.
+	before := len(notifier.conversations)
+	rec = postJSON(t, router, wsPrefix(env)+"/conversations/"+conv.ID+"/restore", "")
+	requireStatus(t, rec, http.StatusOK)
+	restored := decodeBody[conversationResponse](t, rec)
+	if restored.Archived {
+		t.Fatalf("restored archived = true")
+	}
+	waitFor(func() bool { return len(notifier.conversations) > before })
+	if got := notifier.conversations[len(notifier.conversations)-1]; got.ID != restored.ID || got.Archived {
+		t.Fatalf("restore push = %+v", got)
+	}
+
+	// Restoring again (now an active row) → 404 like a missing conversation.
+	rec = postJSON(t, router, wsPrefix(env)+"/conversations/"+conv.ID+"/restore", "")
+	requireStatus(t, rec, http.StatusNotFound)
+	if body := rec.Body.String(); !strings.Contains(body, "conversation not found") {
+		t.Fatalf("body = %s", body)
+	}
+	// Unknown id → 404 as well.
+	rec = postJSON(t, router, wsPrefix(env)+"/conversations/"+uuid.NewString()+"/restore", "")
+	requireStatus(t, rec, http.StatusNotFound)
+
+	// Re-archive and list: archived=1 → only the archived rows, newest
+	// archived first; unset → only active rows (regression: the sidebar
+	// default must not change). Two conversations are archived with a
+	// measurable archived_at gap so the DESC order is observable.
+	rec = requestJSON(t, router, http.MethodDelete, wsPrefix(env)+"/conversations/"+conv.ID, "")
+	requireStatus(t, rec, http.StatusNoContent)
+	// Backdate the first archive, then archive a second conversation now:
+	// archived_at(conv) < archived_at(second).
+	ctx := context.Background()
+	convID, err := parseUUID(conv.ID)
+	if err != nil {
+		t.Fatalf("parse conversation id: %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		`UPDATE conversation SET archived_at = now() - interval '1 minute' WHERE id = $1`,
+		convID); err != nil {
+		t.Fatalf("backdate archived_at: %v", err)
+	}
+	second := newConversation(t, router, env, "second archived")
+	rec = requestJSON(t, router, http.MethodDelete, wsPrefix(env)+"/conversations/"+second.ID, "")
+	requireStatus(t, rec, http.StatusNoContent)
+	other := newConversation(t, router, env, "still active")
+
+	rec = getJSON(t, router, wsPrefix(env)+"/conversations?archived=1")
+	requireStatus(t, rec, http.StatusOK)
+	list := decodeBody[struct {
+		Conversations []conversationResponse `json:"conversations"`
+	}](t, rec)
+	// Newest archived first: "second" was archived last, so it leads.
+	if len(list.Conversations) != 2 ||
+		list.Conversations[0].ID != second.ID || !list.Conversations[0].Archived ||
+		list.Conversations[1].ID != conv.ID || !list.Conversations[1].Archived {
+		t.Fatalf("archived=1 → %+v", list.Conversations)
+	}
+
+	rec = getJSON(t, router, wsPrefix(env)+"/conversations")
+	requireStatus(t, rec, http.StatusOK)
+	list = decodeBody[struct {
+		Conversations []conversationResponse `json:"conversations"`
+	}](t, rec)
+	if len(list.Conversations) != 1 || list.Conversations[0].ID != other.ID || list.Conversations[0].Archived {
+		t.Fatalf("default list → %+v, want active only", list.Conversations)
+	}
+	_ = q
+}

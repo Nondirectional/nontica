@@ -42,8 +42,8 @@ type conversationResponse struct {
 	ProjectID *string `json:"project_id"`
 	AgentID   string  `json:"agent_id"`
 	Title     string  `json:"title"`
-	// Archived is false in every list row (archived conversations are not
-	// listed) and true only when an archived conversation is read by id.
+	// Archived is false for active rows; ?archived=1 lists archived rows
+	// with archived=true.
 	Archived  bool   `json:"archived"`
 	CreatedAt string `json:"created_at"`
 	UpdatedAt string `json:"updated_at"`
@@ -260,6 +260,12 @@ func (h *Handler) ListConversations(w http.ResponseWriter, r *http.Request) {
 		}
 		params.Off = int32(offset)
 	}
+	if archived, err := parseTriStateBool(r, "archived"); err != nil {
+		writeError(w, http.StatusBadRequest, "archived must be 1 or 0")
+		return
+	} else if archived != nil {
+		params.Archived = pgtype.Bool{Bool: *archived, Valid: true}
+	}
 	convs, err := h.DB.ListConversations(r.Context(), params)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to list conversations")
@@ -384,6 +390,36 @@ func (h *Handler) ArchiveConversation(w http.ResponseWriter, r *http.Request) {
 	}
 	h.notifyConversationUpserted(archived)
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// RestoreConversation un-archives an archived conversation. Unlike archive it
+// needs neither the FOR UPDATE lock nor the active-task guard: nothing runs in
+// a restored conversation and the single UPDATE is atomic. A never-archived
+// row matches zero rows in the query and answers 404 like a missing one.
+func (h *Handler) RestoreConversation(w http.ResponseWriter, r *http.Request) {
+	ws, ok := h.requireWorkspaceValue(w, r)
+	if !ok {
+		return
+	}
+	id, ok := pathUUID(w, r, "id")
+	if !ok {
+		return
+	}
+
+	if _, ok := h.loadConversationInWorkspace(w, r, ws.ID, id); !ok {
+		return
+	}
+	restored, err := h.DB.RestoreConversation(r.Context(), id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		writeError(w, http.StatusNotFound, "conversation not found")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to restore conversation")
+		return
+	}
+	h.notifyConversationUpserted(restored)
+	writeJSON(w, http.StatusOK, newConversationResponse(restored))
 }
 
 // SendMessage appends one user message to a conversation: it creates the task

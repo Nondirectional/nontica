@@ -218,6 +218,12 @@ func (h *Handler) ListTasks(w http.ResponseWriter, r *http.Request) {
 	if !truthyParam(r, "include_conversations") {
 		params.HideConversations = pgtype.Bool{Bool: true, Valid: true}
 	}
+	if archived, err := parseTriStateBool(r, "archived"); err != nil {
+		writeError(w, http.StatusBadRequest, "archived must be 1 or 0")
+		return
+	} else if archived != nil {
+		params.Archived = pgtype.Bool{Bool: *archived, Valid: true}
+	}
 
 	if raw := r.URL.Query().Get("status"); raw != "" {
 		if !validTaskStatuses[raw] {
@@ -415,6 +421,85 @@ func (h *Handler) CancelTask(w http.ResponseWriter, r *http.Request) {
 	default:
 		writeError(w, http.StatusConflict, "task already finished")
 	}
+}
+
+// ArchiveTask is the DELETE of the human API: soft delete (archived_at) for
+// terminal tasks only. The status guard lives here because the row must keep
+// its terminal status even while archived; the WHERE clause of the query makes
+// a repeated call a no-op that still answers 204.
+func (h *Handler) ArchiveTask(w http.ResponseWriter, r *http.Request) {
+	ws, ok := h.requireWorkspaceValue(w, r)
+	if !ok {
+		return
+	}
+	id, ok := pathUUID(w, r, "id")
+	if !ok {
+		return
+	}
+
+	task, ok := h.loadTaskInWorkspace(w, r, ws.ID, id)
+	if !ok {
+		return
+	}
+	if task.ArchivedAt.Valid {
+		// Idempotent: archiving twice is not an error, and the status is the
+		// same 204 as the first call so clients need no special case. No
+		// notification — the snapshot the clients hold is already correct.
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	if !isTerminalStatus(task.Status) {
+		writeError(w, http.StatusConflict, "task is not terminal; cancel it first")
+		return
+	}
+	updated, err := h.DB.ArchiveTask(r.Context(), id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		// The UPDATE's status predicate (the atomic backstop for the
+		// pre-check above) matched zero rows: either the row was archived
+		// between the load and the UPDATE (idempotent 204, no push) or its
+		// status left the terminal set in the same window (a cancelled
+		// task racing the archive, same 409 as the pre-check).
+		if task.ArchivedAt.Valid {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		writeError(w, http.StatusConflict, "task is not terminal; cancel it first")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to archive task")
+		return
+	}
+	h.notifyTaskUpserted(newTaskResponse(updated))
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// RestoreTask un-archives an archived task; a never-archived row matches zero
+// rows in the query and answers 404 like a missing task.
+func (h *Handler) RestoreTask(w http.ResponseWriter, r *http.Request) {
+	ws, ok := h.requireWorkspaceValue(w, r)
+	if !ok {
+		return
+	}
+	id, ok := pathUUID(w, r, "id")
+	if !ok {
+		return
+	}
+
+	if _, ok := h.loadTaskInWorkspace(w, r, ws.ID, id); !ok {
+		return
+	}
+	updated, err := h.DB.RestoreTask(r.Context(), id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		writeError(w, http.StatusNotFound, "task not found")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to restore task")
+		return
+	}
+	h.notifyTaskUpserted(newTaskResponse(updated))
+	writeJSON(w, http.StatusOK, newTaskResponse(updated))
 }
 
 // SteerTask appends a steering message to a running task. The daemon picks it

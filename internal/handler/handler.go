@@ -9,6 +9,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"sync"
@@ -130,6 +131,26 @@ func parseUUID(raw string) (pgtype.UUID, error) {
 		return pgtype.UUID{}, err
 	}
 	return pgtype.UUID{Bytes: id, Valid: true}, nil
+}
+
+// parseTriStateBool reads a boolean query parameter that may also be absent:
+// "1"/"true" and "0"/"false" map to true/false, anything else (including the
+// empty string) means the caller left it unset. The returned nil distinguishes
+// "unset" from an explicit false, which list endpoints turn into a sqlc
+// tri-state narg.
+func parseTriStateBool(r *http.Request, name string) (*bool, error) {
+	switch r.URL.Query().Get(name) {
+	case "":
+		return nil, nil
+	case "1", "true":
+		v := true
+		return &v, nil
+	case "0", "false":
+		v := false
+		return &v, nil
+	default:
+		return nil, fmt.Errorf("%s must be 1 or 0", name)
+	}
 }
 
 func uuidString(id pgtype.UUID) string {
@@ -353,6 +374,8 @@ type taskResponse struct {
 	StartedAt         *string               `json:"started_at,omitempty"`
 	CompletedAt       *string               `json:"completed_at,omitempty"`
 	CancelRequestedAt *string               `json:"cancel_requested_at,omitempty"`
+	Archived          bool                  `json:"archived"`
+	ArchivedAt        *string               `json:"archived_at,omitempty"`
 }
 
 func newTaskResponse(t db.Task) taskResponse {
@@ -383,6 +406,8 @@ func newTaskResponse(t db.Task) taskResponse {
 		StartedAt:         timestampPtr(t.StartedAt),
 		CompletedAt:       timestampPtr(t.CompletedAt),
 		CancelRequestedAt: timestampPtr(t.CancelRequestedAt),
+		Archived:          t.ArchivedAt.Valid,
+		ArchivedAt:        timestampPtr(t.ArchivedAt),
 	}
 	if len(t.Result) > 0 {
 		resp.Result = json.RawMessage(t.Result)
