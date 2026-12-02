@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -10,10 +12,11 @@ import (
 
 // workspaceView mirrors the server's workspace DTO.
 type workspaceView struct {
-	ID        string `json:"id"`
-	Name      string `json:"name"`
-	CreatedAt string `json:"created_at"`
-	UpdatedAt string `json:"updated_at"`
+	ID            string          `json:"id"`
+	Name          string          `json:"name"`
+	AutoRunConfig json.RawMessage `json:"auto_run_config"`
+	CreatedAt     string          `json:"created_at"`
+	UpdatedAt     string          `json:"updated_at"`
 }
 
 func newWorkspaceCmd() *cobra.Command {
@@ -82,6 +85,14 @@ func newWorkspaceGetCmd() *cobra.Command {
 				return err
 			}
 			fmt.Printf("id:       %s\nname:     %s\ncreated:  %s\nupdated:  %s\n", ws.ID, ws.Name, ws.CreatedAt, ws.UpdatedAt)
+			if len(ws.AutoRunConfig) > 0 {
+				var buf bytes.Buffer
+				if err := json.Indent(&buf, ws.AutoRunConfig, "", "  "); err == nil {
+					fmt.Printf("auto_run_config: %s\n", buf.String())
+				} else {
+					fmt.Printf("auto_run_config: %s\n", ws.AutoRunConfig)
+				}
+			}
 			return nil
 		},
 	}

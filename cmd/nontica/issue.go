@@ -19,6 +19,7 @@ type issueView struct {
 	WorkspaceID    string                `json:"workspace_id"`
 	ProjectID      string                `json:"project_id"`
 	ContextFiles   []taskContextFileView `json:"context_files"`
+	AutoRun        bool                  `json:"auto_run"`
 	CreatedAt      string                `json:"created_at"`
 	UpdatedAt      string                `json:"updated_at"`
 }
@@ -38,6 +39,7 @@ func newIssueCmd() *cobra.Command {
 		newIssueListCmd(),
 		newIssueShowCmd(),
 		newIssueRunCmd(),
+		newIssueUpdateCmd(),
 		newIssueCloseCmd(),
 		newIssueReopenCmd(),
 	)
@@ -144,10 +146,14 @@ func newIssueListCmd() *cobra.Command {
 				fmt.Println("no issues")
 				return nil
 			}
-			fmt.Printf("%-36s %-12s %-10s %s\n", "ID", "STATUS", "UPDATED", "TITLE")
+			fmt.Printf("%-36s %-12s %-10s %-4s %s\n", "ID", "STATUS", "UPDATED", "AUTO", "TITLE")
 			for _, issue := range out.Issues {
-				fmt.Printf("%-36s %-12s %-10s %s\n",
-					issue.ID, issue.Status, shortTime(issue.UpdatedAt), truncate(issue.Title, 60))
+				auto := ""
+				if issue.AutoRun {
+					auto = "AUTO"
+				}
+				fmt.Printf("%-36s %-12s %-10s %-4s %s\n",
+					issue.ID, issue.Status, shortTime(issue.UpdatedAt), auto, truncate(issue.Title, 60))
 			}
 			return nil
 		},
@@ -174,6 +180,9 @@ func newIssueShowCmd() *cobra.Command {
 			fmt.Printf("id:       %s\n", detail.ID)
 			fmt.Printf("status:   %s\n", detail.Status)
 			fmt.Printf("title:    %s\n", detail.Title)
+			if detail.AutoRun {
+				fmt.Printf("auto_run: true\n")
+			}
 			if detail.DefaultAgentID != nil {
 				fmt.Printf("agent:    %s\n", *detail.DefaultAgentID)
 			}
@@ -288,6 +297,56 @@ func issueCwd(ctx context.Context, client *apiClient, workspaceID, issueID strin
 	return issue.Cwd, nil
 }
 
+func newIssueUpdateCmd() *cobra.Command {
+	var title string
+	var description string
+	var autoRun bool
+	var noAutoRun bool
+
+	cmd := &cobra.Command{
+		Use:   "update <id>",
+		Short: "Update an issue (title / description / auto-run flag)",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if title == "" && description == "" && !autoRun && !noAutoRun {
+				return fmt.Errorf("nothing to update: give --title, --description, --auto-run or --no-auto-run")
+			}
+			if autoRun && noAutoRun {
+				return fmt.Errorf("--auto-run 与 --no-auto-run 不能同时使用")
+			}
+			body := map[string]any{}
+			if title != "" {
+				body["title"] = title
+			}
+			if description != "" {
+				body["description"] = description
+			}
+			if autoRun {
+				body["auto_run"] = true
+			}
+			if noAutoRun {
+				body["auto_run"] = false
+			}
+			client := newAPIClient(cmd)
+			ws, err := resolveWorkspaceRef(cmd.Context(), client, workspaceRefFromCmd(cmd))
+			if err != nil {
+				return err
+			}
+			var issue issueView
+			if err := client.patch(cmd.Context(), wsBase(ws.ID)+"/issues/"+args[0], body, &issue); err != nil {
+				return err
+			}
+			fmt.Printf("issue %s updated (status %s, auto_run %t)\n", issue.ID, issue.Status, issue.AutoRun)
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&title, "title", "", "new issue title")
+	cmd.Flags().StringVar(&description, "description", "", "new issue description")
+	cmd.Flags().BoolVar(&autoRun, "auto-run", false, "opt the issue into idle auto-run")
+	cmd.Flags().BoolVar(&noAutoRun, "no-auto-run", false, "opt the issue out of idle auto-run")
+	return cmd
+}
+
 func newIssueCloseCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "close <id>",
@@ -302,7 +361,7 @@ func newIssueCloseCmd() *cobra.Command {
 func newIssueReopenCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "reopen <id>",
-		Short: "Reopen an issue (in_review|done → open)",
+		Short: "Reopen an issue (in_progress|in_review|done → open)",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return patchIssueStatus(cmd, args[0], "open")
