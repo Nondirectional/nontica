@@ -42,12 +42,35 @@ func newConversationCmd() *cobra.Command {
 		newConversationShowCmd(),
 		newConversationSendCmd(),
 		newConversationArchiveCmd(),
+		newConversationRestoreCmd(),
 	)
 	return cmd
 }
 
+func newConversationRestoreCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "restore <id>",
+		Short: "Restore an archived conversation",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			client := newAPIClient(cmd)
+			ws, err := resolveWorkspaceRef(cmd.Context(), client, workspaceRefFromCmd(cmd))
+			if err != nil {
+				return err
+			}
+			var conv conversationView
+			if err := client.post(cmd.Context(), wsBase(ws.ID)+"/conversations/"+args[0]+"/restore", nil, &conv); err != nil {
+				return err
+			}
+			fmt.Printf("conversation %s restored\n", args[0])
+			return nil
+		},
+	}
+}
+
 func newConversationListCmd() *cobra.Command {
 	var projectRef string
+	var archived bool
 	cmd := &cobra.Command{
 		Use:   "list",
 		Short: "List conversations of the workspace",
@@ -59,6 +82,9 @@ func newConversationListCmd() *cobra.Command {
 				return err
 			}
 			query := "?"
+			if archived {
+				query += "archived=1&"
+			}
 			if projectRef != "" {
 				project, err := resolveProjectRef(cmd.Context(), client, ws, projectRef)
 				if err != nil {
@@ -88,6 +114,7 @@ func newConversationListCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&projectRef, "project", "", "filter by project id, name or root_path")
+	cmd.Flags().BoolVar(&archived, "archived", false, "list only archived conversations")
 	return cmd
 }
 

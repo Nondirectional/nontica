@@ -66,8 +66,51 @@ func newTaskCmd() *cobra.Command {
 		newTaskLogsCmd(),
 		newTaskCancelCmd(),
 		newTaskSteerCmd(),
+		newTaskArchiveCmd(),
+		newTaskRestoreCmd(),
 	)
 	return cmd
+}
+
+func newTaskArchiveCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "archive <id>",
+		Short: "Archive a finished task (delete semantics; refused while not terminal)",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			client := newAPIClient(cmd)
+			ws, err := resolveWorkspaceRef(cmd.Context(), client, workspaceRefFromCmd(cmd))
+			if err != nil {
+				return err
+			}
+			if err := client.delete(cmd.Context(), wsBase(ws.ID)+"/tasks/"+args[0]); err != nil {
+				return err
+			}
+			fmt.Printf("任务 %s 已归档\n", args[0])
+			return nil
+		},
+	}
+}
+
+func newTaskRestoreCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "restore <id>",
+		Short: "Restore an archived task",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			client := newAPIClient(cmd)
+			ws, err := resolveWorkspaceRef(cmd.Context(), client, workspaceRefFromCmd(cmd))
+			if err != nil {
+				return err
+			}
+			var task taskView
+			if err := client.post(cmd.Context(), wsBase(ws.ID)+"/tasks/"+args[0]+"/restore", nil, &task); err != nil {
+				return err
+			}
+			fmt.Printf("任务 %s 已恢复\n", args[0])
+			return nil
+		},
+	}
 }
 
 func newTaskCreateCmd() *cobra.Command {
@@ -191,6 +234,7 @@ func newTaskListCmd() *cobra.Command {
 	var issueID string
 	var projectRef string
 	var all bool
+	var archived bool
 
 	cmd := &cobra.Command{
 		Use:   "list",
@@ -226,6 +270,9 @@ func newTaskListCmd() *cobra.Command {
 			if all {
 				query += "include_conversations=1&"
 			}
+			if archived {
+				query += "archived=1&"
+			}
 			var out struct {
 				Tasks []taskView `json:"tasks"`
 			}
@@ -256,6 +303,7 @@ func newTaskListCmd() *cobra.Command {
 	cmd.Flags().StringVar(&issueID, "issue", "", "filter by issue id")
 	cmd.Flags().StringVar(&projectRef, "project", "", "filter by project id, name or root_path")
 	cmd.Flags().BoolVar(&all, "all", false, "also list conversation turns")
+	cmd.Flags().BoolVar(&archived, "archived", false, "list only archived tasks")
 	return cmd
 }
 

@@ -17,6 +17,9 @@ import (
 type fakeConversationAPI struct {
 	paths  []string
 	bodies []map[string]any
+	// taskArchiveStatus, when non-zero, makes DELETE /tasks/t1 answer that
+	// status with a server-style error body instead of 204 (conflict tests).
+	taskArchiveStatus int
 }
 
 func (f *fakeConversationAPI) handler() http.Handler {
@@ -49,10 +52,21 @@ func (f *fakeConversationAPI) handler() http.Handler {
 			_, _ = w.Write([]byte(`{"agents":[{"id":"a1","workspace_id":"ws1","name":"Nino","system_key":"nino","runtime_id":null,"instruction":"","max_concurrent_tasks":1,"created_at":"2026-11-30T01:00:00Z","updated_at":"2026-11-30T01:00:00Z"}]}`))
 		case strings.HasPrefix(r.URL.Path, "/api/workspaces/ws1/agents/"):
 			_, _ = w.Write([]byte(`{"id":"a1","workspace_id":"ws1","name":"Nino","system_key":"nino","runtime_id":null,"instruction":"","max_concurrent_tasks":1,"created_at":"2026-11-30T01:00:00Z","updated_at":"2026-11-30T01:00:00Z"}`))
+		case strings.HasSuffix(r.URL.Path, "/conversations/c1/restore") && r.Method == http.MethodPost:
+			_, _ = w.Write([]byte(`{"id":"c1","workspace_id":"ws1","project_id":"p1","agent_id":"a1","title":"计划","archived":false,"created_at":"2026-11-30T01:00:00Z","updated_at":"2026-11-30T03:00:00Z"}`))
 		case strings.HasSuffix(r.URL.Path, "/conversations/c1") && r.Method == http.MethodDelete:
 			w.WriteHeader(http.StatusNoContent)
 		case strings.HasSuffix(r.URL.Path, "/conversations/c1"):
 			_, _ = w.Write([]byte(`{"id":"c1","workspace_id":"ws1","project_id":"p1","agent_id":"a1","title":"计划","archived":false,"created_at":"2026-11-30T01:00:00Z","updated_at":"2026-11-30T02:00:00Z"}`))
+		case strings.HasSuffix(r.URL.Path, "/tasks/t1/restore") && r.Method == http.MethodPost:
+			_, _ = w.Write([]byte(`{"id":"t1","agent_id":"a1","status":"completed","archived":false,"workspace_id":"ws1","prompt":"hello","cwd":"/repo","source":"api","priority":0,"created_at":"2026-11-30T01:00:00Z"}`))
+		case strings.HasSuffix(r.URL.Path, "/tasks/t1") && r.Method == http.MethodDelete:
+			if f.taskArchiveStatus != 0 {
+				w.WriteHeader(f.taskArchiveStatus)
+				_, _ = w.Write([]byte(`{"error":"task is not terminal; cancel it first"}`))
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
 		case strings.HasSuffix(r.URL.Path, "/tasks"):
 			_, _ = w.Write([]byte(`{"tasks":[]}`))
 		default:
