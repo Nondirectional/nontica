@@ -88,7 +88,9 @@ mkdir -p ~/.nontica && cp /tmp/nontica.yaml ~/.nontica/config.yaml
 ./bin/nontica issue list [--status open|in_progress|in_review|done]
 ./bin/nontica issue show <issue-id>                                      # 含 run 时间线
 ./bin/nontica issue close <issue-id>                                     # in_review → done
-./bin/nontica issue reopen <issue-id>                                    # in_review|done → open
+./bin/nontica issue reopen <issue-id>                                    # in_progress|in_review|done → open（无活跃 run 时；把失败的 issue 还回队列）
+./bin/nontica issue update <issue-id> --auto-run | --no-auto-run         # 选择加入 / 退出闲时自动推进；也支持 --title / --description
+./bin/nontica issue list                                 # AUTO 列标记 auto_run=true 的 issue
 
 # conversation：在一个 project 里和 agent 多轮聊天；每条消息 = 一个 task 轮次，共用同一个 pi 会话（agent 记得前文）
 ./bin/nontica conversation create --project shop --title "梳理登录流程"   # agent 创建时固定（缺省：project 默认 agent → Nino）
@@ -117,7 +119,9 @@ mkdir -p ~/.nontica && cp /tmp/nontica.yaml ~/.nontica/config.yaml
 - 删除为级联：删 workspace 删掉它的 project / agent（含 Nino）/ task / issue / 消息；删 project 删掉它的 task / issue / 消息。任一处还有 queued / dispatched / running 的任务时 409，先取消。
 - daemon runtime（`agent_runtime`）全局共享，不按 workspace 划分；`/api/daemon/*` 路由不变。
 
-`issue` 的状态流：`open` →（任一 run 被领取）→ `in_progress` →（所有 run 结束且最后一次成功）→ `in_review` →（人工）→ `done`；失败的 run **不会**把 issue 退回 `open`，issue 停在 `in_progress` 等人决定。删 issue 只解除 run 的关联（`issue_id` 置空），run 本身保留。
+`issue` 的状态流：`open` →（任一 run 被领取）→ `in_progress` →（所有 run 结束且最后一次成功）→ `in_review` →（人工）→ `done`；失败的 run **不会**把 issue 退回 `open`，issue 停在 `in_progress` 等人决定。`in_progress → open` 现在也是一个人工转移（无活跃 run 时，否则 409 `issue has active runs`），用来把失败的 issue 还回队列。删 issue 只解除 run 的关联（`issue_id` 置空），run 本身保留。
+
+**闲时自动推进（idle auto-run）**：workspace 级配置 `auto_run_config`（`PATCH /api/workspaces/{id}`，字段 `enabled` / `timezone` / `max_in_flight`（1–10，缺省 2）/ `busy` 忙时区间；键出现 = 整体替换，非法 → 400，空 `{}` = 关闭）。server 每 30s tick 一次：闲时（配置时区下不在任何 busy 区间）按 `created_at` 升序为 `auto_run=true` 且 `open` 的 issue 入队 `source='auto'` 的 run，在途自动 run 数（含重试）少于 `max_in_flight` 才补；入队即把 issue 推进到 `in_progress`。自动 run 的简报带「无人值守」段（不等人、自己拿主意）；已排队的自动 run 被取消后 issue 停在 `in_progress`，由人工「还回队列」处理。CLI：`issue update --auto-run|--no-auto-run`；桌面端 workspace 切换器里有「闲时推进设置」。
 
 - **conversation（对话）**：project 内（或 project 之外的**工作区层**——工作区还没有任何项目时，直接和 Nino 聊、让它帮忙建第一个项目）的一串被记住的 task 轮次。每条消息 = 一个普通 task（`conversation_id` 指向对话），daemon 让同一对话的所有轮次共用同一个 pi 会话文件（`~/.nontica/pi-sessions/conversation-<id>.jsonl`），所以 agent 记得前面的轮次。agent 在创建时固定；`cwd` 恒为 project 的 `root_path`（工作区对话：`~/.nontica/workspaces/<workspace_id>/`，由 daemon 在首轮运行前创建，server 用 `NONTICA_WORKSPACES_ROOT` 可改，无 HOME 且未配置该变量时发送消息会 503）。同一时刻只允许一个活跃轮次（上一条还在 queued / running 时再发 → 409 `conversation is busy`），不做隐式排队。对话里的轮次默认不出现在 `GET .../tasks` / `ui:snapshot`（`include_conversations=1` / CLI `task list --all` 才显示）。对话 task 的 agent 会额外获得工具：`create_issue`（在本 project 建 issue，描述末尾自动附「来源：对话 <id>」；仅 project 内对话，工作区对话没有 project 可挂）、`run_issue`（在 issue 下入队一个 run，等同于人点「运行」）、`create_project`（在本工作区新建项目：`name` + 绝对路径 `root_path`，可选 `instruction`；默认 agent 为当前对话的 agent；目录可以尚不存在；**不会**把当前对话切到新项目，要在新项目下干活请新开对话）、`list_projects`（只读，列出本工作区所有项目 `id — name — root_path`，当前项目标 `(current)`）、`update_project`（按 `project_id` 改 `name` / `root_path` / `instruction`，只传出现的字段，`instruction: ""` 清除指令；不含 default agent / 上下文文件）和 `delete_project`（按 `project_id` 删除项目，**级联删除**它下面的全部 task / issue / 对话 / 消息且不可恢复；仍有 queued / running 任务时 409 `project has active tasks`；工作区对话也能用），通过人类 API 回调 server——因此 daemon 配置里需要有 `human_token`（与 server `HUMAN_TOKEN` 一致；桌面端自动写入；未配置则不注入工具，简报里会说明）。删除 = 归档（`archived=true`，列表隐藏、不能再发消息）；有活跃轮次时 409。
 
@@ -132,7 +136,7 @@ mkdir -p ~/.nontica && cp /tmp/nontica.yaml ~/.nontica/config.yaml
 | 方法/路径 | 说明 |
 |---|---|
 | `GET /api/workspaces` / `POST /api/workspaces {name}` | 列表 / 创建（`name` 非空、trim、唯一 → 重复 409 `workspace name already exists`）；server 启动不预建 workspace |
-| `GET/PATCH/DELETE /api/workspaces/{id}` | 详情 / 改名 / 删除。删除级联到 project / agent（含 Nino）/ task / issue / 消息，并全局广播 `ui:workspace_deleted`；有 queued / dispatched / running 任务 → 409 `workspace has active tasks` |
+| `GET/PATCH/DELETE /api/workspaces/{id}` | 详情 / 改名 / 删除。`PATCH` 支持 `auto_run_config`（闲时自动推进配置；键出现即整体替换，非法 → 400，空 `{}` = 关闭）。删除级联到 project / agent（含 Nino）/ task / issue / 消息，并全局广播 `ui:workspace_deleted`；有 queued / dispatched / running 任务 → 409 `workspace has active tasks` |
 | `GET/POST .../projects` `{name, root_path, default_agent_id?, instruction?, context_files?}` | 列表 / 创建。`root_path` 须为绝对路径（`filepath.Clean`、去尾斜杠）但**不检查目录存在**；同 workspace 重复 → 409 `project root_path already exists`；`default_agent_id` 须属于本 workspace → 否则 400。`context_files` 形状与限制同 task |
 | `GET/PATCH/DELETE .../projects/{id}` | 详情 / 部分更新 / 删除。PATCH：不出现 = 不改；`default_agent_id: ""` 清除；`context_files` 键出现即整体替换（`[]` 清空）。删除级联到 task / issue / 消息，全局广播 `ui:project_deleted`；有活跃任务 → 409 `project has active tasks`。创建 / 更新成功全局广播 `ui:project` |
 | `GET/POST .../agents` `{name, model?, thinking_level?, runtime_id?, max_concurrent_tasks?, instruction?}` | 列表（Nino 置顶）/ 建 agent（归属当前 workspace）；`model`/`thinking_level` 留空用 pi 默认；`instruction` 为 agent 指令（system prompt 追加段，随每个任务注入 pi） |
@@ -146,10 +150,10 @@ mkdir -p ~/.nontica && cp /tmp/nontica.yaml ~/.nontica/config.yaml
 | `POST .../conversations/{id}/restore` | 恢复归档对话（→ 200 + 对话 JSON 并广播 `ui:conversation`；未归档或不存在 → 404） |
 | `POST .../conversations/{id}/messages` `{prompt, model?, thinking_level?}` | 发一条消息 = 入队下一轮 task（响应即 task；`cwd` / `project_id` / `agent_id` 由对话决定，不在请求体里；工作区对话的 task `project_id` 为 null、`cwd` 为工作区目录）。已归档 → 409 `conversation is archived`；上一轮未结束 → 409 `conversation is busy`。标题为空时用第一条消息自动命名（首行前 40 字） |
 | `GET .../conversations/{id}/messages?after=<task_id>:<seq>` | 按轮次顺序回放全部消息（`{conversation_id, tasks:[{task_id, status, messages}], truncated, next_after}`）；单次上限 5000 行，超出时 `truncated=true`，带 `next_after` 续取 |
-| `POST .../issues` `{title, project_id, description?, default_agent_id?, context_files?}` | 建 issue（`open`）；`project_id` 必填、`cwd` 派生；`description` 只存在 issue 上，**不会**进任何 run 的 prompt |
+| `POST .../issues` `{title, project_id, description?, default_agent_id?, context_files?, auto_run?}` | 建 issue（`open`）；`project_id` 必填、`cwd` 派生；`description` 只存在 issue 上，**不会**进任何 run 的 prompt；`auto_run: true` 把 issue 选择加入闲时自动推进 |
 | `POST .../issues/{id}/runs` `{prompt, agent_id?, model?, thinking_level?, context_files?}` | 在 issue 下入队一个 run：固定跑在 issue 的 project 目录，缺省字段继承 issue 的 `default_agent_id` / `context_files`；响应即 task |
 | `GET .../issues?status=` / `GET .../issues/{id}` | 列表 / 详情（详情含 `runs`，按创建顺序） |
-| `PATCH .../issues/{id}` `{title?, description?, default_agent_id?, status?}` | 改 issue；`status` 只允许人工转移 `in_review→done|open`、`done→open`，其余 409；成功广播 `ui:issue` |
+| `PATCH .../issues/{id}` `{title?, description?, default_agent_id?, status?, auto_run?}` | 改 issue；`status` 只允许人工转移 `in_review→done|open`、`done→open`、`in_progress→open`（无活跃 run 时，否则 409 `issue has active runs`），其余 409；`auto_run` 选择加入 / 退出闲时自动推进；成功广播 `ui:issue` |
 | `DELETE .../issues/{id}` | 删除 → 204 并广播 `ui:issue_deleted`；有 queued/dispatched/running 的 run 时 409；已结束的 run 保留，`issue_id` 置空 |
 | `GET .../tasks/{id}/messages?after_seq=` | 事件流（text / thinking / tool_use / tool_result / status / error） |
 | `DELETE .../tasks/{id}` | 归档（→ 204 并广播 `ui:task`；仅终态 completed / failed / cancelled，否则 409 `task is not terminal; cancel it first`；已归档幂等 204） |
