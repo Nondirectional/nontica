@@ -7,6 +7,13 @@
 -- switcher needs every row anyway.
 SELECT * FROM workspace ORDER BY name ASC;
 
+-- name: ListWorkspacesWithAutoRun :many
+-- Workspaces whose idle auto-run schedule is switched on; the scheduler
+-- ticks over these.
+SELECT * FROM workspace
+WHERE auto_run_config->>'enabled' = 'true'
+ORDER BY name ASC;
+
 -- name: GetWorkspace :one
 SELECT * FROM workspace WHERE id = @id;
 
@@ -16,8 +23,11 @@ VALUES (@name)
 RETURNING *;
 
 -- name: UpdateWorkspace :one
+-- auto_run_config is a whole-value replace gated by a flag (same shape as
+-- issue's clear_description): absence keeps the stored JSON untouched.
 UPDATE workspace
 SET name = COALESCE(sqlc.narg('name'), name),
+    auto_run_config = CASE WHEN sqlc.arg('set_auto_run_config')::boolean THEN sqlc.narg('auto_run_config')::jsonb ELSE auto_run_config END,
     updated_at = now()
 WHERE id = @id
 RETURNING *;

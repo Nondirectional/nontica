@@ -165,22 +165,45 @@ func (h *Handler) CreateTask(w http.ResponseWriter, r *http.Request) {
 // there is no project to carry one.
 // explicit id → the project's default agent → the workspace agent (Nino).
 func (h *Handler) resolveAgentForTask(ctx context.Context, w http.ResponseWriter, workspaceID pgtype.UUID, rawID string, project *db.Project) (db.Agent, bool) {
+	agent, err := h.resolveAgentForTaskCtx(ctx, workspaceID, rawID, project)
+	if err == nil {
+		return agent, true
+	}
+	var httpErr *httpError
+	if errors.As(err, &httpErr) {
+		writeError(w, httpErr.status, httpErr.message)
+		return db.Agent{}, false
+	}
+	writeError(w, http.StatusInternalServerError, "failed to resolve agent")
+	return db.Agent{}, false
+}
+
+// httpError carries a status and client-facing message through the ctx-based
+// agent resolution so both HTTP and non-HTTP callers (auto-run scheduler)
+// share one code path.
+type httpError struct {
+	status  int
+	message string
+}
+
+func (e *httpError) Error() string { return e.message }
+
+// resolveAgentForTaskCtx is resolveAgentForTask without the response writer;
+// errors come back as *httpError (client faults) or plain errors (500).
+func (h *Handler) resolveAgentForTaskCtx(ctx context.Context, workspaceID pgtype.UUID, rawID string, project *db.Project) (db.Agent, error) {
 	if rawID != "" {
 		id, err := parseUUID(rawID)
 		if err != nil {
-			writeError(w, http.StatusBadRequest, "agent_id must be a UUID")
-			return db.Agent{}, false
+			return db.Agent{}, &httpError{http.StatusBadRequest, "agent_id must be a UUID"}
 		}
 		agent, err := h.DB.GetAgentInWorkspace(ctx, db.GetAgentInWorkspaceParams{ID: id, WorkspaceID: workspaceID})
 		if errors.Is(err, pgx.ErrNoRows) {
-			writeError(w, http.StatusBadRequest, "agent belongs to another workspace")
-			return db.Agent{}, false
+			return db.Agent{}, &httpError{http.StatusBadRequest, "agent belongs to another workspace"}
 		}
 		if err != nil {
-			writeError(w, http.StatusInternalServerError, "failed to load agent")
-			return db.Agent{}, false
+			return db.Agent{}, err
 		}
-		return agent, true
+		return agent, nil
 	}
 	if project != nil && project.DefaultAgentID.Valid {
 		agent, err := h.DB.GetAgent(ctx, project.DefaultAgentID)
@@ -191,18 +214,16 @@ func (h *Handler) resolveAgentForTask(ctx context.Context, w http.ResponseWriter
 			slog.Warn("project default agent missing; falling back to workspace agent",
 				"project_id", uuidString(project.ID), "agent_id", uuidString(project.DefaultAgentID))
 		} else if err != nil {
-			writeError(w, http.StatusInternalServerError, "failed to load agent")
-			return db.Agent{}, false
+			return db.Agent{}, err
 		} else {
-			return agent, true
+			return agent, nil
 		}
 	}
 	agent, _, err := h.ensureNino(ctx, workspaceID)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to create workspace agent")
-		return db.Agent{}, false
+		return db.Agent{}, err
 	}
-	return agent, true
+	return agent, nil
 }
 
 // ListTasks lists the workspace's tasks newest first, optionally filtered by

@@ -104,6 +104,11 @@ func (f *fakeNotifier) NotifyIssueUpserted(workspaceID string, issue issueRespon
 	f.issueWorkspaces = append(f.issueWorkspaces, workspaceID)
 	f.issues = append(f.issues, issue)
 }
+func (f *fakeNotifier) issueCalls() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.issues)
+}
 func (f *fakeNotifier) NotifyIssueDeleted(workspaceID, id string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

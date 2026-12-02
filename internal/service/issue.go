@@ -9,8 +9,10 @@
 //	in_progress → (stays)    the latest terminal run failed or was cancelled:
 //	                         the human decides whether to run again or edit
 //
-// in_review → done, in_review → open and done → open are human transitions
-// (PATCH /api/issues/{id}); any other named transition is rejected (409).
+// in_review → done, in_review → open, done → open and in_progress → open
+// (re-queue with no active run, since 12-02-idle-auto-run) are human
+// transitions (PATCH /api/issues/{id}); any other named transition is
+// rejected (409).
 //
 // The two advance functions take a *db.Queries bound to the caller's transaction
 // so the issue row changes atomically with the task row that caused it.
@@ -37,8 +39,9 @@ const (
 
 // humanIssueTransitions is the whitelist for PATCH status changes.
 var humanIssueTransitions = map[string]map[string]bool{
-	IssueStatusInReview: {IssueStatusDone: true, IssueStatusOpen: true},
-	IssueStatusDone:     {IssueStatusOpen: true},
+	IssueStatusInReview:   {IssueStatusDone: true, IssueStatusOpen: true},
+	IssueStatusDone:       {IssueStatusOpen: true},
+	IssueStatusInProgress: {IssueStatusOpen: true},
 }
 
 // ErrInvalidIssueTransition rejects a status change the human API may not make.

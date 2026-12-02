@@ -395,6 +395,7 @@ func (h *Handler) buildClaimedTasks(ctx context.Context, tasks []db.Task) ([]pro
 			ConversationID:           uuidString(task.ConversationID),
 			WorkspaceID:              uuidString(task.WorkspaceID),
 			ProjectID:                uuidString(task.ProjectID),
+			Source:                   task.Source,
 			ContextFiles:             decodeContextFiles(task.ContextFiles),
 			ProjectContextFiles:      projectContextFiles,
 			AgentSkills:              decodeAgentSkills(agent.Skills),

@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
@@ -69,18 +70,26 @@ func (h *Handler) requireWorkspaceValue(w http.ResponseWriter, r *http.Request) 
 }
 
 type workspaceResponse struct {
-	ID        string `json:"id"`
-	Name      string `json:"name"`
-	CreatedAt string `json:"created_at"`
-	UpdatedAt string `json:"updated_at"`
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	// AutoRunConfig is the raw stored JSON (already server-validated on
+	// write); sent as json.RawMessage so it round-trips byte-for-byte.
+	AutoRunConfig json.RawMessage `json:"auto_run_config"`
+	CreatedAt     string          `json:"created_at"`
+	UpdatedAt     string          `json:"updated_at"`
 }
 
 func newWorkspaceResponse(ws db.Workspace) workspaceResponse {
+	cfg := json.RawMessage(ws.AutoRunConfig)
+	if len(cfg) == 0 {
+		cfg = json.RawMessage("{}")
+	}
 	return workspaceResponse{
-		ID:        uuidString(ws.ID),
-		Name:      ws.Name,
-		CreatedAt: timestamp(ws.CreatedAt),
-		UpdatedAt: timestamp(ws.UpdatedAt),
+		ID:            uuidString(ws.ID),
+		Name:          ws.Name,
+		AutoRunConfig: cfg,
+		CreatedAt:     timestamp(ws.CreatedAt),
+		UpdatedAt:     timestamp(ws.UpdatedAt),
 	}
 }
 
@@ -144,6 +153,10 @@ type updateWorkspaceRequest struct {
 	// Name is a pointer: nil leaves the column alone, a value (trimmed,
 	// non-empty) renames the workspace.
 	Name *string `json:"name"`
+	// AutoRunConfig is present-or-absent: when the key appears the whole
+	// stored JSON is replaced by the (validated) value; when absent the
+	// column is left alone. Design §2 — whole replace, no merge.
+	AutoRunConfig *json.RawMessage `json:"auto_run_config"`
 }
 
 // UpdateWorkspace handles PATCH /api/workspaces/{workspace_id}.
@@ -165,6 +178,20 @@ func (h *Handler) UpdateWorkspace(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		params.Name = pgtype.Text{String: name, Valid: true}
+	}
+	if req.AutoRunConfig != nil {
+		cfg, err := validateAutoRunConfig([]byte(*req.AutoRunConfig))
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		stored, err := json.Marshal(cfg)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "failed to update workspace")
+			return
+		}
+		params.SetAutoRunConfig = true
+		params.AutoRunConfig = stored
 	}
 
 	updated, err := h.DB.UpdateWorkspace(r.Context(), params)

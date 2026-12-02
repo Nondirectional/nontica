@@ -65,6 +65,7 @@ type Issue struct {
 	UpdatedAt      pgtype.Timestamptz
 	ProjectID      pgtype.UUID
 	WorkspaceID    pgtype.UUID
+	AutoRun        bool
 }
 
 type Project struct {
@@ -137,8 +138,9 @@ type TaskSupplement struct {
 }
 
 type Workspace struct {
-	ID        pgtype.UUID
-	Name      string
-	CreatedAt pgtype.Timestamptz
-	UpdatedAt pgtype.Timestamptz
+	ID            pgtype.UUID
+	Name          string
+	CreatedAt     pgtype.Timestamptz
+	UpdatedAt     pgtype.Timestamptz
+	AutoRunConfig []byte
 }

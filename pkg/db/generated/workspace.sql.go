@@ -29,7 +29,7 @@ func (q *Queries) CountActiveTasksByWorkspace(ctx context.Context, workspaceID p
 const createWorkspace = `-- name: CreateWorkspace :one
 INSERT INTO workspace (name)
 VALUES ($1)
-RETURNING id, name, created_at, updated_at
+RETURNING id, name, created_at, updated_at, auto_run_config
 `
 
 func (q *Queries) CreateWorkspace(ctx context.Context, name string) (Workspace, error) {
@@ -40,6 +40,7 @@ func (q *Queries) CreateWorkspace(ctx context.Context, name string) (Workspace, 
 		&i.Name,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.AutoRunConfig,
 	)
 	return i, err
 }
@@ -57,7 +58,7 @@ func (q *Queries) DeleteWorkspace(ctx context.Context, id pgtype.UUID) error {
 }
 
 const getWorkspace = `-- name: GetWorkspace :one
-SELECT id, name, created_at, updated_at FROM workspace WHERE id = $1
+SELECT id, name, created_at, updated_at, auto_run_config FROM workspace WHERE id = $1
 `
 
 func (q *Queries) GetWorkspace(ctx context.Context, id pgtype.UUID) (Workspace, error) {
@@ -68,12 +69,13 @@ func (q *Queries) GetWorkspace(ctx context.Context, id pgtype.UUID) (Workspace, 
 		&i.Name,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.AutoRunConfig,
 	)
 	return i, err
 }
 
 const getWorkspaceForUpdate = `-- name: GetWorkspaceForUpdate :one
-SELECT id, name, created_at, updated_at FROM workspace WHERE id = $1 FOR UPDATE
+SELECT id, name, created_at, updated_at, auto_run_config FROM workspace WHERE id = $1 FOR UPDATE
 `
 
 // Transactional read for the delete path: FOR UPDATE conflicts with the FK
@@ -89,13 +91,14 @@ func (q *Queries) GetWorkspaceForUpdate(ctx context.Context, id pgtype.UUID) (Wo
 		&i.Name,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.AutoRunConfig,
 	)
 	return i, err
 }
 
 const listWorkspaces = `-- name: ListWorkspaces :many
 
-SELECT id, name, created_at, updated_at FROM workspace ORDER BY name ASC
+SELECT id, name, created_at, updated_at, auto_run_config FROM workspace ORDER BY name ASC
 `
 
 // Workspace queries (11-29-workspace-project). A workspace is a human's
@@ -117,6 +120,41 @@ func (q *Queries) ListWorkspaces(ctx context.Context) ([]Workspace, error) {
 			&i.Name,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.AutoRunConfig,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listWorkspacesWithAutoRun = `-- name: ListWorkspacesWithAutoRun :many
+SELECT id, name, created_at, updated_at, auto_run_config FROM workspace
+WHERE auto_run_config->>'enabled' = 'true'
+ORDER BY name ASC
+`
+
+// Workspaces whose idle auto-run schedule is switched on; the scheduler
+// ticks over these.
+func (q *Queries) ListWorkspacesWithAutoRun(ctx context.Context) ([]Workspace, error) {
+	rows, err := q.db.Query(ctx, listWorkspacesWithAutoRun)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Workspace{}
+	for rows.Next() {
+		var i Workspace
+		if err := rows.Scan(
+			&i.ID,
+			&i.Name,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.AutoRunConfig,
 		); err != nil {
 			return nil, err
 		}
@@ -131,24 +169,35 @@ func (q *Queries) ListWorkspaces(ctx context.Context) ([]Workspace, error) {
 const updateWorkspace = `-- name: UpdateWorkspace :one
 UPDATE workspace
 SET name = COALESCE($1, name),
+    auto_run_config = CASE WHEN $2::boolean THEN $3::jsonb ELSE auto_run_config END,
     updated_at = now()
-WHERE id = $2
-RETURNING id, name, created_at, updated_at
+WHERE id = $4
+RETURNING id, name, created_at, updated_at, auto_run_config
 `
 
 type UpdateWorkspaceParams struct {
-	Name pgtype.Text
-	ID   pgtype.UUID
+	Name             pgtype.Text
+	SetAutoRunConfig bool
+	AutoRunConfig    []byte
+	ID               pgtype.UUID
 }
 
+// auto_run_config is a whole-value replace gated by a flag (same shape as
+// issue's clear_description): absence keeps the stored JSON untouched.
 func (q *Queries) UpdateWorkspace(ctx context.Context, arg UpdateWorkspaceParams) (Workspace, error) {
-	row := q.db.QueryRow(ctx, updateWorkspace, arg.Name, arg.ID)
+	row := q.db.QueryRow(ctx, updateWorkspace,
+		arg.Name,
+		arg.SetAutoRunConfig,
+		arg.AutoRunConfig,
+		arg.ID,
+	)
 	var i Workspace
 	err := row.Scan(
 		&i.ID,
 		&i.Name,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.AutoRunConfig,
 	)
 	return i, err
 }

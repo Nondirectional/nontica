@@ -11,6 +11,22 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const countActiveAutoRunTasks = `-- name: CountActiveAutoRunTasks :one
+SELECT count(*) FROM task
+WHERE workspace_id = $1
+  AND source = 'auto'
+  AND status IN ('queued', 'dispatched', 'running')
+`
+
+// Guard for the idle auto-run scheduler: scheduler-created runs
+// (task.source = 'auto') that are still in flight in the workspace.
+func (q *Queries) CountActiveAutoRunTasks(ctx context.Context, workspaceID pgtype.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, countActiveAutoRunTasks, workspaceID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countActiveRuns = `-- name: CountActiveRuns :one
 SELECT count(*) FROM task
 WHERE issue_id = $1
@@ -27,9 +43,9 @@ func (q *Queries) CountActiveRuns(ctx context.Context, issueID pgtype.UUID) (int
 
 const createIssue = `-- name: CreateIssue :one
 
-INSERT INTO issue (title, description, status, default_agent_id, cwd, context_files, project_id, workspace_id)
-VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8)
-RETURNING id, title, description, status, default_agent_id, cwd, context_files, created_at, updated_at, project_id, workspace_id
+INSERT INTO issue (title, description, status, default_agent_id, cwd, context_files, project_id, workspace_id, auto_run)
+VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9)
+RETURNING id, title, description, status, default_agent_id, cwd, context_files, created_at, updated_at, project_id, workspace_id, auto_run
 `
 
 type CreateIssueParams struct {
@@ -41,6 +57,7 @@ type CreateIssueParams struct {
 	ContextFiles   []byte
 	ProjectID      pgtype.UUID
 	WorkspaceID    pgtype.UUID
+	AutoRun        bool
 }
 
 // Issue queries (11-28-issue-layer). The issue row carries the human-facing
@@ -60,6 +77,7 @@ func (q *Queries) CreateIssue(ctx context.Context, arg CreateIssueParams) (Issue
 		arg.ContextFiles,
 		arg.ProjectID,
 		arg.WorkspaceID,
+		arg.AutoRun,
 	)
 	var i Issue
 	err := row.Scan(
@@ -74,6 +92,7 @@ func (q *Queries) CreateIssue(ctx context.Context, arg CreateIssueParams) (Issue
 		&i.UpdatedAt,
 		&i.ProjectID,
 		&i.WorkspaceID,
+		&i.AutoRun,
 	)
 	return i, err
 }
@@ -99,7 +118,7 @@ func (q *Queries) DetachTasksFromIssue(ctx context.Context, issueID pgtype.UUID)
 }
 
 const getIssue = `-- name: GetIssue :one
-SELECT id, title, description, status, default_agent_id, cwd, context_files, created_at, updated_at, project_id, workspace_id FROM issue WHERE id = $1
+SELECT id, title, description, status, default_agent_id, cwd, context_files, created_at, updated_at, project_id, workspace_id, auto_run FROM issue WHERE id = $1
 `
 
 func (q *Queries) GetIssue(ctx context.Context, id pgtype.UUID) (Issue, error) {
@@ -117,12 +136,13 @@ func (q *Queries) GetIssue(ctx context.Context, id pgtype.UUID) (Issue, error) {
 		&i.UpdatedAt,
 		&i.ProjectID,
 		&i.WorkspaceID,
+		&i.AutoRun,
 	)
 	return i, err
 }
 
 const getIssueInWorkspace = `-- name: GetIssueInWorkspace :one
-SELECT id, title, description, status, default_agent_id, cwd, context_files, created_at, updated_at, project_id, workspace_id FROM issue WHERE id = $1 AND workspace_id = $2
+SELECT id, title, description, status, default_agent_id, cwd, context_files, created_at, updated_at, project_id, workspace_id, auto_run FROM issue WHERE id = $1 AND workspace_id = $2
 `
 
 type GetIssueInWorkspaceParams struct {
@@ -147,6 +167,7 @@ func (q *Queries) GetIssueInWorkspace(ctx context.Context, arg GetIssueInWorkspa
 		&i.UpdatedAt,
 		&i.ProjectID,
 		&i.WorkspaceID,
+		&i.AutoRun,
 	)
 	return i, err
 }
@@ -169,7 +190,7 @@ func (q *Queries) LatestTerminalRun(ctx context.Context, issueID pgtype.UUID) (s
 }
 
 const listIssues = `-- name: ListIssues :many
-SELECT id, title, description, status, default_agent_id, cwd, context_files, created_at, updated_at, project_id, workspace_id FROM issue
+SELECT id, title, description, status, default_agent_id, cwd, context_files, created_at, updated_at, project_id, workspace_id, auto_run FROM issue
 WHERE workspace_id = $1
   AND ($2::text IS NULL OR status = $2::text)
 ORDER BY updated_at DESC
@@ -210,6 +231,50 @@ func (q *Queries) ListIssues(ctx context.Context, arg ListIssuesParams) ([]Issue
 			&i.UpdatedAt,
 			&i.ProjectID,
 			&i.WorkspaceID,
+			&i.AutoRun,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listOpenAutoRunIssues = `-- name: ListOpenAutoRunIssues :many
+SELECT id, title, description, status, default_agent_id, cwd, context_files, created_at, updated_at, project_id, workspace_id, auto_run FROM issue
+WHERE workspace_id = $1
+  AND auto_run = true
+  AND status = 'open'
+ORDER BY created_at ASC
+`
+
+// Issues eligible for idle auto-run, oldest first: the scheduler enqueues in
+// this order until the workspace's max_in_flight budget is full.
+func (q *Queries) ListOpenAutoRunIssues(ctx context.Context, workspaceID pgtype.UUID) ([]Issue, error) {
+	rows, err := q.db.Query(ctx, listOpenAutoRunIssues, workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Issue{}
+	for rows.Next() {
+		var i Issue
+		if err := rows.Scan(
+			&i.ID,
+			&i.Title,
+			&i.Description,
+			&i.Status,
+			&i.DefaultAgentID,
+			&i.Cwd,
+			&i.ContextFiles,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.ProjectID,
+			&i.WorkspaceID,
+			&i.AutoRun,
 		); err != nil {
 			return nil, err
 		}
@@ -283,9 +348,10 @@ SET title = COALESCE($1, title),
     description = CASE WHEN $2::boolean THEN '' ELSE COALESCE($3, description) END,
     default_agent_id = CASE WHEN $4::boolean THEN NULL ELSE COALESCE($5, default_agent_id) END,
     status = COALESCE($6, status),
+    auto_run = COALESCE($7, auto_run),
     updated_at = now()
-WHERE id = $7
-RETURNING id, title, description, status, default_agent_id, cwd, context_files, created_at, updated_at, project_id, workspace_id
+WHERE id = $8
+RETURNING id, title, description, status, default_agent_id, cwd, context_files, created_at, updated_at, project_id, workspace_id, auto_run
 `
 
 type UpdateIssueParams struct {
@@ -295,6 +361,7 @@ type UpdateIssueParams struct {
 	UnsetDefaultAgent bool
 	DefaultAgentID    pgtype.UUID
 	Status            pgtype.Text
+	AutoRun           pgtype.Bool
 	ID                pgtype.UUID
 }
 
@@ -310,6 +377,7 @@ func (q *Queries) UpdateIssue(ctx context.Context, arg UpdateIssueParams) (Issue
 		arg.UnsetDefaultAgent,
 		arg.DefaultAgentID,
 		arg.Status,
+		arg.AutoRun,
 		arg.ID,
 	)
 	var i Issue
@@ -325,6 +393,7 @@ func (q *Queries) UpdateIssue(ctx context.Context, arg UpdateIssueParams) (Issue
 		&i.UpdatedAt,
 		&i.ProjectID,
 		&i.WorkspaceID,
+		&i.AutoRun,
 	)
 	return i, err
 }

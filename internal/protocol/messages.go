@@ -350,8 +350,11 @@ type ClaimedTask struct {
 	AgentFollowupSuggestions bool `json:"agent_followup_suggestions,omitempty"`
 	// WorkspaceID / ProjectID scope the issue tools a conversation turn gets
 	// (they call the human API, which routes by workspace id).
-	WorkspaceID  string `json:"workspace_id,omitempty"`
-	ProjectID    string `json:"project_id,omitempty"`
+	WorkspaceID string `json:"workspace_id,omitempty"`
+	ProjectID   string `json:"project_id,omitempty"`
+	// Source is who created the task — api, cli or auto (idle auto-run
+	// scheduler, 014). The daemon uses it to mark the brief unattended.
+	Source       string `json:"source,omitempty"`
 	DispatchedAt string `json:"dispatched_at"`
 }
 
