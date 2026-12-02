@@ -968,3 +968,41 @@ Shipped two follow-ups of the running-row fix: (1) make deploy-daemon — script
 ### Next Steps
 
 - Optional: typing indicator for the empty-result phase of a running turn; user to visually confirm in the desktop that the running block is gone
+
+
+## Session 28: project tools update / delete (12-02)
+<!-- trellis-session: v=2 fp=6a32227dae3251be -->
+
+**Date**: 2026-12-02
+**Task**: project tools update / delete (12-02)
+**Branch**: `main`
+
+### Summary
+
+Conversation agent gained list_projects / update_project / delete_project in the nontica-issue-tools extension, backed by the existing human API (no server change). update_project forwards only the keys the model passed (null = not sent, instruction "" clears), refuses an empty body before the network, and its result text describes what the call did instead of inferring from the stored row (the first draft reported "Instruction: cleared" on a name-only rename — caught by the reviewer, pinned by a node runtime test). delete_project builds its success text from the request because the server's 204 has no body; no tool-side guard against deleting the conversation's own project, since the server's 409 already makes it impossible mid-turn. Brief variants, README and backend spec list the six tools.
+
+### Main Changes
+
+- internal/daemon/issue_tool_extension.go: listProjects / updateProject / deleteProject + three registerTool blocks (project and project-less conversations alike)
+- internal/daemon/prompt_files.go: conversationBriefTools / ProjectlessTools / NoTools updated
+- internal/daemon/issue_tool_extension_node_test.go (new): node harness (mock fetch + mock pi) pinning method / path / body / 204 / undefined-input at runtime; skips without node
+- README.md (4 tool lists + a lost 、), .trellis/spec/backend/quality-guidelines.md §Issue / project tools
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `436d3bc` | feat(daemon): list_projects / update_project / delete_project conversation tools |
+| `7e7a85a` | chore(task): archive 12-02-project-tools-update-delete |
+
+### Testing
+
+- [OK] go build / vet / golangci-lint 0 issues; go test -race ./internal/daemon/... ./internal/handler/... 134 passed; TestIssueToolProjectToolsRuntime 15 runtime cases under node 24
+
+### Status
+
+[OK] **Completed** — committed directly on main per user's choice (archive used --skip-branch-validation, same as 12-02-archive-bulk)
+
+### Next Steps
+
+- .trellis/tasks/12-02-idle-auto-run is in planning (unrelated, untouched this session)
