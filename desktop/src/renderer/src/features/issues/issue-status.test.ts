@@ -75,8 +75,12 @@ describe('issueActions (manual transitions only)', () => {
     expect(issueActions('done').map((a) => a.next)).toEqual(['open'])
   })
 
-  it('open and in_progress have no buttons (status is derived from runs)', () => {
+  it('open has no buttons (status is derived from runs); in_progress offers 还回队列', () => {
     expect(issueActions('open')).toEqual([])
-    expect(issueActions('in_progress')).toEqual([])
+    // A failed run parks the issue in in_progress; since 12-02-idle-auto-run the
+    // human can send it back to the queue (the server refuses while a run is active).
+    expect(issueActions('in_progress')).toEqual([
+      expect.objectContaining({ label: '还回队列', next: 'open', variant: 'secondary' }),
+    ])
   })
 })

@@ -2,7 +2,7 @@
 // latest-run status column, selection → detail, and the empty state.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { ConfirmProvider, ToastProvider } from '@non/ui'
 import { IssuesPage, latestRunOf } from './IssuesPage'
 import { realtimeStore } from '../../store/realtime'
@@ -38,7 +38,7 @@ vi.mock('@non/ui', async (importOriginal) => {
 
 const WID = '11111111-1111-4111-8111-111111111111'
 
-function issue(id: string, title: string, status: Issue['status'], updatedAt: string): Issue {
+function issue(id: string, title: string, status: Issue['status'], updatedAt: string, autoRun = false): Issue {
   return {
     id,
     workspace_id: WID,
@@ -47,6 +47,7 @@ function issue(id: string, title: string, status: Issue['status'], updatedAt: st
     description: '',
     status,
     cwd: '/repo',
+    auto_run: autoRun,
     created_at: updatedAt,
     updated_at: updatedAt,
   }
@@ -96,6 +97,10 @@ beforeEach(() => {
   api.getIssue.mockReset()
   api.getIssue.mockResolvedValue({ runs: [] } as never)
   api.createIssue.mockReset()
+  api.updateIssue.mockReset()
+  api.updateIssue.mockImplementation((id: string, patch: { auto_run?: boolean }) =>
+    Promise.resolve(issue(id, '任意', 'open', '2026-11-28T10:00:00Z', patch.auto_run ?? false)),
+  )
 })
 
 afterEach(() => {
@@ -203,5 +208,56 @@ describe('IssuesPage', () => {
     fireEvent.click(screen.getByRole('button', { name: /新建 issue/ }))
     expect(screen.getByRole('dialog')).toBeTruthy()
     expect(screen.getByLabelText(/标题/)).toBeTruthy()
+  })
+
+  it('row 自动推进 switch PATCHes {auto_run: true} and toasts; the ui:issue frame updates the store', async () => {
+    realtimeStore.applySnapshot({
+      workspace_id: WID,
+      tasks: [],
+      runtimes: [],
+      agents: [],
+      issues: [issue('i1', '修登录', 'open', '2026-11-28T10:00:00Z', false)],
+    })
+    renderPage()
+    const toggle = screen.getByRole('switch', { name: '自动推进 修登录' })
+    expect(toggle.getAttribute('aria-checked')).toBe('false')
+    fireEvent.click(toggle)
+    await waitFor(() => {
+      expect(api.updateIssue).toHaveBeenCalledWith('i1', { auto_run: true })
+    })
+    expect(toast.success).toHaveBeenCalledWith('已开启自动推进')
+    // No optimistic write: the switch stays off until the frame lands.
+    expect(screen.getByRole('switch', { name: '自动推进 修登录' }).getAttribute('aria-checked')).toBe('false')
+    // ui:issue frame arrives → store (and the switch) flip.
+    act(() => {
+      realtimeStore.upsertIssue(issue('i1', '修登录', 'open', '2026-11-28T10:00:00Z', true))
+    })
+    expect(screen.getByRole('switch', { name: '自动推进 修登录' }).getAttribute('aria-checked')).toBe('true')
+  })
+
+  it('toggling off PATCHes {auto_run: false}; a failure toasts the error and keeps the state', async () => {
+    realtimeStore.applySnapshot({
+      workspace_id: WID,
+      tasks: [],
+      runtimes: [],
+      agents: [],
+      issues: [issue('i1', '修登录', 'in_progress', '2026-11-28T10:00:00Z', true)],
+    })
+    renderPage()
+    const toggle = screen.getByRole('switch', { name: '自动推进 修登录' })
+    expect(toggle.getAttribute('aria-checked')).toBe('true')
+    fireEvent.click(toggle)
+    await waitFor(() => {
+      expect(api.updateIssue).toHaveBeenCalledWith('i1', { auto_run: false })
+    })
+    expect(toast.success).toHaveBeenCalledWith('已关闭自动推进')
+
+    api.updateIssue.mockRejectedValue(new Error('server boom'))
+    fireEvent.click(screen.getByRole('switch', { name: '自动推进 修登录' }))
+    await waitFor(() => {
+      expect(toast.error).toHaveBeenCalledWith('server boom')
+    })
+    // Store never changed → still checked.
+    expect(screen.getByRole('switch', { name: '自动推进 修登录' }).getAttribute('aria-checked')).toBe('true')
   })
 })

@@ -15,13 +15,16 @@ import {
   IconPlus,
   IconButton,
   StatusDot,
+  Switch,
   Tabs,
   TabsList,
   TabsTrigger,
+  useToast,
 } from '@non/ui'
 import { SidebarCollapsedBar, SidebarPanel } from '../../components/shell/SidebarPanel'
 import { useSidebarState } from '../../components/shell/useSidebarState'
 import type { Issue, Task } from '../../../../shared/protocol'
+import { ApiError, getApi } from '../../api/client'
 import { useIssueDetailClosed, useIssues, useSelectedIssueId, useTasks } from '../../store/hooks'
 import { realtimeStore, sortIssues } from '../../store/realtime'
 import { formatAbsoluteTime, formatRelativeTime } from '../tasks/relative-time'
@@ -35,6 +38,40 @@ interface IssueListProps {
   selectedIssueId: string | null
   onSelect: (issueId: string) => void
   onNewIssue: () => void
+}
+
+/** Row-level 自动推进 switch: PATCHes {auto_run} and lets the ui:issue frame
+ *  update the store (no optimistic write). */
+export function AutoRunToggle({
+  issue,
+  onDone,
+  onFail,
+}: {
+  issue: Issue
+  onDone: (message: string) => void
+  onFail: (message: string) => void
+}) {
+  const [toggling, setToggling] = useState(false)
+  const next = !(issue.auto_run ?? false)
+  const toggle = (): void => {
+    if (toggling) return
+    setToggling(true)
+    getApi()
+      .updateIssue(issue.id, { auto_run: next })
+      .then(() => onDone(next ? '已开启自动推进' : '已关闭自动推进'))
+      .catch((err: unknown) => {
+        onFail(err instanceof ApiError ? err.message : err instanceof Error ? err.message : '切换失败')
+      })
+      .finally(() => setToggling(false))
+  }
+  return (
+    <Switch
+      checked={issue.auto_run ?? false}
+      disabled={toggling}
+      aria-label={`自动推进 ${issue.title}`}
+      onCheckedChange={toggle}
+    />
+  )
 }
 
 /** The newest run of an issue from the task map (runs carry issue_id). */
@@ -51,18 +88,20 @@ function SelectCell({
   issue,
   selected,
   onSelect,
+  className,
   children,
 }: {
   issue: Issue
   selected: boolean
   onSelect: (issueId: string) => void
+  className?: string
   children: ReactNode
 }) {
   return (
     <button
       type="button"
       data-task-selected={selected || undefined}
-      className="-my-1 flex w-full items-center gap-2 px-1 py-1 text-left"
+      className={'-my-1 flex items-center gap-2 px-1 py-1 text-left ' + (className ?? 'w-full')}
       onClick={() => onSelect(issue.id)}
     >
       {children}
@@ -75,6 +114,7 @@ function IssueList({ selectedIssueId, onSelect, onNewIssue }: IssueListProps) {
   const issues = useIssues()
   const tasks = useTasks()
   const visible = useMemo(() => filterIssues(issues, filter), [issues, filter])
+  const toast = useToast()
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -107,28 +147,31 @@ function IssueList({ selectedIssueId, onSelect, onNewIssue }: IssueListProps) {
               const runStatus = run !== undefined ? taskStatusView(run) : null
               return (
                 <li key={issue.id} data-issue-selected={issue.id === selectedIssueId || undefined}>
-                  <SelectCell issue={issue} selected={issue.id === selectedIssueId} onSelect={onSelect}>
-                    <Badge variant={status.badge} dot>
-                      {status.label}
-                    </Badge>
-                    <span className="min-w-0 flex-1 truncate text-sm text-fg" title={issue.title}>
-                      {issue.title}
-                    </span>
-                    {runStatus !== null ? (
-                      <span className="flex shrink-0 items-center gap-1 text-xs text-fg-muted">
-                        <StatusDot state={runStatus.dot} label={runStatus.label} />
-                        {runStatus.label}
+                  <div className="group flex items-center gap-2">
+                    <SelectCell issue={issue} selected={issue.id === selectedIssueId} onSelect={onSelect} className="min-w-0 flex-1">
+                      <Badge variant={status.badge} dot>
+                        {status.label}
+                      </Badge>
+                      <span className="min-w-0 flex-1 truncate text-sm text-fg" title={issue.title}>
+                        {issue.title}
                       </span>
-                    ) : (
-                      <span className="shrink-0 text-xs text-fg-subtle">尚无 run</span>
-                    )}
-                    <span
-                      className="shrink-0 text-xs text-fg-muted tabular-nums"
-                      title={formatAbsoluteTime(issue.updated_at)}
-                    >
-                      {formatRelativeTime(issue.updated_at)}
-                    </span>
-                  </SelectCell>
+                      {runStatus !== null ? (
+                        <span className="flex shrink-0 items-center gap-1 text-xs text-fg-muted">
+                          <StatusDot state={runStatus.dot} label={runStatus.label} />
+                          {runStatus.label}
+                        </span>
+                      ) : (
+                        <span className="shrink-0 text-xs text-fg-subtle">尚无 run</span>
+                      )}
+                      <span
+                        className="shrink-0 text-xs text-fg-muted tabular-nums"
+                        title={formatAbsoluteTime(issue.updated_at)}
+                      >
+                        {formatRelativeTime(issue.updated_at)}
+                      </span>
+                    </SelectCell>
+                    <AutoRunToggle issue={issue} onDone={toast.success} onFail={toast.error} />
+                  </div>
                 </li>
               )
             })}

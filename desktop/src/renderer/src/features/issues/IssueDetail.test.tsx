@@ -191,7 +191,7 @@ describe('IssueDetail', () => {
     expect(api.createIssueRun).not.toHaveBeenCalled()
   })
 
-  it('in_review shows 验收通过 / 打回; done shows 重新打开; in_progress shows none', async () => {
+  it('in_review shows 验收通过 / 打回; done shows 重新打开; in_progress shows 还回队列; open shows none', async () => {
     render(
       <ToastProvider>
         <ConfirmProvider>
@@ -201,6 +201,8 @@ describe('IssueDetail', () => {
     )
     await screen.findByTestId('issue-run-0')
     expect(screen.queryByRole('button', { name: '验收通过' })).toBeNull()
+    expect(screen.queryByRole('button', { name: '打回' })).toBeNull()
+    expect(screen.getByRole('button', { name: '还回队列' })).toBeTruthy()
     cleanup()
     render(
       <ToastProvider>
@@ -245,6 +247,28 @@ describe('IssueDetail', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: '验收通过' }))
     await waitFor(() => {
       expect(api.updateIssue).toHaveBeenCalledWith('i1', { status: 'done' })
+    })
+  })
+
+  it('the header 自动推进 switch PATCHes {auto_run} and updates only via the store', async () => {
+    renderDetail({ auto_run: false })
+    await screen.findByTestId('issue-run-0')
+    const toggle = screen.getByRole('switch', { name: '自动推进' })
+    expect(toggle.getAttribute('aria-checked')).toBe('false')
+    fireEvent.click(toggle)
+    await waitFor(() => {
+      expect(api.updateIssue).toHaveBeenCalledWith('i1', { auto_run: true })
+    })
+    expect(toastError).not.toHaveBeenCalled()
+  })
+
+  it('an auto-run toggle failure surfaces the error message', async () => {
+    api.updateIssue.mockRejectedValue(new Error('数据库忙'))
+    renderDetail({ auto_run: true })
+    await screen.findByTestId('issue-run-0')
+    fireEvent.click(screen.getByRole('switch', { name: '自动推进' }))
+    await waitFor(() => {
+      expect(toastError).toHaveBeenCalledWith('数据库忙')
     })
   })
 

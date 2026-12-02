@@ -7,6 +7,7 @@
 
 import type {
   Agent,
+  AutoRunConfig,
   Conversation,
   ConversationMessagesResponse,
   Issue,
@@ -95,7 +96,11 @@ export interface UpdateIssueInput {
   title?: string
   description?: string
   default_agent_id?: string
-  /** Only in_review→done|open and done→open are accepted (409 otherwise). */
+  /** Auto-advance during configured idle windows; only affects future
+   *  scheduling (an in-flight run is untouched). */
+  auto_run?: boolean
+  /** Only in_progress→open (refused with 409 while the issue has an active
+   *  run), in_review→done|open and done→open are accepted (409 otherwise). */
   status?: IssueStatus
 }
 
@@ -151,6 +156,13 @@ export interface UpdateProjectInput {
   default_agent_id?: string
   instruction?: string
   context_files?: CreateTaskContextFile[]
+}
+
+/** PATCH /api/workspaces/{id}: every field is optional; `auto_run_config`
+ *  replaces the whole config when present. */
+export interface UpdateWorkspaceInput {
+  name?: string
+  auto_run_config?: AutoRunConfig
 }
 
 export class ApiError extends Error {
@@ -233,6 +245,15 @@ export class HumanApi {
   /** 204 on success; 409 while the workspace still has active tasks. */
   async deleteWorkspace(workspaceId: string): Promise<void> {
     await this.request(`/api/workspaces/${workspaceId}`, { method: 'DELETE' })
+  }
+
+  /** PATCH /api/workspaces/{id}: fields present in the input replace their
+   *  stored value; `auto_run_config` replaces the whole config. */
+  async updateWorkspace(workspaceId: string, input: UpdateWorkspaceInput): Promise<Workspace> {
+    return this.request<Workspace>(`/api/workspaces/${workspaceId}`, {
+      method: 'PATCH',
+      body: JSON.stringify(input),
+    })
   }
 
   // --- workspace-scoped entities ------------------------------------------------

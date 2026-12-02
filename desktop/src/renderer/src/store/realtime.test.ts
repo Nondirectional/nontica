@@ -15,7 +15,7 @@ import {
 import { isFollowupPending } from './hooks'
 import { RealtimeClient } from '../realtime/ws'
 import { EventUIConversation, EventUITask } from '../../../shared/protocol'
-import type { Agent, Conversation, FollowupSuggestion, Issue, Message, Project, Runtime, Task, Workspace } from '../../../shared/protocol'
+import type { Agent, AutoRunConfig, Conversation, FollowupSuggestion, Issue, Message, Project, Runtime, Task, Workspace } from '../../../shared/protocol'
 
 const WID_A = '11111111-1111-4111-8111-111111111111'
 const WID_B = '22222222-2222-4222-8222-222222222222'
@@ -376,6 +376,33 @@ describe('workspaces / projects / switching', () => {
     store.upsertWorkspace(workspace(WID_A, 'alpha')) // idempotent upsert
     expect(store.getWorkspaces().map((w) => w.name)).toEqual(['alpha', 'zeta'])
     expect(store.getWorkspaces()).toBe(store.getWorkspaces())
+  })
+
+  it('upsertWorkspace normalises auto_run_config: {} / missing → disabled defaults', () => {
+    const store = new RealtimeStore()
+    store.upsertWorkspace(workspace(WID_A)) // no config at all (older server)
+    // `{}`-shaped config from an older server: the wire may send it, the
+    // store must normalise it — cast through unknown to keep the runtime
+    // behaviour under test.
+    store.upsertWorkspace({ ...workspace(WID_B, 'beta'), auto_run_config: {} as unknown as AutoRunConfig })
+    expect(store.getWorkspaces().map((w) => w.auto_run_config)).toEqual([
+      { enabled: false, timezone: 'Asia/Shanghai', max_in_flight: 2, busy: [] },
+      { enabled: false, timezone: 'Asia/Shanghai', max_in_flight: 2, busy: [] },
+    ])
+  })
+
+  it('upsertWorkspace keeps a real auto_run_config intact', () => {
+    const store = new RealtimeStore()
+    store.upsertWorkspace({
+      ...workspace(WID_A),
+      auto_run_config: { enabled: true, timezone: 'Europe/Berlin', max_in_flight: 3, busy: [{ days: [6], start: '23:00', end: '02:00' }] },
+    })
+    expect(store.getWorkspaces()[0]?.auto_run_config).toEqual({
+      enabled: true,
+      timezone: 'Europe/Berlin',
+      max_in_flight: 3,
+      busy: [{ days: [6], start: '23:00', end: '02:00' }],
+    })
   })
 
   it('removeWorkspace drops the row and cascades its projects locally', () => {

@@ -163,3 +163,19 @@ export function useFollowupSuggestions(taskId: string | null): { suggestions: Fo
   const suggestions = useSyncExternalStore(realtimeStore.subscribe, getSuggestions)
   return { suggestions, pending: isFollowupPending(deadline, now) }
 }
+
+// --- wall clock ----------------------------------------------------------------
+
+/** A Date that re-emits every `intervalMs` (default 30s, aligned with the
+ *  server's scheduler tick for the auto-run badge). Stable reference between
+ *  ticks; the interval lives exactly as long as the component. Ticking
+ *  continues while the tab is hidden on purpose (no visibilitychange
+ *  special-casing) — a stale badge would lie about the idle window. */
+export function useNow(intervalMs = 30_000): Date {
+  const [now, setNow] = useState(() => new Date())
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(new Date()), intervalMs)
+    return () => window.clearInterval(timer)
+  }, [intervalMs])
+  return now
+}

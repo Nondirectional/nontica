@@ -8,10 +8,34 @@
 
 // --- human API DTOs -----------------------------------------------------------
 
+/** One busy interval of the auto-run config; `days` are ISO weekdays
+ *  (1=Mon … 7=Sun), start/end are 24h "HH:MM" and end <= start spans
+ *  midnight into the next day. start == end covers nothing. */
+export interface BusyInterval {
+  days: number[]
+  start: string
+  end: string
+}
+
+/** Workspace-level auto-run schedule (R2). An empty object `{}` (older
+ *  server / never configured) means disabled. */
+export interface AutoRunConfig {
+  enabled: boolean
+  /** IANA timezone name the busy intervals are evaluated in. */
+  timezone: string
+  /** Concurrent auto runs in flight, 1–10. */
+  max_in_flight: number
+  /** Busy intervals; [] = idle around the clock. */
+  busy: BusyInterval[]
+}
+
 /** One workspace: the isolation namespace every other entity lives in. */
 export interface Workspace {
   id: string
   name: string
+  /** Auto-run schedule; absent (older server) or {} = disabled. Normalised
+   *  by the store so consumers never see undefined. */
+  auto_run_config?: AutoRunConfig
   created_at: string
   updated_at: string
 }
@@ -206,6 +230,9 @@ export interface Issue {
   title: string
   description: string
   status: IssueStatus
+  /** Auto-advance during configured idle windows (absent on older servers
+   *  / PATCH bodies → treated as false by consumers). */
+  auto_run?: boolean
   default_agent_id?: string | null
   cwd: string
   context_files?: TaskContextFileView[]

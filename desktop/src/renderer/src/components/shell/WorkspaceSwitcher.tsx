@@ -1,5 +1,6 @@
 // Top-bar workspace switcher: a small dropdown listing every workspace (check
-// mark on the current one), inline create, and a delete entry with confirm.
+// mark on the current one), inline create, a delete entry with confirm, and a
+// per-workspace 「闲时推进设置」 entry opening the IdleAutoRunDialog.
 // The workspace list is global metadata (ui:workspace frames), so the
 // dropdown stays current without polling. Switching asks App (via the store +
 // onSwitch callback) to reconnect the socket for the new workspace.
@@ -9,6 +10,7 @@ import { Button, IconCheck, IconChevronDown, IconX, Input, useConfirm, useToast 
 import { ApiError, getApi } from '../../api/client'
 import { useCurrentWorkspace, useWorkspaces } from '../../store/hooks'
 import { realtimeStore } from '../../store/realtime'
+import { IdleAutoRunDialog } from '../../features/autorun/IdleAutoRunDialog'
 
 export function WorkspaceSwitcher({ onSwitch }: { onSwitch: (workspaceId: string) => void }) {
   const toast = useToast()
@@ -18,6 +20,9 @@ export function WorkspaceSwitcher({ onSwitch }: { onSwitch: (workspaceId: string
   const [open, setOpen] = useState(false)
   const [creating, setCreating] = useState(false)
   const [name, setName] = useState('')
+  /** The workspace whose auto-run dialog is open (null = closed). Kept at
+   *  this level so the dropdown can unmount while the dialog stays. */
+  const [autoRunWs, setAutoRunWs] = useState<{ id: string; name: string } | null>(null)
   const rootRef = useRef<HTMLDivElement | null>(null)
 
   // Close on any outside click (the dropdown is a plain popover-free list —
@@ -103,6 +108,19 @@ export function WorkspaceSwitcher({ onSwitch }: { onSwitch: (workspaceId: string
                   </button>
                   <button
                     type="button"
+                    aria-label={`闲时推进设置 ${ws.name}`}
+                    className="cursor-pointer rounded p-1 text-fg-subtle opacity-0 transition-opacity hover:text-fg group-hover:opacity-100"
+                    onClick={() => {
+                      setOpen(false)
+                      setAutoRunWs({ id: ws.id, name: ws.name })
+                    }}
+                  >
+                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                      <path d="M13 2 3 14h9l-1 8 10-12h-9l1-8z" />
+                    </svg>
+                  </button>
+                  <button
+                    type="button"
                     aria-label={`删除 workspace ${ws.name}`}
                     className="mr-1 cursor-pointer rounded p-1 text-fg-subtle opacity-0 transition-opacity hover:text-fg group-hover:opacity-100"
                     onClick={() => {
@@ -153,6 +171,14 @@ export function WorkspaceSwitcher({ onSwitch }: { onSwitch: (workspaceId: string
           </div>
         </div>
       )}
+
+      <IdleAutoRunDialog
+        open={autoRunWs !== null}
+        workspace={autoRunWs}
+        onOpenChange={(o) => {
+          if (!o) setAutoRunWs(null)
+        }}
+      />
     </div>
   )
 }

@@ -15,6 +15,7 @@ import type {
   Task,
   Workspace,
 } from '../../../shared/protocol'
+import { normaliseAutoRunConfig } from '../lib/autoRun'
 
 export type WsState = 'connecting' | 'open' | 'reconnecting'
 
@@ -649,10 +650,12 @@ export class RealtimeStore {
     this.bump('agents')
   }
 
-  /** ui:workspace (global frame): insert / replace one workspace row. */
+  /** ui:workspace (global frame): insert / replace one workspace row. The
+   *  auto-run config is normalised here (older servers send nothing or `{}`)
+   *  so consumers always see a complete config object. */
   upsertWorkspace(workspace: Workspace): void {
     const workspaces = new Map(this.state.workspaces)
-    workspaces.set(workspace.id, workspace)
+    workspaces.set(workspace.id, { ...workspace, auto_run_config: normaliseAutoRunConfig(workspace.auto_run_config) })
     this.state = { ...this.state, workspaces }
     this.bump('workspaces')
   }

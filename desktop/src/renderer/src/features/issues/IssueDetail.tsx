@@ -18,6 +18,7 @@ import {
   Select,
   SelectItem,
   StatusDot,
+  Switch,
 } from '@non/ui'
 import { useConfirm, useToast } from '@non/ui'
 import type { ReactNode } from 'react'
@@ -165,6 +166,7 @@ export function IssueDetail({ issue }: IssueDetailProps) {
   const [composerAgentId, setComposerAgentId] = useState('') // '' = inherit
   const [submitting, setSubmitting] = useState(false)
   const [transitioning, setTransitioning] = useState(false)
+  const [autoRunToggling, setAutoRunToggling] = useState(false)
 
   // Latest-wins: every request gets a sequence number; a response only lands
   // if it is still the newest request AND the user has not moved to another
@@ -269,6 +271,18 @@ export function IssueDetail({ issue }: IssueDetailProps) {
     })
   }
 
+  const toggleAutoRun = (next: boolean): void => {
+    if (autoRunToggling) return
+    setAutoRunToggling(true)
+    getApi()
+      .updateIssue(issue.id, { auto_run: next })
+      .then(() => toast.success(next ? '已开启自动推进' : '已关闭自动推进'))
+      .catch((err: unknown) => {
+        toast.error(err instanceof ApiError ? err.message : err instanceof Error ? err.message : '切换失败')
+      })
+      .finally(() => setAutoRunToggling(false))
+  }
+
   return (
     <div className="flex min-h-0 flex-1 flex-col" data-testid="issue-detail">
       {/* Header */}
@@ -280,6 +294,15 @@ export function IssueDetail({ issue }: IssueDetailProps) {
             <Badge variant="neutral">{issue.id.slice(0, 8)}</Badge>
           </div>
           <h2 className="mt-1 break-words text-base font-semibold text-fg">{issue.title}</h2>
+          <label className="mt-2 flex items-center gap-2 text-xs text-fg-muted">
+            <Switch
+              checked={issue.auto_run ?? false}
+              disabled={autoRunToggling}
+              aria-label="自动推进"
+              onCheckedChange={toggleAutoRun}
+            />
+            自动推进
+          </label>
         </div>
         <IconButton aria-label="关闭 issue 详情" onClick={() => realtimeStore.selectIssue(null)}>
           <IconX size={14} />

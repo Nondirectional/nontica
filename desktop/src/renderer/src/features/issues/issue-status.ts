@@ -71,12 +71,23 @@ export interface IssueAction {
 
 /**
  * Only the server's manual transitions are offered:
- *   in_review → done (验收通过) / open (打回)
- *   done      → open (重新打开)
+ *   in_review   → done (验收通过) / open (打回)
+ *   in_progress → open (还回队列) — a failed run parks the issue here; the
+ *                 server refuses while the issue still has an active run
+ *   done        → open (重新打开)
  * Everything else is derived from runs and has no button.
  */
 export function issueActions(status: Issue['status']): IssueAction[] {
   switch (status) {
+    case 'in_progress':
+      return [
+        {
+          label: '还回队列',
+          next: 'open',
+          description: 'issue 回到待处理，等待下一次手动或闲时自动推进；有活跃 run 时服务端会拒绝',
+          variant: 'secondary',
+        },
+      ]
     case 'in_review':
       return [
         {
