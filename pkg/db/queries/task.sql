@@ -27,6 +27,10 @@ SELECT * FROM task WHERE id = @id AND workspace_id = @workspace_id;
 -- filters stay optional (project_id added for the projects UI).
 -- hide_conversations (since 009) drops the tasks that belong to a chat
 -- conversation, so the task list is not flooded by chat turns.
+-- archived is a tri-state since 013: NULL lists every task (the CLI's
+-- "everything" default), false only active rows (the desktop snapshot and
+-- active tab), true only archived rows newest-archived-first (the archived
+-- tab and CLI --archived).
 SELECT * FROM task
 WHERE workspace_id = @workspace_id
   AND (sqlc.narg('status')::text IS NULL OR status = sqlc.narg('status')::text)
@@ -34,8 +38,27 @@ WHERE workspace_id = @workspace_id
   AND (sqlc.narg('issue_id')::uuid IS NULL OR issue_id = sqlc.narg('issue_id')::uuid)
   AND (sqlc.narg('project_id')::uuid IS NULL OR project_id = sqlc.narg('project_id')::uuid)
   AND (sqlc.narg('hide_conversations')::boolean IS NOT TRUE OR conversation_id IS NULL)
-ORDER BY created_at DESC
+  AND (sqlc.narg('archived')::boolean IS NULL OR (archived_at IS NOT NULL) = sqlc.narg('archived')::boolean)
+ORDER BY CASE WHEN sqlc.narg('archived')::boolean IS TRUE THEN archived_at END DESC NULLS LAST, created_at DESC
 LIMIT @lim OFFSET @off;
+
+-- name: ArchiveTask :one
+-- Soft delete for terminal tasks only. The status predicate is the atomic
+-- backstop for the handler's pre-check: a task whose status changes between
+-- the load and this UPDATE matches zero rows instead of archiving a
+-- non-terminal row. archived_at doubles as the idempotency key — a row that
+-- is already archived matches zero rows so a repeated DELETE stays a no-op
+-- for the caller.
+UPDATE task SET archived_at = now()
+WHERE id = @id AND archived_at IS NULL AND status IN ('completed', 'failed', 'cancelled')
+RETURNING *;
+
+-- name: RestoreTask :one
+-- Un-archives only an archived row; a never-archived task matches zero rows so
+-- the handler can answer 404 instead of silently "restoring" nothing.
+UPDATE task SET archived_at = NULL
+WHERE id = @id AND archived_at IS NOT NULL
+RETURNING *;
 
 -- name: ClaimNextTask :one
 -- Claims the next queued task for one healthy runtime, enforcing agent-level and

@@ -110,6 +110,7 @@ type Task struct {
 	ConversationID        pgtype.UUID
 	FollowupSuggestions   []byte
 	FollowupSuggestionsAt pgtype.Timestamptz
+	ArchivedAt            pgtype.Timestamptz
 }
 
 type TaskMessage struct {

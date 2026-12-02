@@ -24,13 +24,18 @@ SELECT * FROM conversation WHERE id = @id AND workspace_id = @workspace_id;
 SELECT * FROM conversation WHERE id = @id AND workspace_id = @workspace_id FOR UPDATE;
 
 -- name: ListConversations :many
--- Active (unarchived) conversations of one workspace, most recently active
--- first; project_id is an optional filter for the sidebar.
+-- Conversations of one workspace, most recently active first; project_id is an
+-- optional filter for the sidebar. archived is a tri-state since 013 and its
+-- UNSET default differs from ListTasks on purpose: NULL lists only active rows
+-- (every existing caller — the desktop sidebar and ui snapshot — expects
+-- exactly that), false is the same, true lists only archived rows
+-- newest-archived-first (restore picker and CLI --archived).
 SELECT * FROM conversation
 WHERE workspace_id = @workspace_id
-  AND archived_at IS NULL
+  AND ((sqlc.narg('archived')::boolean IS NULL AND archived_at IS NULL)
+       OR (sqlc.narg('archived')::boolean IS NOT NULL AND (archived_at IS NOT NULL) = sqlc.narg('archived')::boolean))
   AND (sqlc.narg('project_id')::uuid IS NULL OR project_id = sqlc.narg('project_id')::uuid)
-ORDER BY updated_at DESC, id
+ORDER BY CASE WHEN sqlc.narg('archived')::boolean IS TRUE THEN archived_at END DESC NULLS LAST, updated_at DESC, id
 LIMIT @lim OFFSET @off;
 
 -- name: ListConversationTasks :many
@@ -58,6 +63,14 @@ UPDATE conversation SET updated_at = now() WHERE id = @id;
 -- Soft delete: the row and the task transcripts stay readable through the API.
 UPDATE conversation SET archived_at = now(), updated_at = now()
 WHERE id = @id AND archived_at IS NULL
+RETURNING *;
+
+-- name: RestoreConversation :one
+-- Un-archives only an archived row; a never-archived conversation matches zero
+-- rows so the handler can answer 404. updated_at moves so the restored row
+-- re-enters the active list at the top.
+UPDATE conversation SET archived_at = NULL, updated_at = now()
+WHERE id = @id AND archived_at IS NOT NULL
 RETURNING *;
 
 -- name: CountActiveConversationsByAgent :one

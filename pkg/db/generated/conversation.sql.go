@@ -180,7 +180,7 @@ func (q *Queries) GetConversationInWorkspace(ctx context.Context, arg GetConvers
 }
 
 const listConversationTasks = `-- name: ListConversationTasks :many
-SELECT id, agent_id, runtime_id, source, status, priority, prompt, cwd, model, thinking_level, session_id, work_dir, attempt, max_attempts, parent_task_id, failure_reason, result, error, created_at, dispatched_at, started_at, completed_at, cancel_requested_at, context_files, issue_id, project_id, workspace_id, conversation_id, followup_suggestions, followup_suggestions_at FROM task WHERE conversation_id = $1 ORDER BY created_at, id
+SELECT id, agent_id, runtime_id, source, status, priority, prompt, cwd, model, thinking_level, session_id, work_dir, attempt, max_attempts, parent_task_id, failure_reason, result, error, created_at, dispatched_at, started_at, completed_at, cancel_requested_at, context_files, issue_id, project_id, workspace_id, conversation_id, followup_suggestions, followup_suggestions_at, archived_at FROM task WHERE conversation_id = $1 ORDER BY created_at, id
 `
 
 // Every task of one conversation in creation order: the transcript replay
@@ -225,6 +225,7 @@ func (q *Queries) ListConversationTasks(ctx context.Context, conversationID pgty
 			&i.ConversationID,
 			&i.FollowupSuggestions,
 			&i.FollowupSuggestionsAt,
+			&i.ArchivedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -237,7 +238,7 @@ func (q *Queries) ListConversationTasks(ctx context.Context, conversationID pgty
 }
 
 const listConversationTasksDesc = `-- name: ListConversationTasksDesc :many
-SELECT id, agent_id, runtime_id, source, status, priority, prompt, cwd, model, thinking_level, session_id, work_dir, attempt, max_attempts, parent_task_id, failure_reason, result, error, created_at, dispatched_at, started_at, completed_at, cancel_requested_at, context_files, issue_id, project_id, workspace_id, conversation_id, followup_suggestions, followup_suggestions_at FROM task WHERE conversation_id = $1 ORDER BY created_at DESC, id DESC
+SELECT id, agent_id, runtime_id, source, status, priority, prompt, cwd, model, thinking_level, session_id, work_dir, attempt, max_attempts, parent_task_id, failure_reason, result, error, created_at, dispatched_at, started_at, completed_at, cancel_requested_at, context_files, issue_id, project_id, workspace_id, conversation_id, followup_suggestions, followup_suggestions_at, archived_at FROM task WHERE conversation_id = $1 ORDER BY created_at DESC, id DESC
 `
 
 // Same as ListConversationTasks but newest first: the tail-first replay
@@ -283,6 +284,7 @@ func (q *Queries) ListConversationTasksDesc(ctx context.Context, conversationID 
 			&i.ConversationID,
 			&i.FollowupSuggestions,
 			&i.FollowupSuggestionsAt,
+			&i.ArchivedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -297,24 +299,31 @@ func (q *Queries) ListConversationTasksDesc(ctx context.Context, conversationID 
 const listConversations = `-- name: ListConversations :many
 SELECT id, workspace_id, project_id, agent_id, title, archived_at, created_at, updated_at FROM conversation
 WHERE workspace_id = $1
-  AND archived_at IS NULL
-  AND ($2::uuid IS NULL OR project_id = $2::uuid)
-ORDER BY updated_at DESC, id
-LIMIT $4 OFFSET $3
+  AND (($2::boolean IS NULL AND archived_at IS NULL)
+       OR ($2::boolean IS NOT NULL AND (archived_at IS NOT NULL) = $2::boolean))
+  AND ($3::uuid IS NULL OR project_id = $3::uuid)
+ORDER BY CASE WHEN $2::boolean IS TRUE THEN archived_at END DESC NULLS LAST, updated_at DESC, id
+LIMIT $5 OFFSET $4
 `
 
 type ListConversationsParams struct {
 	WorkspaceID pgtype.UUID
+	Archived    pgtype.Bool
 	ProjectID   pgtype.UUID
 	Off         int32
 	Lim         int32
 }
 
-// Active (unarchived) conversations of one workspace, most recently active
-// first; project_id is an optional filter for the sidebar.
+// Conversations of one workspace, most recently active first; project_id is an
+// optional filter for the sidebar. archived is a tri-state since 013 and its
+// UNSET default differs from ListTasks on purpose: NULL lists only active rows
+// (every existing caller — the desktop sidebar and ui snapshot — expects
+// exactly that), false is the same, true lists only archived rows
+// newest-archived-first (restore picker and CLI --archived).
 func (q *Queries) ListConversations(ctx context.Context, arg ListConversationsParams) ([]Conversation, error) {
 	rows, err := q.db.Query(ctx, listConversations,
 		arg.WorkspaceID,
+		arg.Archived,
 		arg.ProjectID,
 		arg.Off,
 		arg.Lim,
@@ -344,6 +353,31 @@ func (q *Queries) ListConversations(ctx context.Context, arg ListConversationsPa
 		return nil, err
 	}
 	return items, nil
+}
+
+const restoreConversation = `-- name: RestoreConversation :one
+UPDATE conversation SET archived_at = NULL, updated_at = now()
+WHERE id = $1 AND archived_at IS NOT NULL
+RETURNING id, workspace_id, project_id, agent_id, title, archived_at, created_at, updated_at
+`
+
+// Un-archives only an archived row; a never-archived conversation matches zero
+// rows so the handler can answer 404. updated_at moves so the restored row
+// re-enters the active list at the top.
+func (q *Queries) RestoreConversation(ctx context.Context, id pgtype.UUID) (Conversation, error) {
+	row := q.db.QueryRow(ctx, restoreConversation, id)
+	var i Conversation
+	err := row.Scan(
+		&i.ID,
+		&i.WorkspaceID,
+		&i.ProjectID,
+		&i.AgentID,
+		&i.Title,
+		&i.ArchivedAt,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
 }
 
 const touchConversation = `-- name: TouchConversation :execrows

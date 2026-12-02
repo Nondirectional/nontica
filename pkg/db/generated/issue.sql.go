@@ -222,7 +222,7 @@ func (q *Queries) ListIssues(ctx context.Context, arg ListIssuesParams) ([]Issue
 }
 
 const listTasksByIssue = `-- name: ListTasksByIssue :many
-SELECT id, agent_id, runtime_id, source, status, priority, prompt, cwd, model, thinking_level, session_id, work_dir, attempt, max_attempts, parent_task_id, failure_reason, result, error, created_at, dispatched_at, started_at, completed_at, cancel_requested_at, context_files, issue_id, project_id, workspace_id, conversation_id, followup_suggestions, followup_suggestions_at FROM task WHERE issue_id = $1 ORDER BY created_at ASC, id ASC
+SELECT id, agent_id, runtime_id, source, status, priority, prompt, cwd, model, thinking_level, session_id, work_dir, attempt, max_attempts, parent_task_id, failure_reason, result, error, created_at, dispatched_at, started_at, completed_at, cancel_requested_at, context_files, issue_id, project_id, workspace_id, conversation_id, followup_suggestions, followup_suggestions_at, archived_at FROM task WHERE issue_id = $1 ORDER BY created_at ASC, id ASC
 `
 
 func (q *Queries) ListTasksByIssue(ctx context.Context, issueID pgtype.UUID) ([]Task, error) {
@@ -265,6 +265,7 @@ func (q *Queries) ListTasksByIssue(ctx context.Context, issueID pgtype.UUID) ([]
 			&i.ConversationID,
 			&i.FollowupSuggestions,
 			&i.FollowupSuggestionsAt,
+			&i.ArchivedAt,
 		); err != nil {
 			return nil, err
 		}
