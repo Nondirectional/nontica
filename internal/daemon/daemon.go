@@ -618,6 +618,7 @@ func (d *Daemon) handleTask(ctx context.Context, task protocol.ClaimedTask) {
 			"agent_error",
 			"",
 			"",
+			"",
 		))
 		return
 	}
@@ -634,6 +635,7 @@ func (d *Daemon) handleTask(ctx context.Context, task protocol.ClaimedTask) {
 				"create workspace dir: "+mkErr.Error(),
 				"agent_error",
 				workDir,
+				"",
 				"",
 			))
 			return
@@ -653,15 +655,18 @@ func (d *Daemon) handleTask(ctx context.Context, task protocol.ClaimedTask) {
 			"agent_error",
 			workDir,
 			"",
+			"",
 		))
 		return
 	}
 
 	// Decided here, before the brief is written: whether the issue-tools
-	// extension will be injected below (conversation turn + human token).
-	issueToolsEnabled := task.ConversationID != "" && strings.TrimSpace(d.cfg.HumanToken) != ""
+	// extension will be injected below (conversation turn or issue run, plus
+	// human token).
+	issueToolsEnabled := (task.ConversationID != "" || task.IssueID != "") && strings.TrimSpace(d.cfg.HumanToken) != ""
 	promptFiles, err := writePromptFiles(taskLog, task, briefOptions{
 		conversation: task.ConversationID != "",
+		issue:        task.IssueID != "",
 		issueTools:   issueToolsEnabled,
 		projectless:  task.ConversationID != "" && task.ProjectID == "",
 		unattended:   task.Source == "auto",
@@ -673,6 +678,7 @@ func (d *Daemon) handleTask(ctx context.Context, task protocol.ClaimedTask) {
 			"write task prompt files: "+err.Error(),
 			"agent_error",
 			workDir,
+			"",
 			"",
 		))
 		return
@@ -695,17 +701,18 @@ func (d *Daemon) handleTask(ctx context.Context, task protocol.ClaimedTask) {
 				"agent_error",
 				workDir,
 				"",
+				"",
 			))
 			return
 		}
 		defer removeMCPExtension(taskLog, mcpExtPath)
 	}
 
-	// Conversation turns get the issue tools (create_issue / run_issue) through
-	// a generated extension that calls the human API with the daemon's human
-	// token. Without a token the tools cannot authenticate and are not
-	// injected at all; the brief then says so instead of letting the model
-	// call a tool that would 401.
+	// Conversation turns and issue runs get the issue tools (create_issue /
+	// run_issue) through a generated extension that calls the human API with
+	// the daemon's human token. Without a token the tools cannot authenticate
+	// and are not injected at all; the brief then says so instead of letting
+	// the model call a tool that would 401.
 	issueToolPath := ""
 	if issueToolsEnabled {
 		issueToolPath, err = writeIssueToolExtension(taskLog, IssueToolConfig{
@@ -715,6 +722,8 @@ func (d *Daemon) handleTask(ctx context.Context, task protocol.ClaimedTask) {
 			ProjectID:      task.ProjectID,
 			ProjectRoot:    workDir,
 			ConversationID: task.ConversationID,
+			IssueID:        task.IssueID,
+			TaskID:         task.ID,
 			AgentID:        task.AgentID,
 		})
 		if err != nil {
@@ -724,6 +733,7 @@ func (d *Daemon) handleTask(ctx context.Context, task protocol.ClaimedTask) {
 				"write issue-tools extension: "+err.Error(),
 				"agent_error",
 				workDir,
+				"",
 				"",
 			))
 			return
@@ -752,6 +762,7 @@ func (d *Daemon) handleTask(ctx context.Context, task protocol.ClaimedTask) {
 			"agent_error",
 			workDir,
 			"",
+			"",
 		))
 		return
 	}
@@ -764,6 +775,7 @@ func (d *Daemon) handleTask(ctx context.Context, task protocol.ClaimedTask) {
 			"agent_error",
 			workDir,
 			"",
+			"",
 		))
 		return
 	}
@@ -772,26 +784,30 @@ func (d *Daemon) handleTask(ctx context.Context, task protocol.ClaimedTask) {
 	defer cancelRun()
 	go d.watchTaskCancellation(runCtx, task.ID, cancelRun, taskLog)
 
+	// The session file the run resumes. Issue runs degrade once (design
+	// 12-03 §4.2): a resume attempt whose Execute fails (corrupt JSONL, stale
+	// flock, anything — no error-string matching) retries once on a fresh
+	// issue-<issue>-<agent>-<task>.jsonl file; a first session is not retried.
 	sessionPath := ""
+	degradePath := ""
 	if home, homeErr := homeDir(); homeErr == nil {
 		sessionPath = sessionPathFor(home, task)
+		if task.IssueSessionPath != "" {
+			degradePath = issueDegradeSessionPath(home, task)
+		}
 	}
 
-	session, err := d.backend.Execute(runCtx, task.Prompt, agent.ExecOptions{
-		Cwd:                 workDir,
-		Model:               task.Model,
-		ThinkingLevel:       task.ThinkingLevel,
-		SessionPath:         sessionPath,
-		Timeout:             d.cfg.AgentTimeout,
-		AppendSystemPrompts: promptFiles,
-		Skills:              task.AgentSkills,
-		MCPExtensionPath:    mcpExtPath,
-		ExtensionPaths:      extensionPaths(issueToolPath),
-		InheritPiMCP:        task.AgentMCPInheritPi,
-		InheritPiExtensions: task.AgentExtensionsInheritPi,
-		ExecutablePath:      d.cfg.PiExecutable,
-		Logger:              taskLog,
-	})
+	session, err := d.executeTaskAttempt(runCtx, task, workDir, sessionPath, promptFiles, mcpExtPath, issueToolPath)
+	if err != nil && degradePath != "" {
+		taskLog.Warn("issue session resume failed; degrading to a fresh session file",
+			"task_id", task.ID,
+			"old_session_path", sessionPath,
+			"new_session_path", degradePath,
+			"error", err,
+		)
+		sessionPath = degradePath
+		session, err = d.executeTaskAttempt(runCtx, task, workDir, sessionPath, promptFiles, mcpExtPath, issueToolPath)
+	}
 	if err != nil {
 		taskLog.Error("agent execute failed", "error", err)
 		d.reportTerminal(ctx, terminalReportKindFail, task.ID, d.interruptedFailure(
@@ -800,6 +816,7 @@ func (d *Daemon) handleTask(ctx context.Context, task protocol.ClaimedTask) {
 			classifyExecuteFailure(err),
 			workDir,
 			sessionPath,
+			filepath.Base(sessionPath),
 		))
 		return
 	}
@@ -818,7 +835,7 @@ func (d *Daemon) handleTask(ctx context.Context, task protocol.ClaimedTask) {
 	<-supplementDone
 
 	taskLog.Info("agent finished", "status", result.Status, "duration_ms", result.DurationMs)
-	d.finishTask(ctx, task.ID, workDir, result, ctx.Err() != nil, taskLog)
+	d.finishTask(ctx, task.ID, workDir, filepath.Base(sessionPath), result, ctx.Err() != nil, taskLog)
 
 	// Follow-up suggestions (12-01-chat-followup-suggestions R9): a completed
 	// conversation turn on an agent with the switch on gets one session-free
@@ -846,7 +863,7 @@ func (d *Daemon) interruptedFailure(
 	ctx context.Context,
 	taskID string,
 	taskLog *slog.Logger,
-	errorText, failureReason, workDir, sessionID string,
+	errorText, failureReason, workDir, sessionID, sessionFile string,
 ) protocol.TaskFailRequest {
 	if ctx.Err() != nil && !d.serverCancelRequested(ctx, taskID) {
 		taskLog.Warn("daemon shutting down mid-task; reporting a retryable failure")
@@ -854,6 +871,7 @@ func (d *Daemon) interruptedFailure(
 			Error:         "execution cancelled: daemon shutdown",
 			FailureReason: "runtime_recovery",
 			SessionID:     sessionID,
+			SessionFile:   sessionFile,
 			WorkDir:       workDir,
 		}
 	}
@@ -861,6 +879,7 @@ func (d *Daemon) interruptedFailure(
 		Error:         errorText,
 		FailureReason: failureReason,
 		SessionID:     sessionID,
+		SessionFile:   sessionFile,
 		WorkDir:       workDir,
 	}
 }
@@ -1141,13 +1160,51 @@ func shouldInterruptTask(status *protocol.TaskStatusResponse, err error) bool {
 	}
 }
 
+// executeTaskAttempt is one backend.Execute call for the task with a fixed
+// session path. Extracted so the session-degrade retry (design 12-03 §4.2)
+// changes only the SessionPath argument between attempts.
+func (d *Daemon) executeTaskAttempt(
+	runCtx context.Context,
+	task protocol.ClaimedTask,
+	workDir, sessionPath string,
+	promptFiles []string,
+	mcpExtPath, issueToolPath string,
+) (*agent.Session, error) {
+	return d.backend.Execute(runCtx, task.Prompt, agent.ExecOptions{
+		Cwd:                 workDir,
+		Model:               task.Model,
+		ThinkingLevel:       task.ThinkingLevel,
+		SessionPath:         sessionPath,
+		Timeout:             d.cfg.AgentTimeout,
+		AppendSystemPrompts: promptFiles,
+		Skills:              task.AgentSkills,
+		MCPExtensionPath:    mcpExtPath,
+		ExtensionPaths:      extensionPaths(issueToolPath),
+		InheritPiMCP:        task.AgentMCPInheritPi,
+		InheritPiExtensions: task.AgentExtensionsInheritPi,
+		ExecutablePath:      d.cfg.PiExecutable,
+		Logger:              d.logger.With("task_id", task.ID, "runtime_id", task.RuntimeID),
+	})
+}
+
+// issueDegradeSessionPath renders the fresh session file an issue run falls
+// back to when resuming IssueSessionPath failed: one per (issue, agent,
+// task), so a retried run never collides with the file it just abandoned.
+func issueDegradeSessionPath(home string, task protocol.ClaimedTask) string {
+	name := "issue-" + task.IssueID + "-" + task.AgentID + "-" + task.ID + ".jsonl"
+	return filepath.Join(home, ".nontica", "pi-sessions", name)
+}
+
 // finishTask converts an agent result into the matching terminal report.
+// sessionFile is the base name of the pi session file the run actually used
+// (after any issue-session degrade); the server writes it back into
+// issue.session_ref so failed / cancelled runs stay resumable.
 //
 // daemonShutdown reports whether the daemon's own context was cancelled while
 // the run was in flight. Such a run is not the agent's failure: unless the
 // server explicitly asked for cancellation, it is reported as a retryable
 // runtime_recovery failure so the task is not lost to a SIGTERM.
-func (d *Daemon) finishTask(ctx context.Context, taskID, workDir string, result agent.Result, daemonShutdown bool, taskLog *slog.Logger) {
+func (d *Daemon) finishTask(ctx context.Context, taskID, workDir, sessionFile string, result agent.Result, daemonShutdown bool, taskLog *slog.Logger) {
 	usage := usageEntries(result.Usage)
 
 	cancelRequested := false
@@ -1169,18 +1226,20 @@ func (d *Daemon) finishTask(ctx context.Context, taskID, workDir string, result 
 	switch result.Status {
 	case agent.StatusCompleted:
 		d.reportTerminal(ctx, terminalReportKindComplete, taskID, protocol.TaskCompleteRequest{
-			Output:    result.Output,
-			SessionID: result.SessionID,
-			WorkDir:   workDir,
-			Usage:     usage,
+			Output:      result.Output,
+			SessionID:   result.SessionID,
+			SessionFile: sessionFile,
+			WorkDir:     workDir,
+			Usage:       usage,
 		})
 
 	case agent.StatusAborted:
 		if cancelRequested {
 			d.reportTerminal(ctx, terminalReportKindCancelAck, taskID, protocol.TaskCancelAckRequest{
-				Output:    result.Output,
-				SessionID: result.SessionID,
-				WorkDir:   workDir,
+				Output:      result.Output,
+				SessionID:   result.SessionID,
+				SessionFile: sessionFile,
+				WorkDir:     workDir,
 			})
 			return
 		}
@@ -1189,6 +1248,7 @@ func (d *Daemon) finishTask(ctx context.Context, taskID, workDir string, result 
 			Error:         "execution cancelled",
 			FailureReason: "agent_error",
 			SessionID:     result.SessionID,
+			SessionFile:   sessionFile,
 			WorkDir:       workDir,
 			Usage:         usage,
 		})
@@ -1199,9 +1259,10 @@ func (d *Daemon) finishTask(ctx context.Context, taskID, workDir string, result 
 		// wants anymore.
 		if result.Status == agent.StatusFailed && cancelRequested {
 			d.reportTerminal(ctx, terminalReportKindCancelAck, taskID, protocol.TaskCancelAckRequest{
-				Output:    result.Output,
-				SessionID: result.SessionID,
-				WorkDir:   workDir,
+				Output:      result.Output,
+				SessionID:   result.SessionID,
+				SessionFile: sessionFile,
+				WorkDir:     workDir,
 			})
 			return
 		}
@@ -1224,6 +1285,7 @@ func (d *Daemon) finishTask(ctx context.Context, taskID, workDir string, result 
 			Error:         errorText,
 			FailureReason: failureReason,
 			SessionID:     result.SessionID,
+			SessionFile:   sessionFile,
 			WorkDir:       workDir,
 			Usage:         usage,
 		})
@@ -1431,12 +1493,18 @@ func sleepWithContextOrWakeup(ctx context.Context, d time.Duration, wakeups <-ch
 	}
 }
 
-// sessionPathFor picks the pi session file a task resumes. A conversation
-// turn resumes the conversation's own file so every later turn sees the
-// earlier ones (D8); anything else gets a per-task file. The server's
-// one-active-task-per-conversation guard is what makes the shared file safe:
-// tryLockPiSessionFile would otherwise reject a second open.
+// sessionPathFor picks the pi session file a task resumes. An issue run
+// resumes the file the server recorded in issue.session_ref (file NAME only,
+// relative to ~/.nontica/pi-sessions — the daemon decides names, the server
+// stores facts). A conversation turn resumes the conversation's own file so
+// every later turn sees the earlier ones (D8); anything else gets a per-task
+// file. The server's one-active-task-per-conversation guard is what makes
+// the shared file safe: tryLockPiSessionFile would otherwise reject a second
+// open.
 func sessionPathFor(home string, task protocol.ClaimedTask) string {
+	if task.IssueSessionPath != "" {
+		return filepath.Join(home, ".nontica", "pi-sessions", task.IssueSessionPath)
+	}
 	name := task.ID + ".jsonl"
 	if task.ConversationID != "" {
 		name = "conversation-" + task.ConversationID + ".jsonl"

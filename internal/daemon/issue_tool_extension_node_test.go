@@ -185,3 +185,106 @@ console.log(JSON.stringify(runs));
 		}
 	}
 }
+
+// TestIssueToolRunIssueCommentsRuntime pins the 12-03 comment-dispatch
+// behaviour in the real JS: run_issue POSTs a comment (the /runs route is
+// gone server-side), relays the response's dispatch field in the result
+// text, refuses to run itself, and strips both create_issue trailer forms
+// before composing the default prompt.
+func TestIssueToolRunIssueCommentsRuntime(t *testing.T) {
+	cfg := IssueToolConfig{
+		ServerURL:      "http://127.0.0.1:18080",
+		Token:          "t",
+		WorkspaceID:    "ws-1",
+		ProjectID:      "pr-1",
+		ProjectRoot:    "/work/repo",
+		ConversationID: "cv-1",
+		IssueID:        "is-mine",
+		TaskID:         "task-7",
+		AgentID:        "ag-2",
+	}
+	const script = `
+const runs = [];
+const run = async (name, input) => {
+	const r = await tools[name].execute('call', input);
+	runs.push({ name, isError: r.isError, text: r.content[0].text, calls: calls.splice(0) });
+};
+const ok = (body) => () => new Response(JSON.stringify(body), { status: 200 });
+
+// Default prompt: issue description with a conversation trailer is stripped.
+globalThis.__respond = ok({ id: 'is-5', title: 'Fix login', description: 'Steps to repro.\n\n来源：对话 cv-9' });
+await run('run_issue', { issue_id: ' is-5 ' });
+
+// A run-form trailer (来源：run …) is stripped just the same.
+globalThis.__respond = ok({ id: 'is-6', title: 'Fix cache', description: 'Details.\n\n来源：run task-1', dispatch: 'queued' });
+await run('run_issue', { issue_id: 'is-6' });
+
+// dispatch=none → comment wording; queued/steered → run wording.
+globalThis.__respond = ok({ id: 'is-7', title: 'T', description: '', dispatch: 'none' });
+await run('run_issue', { issue_id: 'is-7', prompt: 'just do it' });
+globalThis.__respond = ok({ id: 'is-7', title: 'T', description: '', dispatch: 'steered' });
+await run('run_issue', { issue_id: 'is-7', prompt: 'steer this' });
+
+// Self-reference guard fires before any fetch.
+globalThis.__respond = () => { throw new Error('must not be called'); };
+await run('run_issue', { issue_id: 'is-mine' });
+
+console.log(JSON.stringify(runs));
+`
+	runs := issueToolNodeHarness(t, cfg, script)
+	if len(runs) != 5 {
+		t.Fatalf("runs = %d, want 5:\n%+v", len(runs), runs)
+	}
+
+	base := "http://127.0.0.1:18080/api/workspaces/ws-1/issues/"
+	// run 0: default prompt, trailer stripped, comment posted with agent_id.
+	r := runs[0]
+	if r.IsError || r.Text != "Run queued on issue is-5" && r.Text != "Run coalesced on issue is-5" && r.Text != "Run steered on issue is-5" && r.Text != "Comment left on issue is-5" {
+		t.Fatalf("run_issue default-prompt result = %+v", r)
+	}
+	if r.Text != "Comment left on issue is-5" && !strings.HasPrefix(r.Text, "Run ") {
+		t.Fatalf("run 0 text unexpected: %+v", r)
+	}
+	if len(r.Calls) != 2 || r.Calls[0].Method != "GET" || r.Calls[0].URL != base+"is-5" {
+		t.Fatalf("run 0 calls = %+v", r.Calls)
+	}
+	post := r.Calls[1]
+	if post.Method != "POST" || post.URL != base+"is-5/comments" {
+		t.Fatalf("run 0 must POST the comments route, got %+v", post)
+	}
+	wantPrompt := "Run issue is-5: Fix login\n\nSteps to repro."
+	if post.Body["body"] != wantPrompt {
+		t.Fatalf("comment body = %#v, want %q", post.Body["body"], wantPrompt)
+	}
+	if post.Body["agent_id"] != "ag-2" {
+		t.Fatalf("comment agent_id = %#v, want ag-2", post.Body["agent_id"])
+	}
+
+	// run 1: run-form trailer stripped.
+	r = runs[1]
+	if r.IsError {
+		t.Fatalf("run-form trailer run errored: %+v", r)
+	}
+	if len(r.Calls) != 2 {
+		t.Fatalf("run 1 calls = %+v, want GET + POST", r.Calls)
+	}
+	post = r.Calls[1]
+	wantPrompt = "Run issue is-6: Fix cache\n\nDetails."
+	if post.Body["body"] != wantPrompt {
+		t.Fatalf("run-form trailer not stripped: %#v, want %q", post.Body["body"], wantPrompt)
+	}
+
+	// runs 2–3: dispatch wording.
+	r2 := runs[2]
+	if r2.IsError || r2.Text != "Comment left on issue is-7" || len(r2.Calls) != 2 || r2.Calls[1].URL != base+"is-7/comments" || r2.Calls[1].Body["body"] != "just do it" {
+		t.Fatalf("dispatch=none run = %+v", r2)
+	}
+	if r := runs[3]; r.IsError || r.Text != "Run steered on issue is-7" {
+		t.Fatalf("dispatch=steered run = %+v", r)
+	}
+
+	// run 4: self-reference refused, no network.
+	if r := runs[4]; !r.IsError || r.Text != "this run belongs to that issue; reply in your final message instead" || len(r.Calls) != 0 {
+		t.Fatalf("self-reference run = %+v", r)
+	}
+}

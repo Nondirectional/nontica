@@ -75,3 +75,57 @@ func TestTaskBriefHumanSourcesNeverUnattended(t *testing.T) {
 		})
 	}
 }
+
+// TestIssueBriefNeverScheduledHeader pins the issue-run brief shape
+// (12-03-issue-as-thread §5): an issue run is a turn on the issue's thread,
+// so it gets the conversation prefix + the tools/no-tools wording and NEVER
+// the scheduled-task preamble; an auto-sourced issue run (idle auto-run on
+// the issue) also carries the unattended paragraph.
+func TestIssueBriefNeverScheduledHeader(t *testing.T) {
+	task := protocol.ClaimedTask{ID: "run-1", Prompt: "修复这个 bug", IssueID: "is-9"}
+	read := func(opts briefOptions) string {
+		files, err := writePromptFiles(slog.Default(), task, opts)
+		if err != nil {
+			t.Fatalf("writePromptFiles: %v", err)
+		}
+		defer removePromptFiles(slog.Default(), files)
+		brief, err := os.ReadFile(files[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(brief)
+	}
+
+	for name, opts := range map[string]briefOptions{
+		"tools":            {issue: true, issueTools: true},
+		"no tools":         {issue: true},
+		"auto tools":       {issue: true, issueTools: true, unattended: true},
+		"auto no tools":    {issue: true, unattended: true},
+		"conv+issue tools": {conversation: true, issue: true, issueTools: true},
+	} {
+		brief := read(opts)
+		if !strings.HasPrefix(brief, conversationBriefPrefix) {
+			t.Fatalf("[%s] issue brief must start with the conversation prefix:\n%s", name, brief)
+		}
+		if strings.Contains(brief, taskBriefHeader) {
+			t.Fatalf("[%s] issue brief must not carry the scheduled-task preamble:\n%s", name, brief)
+		}
+		if strings.Contains(brief, conversationBriefProjectless) {
+			t.Fatalf("[%s] issue brief must not carry the project-less paragraph (an issue always has a project):\n%s", name, brief)
+		}
+		hasTools := strings.Contains(brief, conversationBriefTools)
+		hasNoTools := strings.Contains(brief, conversationBriefNoTools)
+		if opts.issueTools && (!hasTools || hasNoTools) {
+			t.Fatalf("[%s] brief must mention the tools and not the no-tools notice:\n%s", name, brief)
+		}
+		if !opts.issueTools && (hasTools || !hasNoTools) {
+			t.Fatalf("[%s] brief must carry the no-tools notice and not the tools line:\n%s", name, brief)
+		}
+		if opts.unattended && !strings.Contains(brief, taskBriefUnattended) {
+			t.Fatalf("[%s] auto issue brief must carry the unattended paragraph:\n%s", name, brief)
+		}
+		if !opts.unattended && strings.Contains(brief, taskBriefUnattended) {
+			t.Fatalf("[%s] human issue brief must not carry the unattended paragraph:\n%s", name, brief)
+		}
+	}
+}

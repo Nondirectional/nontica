@@ -57,6 +57,8 @@ func TestWriteIssueToolExtension(t *testing.T) {
 		`const projectId = "pr-1";`,
 		`const projectRoot = "/work/repo \"quoted\"";`,
 		`const conversationId = "cv-1";`,
+		`const currentIssueId = "";`,
+		`const currentTaskId = "";`,
 		`const agentId = "ag-1";`,
 		`pi.registerTool({`,
 		`name: 'create_issue',`,
@@ -80,6 +82,21 @@ func TestWriteIssueToolExtension(t *testing.T) {
 		`signal: AbortSignal.timeout(requestTimeoutMs),`,
 		`prompt: { type: 'string'`,
 		`来源：对话 `,
+		`来源：run `,
+		// run_issue leaves a comment (12-03-issue-as-thread) instead of POSTing
+		// the removed /runs route; the response's dispatch field decides the
+		// wording.
+		`/issues/' + issueId + '/comments`,
+		`body: JSON.stringify({ body: prompt, agent_id: agentId }),`,
+		`const dispatch = String((res && res.dispatch) || 'none');`,
+		`'Comment left on issue ' + issueId`,
+		`'Run ' + dispatch + ' on issue ' + issueId`,
+		// Self-reference guard: run_issue on the issue this run serves is
+		// refused, with a pointer back to the final report.
+		`if (issueId === currentIssueId) {`,
+		`this run belongs to that issue; reply in your final message instead`,
+		// The trailer strip must cover both create_issue trailer forms (对话 / run).
+		`rawDescription.indexOf('\n\n来源：')`,
 		// The desktop app has no hash routing: tool results must not point at
 		// URLs that go nowhere.
 		`See it in the Issues page.`,
@@ -112,6 +129,25 @@ func TestSessionPathFor(t *testing.T) {
 	turn := protocol.ClaimedTask{ID: "t-2", ConversationID: "c-9"}
 	if got := sessionPathFor("/home/u", turn); got != "/home/u/.nontica/pi-sessions/conversation-c-9.jsonl" {
 		t.Fatalf("conversation turn session path = %q", got)
+	}
+	// Issue run resumes the server-recorded file (file NAME only, relative to
+	// ~/.nontica/pi-sessions) and beats the conversation file.
+	issue := protocol.ClaimedTask{ID: "t-3", ConversationID: "c-9", IssueID: "is-5", IssueSessionPath: "issue-is-5-ag-1-t-2.jsonl"}
+	if got := sessionPathFor("/home/u", issue); got != "/home/u/.nontica/pi-sessions/issue-is-5-ag-1-t-2.jsonl" {
+		t.Fatalf("issue run session path = %q", got)
+	}
+	firstRun := protocol.ClaimedTask{ID: "t-4", IssueID: "is-5"}
+	if got := sessionPathFor("/home/u", firstRun); got != "/home/u/.nontica/pi-sessions/t-4.jsonl" {
+		t.Fatalf("first issue run session path = %q", got)
+	}
+}
+
+func TestIssueDegradeSessionPath(t *testing.T) {
+	task := protocol.ClaimedTask{ID: "task-7", IssueID: "is-3", AgentID: "ag-2"}
+	got := issueDegradeSessionPath("/home/u", task)
+	want := "/home/u/.nontica/pi-sessions/issue-is-3-ag-2-task-7.jsonl"
+	if got != want {
+		t.Fatalf("degrade path = %q, want %q", got, want)
 	}
 }
 
@@ -146,6 +182,10 @@ func TestIssueToolExtensionProjectless(t *testing.T) {
 		`name: 'update_project',`,
 		`name: 'delete_project',`,
 		`const projectId = "";`,
+		// run_issue must keep working for a project-less conversation: the
+		// comments route and the self-reference guard do not need a project.
+		`/issues/' + issueId + '/comments`,
+		`if (issueId === currentIssueId) {`,
 	} {
 		if !strings.Contains(src, want) {
 			t.Fatalf("project-less extension lacks %s", want)
@@ -166,6 +206,33 @@ func TestIssueToolExtensionProjectless(t *testing.T) {
 	} {
 		if !strings.Contains(withProject, want) {
 			t.Fatalf("project-bound extension lacks %s", want)
+		}
+	}
+}
+
+// TestIssueToolExtensionIssueRun pins the issue-run-specific generation: the
+// run's own identity drives run_issue's self-reference guard and
+// create_issue's `来源：run <task>` trailer (a run that files an issue marks
+// the birth place with its task id, not a conversation id).
+func TestIssueToolExtensionIssueRun(t *testing.T) {
+	src := issueToolExtensionBody(IssueToolConfig{
+		ServerURL:   "http://127.0.0.1:18080",
+		Token:       "t",
+		WorkspaceID: "ws-1",
+		ProjectID:   "pr-1",
+		ProjectRoot: "/work/repo",
+		IssueID:     "is-3",
+		TaskID:      "task-7",
+		AgentID:     "ag-2",
+	})
+	for _, want := range []string{
+		`const currentIssueId = "is-3";`,
+		`const currentTaskId = "task-7";`,
+		`if (issueId === currentIssueId) {`,
+		`'\n\n来源：run ' + currentTaskId`,
+	} {
+		if !strings.Contains(src, want) {
+			t.Fatalf("issue-run extension lacks %s:\n%s", want, src)
 		}
 	}
 }

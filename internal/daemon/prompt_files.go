@@ -36,7 +36,7 @@ const taskBriefUnattended = " This run was started unattended by the idle auto-r
 const (
 	conversationBriefPrefix = `[对话模式] 你正在和用户进行多轮对话（同一会话的后续消息会沿用本次的 pi session，请保持上下文连贯）。这不是一次性的调度任务：直接回答用户，不要以"任务完成"收尾。`
 	conversationBriefTools  = `
-可用工具：create_issue（把对话中冒出的工作登记为当前项目的 issue）、run_issue（立即派发某个 issue 的一次运行）、create_project（在本工作区新建一个项目：名称 + 绝对路径的代码目录，可附项目指令；新项目不会切换当前对话，要它干活请到新项目下新开对话）、list_projects（列出本工作区所有项目，拿到 project_id）、update_project（改某个项目的名称 / 目录 / 指令）、delete_project（删除某个项目，连同它下面的全部 task / issue / 对话，**不可恢复**，调用前必须向用户确认）。用户明确要求「记下来 / 建个 issue / 跑一下 / 新建项目 / 改项目 / 删项目」时使用它们；日常问答不要调用。`
+可用工具：create_issue（把对话中冒出的工作登记为当前项目的 issue）、run_issue（给某个 issue 留一条评论推进它：服务端把评论并入该 issue 排队中 / 运行中的 run，没有活跃 run 时新派发一次；对本 run 所属的 issue 调用会被拒绝）、create_project（在本工作区新建一个项目：名称 + 绝对路径的代码目录，可附项目指令；新项目不会切换当前对话，要它干活请到新项目下新开对话）、list_projects（列出本工作区所有项目，拿到 project_id）、update_project（改某个项目的名称 / 目录 / 指令）、delete_project（删除某个项目，连同它下面的全部 task / issue / 对话，**不可恢复**，调用前必须向用户确认）。用户明确要求「记下来 / 建个 issue / 跑一下 / 新建项目 / 改项目 / 删项目」时使用它们；日常问答不要调用。`
 	conversationBriefNoTools = `
 本次对话没有配置 issue / 项目工具（daemon 未设置 human_token）：用户要求建 issue、运行 issue、新建项目、修改 / 删除项目时，直接说明你无法操作，请用户在界面里手动操作。`
 
@@ -44,7 +44,7 @@ const (
 	conversationBriefProjectless = `
 当前对话不属于任何项目，工作目录是本工作区的默认目录（不要在这里创建代码工程；用户想建项目时用 create_project，建好后告诉用户到新项目下新开一个对话）。`
 	conversationBriefProjectlessTools = `
-可用工具：create_project（在本工作区新建一个项目：名称 + 绝对路径的代码目录，可附项目指令；新项目不会切换当前对话，建好后告诉用户到新项目下新开对话）、run_issue（立即派发某个 issue 的一次运行，issue 总是属于某个项目）、list_projects（列出本工作区所有项目，拿到 project_id）、update_project（改某个项目的名称 / 目录 / 指令）、delete_project（删除某个项目，连同它下面的全部 task / issue / 对话，**不可恢复**，调用前必须向用户确认）。用户明确要求「新建项目 / 改项目 / 删项目 / 跑一下某个 issue」时使用它们；日常问答不要调用。`
+可用工具：create_project（在本工作区新建一个项目：名称 + 绝对路径的代码目录，可附项目指令；新项目不会切换当前对话，建好后告诉用户到新项目下新开对话）、run_issue（给某个 issue 留一条评论推进它，issue 总是属于某个项目：服务端把评论并入排队中 / 运行中的 run 或新派发一次）、list_projects（列出本工作区所有项目，拿到 project_id）、update_project（改某个项目的名称 / 目录 / 指令）、delete_project（删除某个项目，连同它下面的全部 task / issue / 对话，**不可恢复**，调用前必须向用户确认）。用户明确要求「新建项目 / 改项目 / 删项目 / 跑一下某个 issue」时使用它们；日常问答不要调用。`
 )
 
 // briefOptions carries the decisions made before the brief is written that
@@ -52,15 +52,22 @@ const (
 type briefOptions struct {
 	// conversation is set when the task is a conversation turn.
 	conversation bool
+	// issue is set when the task is an issue run (12-03-issue-as-thread):
+	// the brief is the conversation-style one — a run is a turn on the
+	// issue's thread — but taskBriefHeader never appears.
+	issue bool
 	// issueTools is set only when the issue-tools extension will be injected.
 	issueTools bool
 	// projectless is set for the turn of a conversation without a project:
 	// the brief then names the workspace directory and drops only create_issue
 	// (an issue needs a project); the project tools take a project_id and
-	// stay available.
+	// stay available. Issue runs are always project-bound, so the variant
+	// does not apply to them.
 	projectless bool
 	// unattended is set for auto-run runs (task.source = "auto"): the brief
-	// tells the agent no human will answer follow-ups.
+	// tells the agent no human will answer follow-ups. An auto-sourced issue
+	// run (idle auto-run on the issue) also gets it; a human-sourced run does
+	// not.
 	unattended bool
 }
 
@@ -110,15 +117,31 @@ func writePromptFiles(logger *slog.Logger, task protocol.ClaimedTask, opts brief
 	return files, nil
 }
 
-// taskBrief picks the preamble: the scheduled-task one, or the conversation
-// one when the turn belongs to a conversation. Auto-run runs (unattended)
-// add the no-human-watching paragraph.
+// taskBrief picks the preamble: the scheduled-task one for a plain task,
+// the conversation one for a conversation turn, and — for an issue run — the
+// conversation one again (a run is a turn on the issue's thread, not a
+// one-shot scheduled job). Auto-run runs (unattended) add the
+// no-human-watching paragraph; conversation turns deliberately ignore it.
 func taskBrief(task protocol.ClaimedTask, opts briefOptions) string {
-	if task.ConversationID == "" {
+	if task.ConversationID == "" && !opts.issue {
 		if opts.unattended {
 			return taskBriefHeader + taskBriefUnattended
 		}
 		return taskBriefHeader
+	}
+	if opts.issue && task.ConversationID == "" {
+		// Issue run: conversation prefix + tools wording, no scheduled-task
+		// header, no projectless variant (an issue always has a project).
+		if opts.unattended {
+			if opts.issueTools {
+				return conversationBriefPrefix + conversationBriefTools + taskBriefUnattended
+			}
+			return conversationBriefPrefix + conversationBriefNoTools + taskBriefUnattended
+		}
+		if opts.issueTools {
+			return conversationBriefPrefix + conversationBriefTools
+		}
+		return conversationBriefPrefix + conversationBriefNoTools
 	}
 	if opts.projectless {
 		if opts.issueTools {
