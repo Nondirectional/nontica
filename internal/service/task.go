@@ -161,6 +161,9 @@ type FailTaskInput struct {
 	// Result is the failed attempt's result JSONB (usage only); nil leaves the
 	// column untouched.
 	Result []byte
+	// SessionFile is the pi session file the failed attempt actually wrote
+	// (base name); recorded on the issue for the next run of the same agent.
+	SessionFile string
 }
 
 // FailTaskWithRetry fails a task and, when the failure reason is retryable and
@@ -208,6 +211,24 @@ func (s *Service) FailTaskWithRetry(
 			return db.Task{}, false, nil, fmt.Errorf("create retry task: %w", createErr)
 		}
 		retry = &child
+	}
+
+	// The run_error comment names the retry child, so it is written after the
+	// child exists and before the issue rule runs; the unique index makes a
+	// second append (the handler's fallback) a no-op.
+	if task.IssueID.Valid {
+		hint := ""
+		if retry != nil {
+			hint = fmt.Sprintf("（将重试 #%d）", retry.Attempt)
+		}
+		if _, _, err := insertRunComment(q, ctx, task, hint); err != nil {
+			return db.Task{}, false, nil, err
+		}
+		if in.SessionFile != "" {
+			if err := setIssueSessionRef(q, ctx, task.IssueID, task.AgentID, in.SessionFile); err != nil {
+				return db.Task{}, false, nil, err
+			}
+		}
 	}
 
 	if err := advanceIssueOnTerminal(q, ctx, task.IssueID); err != nil {

@@ -364,18 +364,23 @@ type taskResponse struct {
 	IssueID       *string `json:"issue_id,omitempty"`
 	// ConversationID is set for a chat turn (11-29-agent-chat); such tasks are
 	// hidden from the task list by default (ListTasks hide_conversations).
-	ConversationID    *string               `json:"conversation_id,omitempty"`
-	FailureReason     *string               `json:"failure_reason,omitempty"`
-	ContextFiles      []taskContextFileView `json:"context_files,omitempty"`
-	Result            json.RawMessage       `json:"result,omitempty"`
-	Error             *string               `json:"error,omitempty"`
-	CreatedAt         string                `json:"created_at"`
-	DispatchedAt      *string               `json:"dispatched_at,omitempty"`
-	StartedAt         *string               `json:"started_at,omitempty"`
-	CompletedAt       *string               `json:"completed_at,omitempty"`
-	CancelRequestedAt *string               `json:"cancel_requested_at,omitempty"`
-	Archived          bool                  `json:"archived"`
-	ArchivedAt        *string               `json:"archived_at,omitempty"`
+	ConversationID *string `json:"conversation_id,omitempty"`
+	// TriggerCommentID is the member comment this run answers (12-03); the
+	// agent's run_result is threaded under it. CoalescedCommentIDs lists the
+	// comments folded into a queued run's prompt.
+	TriggerCommentID    *string               `json:"trigger_comment_id,omitempty"`
+	CoalescedCommentIDs []string              `json:"coalesced_comment_ids,omitempty"`
+	FailureReason       *string               `json:"failure_reason,omitempty"`
+	ContextFiles        []taskContextFileView `json:"context_files,omitempty"`
+	Result              json.RawMessage       `json:"result,omitempty"`
+	Error               *string               `json:"error,omitempty"`
+	CreatedAt           string                `json:"created_at"`
+	DispatchedAt        *string               `json:"dispatched_at,omitempty"`
+	StartedAt           *string               `json:"started_at,omitempty"`
+	CompletedAt         *string               `json:"completed_at,omitempty"`
+	CancelRequestedAt   *string               `json:"cancel_requested_at,omitempty"`
+	Archived            bool                  `json:"archived"`
+	ArchivedAt          *string               `json:"archived_at,omitempty"`
 }
 
 func newTaskResponse(t db.Task) taskResponse {
@@ -399,6 +404,7 @@ func newTaskResponse(t db.Task) taskResponse {
 		ParentTaskID:      uuidPtr(t.ParentTaskID),
 		IssueID:           uuidPtr(t.IssueID),
 		ConversationID:    uuidPtr(t.ConversationID),
+		TriggerCommentID:  uuidPtr(t.TriggerCommentID),
 		FailureReason:     textPtr(t.FailureReason),
 		Error:             textPtr(t.Error),
 		CreatedAt:         timestamp(t.CreatedAt),
@@ -408,6 +414,13 @@ func newTaskResponse(t db.Task) taskResponse {
 		CancelRequestedAt: timestampPtr(t.CancelRequestedAt),
 		Archived:          t.ArchivedAt.Valid,
 		ArchivedAt:        timestampPtr(t.ArchivedAt),
+	}
+	if ids := t.CoalescedCommentIds; len(ids) > 0 {
+		out := make([]string, 0, len(ids))
+		for _, id := range ids {
+			out = append(out, uuidString(id))
+		}
+		resp.CoalescedCommentIDs = out
 	}
 	if len(t.Result) > 0 {
 		resp.Result = json.RawMessage(t.Result)

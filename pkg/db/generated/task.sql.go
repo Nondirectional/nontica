@@ -1336,6 +1336,21 @@ func (q *Queries) SetTaskFollowupSuggestions(ctx context.Context, arg SetTaskFol
 	return i, err
 }
 
+const setTaskTriggerComment = `-- name: SetTaskTriggerComment :exec
+UPDATE task SET trigger_comment_id = $1 WHERE id = $2
+`
+
+type SetTaskTriggerCommentParams struct {
+	CommentID pgtype.UUID
+	ID        pgtype.UUID
+}
+
+// Links a freshly inserted run to the member comment it answers (12-03).
+func (q *Queries) SetTaskTriggerComment(ctx context.Context, arg SetTaskTriggerCommentParams) error {
+	_, err := q.db.Exec(ctx, setTaskTriggerComment, arg.CommentID, arg.ID)
+	return err
+}
+
 const startTaskForClaim = `-- name: StartTaskForClaim :one
 UPDATE task
 SET status = 'running',

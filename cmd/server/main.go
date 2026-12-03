@@ -193,7 +193,11 @@ func router(h *handler.Handler, cfg config.Config) http.Handler {
 			r.Get("/issues/{id}", h.GetIssue)
 			r.Patch("/issues/{id}", h.UpdateIssue)
 			r.Delete("/issues/{id}", h.DeleteIssue)
+			// Explicit run creation is gone (12-03 R1.4): the route stays as a
+			// 404 tombstone; a run is derived from a comment.
 			r.Post("/issues/{id}/runs", h.CreateIssueRun)
+			r.Post("/issues/{id}/comments", h.CreateComment)
+			r.Get("/issues/{id}/comments", h.ListIssueComments)
 
 			// Conversations: a remembered task sequence inside one project
 			// (11-29-agent-chat). Delete = archive (soft); the transcript

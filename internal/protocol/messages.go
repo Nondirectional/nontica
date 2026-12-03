@@ -49,6 +49,12 @@ const (
 	// EventUIFollowupSuggestions pushes the list generated for one completed
 	// conversation turn (12-01-chat-followup-suggestions).
 	EventUIFollowupSuggestions = "ui:followup_suggestions"
+	// EventUIComment pushes one issue timeline comment (12-03-issue-as-thread):
+	// a member comment (with its dispatch result), an agent run result, a
+	// system run_error / run_cancelled, or a status_change row. Comments are
+	// not in ui:snapshot; the desktop loads them per issue over REST and
+	// merges these frames in.
+	EventUIComment = "ui:comment"
 )
 
 // ServerCapabilityRPCV1 marks a server that understands the RPC-style daemon
@@ -356,6 +362,14 @@ type ClaimedTask struct {
 	// scheduler, 014). The daemon uses it to mark the brief unattended.
 	Source       string `json:"source,omitempty"`
 	DispatchedAt string `json:"dispatched_at"`
+	// IssueID is set for an issue run (12-03-issue-as-thread). The daemon
+	// gives it the conversation brief and the issue tools, and — with
+	// IssueSessionPath — resumes the agent's own session on that issue.
+	IssueID string `json:"issue_id,omitempty"`
+	// IssueSessionPath is the pi session file name recorded for (agent, issue)
+	// by an earlier run, relative to ~/.nontica/pi-sessions/. Empty for the
+	// first run; the daemon then starts a fresh file and reports it back.
+	IssueSessionPath string `json:"issue_session_path,omitempty"`
 }
 
 // TaskStatusResponse is the daemon's authoritative cancellation view.
@@ -416,12 +430,15 @@ type TaskResult struct {
 	Usage     []TaskUsageEntry `json:"usage,omitempty"`
 }
 
-// TaskCompleteRequest reports a successful run.
+// TaskCompleteRequest reports a successful run. SessionFile is the base name
+// of the pi session file the run actually wrote (daemon-side, informational;
+// the server records it per (agent, issue) so the next run can resume it).
 type TaskCompleteRequest struct {
-	Output    string           `json:"output"`
-	SessionID string           `json:"session_id"`
-	WorkDir   string           `json:"work_dir"`
-	Usage     []TaskUsageEntry `json:"usage,omitempty"`
+	Output      string           `json:"output"`
+	SessionID   string           `json:"session_id"`
+	WorkDir     string           `json:"work_dir"`
+	SessionFile string           `json:"session_file,omitempty"`
+	Usage       []TaskUsageEntry `json:"usage,omitempty"`
 }
 
 // TaskFailRequest reports a failed run. FailureReason is a controlled
@@ -432,14 +449,27 @@ type TaskFailRequest struct {
 	FailureReason string           `json:"failure_reason"`
 	SessionID     string           `json:"session_id"`
 	WorkDir       string           `json:"work_dir"`
+	SessionFile   string           `json:"session_file,omitempty"`
 	Usage         []TaskUsageEntry `json:"usage,omitempty"`
 }
 
 // TaskCancelAckRequest confirms that a cancelled task's process is gone.
+// Output is whatever the run produced before the kill; the server stores it
+// as the task result and shows it in the run_cancelled comment.
 type TaskCancelAckRequest struct {
-	Output    string `json:"output,omitempty"`
-	SessionID string `json:"session_id,omitempty"`
-	WorkDir   string `json:"work_dir,omitempty"`
+	Output      string `json:"output,omitempty"`
+	SessionID   string `json:"session_id,omitempty"`
+	WorkDir     string `json:"work_dir,omitempty"`
+	SessionFile string `json:"session_file,omitempty"`
+}
+
+// UICommentPayload is the ui:comment frame: one comment row on an issue
+// timeline. WorkspaceID lets the hub route per workspace; IssueID lets the
+// desktop append it to the right timeline.
+type UICommentPayload struct {
+	WorkspaceID string          `json:"workspace_id"`
+	IssueID     string          `json:"issue_id"`
+	Comment     json.RawMessage `json:"comment"`
 }
 
 // RecoverOrphansRequest asks the server to fail tasks still bound to one of

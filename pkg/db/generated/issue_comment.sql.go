@@ -171,8 +171,8 @@ func (q *Queries) InsertIssueComment(ctx context.Context, arg InsertIssueComment
 }
 
 const insertIssueStatusChange = `-- name: InsertIssueStatusChange :one
-INSERT INTO issue_comment (issue_id, author_type, type, body)
-VALUES ($1, 'system', 'status_change', $2)
+INSERT INTO issue_comment (issue_id, author_type, type, body, created_at)
+VALUES ($1, 'system', 'status_change', $2, clock_timestamp())
 RETURNING id, issue_id, author_type, type, body, agent_id, source_task_id, trigger_task_id, dispatch, parent_id, created_at
 `
 
@@ -181,6 +181,13 @@ type InsertIssueStatusChangeParams struct {
 	Body    string
 }
 
+// InsertIssueStatusChange writes the system row for an automated issue
+// transition. created_at is clock_timestamp() rather than the column default
+// now(): the transition is inserted in the same transaction as the run's
+// terminal comment, and now() is frozen at transaction start, so the random
+// uuid tie-break could otherwise place the status change BEFORE the result
+// it follows. clock_timestamp() is strictly later than every now() of the
+// same transaction, which keeps the timeline reading "result → transition".
 func (q *Queries) InsertIssueStatusChange(ctx context.Context, arg InsertIssueStatusChangeParams) (IssueComment, error) {
 	row := q.db.QueryRow(ctx, insertIssueStatusChange, arg.IssueID, arg.Body)
 	var i IssueComment
@@ -282,6 +289,49 @@ func (q *Queries) ListIssueCommentsByTask(ctx context.Context, sourceTaskID pgty
 	return items, nil
 }
 
+const listIssueCommentsByType = `-- name: ListIssueCommentsByType :many
+SELECT id, issue_id, author_type, type, body, agent_id, source_task_id, trigger_task_id, dispatch, parent_id, created_at FROM issue_comment
+WHERE issue_id = $1 AND type = $2
+ORDER BY created_at ASC, id ASC
+`
+
+type ListIssueCommentsByTypeParams struct {
+	IssueID pgtype.UUID
+	Type    string
+}
+
+func (q *Queries) ListIssueCommentsByType(ctx context.Context, arg ListIssueCommentsByTypeParams) ([]IssueComment, error) {
+	rows, err := q.db.Query(ctx, listIssueCommentsByType, arg.IssueID, arg.Type)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []IssueComment{}
+	for rows.Next() {
+		var i IssueComment
+		if err := rows.Scan(
+			&i.ID,
+			&i.IssueID,
+			&i.AuthorType,
+			&i.Type,
+			&i.Body,
+			&i.AgentID,
+			&i.SourceTaskID,
+			&i.TriggerTaskID,
+			&i.Dispatch,
+			&i.ParentID,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const setIssueCommentDispatch = `-- name: SetIssueCommentDispatch :one
 UPDATE issue_comment
 SET trigger_task_id = $1, dispatch = $2
@@ -299,6 +349,40 @@ type SetIssueCommentDispatchParams struct {
 // absorbed it. Rows are always matched by id, so ErrNoRows is not expected.
 func (q *Queries) SetIssueCommentDispatch(ctx context.Context, arg SetIssueCommentDispatchParams) (IssueComment, error) {
 	row := q.db.QueryRow(ctx, setIssueCommentDispatch, arg.TriggerTaskID, arg.Dispatch, arg.ID)
+	var i IssueComment
+	err := row.Scan(
+		&i.ID,
+		&i.IssueID,
+		&i.AuthorType,
+		&i.Type,
+		&i.Body,
+		&i.AgentID,
+		&i.SourceTaskID,
+		&i.TriggerTaskID,
+		&i.Dispatch,
+		&i.ParentID,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
+const updateIssueCommentBody = `-- name: UpdateIssueCommentBody :one
+UPDATE issue_comment
+SET body = $1
+WHERE id = $2
+RETURNING id, issue_id, author_type, type, body, agent_id, source_task_id, trigger_task_id, dispatch, parent_id, created_at
+`
+
+type UpdateIssueCommentBodyParams struct {
+	Body string
+	ID   pgtype.UUID
+}
+
+// R5.4: the issue description is a read-only projection of the first member
+// comment, so PATCH description = edit that comment's body. Matched by id;
+// ErrNoRows is not expected (the caller loaded the row first).
+func (q *Queries) UpdateIssueCommentBody(ctx context.Context, arg UpdateIssueCommentBodyParams) (IssueComment, error) {
+	row := q.db.QueryRow(ctx, updateIssueCommentBody, arg.Body, arg.ID)
 	var i IssueComment
 	err := row.Scan(
 		&i.ID,

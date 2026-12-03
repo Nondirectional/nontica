@@ -54,6 +54,15 @@ type fakeNotifier struct {
 	deletedProjects        []string
 	conversations          []conversationResponse
 	followupCalls          []followupCall
+	comments               []commentCall
+	supplementHints        []string
+}
+
+// commentCall records one NotifyIssueComment push (12-03-issue-as-thread).
+type commentCall struct {
+	workspaceID string
+	issueID     string
+	comment     commentResponse
 }
 
 // followupCall records one NotifyFollowupSuggestions call: the routing
@@ -64,9 +73,13 @@ type followupCall struct {
 	suggestions []protocol.FollowupSuggestion
 }
 
-func (f *fakeNotifier) NotifyTaskAvailable(string, string)  {}
-func (f *fakeNotifier) NotifyTaskCancelled(string, string)  {}
-func (f *fakeNotifier) NotifyTaskSupplement(string, string) {}
+func (f *fakeNotifier) NotifyTaskAvailable(string, string) {}
+func (f *fakeNotifier) NotifyTaskCancelled(string, string) {}
+func (f *fakeNotifier) NotifyTaskSupplement(_ string, taskID string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.supplementHints = append(f.supplementHints, taskID)
+}
 func (f *fakeNotifier) NotifyTaskUpserted(workspaceID string, task taskResponse) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -143,6 +156,12 @@ func (f *fakeNotifier) NotifyFollowupSuggestions(workspaceID, taskID string, sug
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.followupCalls = append(f.followupCalls, followupCall{workspaceID, taskID, suggestions})
+}
+
+func (f *fakeNotifier) NotifyIssueComment(workspaceID, issueID string, comment commentResponse) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.comments = append(f.comments, commentCall{workspaceID, issueID, comment})
 }
 
 // followupCallsSnapshot returns the recorded NotifyFollowupSuggestions calls.
@@ -322,6 +341,8 @@ func newUIHandler(t *testing.T, pool *pgxpool.Pool, notifier *fakeNotifier) (*Ha
 		r.Patch("/issues/{id}", h.UpdateIssue)
 		r.Delete("/issues/{id}", h.DeleteIssue)
 		r.Post("/issues/{id}/runs", h.CreateIssueRun)
+		r.Post("/issues/{id}/comments", h.CreateComment)
+		r.Get("/issues/{id}/comments", h.ListIssueComments)
 		r.Post("/conversations", h.CreateConversation)
 		r.Get("/conversations", h.ListConversations)
 		r.Get("/conversations/{id}", h.GetConversation)
@@ -336,6 +357,7 @@ func newUIHandler(t *testing.T, pool *pgxpool.Pool, notifier *fakeNotifier) (*Ha
 	r.Get("/api/daemon/tasks/{id}/followup_context", h.FollowupContext)
 	r.Post("/api/daemon/tasks/{id}/followup_suggestions", h.ReportFollowupSuggestions)
 	r.Post("/api/daemon/tasks/{id}/cancel-ack", h.AckTaskCancelled)
+	r.Post("/api/daemon/tasks/{id}/supplements/claim", h.ClaimTaskSupplements)
 	r.Post("/api/daemon/tasks/claim", h.ClaimTasks)
 	r.Post("/api/daemon/tasks/{id}/messages", h.ReportTaskMessages)
 	r.Post("/api/daemon/tasks/{id}/fail", h.FailTask)

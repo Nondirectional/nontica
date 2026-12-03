@@ -159,9 +159,10 @@ func (h *Handler) CreateIssue(w http.ResponseWriter, r *http.Request) {
 		agentID = id
 	}
 
+	description := strings.TrimSpace(req.Description)
 	issue, err := q.CreateIssue(ctx, db.CreateIssueParams{
 		Title:          title,
-		Description:    strings.TrimSpace(req.Description),
+		Description:    description,
 		Status:         service.IssueStatusOpen,
 		DefaultAgentID: agentID,
 		Cwd:            project.RootPath,
@@ -174,6 +175,22 @@ func (h *Handler) CreateIssue(w http.ResponseWriter, r *http.Request) {
 		slog.Error("create issue", "error", err)
 		writeError(w, http.StatusInternalServerError, "failed to create issue")
 		return
+	}
+	// R1.5: the description is the timeline's first member comment. It never
+	// dispatches a run — creating an issue opens a topic, speaking on it
+	// (or auto_run) does the work.
+	if description != "" {
+		if _, err := q.InsertIssueComment(ctx, db.InsertIssueCommentParams{
+			IssueID:    issue.ID,
+			AuthorType: service.CommentAuthorMember,
+			Type:       service.CommentTypeComment,
+			Body:       description,
+			Dispatch:   service.CommentDispatchNone,
+		}); err != nil {
+			slog.Error("create issue first comment", "error", err, "issue_id", uuidString(issue.ID))
+			writeError(w, http.StatusInternalServerError, "failed to create issue")
+			return
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to create issue")
@@ -273,10 +290,20 @@ func (h *Handler) GetIssue(w http.ResponseWriter, r *http.Request) {
 	for _, t := range runs {
 		runViews = append(runViews, newTaskResponse(t))
 	}
+	comments, err := h.DB.ListIssueComments(r.Context(), db.ListIssueCommentsParams{IssueID: id, Lim: maxCommentLimit})
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to load comments")
+		return
+	}
+	commentViews := make([]commentResponse, 0, len(comments))
+	for _, c := range comments {
+		commentViews = append(commentViews, newCommentResponse(c))
+	}
 	writeJSON(w, http.StatusOK, struct {
 		issueResponse
-		Runs []taskResponse `json:"runs"`
-	}{newIssueResponse(issue), runViews})
+		Runs     []taskResponse    `json:"runs"`
+		Comments []commentResponse `json:"comments"`
+	}{newIssueResponse(issue), runViews, commentViews})
 }
 
 // UpdateIssue handles PATCH /api/workspaces/{workspace_id}/issues/{id}.
@@ -313,10 +340,21 @@ func (h *Handler) UpdateIssue(w http.ResponseWriter, r *http.Request) {
 		}
 		params.Title = pgtype.Text{String: title, Valid: true}
 	}
+	// R5.4: the description column is a read-only projection of the first
+	// member comment. PATCH description edits that comment (inserting a
+	// dispatch=none one when the issue has none yet) and updates the column
+	// in the same statement, so there is one truth.
+	var firstComment *db.IssueComment
 	if req.Description != nil {
 		params.ClearDescription = *req.Description == ""
 		if !params.ClearDescription {
 			params.Description = pgtype.Text{String: *req.Description, Valid: true}
+		}
+		if first, err := h.DB.GetFirstMemberComment(r.Context(), id); err == nil {
+			firstComment = &first
+		} else if !errors.Is(err, pgx.ErrNoRows) {
+			writeError(w, http.StatusInternalServerError, "failed to update issue")
+			return
 		}
 	}
 	if req.DefaultAgentID != nil {
@@ -368,8 +406,47 @@ func (h *Handler) UpdateIssue(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to update issue")
 		return
 	}
+	h.syncFirstComment(r.Context(), issue, firstComment, req.Description)
 	h.Notifier.NotifyIssueUpserted(issue.WorkspaceID.String(), newIssueResponse(issue))
 	writeJSON(w, http.StatusOK, newIssueResponse(issue))
+}
+
+// syncFirstComment keeps the first member comment in step with the issue's
+// description column after a PATCH (R5.4). A cleared description clears the
+// comment body (the row stays so the timeline order is stable); an empty
+// issue with no first comment gets one with dispatch=none.
+func (h *Handler) syncFirstComment(ctx context.Context, issue db.Issue, first *db.IssueComment, description *string) {
+	if description == nil {
+		return
+	}
+	body := strings.TrimSpace(*description)
+	if first == nil {
+		if body == "" {
+			return
+		}
+		comment, err := h.DB.InsertIssueComment(ctx, db.InsertIssueCommentParams{
+			IssueID:    issue.ID,
+			AuthorType: service.CommentAuthorMember,
+			Type:       service.CommentTypeComment,
+			Body:       body,
+			Dispatch:   service.CommentDispatchNone,
+		})
+		if err != nil {
+			slog.Warn("insert first comment", "err", err, "issue_id", uuidString(issue.ID))
+			return
+		}
+		h.Notifier.NotifyIssueComment(issue.WorkspaceID.String(), uuidString(issue.ID), newCommentResponse(comment))
+		return
+	}
+	if strings.TrimSpace(first.Body) == body {
+		return
+	}
+	updated, err := h.DB.UpdateIssueCommentBody(ctx, db.UpdateIssueCommentBodyParams{ID: first.ID, Body: body})
+	if err != nil {
+		slog.Warn("update first comment", "err", err, "issue_id", uuidString(issue.ID))
+		return
+	}
+	h.Notifier.NotifyIssueComment(issue.WorkspaceID.String(), uuidString(issue.ID), newCommentResponse(updated))
 }
 
 // DeleteIssue handles DELETE /api/workspaces/{workspace_id}/issues/{id}.
@@ -446,6 +523,9 @@ type issueRunParams struct {
 	Model         string
 	ThinkingLevel string
 	ContextFiles  []protocol.TaskContextFile
+	// TriggerCommentID links the run to the member comment it answers
+	// (12-03); zero for a run nobody commented into.
+	TriggerCommentID pgtype.UUID
 	// AdvanceIssue moves the issue open → in_progress inside the enqueue
 	// transaction. Only the auto-run scheduler sets it: a scheduler-created
 	// run must take the issue out of the candidate pool immediately (AC5),
@@ -493,21 +573,22 @@ func (h *Handler) enqueueIssueRun(ctx context.Context, ws db.Workspace, issue db
 	if err != nil {
 		return db.Task{}, fmt.Errorf("create task: %w", err)
 	}
+	if params.TriggerCommentID.Valid {
+		if err = q.SetTaskTriggerComment(ctx, db.SetTaskTriggerCommentParams{ID: task.ID, CommentID: params.TriggerCommentID}); err != nil {
+			return db.Task{}, fmt.Errorf("link trigger comment: %w", err)
+		}
+		task.TriggerCommentID = params.TriggerCommentID
+	}
 	advanced := false
 	if params.AdvanceIssue {
 		// The open → in_progress CAS doubles as the scheduler's dedup: the
 		// candidate query only selects status='open', so an issue that is
 		// already queued cannot be picked again on the next tick. (A manual
 		// run keeps the claim-time transition in service.advanceIssueOnStart.)
-		rows, err := q.UpdateIssueStatusIfCurrent(ctx, db.UpdateIssueStatusIfCurrentParams{
-			NewStatus:     service.IssueStatusInProgress,
-			ID:            issue.ID,
-			CurrentStatus: service.IssueStatusOpen,
-		})
+		advanced, err = service.TransitionIssueStatus(q, ctx, issue.ID, service.IssueStatusOpen, service.IssueStatusInProgress)
 		if err != nil {
 			return db.Task{}, fmt.Errorf("advance issue on auto enqueue: %w", err)
 		}
-		advanced = rows > 0
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return db.Task{}, fmt.Errorf("commit: %w", err)
@@ -523,89 +604,12 @@ func (h *Handler) enqueueIssueRun(ctx context.Context, ws db.Workspace, issue db
 	return task, nil
 }
 
-// CreateIssueRun handles POST /api/workspaces/{workspace_id}/issues/{id}/runs.
-// It creates a task under the issue: cwd and workspace always come from the
-// issue's project (the request cannot override them, PRD R12); agent and
-// context files inherit the issue's values when the request omits them.
-func (h *Handler) CreateIssueRun(w http.ResponseWriter, r *http.Request) {
-	ws, ok := h.requireWorkspaceValue(w, r)
-	if !ok {
-		return
-	}
-	id, ok := pathUUID(w, r, "id")
-	if !ok {
-		return
-	}
-	issue, ok := h.loadIssueInWorkspace(w, r, ws.ID, id)
-	if !ok {
-		return
-	}
-	var req createTaskRequest
-	if !decodeJSONLimit(w, r, &req, maxCreateTaskBodyBytes) {
-		return
-	}
-	if req.Cwd != nil {
-		writeError(w, http.StatusBadRequest, cwdIsDerived)
-		return
-	}
-	if req.ProjectID != "" && req.ProjectID != uuidString(issue.ProjectID) {
-		// A run's project is the issue's project; naming a different one is a
-		// caller bug, not an override.
-		writeError(w, http.StatusBadRequest, "project_id is inherited from the issue")
-		return
-	}
-	prompt := strings.TrimSpace(req.Prompt)
-	if prompt == "" {
-		writeError(w, http.StatusBadRequest, "prompt is required")
-		return
-	}
-
-	files := req.ContextFiles
-	if len(files) == 0 {
-		files = decodeContextFiles(issue.ContextFiles)
-	}
-	source := req.Source
-	if source == "" {
-		source = "api"
-	}
-
-	// The issue's context files were validated when the issue was created;
-	// the request's own files have not been checked yet, and the merged list
-	// could collide on a path, so the whole list is validated together.
-	normalised, _, err := validateContextFiles(files)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-
-	// Agent priority for a run: explicit agent_id, then the issue's default,
-	// then the project's default, then the workspace agent (design §2.3
-	// extended with the issue level, which sits between the request and the
-	// project).
-	agentRaw := req.AgentID
-	if agentRaw == "" && issue.DefaultAgentID.Valid {
-		agentRaw = uuidString(issue.DefaultAgentID)
-	}
-	task, err := h.enqueueIssueRun(r.Context(), ws, issue, issueRunParams{
-		AgentRawID:    agentRaw,
-		Source:        source,
-		Priority:      req.Priority,
-		Prompt:        prompt,
-		Model:         req.Model,
-		ThinkingLevel: req.ThinkingLevel,
-		ContextFiles:  normalised,
-	})
-	if err != nil {
-		var httpErr *httpError
-		if errors.As(err, &httpErr) {
-			writeError(w, httpErr.status, httpErr.message)
-			return
-		}
-		slog.Error("create issue run", "error", err)
-		writeError(w, http.StatusInternalServerError, "failed to create run")
-		return
-	}
-	writeJSON(w, http.StatusCreated, newTaskResponse(task))
+// CreateIssueRun is the tombstone of the pre-12-03 explicit run endpoint
+// (R1.4): users no longer create runs, they comment and the server derives
+// the run. The route stays registered so an old client gets a plain 404 with
+// a hint instead of chi's 405 from the CORS catch-all.
+func (h *Handler) CreateIssueRun(w http.ResponseWriter, _ *http.Request) {
+	http.Error(w, "not found; runs are created by commenting on the issue: POST …/issues/{id}/comments", http.StatusNotFound)
 }
 
 // advanceIssueAndNotify applies the terminal rule to the issue a finished
@@ -616,6 +620,12 @@ func (h *Handler) advanceIssueAndNotify(ctx context.Context, task db.Task) {
 	if !task.IssueID.Valid {
 		return
 	}
+	// Every terminal run leaves exactly one timeline comment; the complete
+	// and fail paths write it inside their transaction, the single-statement
+	// terminal paths (cancel-ack, queued cancel, sweeper, orphan recovery)
+	// land here. Idempotent on the unique index, so the fallback runs for
+	// every path (12-03 §3.2).
+	h.AppendRunCommentForTask(ctx, task)
 	if err := h.Svc.AdvanceIssueForTask(ctx, task); err != nil {
 		slog.Warn("advance issue for task", "err", err, "task_id", uuidString(task.ID), "issue_id", uuidString(task.IssueID))
 	}

@@ -3,11 +3,15 @@ package handler
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
+	"nontica/internal/service"
 	db "nontica/pkg/db/generated"
 )
 
@@ -190,30 +194,52 @@ func validateBusyInterval(b BusyInterval) error {
 }
 
 // EnqueueAutoRun creates one scheduler-owned run (task.source = 'auto') for
-// an open auto_run issue: the prompt is the issue title plus description,
-// everything else (cwd / project / workspace / agent fallback chain) is
-// inherited like a human-issued run. It writes no HTTP response; the caller
-// (startAutoRunScheduler) logs failures per issue (design §2).
+// an open auto_run issue (R5.1): the prompt is the issue's first member
+// comment — the description is its read-only projection (R5.4) — and the run
+// is linked to that comment like any comment-triggered run. The scheduler
+// writes no comment of its own; the unattended brief is the daemon's (the
+// run carries source='auto'). Everything else (cwd / project / workspace /
+// agent fallback chain) is inherited like a human-issued run. It writes no
+// HTTP response; the caller (startAutoRunScheduler) logs failures per issue.
 func (h *Handler) EnqueueAutoRun(ctx context.Context, ws db.Workspace, issue db.Issue) (db.Task, error) {
+	first, err := h.DB.GetFirstMemberComment(ctx, issue.ID)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return db.Task{}, fmt.Errorf("issue first comment: %w", err)
+	}
+	prompt := strings.TrimSpace(first.Body)
+	if err != nil || prompt == "" {
+		// Pre-12-03 issues have a description but no first comment; create
+		// one on the fly so the timeline starts where the run starts.
+		prompt = issue.Title
+		if desc := strings.TrimSpace(issue.Description); desc != "" {
+			prompt += "\n\n" + desc
+		}
+		first, err = h.DB.InsertIssueComment(ctx, db.InsertIssueCommentParams{
+			IssueID:    issue.ID,
+			AuthorType: service.CommentAuthorMember,
+			Type:       service.CommentTypeComment,
+			Body:       prompt,
+			Dispatch:   service.CommentDispatchNone,
+		})
+		if err != nil {
+			return db.Task{}, fmt.Errorf("issue first comment insert: %w", err)
+		}
+	}
+	// The issue's default agent stays the authority (a dangling id fails the
+	// tick for this issue instead of silently falling back to the project's
+	// agent — the 12-02 contract, pinned by TestAutoRunSchedulerRobustness).
 	files := decodeContextFiles(issue.ContextFiles)
 	normalised, _, err := validateContextFiles(files)
 	if err != nil {
 		return db.Task{}, fmt.Errorf("issue context files: %w", err)
 	}
-	agentRaw := ""
-	if issue.DefaultAgentID.Valid {
-		agentRaw = uuidString(issue.DefaultAgentID)
-	}
-	prompt := issue.Title
-	if desc := strings.TrimSpace(issue.Description); desc != "" {
-		prompt += "\n\n" + desc
-	}
 	return h.enqueueIssueRun(ctx, ws, issue, issueRunParams{
-		AgentRawID:   agentRaw,
-		Source:       taskSourceAuto,
-		Prompt:       prompt,
-		ContextFiles: normalised,
-		AdvanceIssue: true,
+		AgentRawID:       uuidString(issue.DefaultAgentID),
+		Source:           taskSourceAuto,
+		Prompt:           prompt,
+		ContextFiles:     normalised,
+		TriggerCommentID: first.ID,
+		AdvanceIssue:     true,
 	})
 }
 

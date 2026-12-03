@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -380,6 +381,19 @@ func (h *Handler) buildClaimedTasks(ctx context.Context, tasks []db.Task) ([]pro
 			projectContextFiles = decodeContextFiles(project.ContextFiles)
 		}
 
+		// (agent, issue) session pointer (12-03 §4.1): written only by terminal
+		// reports, and this run just became the only active one on its
+		// (issue, agent), so reading it off the pool is as good as inside the
+		// claim transaction.
+		issueSessionPath := ""
+		if task.IssueID.Valid {
+			if ref, err := h.DB.GetIssueSessionRef(ctx, task.IssueID); err == nil {
+				issueSessionPath = sessionRefLookup(ref, key)
+			} else if !errors.Is(err, pgx.ErrNoRows) {
+				return nil, err
+			}
+		}
+
 		out = append(out, protocol.ClaimedTask{
 			ID:                       uuidString(task.ID),
 			AgentID:                  key,
@@ -404,10 +418,26 @@ func (h *Handler) buildClaimedTasks(ctx context.Context, tasks []db.Task) ([]pro
 			AgentMCPInheritPi:        agent.McpInheritPi,
 			AgentExtensionsInheritPi: agent.ExtensionsInheritPi,
 			AgentFollowupSuggestions: agent.FollowupSuggestions,
+			IssueID:                  uuidString(task.IssueID),
+			IssueSessionPath:         issueSessionPath,
 			DispatchedAt:             timestamp(task.DispatchedAt),
 		})
 	}
 	return out, nil
+}
+
+// sessionRefLookup reads one agent's session file name out of issue.session_ref
+// (a JSON object keyed by agent id). Malformed JSON yields "" rather than a
+// failed claim: a bad pointer must never block the queue.
+func sessionRefLookup(ref []byte, agentID string) string {
+	if len(ref) == 0 {
+		return ""
+	}
+	var m map[string]string
+	if err := json.Unmarshal(ref, &m); err != nil {
+		return ""
+	}
+	return strings.TrimSpace(m[agentID])
 }
 
 // StartTask acknowledges a claim. runtime_id + dispatched_at form the claim
@@ -567,21 +597,32 @@ func (h *Handler) CompleteTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	task, err := h.DB.CompleteTask(r.Context(), db.CompleteTaskParams{
-		Result:    result,
-		SessionID: req.SessionID,
-		WorkDir:   req.WorkDir,
-		ID:        taskID,
+	// Issue runs complete transactionally (task CAS + run_result comment +
+	// session_ref + issue terminal rule, service.CompleteIssueRun); plain
+	// tasks and conversation turns take the same path and skip the issue
+	// parts. Either way the issue already advanced when the call returns.
+	task, transitioned, err := h.Svc.CompleteIssueRun(r.Context(), taskID, service.CompleteIssueRunInput{
+		Result:      result,
+		SessionID:   req.SessionID,
+		SessionFile: filepath.Base(strings.TrimSpace(req.SessionFile)),
+		WorkDir:     req.WorkDir,
 	})
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, service.ErrTaskNotFound) {
 		h.respondTerminalTask(w, r, taskID, "task is not running")
 		return
 	}
 	if err != nil {
+		slog.Warn("complete task", "err", err, "task_id", uuidString(taskID))
 		writeError(w, http.StatusInternalServerError, "failed to complete task")
 		return
 	}
+	if !transitioned {
+		h.respondTerminalTask(w, r, taskID, "task is not running")
+		return
+	}
 	slog.Info("task transitioned", "task_id", uuidString(task.ID), "status", task.Status)
+	// The issue row advanced inside the same transaction; the fallback comment
+	// append is idempotent (unique index per source task).
 	h.advanceIssueAndNotify(r.Context(), task)
 	h.touchConversationByTask(r.Context(), task)
 	h.notifyTaskUpserted(newTaskResponse(task))
@@ -623,6 +664,7 @@ func (h *Handler) FailTask(w http.ResponseWriter, r *http.Request) {
 		Error:         sanitizeText(req.Error),
 		FailureReason: req.FailureReason,
 		SessionID:     req.SessionID,
+		SessionFile:   filepath.Base(strings.TrimSpace(req.SessionFile)),
 		WorkDir:       req.WorkDir,
 		Result:        result,
 	})
@@ -673,7 +715,19 @@ func (h *Handler) AckTaskCancelled(w http.ResponseWriter, r *http.Request) {
 	}
 
 	ctx := r.Context()
-	task, err := h.DB.MarkTaskCancelled(ctx, db.MarkTaskCancelledParams{ID: taskID})
+
+	// Partial output the daemon salvaged before the kill (12-03 §3.2): stored
+	// as the task result so the run_cancelled comment can quote it.
+	var result []byte
+	if strings.TrimSpace(req.Output) != "" {
+		encoded, encErr := json.Marshal(protocol.TaskResult{Output: sanitizeText(req.Output)})
+		if encErr != nil {
+			writeError(w, http.StatusInternalServerError, "failed to encode result")
+			return
+		}
+		result = encoded
+	}
+	task, err := h.DB.MarkTaskCancelled(ctx, db.MarkTaskCancelledParams{ID: taskID, Result: result})
 	if errors.Is(err, pgx.ErrNoRows) {
 		// The transition missed because the task already finished (a race with
 		// completion/failure, or a replayed ack) or because it was never
@@ -706,7 +760,7 @@ func (h *Handler) AckTaskCancelled(w http.ResponseWriter, r *http.Request) {
 	if _, err := h.DB.RejectPendingSupplementsForTask(ctx, taskID); err != nil {
 		slog.Warn("reject pending supplements", "err", err, "task_id", uuidString(taskID))
 	}
-
+	h.recordIssueSessionFile(ctx, task, req.SessionFile)
 	h.advanceIssueAndNotify(ctx, task)
 	h.touchConversationByTask(ctx, task)
 	h.notifyTaskUpserted(newTaskResponse(task))

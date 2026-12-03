@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -46,26 +47,43 @@ func issueStatus(t *testing.T, q *db.Queries, id pgtype.UUID) string {
 	return issue.Status
 }
 
-// runIssueTask drives one run from POST /runs through claim → start → terminal.
+// runIssueTask drives one run from POST /comments through claim → start → terminal.
 func runIssueTask(t *testing.T, env testEnv, q *db.Queries, router http.Handler, issueID, runtimeID pgtype.UUID, daemonID, outcome string) taskResponse {
 	t.Helper()
-	rec := postJSON(t, router, issueRunPath(env, issueID), `{"prompt":"do it"}`)
+	rec := postJSON(t, router, issueCommentPath(env, issueID), `{"body":"do it"}`)
 	requireStatus(t, rec, http.StatusCreated)
-	var created taskResponse
+	var created commentResponse
 	if err := json.NewDecoder(rec.Body).Decode(&created); err != nil {
-		t.Fatalf("decode run: %v", err)
+		t.Fatalf("decode comment: %v", err)
 	}
+	if created.Run == nil {
+		t.Fatalf("comment dispatch = %q, want a queued run", created.Dispatch)
+	}
+	createdTask := *created.Run
 	claimOne(t, router, daemonID, runtimeID)
-	startClaimedRun(t, q, created.ID)
+	startClaimedRun(t, q, createdTask.ID)
 	switch outcome {
 	case "completed":
-		rec = postJSON(t, router, "/api/daemon/tasks/"+created.ID+"/complete", `{"session_id":"s","work_dir":"/tmp"}`)
+		rec = postJSON(t, router, "/api/daemon/tasks/"+createdTask.ID+"/complete", `{"session_id":"s","work_dir":"/tmp"}`)
 	case "failed":
-		rec = postJSON(t, router, "/api/daemon/tasks/"+created.ID+"/fail",
+		rec = postJSON(t, router, "/api/daemon/tasks/"+createdTask.ID+"/fail",
 			`{"error":"boom","failure_reason":"provider_error","session_id":"s","work_dir":"/tmp"}`)
 	}
 	requireStatus(t, rec, http.StatusOK)
-	return created
+	return createdTask
+}
+
+// issueCommentPath is the comment route of one issue.
+func issueCommentPath(env testEnv, issueID pgtype.UUID) string {
+	return issuePath(env, issueID) + "/comments"
+}
+
+// listIssueComments loads the issue timeline oldest-first.
+func listIssueComments(t *testing.T, router http.Handler, env testEnv, issueID pgtype.UUID) []commentResponse {
+	t.Helper()
+	rec := getJSON(t, router, issueCommentPath(env, issueID))
+	requireStatus(t, rec, http.StatusOK)
+	return decodeBody[commentsResponse](t, rec).Comments
 }
 
 // wsPath is the workspace-scoped route prefix of env.
@@ -112,13 +130,17 @@ func TestIssueLifecycle(t *testing.T) {
 		t.Fatalf("fresh issue status = %q, want open", got)
 	}
 
-	// First run: claim moves open → in_progress.
-	rec := postJSON(t, router, issueRunPath(env, issue.ID), `{"prompt":"first"}`)
+	// First run: a comment queues it; claim moves open → in_progress.
+	rec := postJSON(t, router, issueCommentPath(env, issue.ID), `{"body":"first"}`)
 	requireStatus(t, rec, http.StatusCreated)
-	var first taskResponse
-	if err := json.NewDecoder(rec.Body).Decode(&first); err != nil {
-		t.Fatalf("decode first run: %v", err)
+	var firstComment commentResponse
+	if err := json.NewDecoder(rec.Body).Decode(&firstComment); err != nil {
+		t.Fatalf("decode first comment: %v", err)
 	}
+	if firstComment.Dispatch != "queued" || firstComment.Run == nil {
+		t.Fatalf("first comment dispatch = %q, want queued with a run", firstComment.Dispatch)
+	}
+	first := *firstComment.Run
 	if got := issueStatus(t, q, issue.ID); got != service.IssueStatusOpen {
 		t.Fatalf("queued run must not move issue, got %q", got)
 	}
@@ -175,11 +197,31 @@ func TestIssueLifecycle(t *testing.T) {
 	rec = requestJSON(t, router, http.MethodPatch, issuePath(env, issue.ID), `{"status":"open"}`)
 	requireStatus(t, rec, http.StatusOK)
 
-	// A failed run leaves in_progress in place.
+	// A failed run with no active sibling moves the issue back to open
+	// (R5.2, since 12-03); the run_error comment lands on the timeline.
 	issue2 := seedIssueFor(t, q, env, agentID, "failure")
-	runIssueTask(t, env, q, router, issue2.ID, runtimeID, daemonID, "failed")
-	if got := issueStatus(t, q, issue2.ID); got != service.IssueStatusInProgress {
-		t.Fatalf("failed run must keep in_progress, got %q", got)
+	failed := runIssueTask(t, env, q, router, issue2.ID, runtimeID, daemonID, "failed")
+	if got := issueStatus(t, q, issue2.ID); got != service.IssueStatusOpen {
+		t.Fatalf("failed run must move in_progress → open, got %q", got)
+	}
+	failedComments, err := q.ListIssueComments(ctx, db.ListIssueCommentsParams{IssueID: issue2.ID, Lim: 50})
+	if err != nil {
+		t.Fatalf("list comments: %v", err)
+	}
+	var runErr *db.IssueComment
+	for i := range failedComments {
+		if failedComments[i].Type == service.CommentTypeRunError {
+			runErr = &failedComments[i]
+		}
+	}
+	if runErr == nil {
+		t.Fatalf("no run_error comment on timeline (%+v)", failedComments)
+	}
+	if uuidString(runErr.SourceTaskID) != failed.ID || uuidString(runErr.ParentID) != uuidString(issue2.ID) && !runErr.ParentID.Valid {
+		t.Fatalf("run_error comment source/parent = %s / %v", uuidString(runErr.SourceTaskID), runErr.ParentID)
+	}
+	if !strings.Contains(runErr.Body, "boom") || !strings.Contains(runErr.Body, "provider_error") {
+		t.Fatalf("run_error body = %q", runErr.Body)
 	}
 
 	// Delete: runs survive with issue_id nulled.
@@ -214,20 +256,65 @@ func TestIssueLifecycle(t *testing.T) {
 		t.Fatalf("re-broadcast run must carry issue_id null, got %v", *detachedPush.IssueID)
 	}
 
-	// GET embeds runs oldest first.
+	// GET embeds runs oldest first and the timeline (member comment →
+	// status_change → run_result) with the run_result threaded under the
+	// triggering comment.
 	issue4 := seedIssueFor(t, q, env, agentID, "get")
-	runIssueTask(t, env, q, router, issue4.ID, runtimeID, daemonID, "completed")
+	done := runIssueTask(t, env, q, router, issue4.ID, runtimeID, daemonID, "completed")
 	rec = getJSON(t, router, issuePath(env, issue4.ID))
 	requireStatus(t, rec, http.StatusOK)
 	var detail struct {
 		issueResponse
-		Runs []taskResponse `json:"runs"`
+		Runs     []taskResponse    `json:"runs"`
+		Comments []commentResponse `json:"comments"`
 	}
 	if err := json.NewDecoder(rec.Body).Decode(&detail); err != nil {
 		t.Fatalf("decode detail: %v", err)
 	}
 	if len(detail.Runs) != 1 {
 		t.Fatalf("detail runs = %d, want 1", len(detail.Runs))
+	}
+	if detail.Runs[0].TriggerCommentID == nil || *detail.Runs[0].TriggerCommentID == "" {
+		t.Fatal("run in detail must carry trigger_comment_id")
+	}
+	if len(detail.Comments) < 4 {
+		t.Fatalf("detail comments = %d (%+v), want member + in_progress + run_result + in_review", len(detail.Comments), detail.Comments)
+	}
+	kinds := make([]string, 0, len(detail.Comments))
+	for _, c := range detail.Comments {
+		kinds = append(kinds, c.AuthorType+":"+c.Type)
+	}
+	want := []string{"member:comment", "system:status_change", "agent:run_result", "system:status_change"}
+	if strings.Join(kinds, ",") != strings.Join(want, ",") {
+		t.Fatalf("timeline = %v, want %v", kinds, want)
+	}
+	result := detail.Comments[2]
+	if result.SourceTaskID == nil || *result.SourceTaskID != done.ID {
+		t.Fatalf("run_result source_task_id = %v, want %s", result.SourceTaskID, done.ID)
+	}
+	if result.ParentID == nil || *result.ParentID != detail.Comments[0].ID {
+		t.Fatalf("run_result parent_id = %v, want the member comment %s", result.ParentID, detail.Comments[0].ID)
+	}
+}
+
+// TestIssueRunsRouteIsTombstone pins R1.4: the explicit run endpoint is gone
+// and answers a plain 404 that names the replacement.
+func TestIssueRunsRouteIsTombstone(t *testing.T) {
+	pool := newTestPool(t)
+	_, q, router := newUIHandler(t, pool, &fakeNotifier{})
+	env := seedEnv(t, q, 1, 1)
+	issue := seedIssueFor(t, q, env, env.Agent.ID, "tombstone")
+	rec := postJSON(t, router, issueRunPath(env, issue.ID), `{"prompt":"old client"}`)
+	requireStatus(t, rec, http.StatusNotFound)
+	if body := rec.Body.String(); !strings.Contains(body, "comments") {
+		t.Fatalf("404 body = %q, want a hint naming the comments route", body)
+	}
+	tasks, err := q.ListTasksByIssue(context.Background(), issue.ID)
+	if err != nil {
+		t.Fatalf("list tasks: %v", err)
+	}
+	if len(tasks) != 0 {
+		t.Fatalf("tombstone created %d run(s)", len(tasks))
 	}
 }
 
@@ -263,13 +350,19 @@ func TestIssueRunInheritsIssueDefaults(t *testing.T) {
 		t.Fatalf("issue cwd = %q, want the derived root_path %q", created.Cwd, env.Project.RootPath)
 	}
 
-	// A run with no overrides inherits agent, cwd and context files.
-	rec = postJSON(t, router, wsPath(env)+"/issues/"+created.ID+"/runs", `{"prompt":"inherit me"}`)
+	// A comment-created run with no overrides inherits agent, cwd and context
+	// files (the issue was created with a description, so the timeline
+	// already holds the first comment; the new comment is the second).
+	rec = postJSON(t, router, wsPath(env)+"/issues/"+created.ID+"/comments", `{"body":"inherit me"}`)
 	requireStatus(t, rec, http.StatusCreated)
-	var run taskResponse
-	if err := json.NewDecoder(rec.Body).Decode(&run); err != nil {
-		t.Fatalf("decode run: %v", err)
+	var commented commentResponse
+	if err := json.NewDecoder(rec.Body).Decode(&commented); err != nil {
+		t.Fatalf("decode comment: %v", err)
 	}
+	if commented.Run == nil {
+		t.Fatalf("comment dispatch = %q, want a run", commented.Dispatch)
+	}
+	run := *commented.Run
 	if run.AgentID != uuidString(agentID) {
 		t.Fatalf("run agent_id = %s, want issue default", run.AgentID)
 	}
@@ -286,16 +379,33 @@ func TestIssueRunInheritsIssueDefaults(t *testing.T) {
 		t.Fatalf("run issue_id = %v, want %s", run.IssueID, created.ID)
 	}
 
-	// A run naming the same project explicitly is accepted; a different one
-	// is a caller bug (the run's project is the issue's project).
-	rec = postJSON(t, router, wsPath(env)+"/issues/"+created.ID+"/runs",
-		fmt.Sprintf(`{"prompt":"wrong project","project_id":%q}`, uuid.NewString()))
-	requireStatus(t, rec, http.StatusBadRequest)
-
-	// An explicit agent_id on the run overrides the issue default, and a queued
-	// run never moves the issue out of open.
-	rec = postJSON(t, router, wsPath(env)+"/issues/"+created.ID+"/runs", fmt.Sprintf(`{"prompt":"override","agent_id":%q}`, uuidString(agentID)))
+	// An explicit agent_id on the comment overrides the issue default; the
+	// run's project is always the issue's (the body has no project_id).
+	// The previous run is still queued for the same agent, so this comment
+	// coalesces into it instead of starting a second run (AC1).
+	rec = postJSON(t, router, wsPath(env)+"/issues/"+created.ID+"/comments", fmt.Sprintf(`{"body":"override","agent_id":%q}`, uuidString(agentID)))
 	requireStatus(t, rec, http.StatusCreated)
+	coalesced := decodeBody[commentResponse](t, rec)
+	if coalesced.Dispatch != "coalesced" || coalesced.Run == nil || coalesced.Run.ID != run.ID {
+		t.Fatalf("second comment dispatch = %q run = %v, want coalesced into %s", coalesced.Dispatch, coalesced.Run, run.ID)
+	}
+	runs, err := q.ListTasksByIssue(context.Background(), pgtype.UUID{Bytes: uuid.MustParse(created.ID), Valid: true})
+	if err != nil {
+		t.Fatalf("list runs: %v", err)
+	}
+	if len(runs) != 1 {
+		t.Fatalf("runs under issue = %d, want 1 (coalesced)", len(runs))
+	}
+	// Design §2.2 merge format: original prompt, rule, timestamped header, body.
+	if prompt := runs[0].Prompt; !strings.HasPrefix(prompt, "inherit me\n\n---\n[追加评论 ") || !strings.HasSuffix(prompt, "]\noverride") {
+		t.Fatalf("coalesced prompt = %q, want `inherit me\n\n---\n[追加评论 <RFC3339>]\noverride`", prompt)
+	}
+	if _, err := time.Parse(time.RFC3339, strings.TrimSuffix(strings.TrimPrefix(runs[0].Prompt, "inherit me\n\n---\n[追加评论 "), "]\noverride")); err != nil {
+		t.Fatalf("coalesced header timestamp is not RFC3339: %q", runs[0].Prompt)
+	}
+	if len(runs[0].CoalescedCommentIds) != 1 || uuidString(runs[0].CoalescedCommentIds[0]) != coalesced.ID {
+		t.Fatalf("coalesced_comment_ids = %v", runs[0].CoalescedCommentIds)
+	}
 	if got := issueStatus(t, q, pgtype.UUID{Bytes: uuid.MustParse(created.ID), Valid: true}); got != service.IssueStatusOpen {
 		t.Fatalf("queued run must keep issue open, got %q", got)
 	}

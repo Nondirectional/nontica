@@ -377,10 +377,6 @@ func testDSN() string {
 	return os.Getenv("DATABASE_URL")
 }
 
-func uuidString(id pgtype.UUID) string {
-	return uuid.UUID(id.Bytes).String()
-}
-
 // TestReclaimStaleActiveTasks is the orphan-recovery safety net: a task stuck
 // in 'dispatched' past the start window is only reclaimed once its runtime is
 // offline (or its heartbeat is stale). A healthy runtime must keep the task

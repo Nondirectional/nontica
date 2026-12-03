@@ -5,12 +5,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"nontica/internal/protocol"
 	"nontica/internal/service"
 	db "nontica/pkg/db/generated"
 )
@@ -218,19 +220,22 @@ func TestUpdateIssueInProgressToOpen(t *testing.T) {
 	// A running run → 409 (active runs count). "blocked" gets a run claimed
 	// and left in running state; the run under "issue" is driven to the
 	// failed terminal state.
-	rec := postJSON(t, router, issueRunPath(env, blocked.ID), `{"prompt":"do it"}`)
+	rec := postJSON(t, router, issueCommentPath(env, blocked.ID), `{"body":"do it"}`)
 	requireStatus(t, rec, http.StatusCreated)
-	var blockedCreated taskResponse
-	if err := json.NewDecoder(rec.Body).Decode(&blockedCreated); err != nil {
-		t.Fatalf("decode blocked run: %v", err)
+	blockedComment := decodeBody[commentResponse](t, rec)
+	if blockedComment.Run == nil {
+		t.Fatalf("blocked comment dispatch = %q, want a run", blockedComment.Dispatch)
 	}
+	blockedCreated := *blockedComment.Run
 	claimOne(t, router, daemonID, runtimeID)
 	startClaimedRun(t, q, blockedCreated.ID)
 
-	// Drive the run on "issue" to failed (terminal).
+	// Drive the run on "issue" to failed (terminal): with no active sibling
+	// the issue moves back to open by itself (R5.2), so the human PATCH is
+	// not even needed.
 	runIssueTask(t, env, q, router, issue.ID, runtimeID, daemonID, "failed")
-	if got := issueStatus(t, q, issue.ID); got != service.IssueStatusInProgress {
-		t.Fatalf("issue status after failed run = %q, want in_progress", got)
+	if got := issueStatus(t, q, issue.ID); got != service.IssueStatusOpen {
+		t.Fatalf("issue status after failed run = %q, want open (R5.2)", got)
 	}
 
 	rec = requestJSON(t, router, http.MethodPatch, issuePath(env, blocked.ID), `{"status":"open"}`)
@@ -247,16 +252,34 @@ func TestUpdateIssueInProgressToOpen(t *testing.T) {
 	rec = postJSON(t, router, wsPath(env)+"/tasks/"+blockedCreated.ID+"/cancel", "")
 	requireStatus(t, rec, http.StatusOK)
 
-	// The failed run is terminal, so no active runs remain and the
-	// transition now succeeds.
-	rec = requestJSON(t, router, http.MethodPatch, issuePath(env, issue.ID), `{"status":"open"}`)
+	// The blocked issue's only run was requested-cancelled (still running
+	// until the daemon acks), so the transition is still refused.
+	rec = requestJSON(t, router, http.MethodPatch, issuePath(env, blocked.ID), `{"status":"open"}`)
+	requireStatus(t, rec, http.StatusConflict)
+	// Daemon acks the cancel with a partial output: the run is terminal, the
+	// issue falls back to open by itself (R5.2), and the timeline carries a
+	// run_cancelled comment quoting the partial output (R4.2).
+	rec = postJSON(t, router, "/api/daemon/tasks/"+blockedCreated.ID+"/cancel-ack", `{"output":"partial answer"}`)
 	requireStatus(t, rec, http.StatusOK)
-	if body := decodeBody[issueResponse](t, rec); body.Status != service.IssueStatusOpen {
-		t.Fatalf("PATCHed issue status = %q, want open", body.Status)
+	if got := issueStatus(t, q, blocked.ID); got != service.IssueStatusOpen {
+		t.Fatalf("issue status after cancelled run = %q, want open (R5.2)", got)
 	}
-	if got := issueStatus(t, q, issue.ID); got != service.IssueStatusOpen {
-		t.Fatalf("stored issue status = %q, want open", got)
+	comments := listIssueComments(t, router, env, blocked.ID)
+	var cancelled *commentResponse
+	for i := range comments {
+		if comments[i].Type == service.CommentTypeRunCancelled {
+			cancelled = &comments[i]
+		}
 	}
+	if cancelled == nil {
+		t.Fatalf("no run_cancelled comment on the timeline: %+v", comments)
+	}
+	if !strings.Contains(cancelled.Body, "partial answer") || (cancelled.SourceTaskID == nil || *cancelled.SourceTaskID != blockedCreated.ID) {
+		t.Fatalf("run_cancelled comment = %+v", cancelled)
+	}
+	// Already open: in_progress→open is no longer a legal from-state.
+	rec = requestJSON(t, router, http.MethodPatch, issuePath(env, blocked.ID), `{"status":"open"}`)
+	requireStatus(t, rec, http.StatusConflict)
 }
 
 // seedAutoRunEnv gives a scheduler test an enabled workspace (always idle,
@@ -326,6 +349,10 @@ func TestAutoRunScheduler(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("seed description: %v", err)
 	}
+	// The issue carries a context file the auto run must inherit.
+	if _, err := pool.Exec(ctx, `UPDATE issue SET context_files = '[{"path":"notes.md","content_base64":"bm90ZXM="}]'::jsonb WHERE id = $1`, issue.ID); err != nil {
+		t.Fatalf("seed context files: %v", err)
+	}
 
 	if err := h.AutoRunTick(ctx, env.WS, now); err != nil {
 		t.Fatalf("tick: %v", err)
@@ -353,9 +380,42 @@ func TestAutoRunScheduler(t *testing.T) {
 	if !task.AgentID.Valid || task.AgentID.Bytes != env.Agent.ID.Bytes {
 		t.Fatalf("task agent = %s, want the issue's default agent", uuidString(task.AgentID))
 	}
+	// R5.1 (12-03): the prompt is the issue's first member comment; the
+	// scheduler seeded none, so the description was projected into one.
+	// The issue was seeded without a first comment (pre-12-03 shape), so the
+	// scheduler synthesises one from title + description (R5.1 fallback).
 	wantPrompt := "scheduled work\n\nthe long tail of the description"
 	if task.Prompt != wantPrompt {
 		t.Fatalf("task prompt = %q, want %q", task.Prompt, wantPrompt)
+	}
+	if !task.TriggerCommentID.Valid {
+		t.Fatal("auto run must link the first comment as trigger_comment_id")
+	}
+	first, err := q.GetFirstMemberComment(ctx, issue.ID)
+	if err != nil {
+		t.Fatalf("first comment: %v", err)
+	}
+	if uuidString(first.ID) != uuidString(task.TriggerCommentID) {
+		t.Fatalf("trigger_comment_id = %s, want first comment %s", uuidString(task.TriggerCommentID), uuidString(first.ID))
+	}
+	// The issue's context files are inherited like a human-issued run (a
+	// regression review caught: the first 12-03 rewrite dropped them).
+	var inherited []protocol.TaskContextFile
+	if len(task.ContextFiles) > 0 {
+		if unmarshalErr := json.Unmarshal(task.ContextFiles, &inherited); unmarshalErr != nil {
+			t.Fatalf("task context_files: %v", err)
+		}
+	}
+	if len(inherited) != 1 || inherited[0].Path != "notes.md" {
+		t.Fatalf("auto run context_files = %+v, want the issue's [notes.md]", inherited)
+	}
+	// The enqueue-time open → in_progress move leaves a status_change comment.
+	changes, err := q.ListIssueCommentsByType(ctx, db.ListIssueCommentsByTypeParams{IssueID: issue.ID, Type: service.CommentTypeStatusChange})
+	if err != nil {
+		t.Fatalf("status changes: %v", err)
+	}
+	if len(changes) != 1 || changes[0].Body != "open → in_progress" {
+		t.Fatalf("status_change comments = %+v, want one `open → in_progress`", changes)
 	}
 	// The UI push fired for the queued run, and the issue row moved to
 	// in_progress inside the enqueue tx AND was broadcast (B1: without the

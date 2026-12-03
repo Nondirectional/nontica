@@ -38,6 +38,7 @@ type Notifier interface {
 	NotifyAgentDeleted(workspaceID, id string)
 	NotifyIssueUpserted(workspaceID string, issue issueResponse)
 	NotifyIssueDeleted(workspaceID, id string)
+	NotifyIssueComment(workspaceID, issueID string, comment commentResponse)
 	NotifyConversationUpserted(workspaceID string, c conversationResponse)
 	NotifyFollowupSuggestions(workspaceID, taskID string, suggestions []protocol.FollowupSuggestion)
 	NotifyWorkspaceUpserted(ws workspaceResponse)
@@ -58,6 +59,7 @@ func (noopNotifier) NotifyAgentUpserted(string, agentResponse)               {}
 func (noopNotifier) NotifyAgentDeleted(string, string)                       {}
 func (noopNotifier) NotifyIssueUpserted(string, issueResponse)               {}
 func (noopNotifier) NotifyIssueDeleted(string, string)                       {}
+func (noopNotifier) NotifyIssueComment(string, string, commentResponse)      {}
 func (noopNotifier) NotifyConversationUpserted(string, conversationResponse) {}
 func (noopNotifier) NotifyWorkspaceUpserted(workspaceResponse)               {}
 func (noopNotifier) NotifyWorkspaceDeleted(string)                           {}
@@ -336,6 +338,22 @@ func (n *HubNotifier) NotifyIssueUpserted(workspaceID string, issue issueRespons
 		return
 	}
 	if frame, ok := uiFrame(protocol.EventUIIssue, issue); ok {
+		n.ui.BroadcastToWorkspace(workspaceID, frame)
+	}
+}
+
+// NotifyIssueComment pushes one timeline row (12-03-issue-as-thread). The
+// payload is the protocol struct, never the bare DTO, so the frame shape is
+// pinned by the hub test.
+func (n *HubNotifier) NotifyIssueComment(workspaceID, issueID string, comment commentResponse) {
+	if n.ui == nil {
+		return
+	}
+	if frame, ok := uiFrame(protocol.EventUIComment, protocol.UICommentPayload{
+		WorkspaceID: workspaceID,
+		IssueID:     issueID,
+		Comment:     mustMarshalRaw(comment),
+	}); ok {
 		n.ui.BroadcastToWorkspace(workspaceID, frame)
 	}
 }

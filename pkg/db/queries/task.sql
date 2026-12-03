@@ -313,3 +313,7 @@ WHERE issue_id = @issue_id
   AND agent_id = @agent_id
   AND status IN ('queued', 'dispatched', 'running')
 ORDER BY created_at ASC, id ASC;
+
+-- name: SetTaskTriggerComment :exec
+-- Links a freshly inserted run to the member comment it answers (12-03).
+UPDATE task SET trigger_comment_id = @comment_id WHERE id = @id;
