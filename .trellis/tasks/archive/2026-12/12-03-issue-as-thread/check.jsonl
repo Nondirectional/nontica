@@ -1,0 +1,5 @@
+{"file":".trellis/spec/backend/quality-guidelines.md","reason":"Quality gate, WS notify-after-commit, idempotent terminal reports"}
+{"file":".trellis/spec/backend/database-guidelines.md","reason":"Verify CAS / lock order / archive semantics preserved"}
+{"file":".trellis/spec/frontend/quality-guidelines.md","reason":"Frontend quality gate"}
+{"file":".trellis/spec/frontend/state-management.md","reason":"Verify ui:comment follows store mapping rules"}
+{"file":".trellis/tasks/12-03-issue-as-thread/design.md","reason":"Design contract to check against"}
