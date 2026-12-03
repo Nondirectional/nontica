@@ -57,7 +57,7 @@ type messageView struct {
 func newTaskCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "task",
-		Short: "Create and inspect tasks",
+		Short: "Manage runs (one pi execution each; the API path is /tasks)",
 	}
 	cmd.AddCommand(
 		newTaskCreateCmd(),
@@ -75,7 +75,7 @@ func newTaskCmd() *cobra.Command {
 func newTaskArchiveCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "archive <id>",
-		Short: "Archive a finished task (delete semantics; refused while not terminal)",
+		Short: "Archive a finished run (delete semantics; refused while not terminal)",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			client := newAPIClient(cmd)
@@ -95,7 +95,7 @@ func newTaskArchiveCmd() *cobra.Command {
 func newTaskRestoreCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "restore <id>",
-		Short: "Restore an archived task",
+		Short: "Restore an archived run",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			client := newAPIClient(cmd)
@@ -123,7 +123,7 @@ func newTaskCreateCmd() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "create <prompt>",
-		Short: "Enqueue a task in a project",
+		Short: "Enqueue a run in a project (creates the run directly, without a timeline comment)",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if projectRef == "" {
@@ -238,7 +238,7 @@ func newTaskListCmd() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "list",
-		Short: "List tasks (conversation turns hidden unless --all)",
+		Short: "List runs (conversation turns hidden unless --all)",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			client := newAPIClient(cmd)
@@ -310,7 +310,7 @@ func newTaskListCmd() *cobra.Command {
 func newTaskGetCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "get <id>",
-		Short: "Show one task",
+		Short: "Show one run",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			client := newAPIClient(cmd)
@@ -368,7 +368,7 @@ func newTaskLogsCmd() *cobra.Command {
 	var follow bool
 	cmd := &cobra.Command{
 		Use:   "logs <id>",
-		Short: "Print the task transcript",
+		Short: "Print the run transcript",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			client := newAPIClient(cmd)
@@ -446,7 +446,7 @@ func printMessage(message messageView) {
 func newTaskCancelCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "cancel <id>",
-		Short: "Cancel a queued or running task",
+		Short: "Cancel a queued or running run",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			client := newAPIClient(cmd)
@@ -467,7 +467,7 @@ func newTaskCancelCmd() *cobra.Command {
 func newTaskSteerCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "steer <id> <message>",
-		Short: "Send a steering message to a running task",
+		Short: "Send a steering message to a running run",
 		Args:  cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			client := newAPIClient(cmd)
