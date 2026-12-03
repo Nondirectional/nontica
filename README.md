@@ -80,23 +80,31 @@ mkdir -p ~/.nontica && cp /tmp/nontica.yaml ~/.nontica/config.yaml
 ./bin/nontica task restore <task-id>                             # 恢复归档任务
 ./bin/nontica task list --archived                              # 只看已归档任务（archived_at 倒序）；默认列出全部
 ./bin/nontica task list --issue <issue-id>                     # 只看某个 issue 下的 run
+# task = run（一次 agent 执行）。日常用 issue comment add / conversation send 即可；task create / steer / cancel 是高级入口
 
-# issue：人写需求单，一次执行 = issue 下的一个 run（task）。issue 状态由 run 结果推导，不用手动改
-./bin/nontica issue create "给支付模块补单测" --description "覆盖率到 80%，别改业务代码" --project shop
-./bin/nontica issue create "修登录偶发 500" --description-file notes.md --agent reviewer --context logs.txt --project ~/proj/shop   # description 不进 prompt
-./bin/nontica issue run <issue-id> --prompt "先列出缺口，再逐个补"          # 继承 issue 的 agent / context 文件，run 固定跑在 issue 的 project 目录
+# issue：一个话题。人写需求、agent 汇报、系统记状态，全都在同一条评论时间线上；在 issue 下发言 = 让 agent 接着推进一次（一个 run / task）
+./bin/nontica issue create "给支付模块补单测" --description "覆盖率到 80%，别改业务代码" --project shop   # --description 就是首条评论，agent 会读到它
+./bin/nontica issue create "修登录偶发 500" --description-file notes.md --agent reviewer --context logs.txt --project ~/proj/shop
+./bin/nontica issue comment add <issue-id> "先列出缺口，再逐个补"              # 发言即起一个 run：继承 issue 的 agent / context 文件，固定跑在 issue 的 project 目录
+./bin/nontica issue comment add <issue-id> "顺便看看退费路径" --agent reviewer   # 指定别的 agent 发言 = 另一条并行的 run；同一 agent 的 run 在 issue 内串行
+./bin/nontica issue comment add <issue-id> "/note 先不动，等上游合并"            # 以 /note 开头只记录、不起 run（--no-notify 同义）
+./bin/nontica issue comment list <issue-id> --tail 20                     # 只看评论时间线
 ./bin/nontica issue list [--status open|in_progress|in_review|done]
-./bin/nontica issue show <issue-id>                                      # 含 run 时间线
+./bin/nontica issue show <issue-id>                                      # 评论时间线 + 每条发言带出的 run
 ./bin/nontica issue close <issue-id>                                     # in_review → done
-./bin/nontica issue reopen <issue-id>                                    # in_progress|in_review|done → open（无活跃 run 时；把失败的 issue 还回队列）
+./bin/nontica issue reopen <issue-id>                                    # in_progress|in_review|done → open（无活跃 run 时）
 ./bin/nontica issue update <issue-id> --auto-run | --no-auto-run         # 选择加入 / 退出闲时自动推进；也支持 --title / --description
 ./bin/nontica issue list                                 # AUTO 列标记 auto_run=true 的 issue
+# issue 的状态跟着 run 走：有 run 在跑 = in_progress；run 完成且没有别的活跃 run = in_review（在 in_review 上发言会重新起跑）；
+# run 失败 / 被取消且没有别的活跃 run = open（回到队列）。每个 run 结束都会在时间线上留一条 run 结果 / 错误 / 已取消评论。
+# 同一 agent 在同一 issue 内的 run 串行：run 还在排队时发言会合并进它的 prompt（coalesced）；run 正在跑时发言会作为 supplement 注入（steered）；
+# run 已派发但 pi 尚未起来时发言、或发言给了别的 agent，则新起一个 run。自动推进（auto run）从不吸收评论，只会新起 run。
 
 # conversation：在一个 project 里和 agent 多轮聊天；每条消息 = 一个 task 轮次，共用同一个 pi 会话（agent 记得前文）
 ./bin/nontica conversation create --project shop --title "梳理登录流程"   # agent 创建时固定（缺省：project 默认 agent → Nino）
 ./bin/nontica conversation create "工作区聊天"                              # 不带 --project = 工作区对话：不属于任何项目，在 ~/.nontica/workspaces/<workspace_id>/ 下进行
 ./bin/nontica conversation send <conversation-id> "先读 auth/ 目录，总结登录流程"
-./bin/nontica conversation send <conversation-id> "把第二步拆成一个 issue 并运行它"   # agent 有 create_issue / run_issue / create_project / list_projects / update_project / delete_project 工具（需 daemon 配置 human_token）
+./bin/nontica conversation send <conversation-id> "把第二步拆成一个 issue 并运行它"   # agent 有 create_issue / run_issue / create_project / list_projects / update_project / delete_project 工具（需 daemon 配置 human_token）；run_issue = 在目标 issue 上留一条评论，由目标 issue 的 agent 起 run，创建的 issue 首评带「来源：对话」标记
 ./bin/nontica conversation show <conversation-id>                # 按轮次回放全部消息
 ./bin/nontica conversation list [--project shop]
 ./bin/nontica conversation archive <conversation-id>             # 删除 = 归档；有活跃轮次 → 409
@@ -123,7 +131,7 @@ mkdir -p ~/.nontica && cp /tmp/nontica.yaml ~/.nontica/config.yaml
 
 **闲时自动推进（idle auto-run）**：workspace 级配置 `auto_run_config`（`PATCH /api/workspaces/{id}`，字段 `enabled` / `timezone` / `max_in_flight`（1–10，缺省 2）/ `busy` 忙时区间；键出现 = 整体替换，非法 → 400，空 `{}` = 关闭）。server 每 30s tick 一次：闲时（配置时区下不在任何 busy 区间）按 `created_at` 升序为 `auto_run=true` 且 `open` 的 issue 入队 `source='auto'` 的 run，在途自动 run 数（含重试）少于 `max_in_flight` 才补；入队即把 issue 推进到 `in_progress`。自动 run 的简报带「无人值守」段（不等人、自己拿主意）；已排队的自动 run 被取消后 issue 停在 `in_progress`，由人工「还回队列」处理。CLI：`issue update --auto-run|--no-auto-run`；桌面端 workspace 切换器里有「闲时推进设置」。
 
-- **conversation（对话）**：project 内（或 project 之外的**工作区层**——工作区还没有任何项目时，直接和 Nino 聊、让它帮忙建第一个项目）的一串被记住的 task 轮次。每条消息 = 一个普通 task（`conversation_id` 指向对话），daemon 让同一对话的所有轮次共用同一个 pi 会话文件（`~/.nontica/pi-sessions/conversation-<id>.jsonl`），所以 agent 记得前面的轮次。agent 在创建时固定；`cwd` 恒为 project 的 `root_path`（工作区对话：`~/.nontica/workspaces/<workspace_id>/`，由 daemon 在首轮运行前创建，server 用 `NONTICA_WORKSPACES_ROOT` 可改，无 HOME 且未配置该变量时发送消息会 503）。同一时刻只允许一个活跃轮次（上一条还在 queued / running 时再发 → 409 `conversation is busy`），不做隐式排队。对话里的轮次默认不出现在 `GET .../tasks` / `ui:snapshot`（`include_conversations=1` / CLI `task list --all` 才显示）。对话 task 的 agent 会额外获得工具：`create_issue`（在本 project 建 issue，描述末尾自动附「来源：对话 <id>」；仅 project 内对话，工作区对话没有 project 可挂）、`run_issue`（在 issue 下入队一个 run，等同于人点「运行」）、`create_project`（在本工作区新建项目：`name` + 绝对路径 `root_path`，可选 `instruction`；默认 agent 为当前对话的 agent；目录可以尚不存在；**不会**把当前对话切到新项目，要在新项目下干活请新开对话）、`list_projects`（只读，列出本工作区所有项目 `id — name — root_path`，当前项目标 `(current)`）、`update_project`（按 `project_id` 改 `name` / `root_path` / `instruction`，只传出现的字段，`instruction: ""` 清除指令；不含 default agent / 上下文文件）和 `delete_project`（按 `project_id` 删除项目，**级联删除**它下面的全部 task / issue / 对话 / 消息且不可恢复；仍有 queued / running 任务时 409 `project has active tasks`；工作区对话也能用），通过人类 API 回调 server——因此 daemon 配置里需要有 `human_token`（与 server `HUMAN_TOKEN` 一致；桌面端自动写入；未配置则不注入工具，简报里会说明）。删除 = 归档（`archived=true`，列表隐藏、不能再发消息）；有活跃轮次时 409。
+- **conversation（对话）**：project 内（或 project 之外的**工作区层**——工作区还没有任何项目时，直接和 Nino 聊、让它帮忙建第一个项目）的一串被记住的 task 轮次。每条消息 = 一个普通 task（`conversation_id` 指向对话），daemon 让同一对话的所有轮次共用同一个 pi 会话文件（`~/.nontica/pi-sessions/conversation-<id>.jsonl`），所以 agent 记得前面的轮次。agent 在创建时固定；`cwd` 恒为 project 的 `root_path`（工作区对话：`~/.nontica/workspaces/<workspace_id>/`，由 daemon 在首轮运行前创建，server 用 `NONTICA_WORKSPACES_ROOT` 可改，无 HOME 且未配置该变量时发送消息会 503）。同一时刻只允许一个活跃轮次（上一条还在 queued / running 时再发 → 409 `conversation is busy`），不做隐式排队。对话里的轮次默认不出现在 `GET .../tasks` / `ui:snapshot`（`include_conversations=1` / CLI `task list --all` 才显示）。对话 task 的 agent 会额外获得工具：`create_issue`（在本 project 建 issue，描述末尾自动附「来源：对话 <id>」；仅 project 内对话，工作区对话没有 project 可挂）、`run_issue`（在目标 issue 上留一条评论——等同于人在 issue 下发言，由该 issue 的 agent 起 run；同一 agent 正在跑时评论作为 supplement 注入当前 run，不会另起）、`create_project`（在本工作区新建项目：`name` + 绝对路径 `root_path`，可选 `instruction`；默认 agent 为当前对话的 agent；目录可以尚不存在；**不会**把当前对话切到新项目，要在新项目下干活请新开对话）、`list_projects`（只读，列出本工作区所有项目 `id — name — root_path`，当前项目标 `(current)`）、`update_project`（按 `project_id` 改 `name` / `root_path` / `instruction`，只传出现的字段，`instruction: ""` 清除指令；不含 default agent / 上下文文件）和 `delete_project`（按 `project_id` 删除项目，**级联删除**它下面的全部 task / issue / 对话 / 消息且不可恢复；仍有 queued / running 任务时 409 `project has active tasks`；工作区对话也能用），通过人类 API 回调 server——因此 daemon 配置里需要有 `human_token`（与 server `HUMAN_TOKEN` 一致；桌面端自动写入；未配置则不注入工具，简报里会说明）。删除 = 归档（`archived=true`，列表隐藏、不能再发消息）；有活跃轮次时 409。
 
 ## API
 
@@ -150,9 +158,10 @@ mkdir -p ~/.nontica && cp /tmp/nontica.yaml ~/.nontica/config.yaml
 | `POST .../conversations/{id}/restore` | 恢复归档对话（→ 200 + 对话 JSON 并广播 `ui:conversation`；未归档或不存在 → 404） |
 | `POST .../conversations/{id}/messages` `{prompt, model?, thinking_level?}` | 发一条消息 = 入队下一轮 task（响应即 task；`cwd` / `project_id` / `agent_id` 由对话决定，不在请求体里；工作区对话的 task `project_id` 为 null、`cwd` 为工作区目录）。已归档 → 409 `conversation is archived`；上一轮未结束 → 409 `conversation is busy`。标题为空时用第一条消息自动命名（首行前 40 字） |
 | `GET .../conversations/{id}/messages?after=<task_id>:<seq>` | 按轮次顺序回放全部消息（`{conversation_id, tasks:[{task_id, status, messages}], truncated, next_after}`）；单次上限 5000 行，超出时 `truncated=true`，带 `next_after` 续取 |
-| `POST .../issues` `{title, project_id, description?, default_agent_id?, context_files?, auto_run?}` | 建 issue（`open`）；`project_id` 必填、`cwd` 派生；`description` 只存在 issue 上，**不会**进任何 run 的 prompt；`auto_run: true` 把 issue 选择加入闲时自动推进 |
-| `POST .../issues/{id}/runs` `{prompt, agent_id?, model?, thinking_level?, context_files?}` | 在 issue 下入队一个 run：固定跑在 issue 的 project 目录，缺省字段继承 issue 的 `default_agent_id` / `context_files`；响应即 task |
-| `GET .../issues?status=` / `GET .../issues/{id}` | 列表 / 详情（详情含 `runs`，按创建顺序） |
+| `POST .../issues` `{title, project_id, description?, default_agent_id?, context_files?, auto_run?}` | 建 issue（`open`）；`project_id` 必填、`cwd` 派生；`description` 就是首条评论（agent 会读到；闲时自动推进的 prompt 也是它）；`auto_run: true` 把 issue 选择加入闲时自动推进 |
+| `POST .../issues/{id}/comments` `{body, agent_id?, notify?, model?, thinking_level?, parent_id?}` | 在 issue 下发言：`dispatch=queued`（新起 run，缺省字段继承 issue 的 `default_agent_id` / `context_files`，固定跑在 issue 的 project 目录）/ `coalesced`（同一 agent 的 run 还在排队，正文追加进它的 prompt）/ `steered`（同一 agent 的 run 正在跑，作为 supplement 注入）/ `none`（`/note` 前缀或 `notify:false`）；响应为评论，`run` 字段带出关联的 task |
+| `POST .../issues/{id}/runs` | **已下线（404）**：改用 `/comments`；`issue run` 命令是 `issue comment add` 的别名 |
+| `GET .../issues?status=` / `GET .../issues/{id}` / `GET .../issues/{id}/comments?limit=` | 列表 / 详情（详情含 `comments` 与 `runs`，均按创建顺序；run 带 `trigger_comment_id` / `coalesced_comment_ids`）/ 分页评论 |
 | `PATCH .../issues/{id}` `{title?, description?, default_agent_id?, status?, auto_run?}` | 改 issue；`status` 只允许人工转移 `in_review→done|open`、`done→open`、`in_progress→open`（无活跃 run 时，否则 409 `issue has active runs`），其余 409；`auto_run` 选择加入 / 退出闲时自动推进；成功广播 `ui:issue` |
 | `DELETE .../issues/{id}` | 删除 → 204 并广播 `ui:issue_deleted`；有 queued/dispatched/running 的 run 时 409；已结束的 run 保留，`issue_id` 置空 |
 | `GET .../tasks/{id}/messages?after_seq=` | 事件流（text / thinking / tool_use / tool_result / status / error） |
@@ -318,7 +327,8 @@ deploy/docker-compose.yml
 - 插话的 WS 唤醒是「尽力而为」：路由到具体任务时毫秒级拉取；WS 断开或服务端无法路由时退回 30s 轮询兜底。
 - workspace 是命名空间而非安全边界：可多开、可切换，但 token 仍是 server 级静态值，无按 workspace 的鉴权 / 成员 / 邀请，无 JWT / 多租户。
 - 仅支持 pi 作为执行后端。
-- 对话（conversation）首期限制：工作区对话（无 project）有 `create_project` / `list_projects` / `update_project` / `delete_project` / `run_issue` 五个工具，不能建 issue（issue 必须属于某个 project）；工作区对话不能事后绑定项目，要用某个项目就在它下面新开对话；`create_issue` 不带附件 / 上下文文件；`run_issue` 的默认 prompt 为 issue 标题 + 描述（可传 `prompt` 覆盖）；`create_project` 不带上下文文件、不创建目录（目录由用户自建），`root_path` 重复时为 409；`update_project` 只改 name / root_path / instruction，不含 default agent / 上下文文件；`delete_project` 级联删除且不可恢复，有活跃任务时 409；六个工具都依赖 daemon 配置 `human_token`（未配置则不注入工具，简报会告知 agent）；对话的 pi session 文件只增不减，超长对话请归档后新建；归档只隐藏不删除，其 task 行与消息保留；对话轮次不进入任务列表（`task list --all` 可见；`task list` 默认仍列出归档行，`--archived` 只看归档行）。
+- issue 评论模型：`issue run` 已下线为 `issue comment add` 的隐藏别名，`POST …/issues/{id}/runs` 返回 404（提示改用 `/comments`）；一个 issue 内同一 agent 的 run 串行，不同 agent 可并行；评论不能编辑 / 删除 / @mention / 带附件（issue 的 `--description` 改动会同步首条评论正文）；时间线不做线程树（`parent_id` 仅用于把 run 结果挂到触发它的评论下）。
+- 对话（conversation）首期限制：工作区对话（无 project）有 `create_project` / `list_projects` / `update_project` / `delete_project` / `run_issue` 五个工具，不能建 issue（issue 必须属于某个 project）；工作区对话不能事后绑定项目，要用某个项目就在它下面新开对话；`create_issue` 不带附件 / 上下文文件；`run_issue` 必须带 `body`（就是那条评论，没有默认 prompt）；在 issue 自己的 run 里调用 `run_issue` 指向本 issue 会被拒绝（isError 结果，提示在最终回复里说），不会递归起 run；`create_project` 不带上下文文件、不创建目录（目录由用户自建），`root_path` 重复时为 409；`update_project` 只改 name / root_path / instruction，不含 default agent / 上下文文件；`delete_project` 级联删除且不可恢复，有活跃任务时 409；六个工具都依赖 daemon 配置 `human_token`（未配置则不注入工具，简报会告知 agent）；对话的 pi session 文件只增不减，超长对话请归档后新建；归档只隐藏不删除，其 task 行与消息保留；对话轮次不进入任务列表（`task list --all` 可见；`task list` 默认仍列出归档行，`--archived` 只看归档行）。
 - 任务在 project 的 `root_path` 原地执行（`cwd` 由 server 派生，不可指定）：应用不建、不删 git worktree 与分支（v1 的自动 worktree 已移除）。同一仓库并发任务会互相干扰；需要隔离请另建一个 `root_path` 指向已建好 worktree 的 project，或在 agent 指令里让 agent 自己开。
 - agent 指令（system prompt 追加段）已支持：建 / 改 agent 时带 `instruction`（`POST /api/agents` / `PATCH /api/agents/{id}`，CLI 对应 `--instruction` / `--instruction-file`），daemon 每个任务以 `--append-system-prompt` 注入。
 - agent 配置变更（含指令）只对新领取的任务生效，运行中任务不受影响。

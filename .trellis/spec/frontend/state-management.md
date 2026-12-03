@@ -22,6 +22,7 @@
 | `ui:agent_deleted` | `removeAgent(id)` | deletion is always an explicit frame |
 | `ui:issue` | `upsertIssue(issue)` | by `id`; fired on create / field update / **derived status change** |
 | `ui:issue_deleted` | `removeIssue(id)` | also clears `selectedIssueId` if it pointed at the deleted row |
+| `ui:comment` | `upsertComment(issueId, comment)` (since 12-03-issue-as-thread) | `{workspace_id, issue_id, comment}`; dropped when `workspace_id` ≠ current; merged by `id` into `commentsByIssue` (new row wins), sorted `created_at, id`; bumps rev `comments` |
 | `ui:messages` | `appendMessages(taskId, msgs)` | merge by `seq`, sorted ascending; a later frame with the same `seq` overwrites (idempotent replay) |
 
 | `ui:workspace` / `ui:workspace_deleted` | `upsertWorkspace(ws)` / `removeWorkspace(id)` | **global** frames (arrive on every workspace socket): the workspace list is cross-workspace metadata the switcher needs. `removeWorkspace` also drops that workspace's projects. Deleting the *current* workspace is handled in `realtime/ws.ts` `handleFrame`: `switchWorkspace(store, '')` clears the persisted selection so the app re-enters onboarding |
@@ -52,6 +53,42 @@ and refetches whenever `useTasksRevision()` changes — i.e. on every `ui:task` 
 keeps the WS payload small (the task frames already stream in) while the detail pane stays
 current. Guard: a response for an issue the user has already left is dropped, never `setRuns`.
 `openIssue(id)` = switch `view` to `'issues'` **and** select, used by the TaskDetail → issue link.
+
+### Issue comment timeline (since 12-03-issue-as-thread)
+
+An issue is a topic: members, agents and the system write one timeline (`issue_comment`), and a member
+comment **is** the run trigger (`POST …/issues/:id/comments` → `dispatch` `queued|steered|coalesced|none`).
+The store owns `commentsByIssue: Map<issueId, Comment[]>` — **not in the snapshot** (fetched per issue, like
+transcripts), cleared wherever workspace-scoped maps are cleared (`setCurrentWorkspace`, `removeProject`
+cascade, `reset`) but **surviving `applySnapshot`**. `mergeComments` is the single merge rule (id dedupe,
+new row wins, `sortComments` = `created_at` asc then `id`): `upsertComment` (the `ui:comment` frame) and
+`setIssueComments` (the `GET …/issues/:id` response, which embeds `comments[]`) both go through it, so the
+"REST response lands after a live frame" race cannot drop the frame — the response is **merged into**, never
+replaced over, the map (the first version's `replace` lost a frame that arrived between request and
+response). There is no pending-frame queue for comments, unlike `messagesByTask`: the merge covers the same
+window. `getIssueComments(issueId)` is a cached selector (rev `comments`, `EMPTY_COMMENTS` for an unknown id
+so `useSyncExternalStore` keeps a stable reference); `useIssueComments(issueId)` wraps it. `IssueDetail`
+refetches the issue on every `useTasksRevision()` change (runs move) with a latest-wins guard and drops
+responses for an issue the user already left; after a successful `createComment` it **optimistically**
+`upsertComment`s the returned row so the timeline shows it at once (the server's own `ui:comment` frame is
+then deduped by id). `/note …` is sent verbatim (the server strips the prefix and implies `notify:false`);
+the composer's 「仅记录」 switch sends `notify:false`.
+
+- `CommentTimeline.tsx` renders the four row kinds (`member` bubble + dispatch receipt; `agent` = Markdown +
+  link to its run; `system` = `run_error` / `run_cancelled` as a pre block; `status_change` as a centred
+  divider). `runsForComment(comment, runs)` hangs the run whose `trigger_comment_id` is the comment **and**
+  the run that lists it in `coalesced_comment_ids` (only under the earliest comment that references that run,
+  so a coalesced run renders once); a `steered` comment shows only its receipt.
+- `RunBlock.tsx` (status badge via `taskStatusView`, duration from `started_at ?? dispatched_at`, failure
+  reason, expandable transcript, cancel for an active run; `compact` for the 「Runs」 sidebar) expands the
+  transcript **without changing the app's selected task**, so it subscribes through the module-level channel
+  `requestTaskSubscribe(taskId)` / `onTaskSubscribe` in `realtime/ws.ts` — the same shape as
+  `requestRealtimeRedial`: `connectRealtime` registers the live client (`client.subscribe(taskId,
+  store.lastSeq(taskId))`), the subscriber unsubscribes on cleanup, and a reconnect re-subscribes
+  automatically in the snapshot branch.
+- `ConversationsPage` hides 「新建对话」 whenever the current workspace has any project
+  (`useCurrentProjects().length > 0` — the store has no "selected project" concept) and shows a hint pointing
+  at issues instead (R3.1).
 
 ### Conversations (since 11-29-agent-chat)
 

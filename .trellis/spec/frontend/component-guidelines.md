@@ -293,9 +293,13 @@ The daemon persists **one row per pi delta** (`internal/agent/pi.go` forwards ev
   directly, not through `handleAgentChange`, so it cannot clear a model the user already chose.
 - Copy: the Agent field hint is「留空则交给工作区 agent（Nino）」; the issue composer's inherit option
   falls back to Nino's name when the issue has no `default_agent_id`.
-- Status transitions are server-derived. The UI only offers the two human transitions
-  (`in_review → done | open`, `done → open`), generated from `issueActions(status)` in
-  `issue-status.ts` so the buttons and the confirm copy never drift. Follow-up runs are
-  `POST /api/issues/:id/runs`; the composer's agent defaults to `issue.default_agent_id`, then
-  the latest run's agent, then scheduler choice — never inherit silently from the *previous*
-  issue.
+- Status transitions are server-derived. The UI only offers the human transitions
+  (`in_review → done | open`, `done → open`, `in_progress → open`), generated from
+  `issueActions(status)` in `issue-status.ts` so the buttons and the confirm copy never drift.
+  **Since 12-03-issue-as-thread a follow-up run is a comment**: `IssueDetail` is a two-column
+  layout — left `CommentTimeline` (member / agent / system / status_change rows, see
+  state-management § Issue comment timeline) + composer (`createComment`, Enter to send,
+  「仅记录」 switch = `notify:false`, `/note` hint; agent defaults to `issue.default_agent_id`,
+  then the latest run's agent — never inherit silently from the *previous* issue), right a
+  「Runs」 sidebar of `RunBlock compact` rows with cancel. `POST /api/issues/:id/runs` is gone
+  from the client (`createIssueRun` deleted); the server answers 404.
