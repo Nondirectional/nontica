@@ -1151,3 +1151,46 @@ Issue 从「需求单 + 手动起 run」变成「话题」：成员发言、agen
 
 - 需人工走查：AC1 首开默认 Issues + rail 四入口；AC3 时间线 run 链接 / 侧栏行点击就地展开与折叠；AC4 真实 run 的用量表 / 重试链渲染；侧栏折叠（原 App.test 的 fold-list 用例删除后无自动化覆盖）
 - `desktop/electron.vite.config.ts`（`strictPort: true`）是任务外的本地改动，未纳入提交
+
+## 2026-12-04 · 恢复「新建对话」入口常驻 — 12-03-restore-new-conversation-entry
+
+### Summary
+
+撤销 12-03-issue-as-thread R3.1 对「新建对话」的门控：此前工作区只要有任一项目，对话页侧栏的「新建对话」就整个消失（连工作区层对话也建不了），只剩列表空态里的「新建第一个对话」，列表非空时彻底没有入口。用户的习惯工作流是「先建关联项目的对话 → 讨论问题 → 通过对话里的 `create_issue` 建 issue」，与该门控直接冲突。本任务让按钮常驻（侧栏 + 折叠条），删除指向 issue 的提示行；`NewConversationDialog` 现有默认规则「有项目 → `projects[0]`，无项目 → 工作区层」已经满足需求，未改动。PRD-only 轻量任务，后端零改动。
+
+### Main Changes
+
+- `ConversationsPage.tsx`：删除 `useCurrentProjects` / `projects` / `inProjectContext`，`newAction`（多选 + `IconButton aria-label="新建对话"`）无条件同时传给 `SidebarPanel.actions` 与 `SidebarCollapsedBar.actions`；删除 `data-testid="conversations-issue-hint"` 提示块；头注释改写为常驻规则
+- `ConversationList.tsx`：活跃 Tab 空态文案 → 「在一个项目里或工作区层和 Agent 多轮聊天；聊清楚了可以直接让 Agent 建 issue、新建项目」，「新建第一个对话」按钮保留
+- `ConversationsPage.test.tsx`：三个 R3.1 用例重写为「有项目 / 无项目 / 项目落地后」均保留按钮且无提示；主会话补一条折叠态用例（折叠后 `<aside aria-hidden inert>`，`getByRole` 天然落到 `SidebarCollapsedBar` 那份）
+- `ConversationList.test.tsx`：空态用例补新文案 + 「新建第一个对话」按钮的回归断言
+- spec：`state-management.md` 删除「hides 新建对话 whenever … has any project」bullet，§Conversations 新增入口常驻 + 默认项目规则；`component-guidelines.md` §Conversation view 首条 bullet 追加同样说明；README 无对应描述，未动
+
+### Key Decisions
+
+- 只拆门控、不动 `NewConversationDialog`：默认 `projects[0]` 逻辑与 `:137` 的测试早已存在，恢复入口后无需改动即符合「有项目时默认落到项目对话」
+- 不在 `ConversationView` 内容区加第二个「新对话」按钮（PRD Out of Scope），入口只在侧栏头部 / 折叠条
+- Issue 入口的引导交给 Issues 页自身空态，对话页不再重复提示
+- reviewer 两条 nit（折叠态无直接覆盖、新文案无回归锁）在主会话内顺手补齐，未再派发 worker
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `f2cf4c4` | feat(desktop): restore the always-available 新建对话 entry — revert the 12-03-issue-as-thread R3.1 gate |
+
+### Testing
+
+- [OK] `cd desktop && pnpm typecheck` 0 errors（`strict` + `noUnusedLocals`）
+- [OK] `pnpm test` 48 files / 634 passed / 7 skipped / 0 failed；conversations 目录 50/50
+- [OK] reviewer 子代理一轮：R1–R6 / AC1–AC6 全 PASS，APPROVE；全树 grep 无 `conversations-issue-hint`（仅负向断言）/ `inProjectContext` / `项目内请使用` 残留，`App.test.tsx` 无冲突断言
+
+### Status
+
+[OK] **Completed** — 1 work commit on main，任务已归档（`--skip-branch-validation`，与前几个任务同路径）
+
+### Next Steps / 遗留
+
+- 需人工走查（无显示环境，jsdom 只覆盖 DOM 存在性）：AC1 折叠侧栏后折叠条上的「新建对话」视觉位置；AC3 打开对话框默认选中第一个项目并能切回「工作区对话（不选项目）」
+- 已知但本任务不处理：`NewConversationDialog.tsx:37-41` 的 effect 在 `projectId !== ''` 时早退，对话框打开后才落地的项目不会重新设默认（reviewer N4，pre-existing）
+- `desktop/electron.vite.config.ts`（`strictPort: true`）仍是任务外的本地改动，未纳入提交

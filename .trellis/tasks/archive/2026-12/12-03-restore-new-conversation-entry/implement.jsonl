@@ -1,0 +1,4 @@
+{"file": ".trellis/spec/frontend/index.md", "reason": "Frontend pre-dev checklist + quality gate"}
+{"file": ".trellis/spec/frontend/component-guidelines.md", "reason": "PanelHeader actions slot convention (新建 IconButton beside 多选 in both SidebarPanel.actions and SidebarCollapsedBar.actions), §Conversation view bullets on NewConversationDialog default project rule to update"}
+{"file": ".trellis/spec/frontend/state-management.md", "reason": "Conversations section: the「新建对话 hidden while workspace has projects」bullet to remove; empty-state / selection rules unchanged"}
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "Test conventions (vitest + testing-library, Chinese copy assertions) and typecheck/test commands"}
