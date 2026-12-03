@@ -1049,3 +1049,60 @@ Workspace 级闲时窗口 + issue 显式 `auto_run` 开关：server 每 30s 在�
 - 未做的 nit：WorkspaceSwitcher 裸 `<button>` → `@non/ui` IconButton；`issue.go` 中文错误文案
 - 若要「窗口结束取消 queued 自动 run」，是 PRD 明确 Out of Scope，需新任务
 
+
+## 2026-12-03 · Issue 作为话题：评论驱动的多轮推进 — 12-03-issue-as-thread
+
+### Summary
+
+Issue 从「需求单 + 手动起 run」变成「话题」：成员发言、agent 汇报、系统记状态都在同一条评论时间线上，**在 issue 下发言 = 起 run**（`POST …/issues/{id}/comments`）。同一 agent 的 run 在 issue 内串行（claim 守卫），评论按 run 状态三路分派（排队合并 / 运行中注入 / 派发中或 auto 新建）；每个 run 结束落一条 `run_result|run_error|run_cancelled` 评论；issue 状态由 run 推导（起跑 `open|in_review → in_progress`，完成 `→ in_review`，失败/取消 `→ open`）；同一 (issue, agent) 的后续 run 复用 pi session（`issue.session_ref`），出错降级新会话重试一次。daemon `run_issue` 工具改为在目标 issue 留评论；桌面端 IssueDetail 重写为「时间线 + composer | Runs 侧栏」。
+
+### Main Changes
+
+- pkg/db: migration 015 `issue_comment`（unique partial index 每 run 一条终态评论）、`task.trigger_comment_id` / `coalesced_comment_ids`、`issue.session_ref` JSONB；queries `AppendCoalescedComment`（CAS `status='queued'`）、`ClaimNextTask` 加 (issue, agent) `NOT EXISTS` 串行守卫、`ListActiveRunsByIssueAgent`、`ListIssueCommentsByType` 等
+- internal/service: `comment.go`（`insertRunComment` 23505 → 幂等、`SessionFileName` 唯一信任边界）；`issue.go` `advanceIssueOnStart` open|in_review → in_progress、`advanceIssueOnTerminal` failed|cancelled → open、`transitionIssueStatus` 每次落 `status_change`（`clock_timestamp()`）、`CompleteIssueRun` tx；`task.go` fail 写 `run_error`（+「将重试 #n」）
+- internal/handler: `comment.go` 三路分派 + `/note` + notify=false + parent_id 校验；`issue.go` description = 首评（create/update 同步）、`GET /issues/{id}` 内嵌 comments、`/runs` 404 tombstone；`daemon.go` `CompleteIssueRun` / `session_file` / `IssueSessionPath`；`autorun.go` prompt = 首评（旧 issue 现场合成）
+- internal/protocol: `ui:comment` 帧；`ClaimedTask.issue_id` / `issue_session_path`；终态请求 `session_file`（全部 omitempty）
+- internal/daemon: `sessionPathFor` 优先 `IssueSessionPath`，Execute 出错重试一次 `issue-<issue>-<agent>-<task>.jsonl`；issue run 获得 issue/project 工具；`run_issue` → `/comments`，自指守卫返回 isError；`create_issue` trailer 分流「来源：对话 / run」
+- cmd/nontica: `issue comment add|list`，`issue run` 隐藏别名，`issue show` 打印时间线
+- desktop: protocol `Comment` / `ui:comment`；client `createComment` / `listComments`；store `commentsByIssue` + `mergeComments`（帧与 GET 响应共用，merge 不丢帧）；`CommentTimeline` / `RunBlock`；`IssueDetail` 两栏重写；`ConversationsPage` 有 project 时隐藏「新建对话」；`requestTaskSubscribe` 通道
+- docs/spec: README issue 段 + API 表；backend database-guidelines「Issue thread」小节 + Issue layer 转移表更新；backend quality-guidelines「Issue runs」小节；frontend state-management / component-guidelines 时间线与 `ui:comment`
+
+### Key Decisions
+
+- 终态评论：complete / fail 在 tx 内 `insertRunComment`，cancel / sweeper / orphan 走 `advanceIssueAndNotify → AppendRunCommentForTask` 兜底，unique index 保证不重复
+- `status_change` 用 `clock_timestamp()`：同 tx 内 `now()` 冻结，uuid 平局会把转态排到 run_result 前面（`TestIssueLifecycle` 抓到）
+- `EnqueueAutoRun` 保持显式 `AgentRawID = issue.default_agent_id`（12-02 悬空 id 跳过本 tick 契约）；首评缺失的旧 issue 现场合成 `title + "\n\n" + description`
+- auto run 在三路分派里**任何状态**都跳过（design :107 / :109 / PRD R2.1.1 已统一措辞）
+- `/runs` 路由保留为 404 tombstone（CORS preflight 仍匹配、老客户端得到迁移提示）
+- 桌面端评论 store 用 merge 替代 messages 式 pending 队列：`setIssueComments` 与 `ui:comment` 都走 `mergeComments`，覆盖同一竞态窗口
+- `npm run lint` 在 desktop 不存在（无 eslint），以 typecheck + vitest 替代
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `b1035ba` | feat(issue-thread): step 1 data layer — issue_comment table, session_ref, comment linkage on task |
+| `00d3443` | feat(issue-thread): step 2 service/handler — comment dispatch, run comments, issue state machine, session_ref |
+| `6dd32a6` | feat(issue-thread): step 3 daemon — issue runs resume session_ref, degrade retry, run_issue → /comments |
+| `8301345` | feat(issue-thread): step 4 CLI — issue comment add\|list, issue run alias, timeline in issue show |
+| `5da82c2` | feat(issue-thread): step 5 desktop — comment timeline, composer-driven runs, ui:comment store merge |
+| `77464d0` | docs(issue-thread): step 6 — issue thread contract in README and spec |
+| `b87a40e` | feat(issue-thread): step 7 review fixes — comment wire types, removeIssue cascade, coalesce + run_cancelled test pins |
+| `e3e9125` | docs(issue-thread): review fixes — run_issue uses the current run's agent; issue_comment FKs; runsForComment signature |
+
+### Testing
+
+- [OK] `go build / vet / golangci-lint` 0 issues；`go test -race -count=1 ./...` 10 包 ok（新增 handler `comment_test.go` 10 个 DB 测试：steer / dispatched→新建 / `/note` / 并行 agent / 400 / session_ref→claim / 重试子任务 / in_review 重启 / auto queued+running 不吸收；issue / autorun 测试重写）
+- [OK] `sqlc generate` 无 diff；`CGO_ENABLED=0 GOOS=darwin|windows go vet ./cmd/nontica/`
+- [OK] desktop tsc 0 errors；vitest 51 files / 692 passed / 7 skipped（IssueDetail 20、CommentTimeline、RunBlock、ConversationsPage、realtime merge、ws 路由）
+- 两轮 reviewer 子代理（step 2 后、step 7 收尾前）；第一轮 6 项发现全部修复（auto run context_files 回归、enqueue 转态缺 status_change、running auto 未跳过、session_file Base、合并格式、注释）
+
+### Status
+
+[OK] **Completed** — 8 commits on main，任务已归档
+
+### Next Steps / 遗留
+
+- 需人工走查（起 daemon + 桌面端）：AC1 连发评论合并、AC2 运行中发言 supplement 注入、AC3 不同 agent 并行、AC4 终态评论与状态推导、AC5 第二条评论复用会话、AC6 `run_issue` 留评论、AC7 桌面端 `ui:comment` 实时出行、AC8 in_review 上发言重启
+- nit：重连后只重放最后一个 `subscribedTaskId`，其它已展开的 RunBlock transcript 不补帧（缓存行不丢）；`ConversationList` 空态「新建第一个对话」按钮未随 project 上下文隐藏（范围外）
+- 未做（PRD Out of Scope）：评论线程树 UI、编辑/删除评论、@mention、附件、conversation 迁移
