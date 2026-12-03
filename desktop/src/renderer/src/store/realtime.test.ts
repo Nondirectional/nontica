@@ -4,7 +4,9 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
   RealtimeStore,
+  mergeComments,
   mergeMessages,
+  sortComments,
   sortTasks,
   isTaskActive,
   maxSeq,
@@ -15,7 +17,7 @@ import {
 import { isFollowupPending } from './hooks'
 import { RealtimeClient } from '../realtime/ws'
 import { EventUIConversation, EventUITask } from '../../../shared/protocol'
-import type { Agent, AutoRunConfig, Conversation, FollowupSuggestion, Issue, Message, Project, Runtime, Task, Workspace } from '../../../shared/protocol'
+import type { Agent, AutoRunConfig, Comment, Conversation, FollowupSuggestion, Issue, Message, Project, Runtime, Task, Workspace } from '../../../shared/protocol'
 
 const WID_A = '11111111-1111-4111-8111-111111111111'
 const WID_B = '22222222-2222-4222-8222-222222222222'
@@ -338,6 +340,89 @@ describe('messages: seq dedupe and ordering', () => {
     expect(store.getMessages('t1')).toHaveLength(1)
     expect(store.getMessages('t2')).toHaveLength(1)
     expect(store.getMessages('t3')).toHaveLength(0)
+  })
+})
+
+describe('issue comments (12-03-issue-as-thread)', () => {
+  const comment = (id: string, createdAt: string, extra: Partial<Comment> = {}): Comment => ({
+    id,
+    issue_id: 'i1',
+    author_type: 'member',
+    type: 'comment',
+    body: `body ${id}`,
+    agent_id: null,
+    source_task_id: null,
+    trigger_task_id: null,
+    dispatch: 'queued',
+    parent_id: null,
+    created_at: createdAt,
+    ...extra,
+  })
+
+  it('upsertComment appends and keeps ascending created_at order', () => {
+    const store = new RealtimeStore()
+    store.upsertComment('i1', comment('c2', '2026-12-03T10:02:00Z'))
+    store.upsertComment('i1', comment('c1', '2026-12-03T10:01:00Z'))
+    expect(store.getIssueComments('i1').map((c) => c.id)).toEqual(['c1', 'c2'])
+  })
+
+  it('upsertComment dedupes by id — the NEW row wins', () => {
+    const store = new RealtimeStore()
+    store.upsertComment('i1', comment('c1', '2026-12-03T10:01:00Z', { body: 'old' }))
+    store.upsertComment('i1', comment('c1', '2026-12-03T10:01:00Z', { body: 'new' }))
+    const rows = store.getIssueComments('i1')
+    expect(rows).toHaveLength(1)
+    expect(rows[0].body).toBe('new')
+  })
+
+  it('same created_at → id is the tiebreak', () => {
+    expect(sortComments([comment('b', 'T'), comment('a', 'T')]).map((c) => c.id)).toEqual(['a', 'b'])
+  })
+
+  it('setIssueComments MERGES, keeping a ui:comment frame that arrived first (design §6 race)', () => {
+    const store = new RealtimeStore()
+    store.setCurrentWorkspace(WID_A)
+    // The frame lands while the getIssue round trip is in flight.
+    store.upsertComment('i1', comment('live', '2026-12-03T10:05:00Z'))
+    // The HTTP answer only knows the older rows.
+    store.setIssueComments('i1', [
+      comment('c1', '2026-12-03T10:01:00Z'),
+      comment('c2', '2026-12-03T10:02:00Z'),
+    ])
+    const rows = store.getIssueComments('i1')
+    expect(rows.map((c) => c.id)).toEqual(['c1', 'c2', 'live'])
+  })
+
+  it('setIssueComments is idempotent against rows the load already knows', () => {
+    const store = new RealtimeStore()
+    store.setIssueComments('i1', [comment('c1', '2026-12-03T10:01:00Z')])
+    store.setIssueComments('i1', [comment('c1', '2026-12-03T10:01:00Z')])
+    expect(store.getIssueComments('i1')).toHaveLength(1)
+  })
+
+  it('comments are per-issue and unknown issues get the EMPTY array', () => {
+    const store = new RealtimeStore()
+    store.upsertComment('i1', comment('c1', '2026-12-03T10:01:00Z'))
+    store.upsertComment('i2', comment('c1', '2026-12-03T10:01:00Z', { issue_id: 'i2' }))
+    expect(store.getIssueComments('i1')).toHaveLength(1)
+    expect(store.getIssueComments('i2')).toHaveLength(1)
+    expect(store.getIssueComments('i3')).toHaveLength(0)
+    expect(store.getIssueComments(null)).toHaveLength(0)
+  })
+
+  it('workspace switch clears every timeline; applySnapshot keeps it', () => {
+    const store = new RealtimeStore()
+    store.setCurrentWorkspace(WID_A)
+    store.upsertComment('i1', comment('c1', '2026-12-03T10:01:00Z'))
+    store.applySnapshot({ workspace_id: WID_A, tasks: [], runtimes: [], agents: [], issues: [issue('i1')] })
+    expect(store.getIssueComments('i1')).toHaveLength(1)
+    store.setCurrentWorkspace(WID_B)
+    expect(store.getIssueComments('i1')).toHaveLength(0)
+  })
+
+  it('mergeComments returns the same array when incoming is empty (copy-on-write)', () => {
+    const existing = [comment('c1', '2026-12-03T10:01:00Z')]
+    expect(mergeComments(existing, [])).toBe(existing)
   })
 })
 
@@ -757,6 +842,26 @@ describe('pure helpers', () => {
   it('mergeMessages returns the same array when incoming is empty', () => {
     const existing = [msg(1)]
     expect(mergeMessages(existing, [])).toBe(existing)
+  })
+
+  it('sortComments / mergeComments: ascending created_at, id tiebreak, NEW row wins on id clash', () => {
+    const c = (id: string, createdAt: string, body = id): Comment => ({
+      id,
+      issue_id: 'i1',
+      author_type: 'member',
+      type: 'comment',
+      body,
+      agent_id: null,
+      source_task_id: null,
+      trigger_task_id: null,
+      dispatch: 'queued',
+      parent_id: null,
+      created_at: createdAt,
+    })
+    expect(sortComments([c('b', 'T2'), c('a', 'T1')]).map((x) => x.id)).toEqual(['a', 'b'])
+    const merged = mergeComments([c('c1', 'T1', 'old'), c('c2', 'T2')], [c('c0', 'T0'), c('c1', 'T1', 'new')])
+    expect(merged.map((x) => x.id)).toEqual(['c0', 'c1', 'c2'])
+    expect(merged.find((x) => x.id === 'c1')?.body).toBe('new')
   })
 })
 

@@ -25,6 +25,7 @@ import {
   EventUIProject,
   EventUIProjectDeleted,
   EventUIConversation,
+  EventUIComment,
   EventUIFollowupSuggestions,
   EventUIPing,
   EventUIPong,
@@ -32,6 +33,7 @@ import {
   EventUIAgentDeleted,
   type UIServerFrame,
   type UIClientFrame,
+  type Comment,
   type FollowupSuggestion,
 } from '../../../shared/protocol'
 import { wsUrlFor } from '../../../shared/urls'
@@ -297,6 +299,25 @@ export class RealtimeClient {
         if (frame.payload.conversation.archived) this.opts.store.removeConversationFromList(frame.payload.conversation.id)
         else this.opts.store.upsertConversation(frame.payload.conversation)
         break
+      case EventUIComment: {
+        // Minimal shape guard: a malformed frame must not throw inside the
+        // socket handler. Workspace guard: frames for a foreign workspace
+        // are dropped, same rule as ui:snapshot / ui:conversation.
+        const payload: unknown = frame.payload
+        if (payload === null || typeof payload !== 'object') break
+        const { workspace_id, issue_id, comment } = payload as {
+          workspace_id?: unknown
+          issue_id?: unknown
+          comment?: unknown
+        }
+        if (typeof workspace_id !== 'string' || typeof issue_id !== 'string') break
+        if (workspace_id !== this.opts.store.getCurrentWorkspaceId()) break
+        if (comment === null || typeof comment !== 'object') break
+        const c = comment as { id?: unknown }
+        if (typeof c.id !== 'string') break
+        this.opts.store.upsertComment(issue_id, comment as Comment)
+        break
+      }
       case EventUIFollowupSuggestions: {
         // Minimal shape guard: the store indexes by task_id and copies the
         // list; a malformed frame must not throw inside the socket handler.
@@ -393,6 +414,16 @@ export function connectRealtime(url: string, store: RealtimeStore, opts?: Partia
     }
     if (!live) liveSeen = false
   })
+  // Expanded run transcripts inside the issue timeline subscribe through
+  // here (requestTaskSubscribe); see the channel's comment above.
+  const unsubscribeTaskSubscribe = onTaskSubscribe((taskId) => {
+    client.subscribe(taskId, store.lastSeq(taskId))
+  })
+  const prevClose = client.close.bind(client)
+  client.close = () => {
+    unsubscribeTaskSubscribe()
+    prevClose()
+  }
   return client
 }
 
@@ -412,6 +443,27 @@ export function onRealtimeRedial(handler: () => void): () => void {
 
 export function requestRealtimeRedial(): void {
   redialHandler?.()
+}
+
+// Out-of-band task subscribe channel (12-03-issue-as-thread): the run
+// transcript inside an issue timeline expands without changing the app's
+// selected task, so the RunBlock must ask the CURRENT client to subscribe —
+// but it cannot reach App's clientRef. This mirrors the redial channel:
+// connectRealtime registers the live client, subscribers unsubscribe on
+// cleanup so a StrictMode remount cannot leave a stale handler behind. On a
+// reconnect the client re-subscribes its subscribedTaskId automatically
+// (the snapshot branch), so an expanded transcript survives a redial.
+let taskSubscribeHandler: ((taskId: string) => void) | null = null
+
+export function onTaskSubscribe(handler: (taskId: string) => void): () => void {
+  taskSubscribeHandler = handler
+  return () => {
+    if (taskSubscribeHandler === handler) taskSubscribeHandler = null
+  }
+}
+
+export function requestTaskSubscribe(taskId: string): void {
+  taskSubscribeHandler?.(taskId)
 }
 
 /**

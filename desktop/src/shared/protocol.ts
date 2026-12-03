@@ -176,6 +176,12 @@ export interface Task {
   issue_id?: string | null
   /** Set when the task is one turn of a conversation; absent otherwise. */
   conversation_id?: string | null
+  /** Runs under an issue only: the member comment that triggered / folded
+   *  into / steered this run; null/absent otherwise (12-03-issue-as-thread). */
+  trigger_comment_id?: string | null
+  /** Runs under an issue only: every member comment this run coalesced
+   *  (merged while queued) in trigger order; absent → []. */
+  coalesced_comment_ids?: string[]
   /** True once the task has been archived (soft-deleted). Live task lists
    * exclude archived rows; an archived row arrives via ui:task and is dropped
    * from the active map. RFC3339 timestamp; absent before completion.
@@ -240,9 +246,35 @@ export interface Issue {
   updated_at: string
 }
 
-/** GET /api/issues/{id}: the issue plus its runs in creation order. */
+/** One entry of an issue's timeline: a member comment (the trigger of a
+ * run), an agent/system run outcome (run_result / run_error / run_cancelled
+ * with source_task_id), or a derived status_change row. Mirrors
+ * issueCommentResponse (internal/service/comment.go). */
+export interface Comment {
+  id: string
+  issue_id: string
+  author_type: 'member' | 'agent' | 'system'
+  type: 'comment' | 'status_change' | 'run_result' | 'run_error' | 'run_cancelled'
+  body: string
+  /** Present on agent/system run comments; null otherwise. */
+  agent_id: string | null
+  /** The run that produced it (run_result / run_error / run_cancelled). */
+  source_task_id: string | null
+  /** Member comment: the run it triggered / folded into / steered. */
+  trigger_task_id: string | null
+  /** Meaningful on member comments: how the server dispatched it. */
+  dispatch: 'none' | 'queued' | 'coalesced' | 'steered'
+  /** Run comments: the member comment that triggered the run. */
+  parent_id: string | null
+  created_at: string
+}
+
+/** GET /api/issues/{id}: the issue plus its runs in creation order plus its
+ * comment timeline (oldest first, since 12-03-issue-as-thread). */
 export interface IssueDetail extends Issue {
   runs: Task[]
+  /** Absent from servers older than 12-03; consumers treat it as []. */
+  comments?: Comment[]
 }
 
 // --- ws frame envelope --------------------------------------------------------
@@ -260,6 +292,7 @@ export const EventUIWorkspaceDeleted = 'ui:workspace_deleted'
 export const EventUIProject = 'ui:project'
 export const EventUIProjectDeleted = 'ui:project_deleted'
 export const EventUIConversation = 'ui:conversation'
+export const EventUIComment = 'ui:comment'
 export const EventUIFollowupSuggestions = 'ui:followup_suggestions'
 export const EventUIPing = 'ui:ping'
 export const EventUIPong = 'ui:pong'
@@ -334,6 +367,14 @@ export interface UIConversationPayload {
   conversation: Conversation
 }
 
+/** ui:comment: append one comment to the issue's timeline. Broadcast inside
+ * the workspace only; the store merges by id (12-03-issue-as-thread). */
+export interface UICommentPayload {
+  workspace_id: string
+  issue_id: string
+  comment: Comment
+}
+
 /** One turn's transcript inside a conversation replay. */
 export interface ConversationTurnMessages {
   task_id: string
@@ -382,6 +423,7 @@ export type UIServerFrame =
   | { type: typeof EventUIProject; payload: UIProjectPayload }
   | { type: typeof EventUIProjectDeleted; payload: UIProjectDeletedPayload }
   | { type: typeof EventUIConversation; payload: UIConversationPayload }
+  | { type: typeof EventUIComment; payload: UICommentPayload }
   | { type: typeof EventUIFollowupSuggestions; payload: UIFollowupSuggestionsPayload }
   | { type: typeof EventUIPing; payload?: unknown }
 

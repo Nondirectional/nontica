@@ -121,15 +121,88 @@ describe('HumanApi', () => {
     expect(JSON.parse(String(steerInit.body))).toEqual({ message: 'focus on tests' })
   })
 
-  it('createIssueRun sends no cwd / project_id (both inherit the issue)', async () => {
-    const fetchMock = okFetch({ id: 't-1' })
+  it('createComment posts the comment body and notify default, without parent_id', async () => {
+    const fetchMock = okFetch({
+      id: 'c-1',
+      issue_id: 'i-1',
+      author_type: 'member',
+      type: 'comment',
+      body: 'go',
+      agent_id: null,
+      source_task_id: null,
+      trigger_task_id: null,
+      dispatch: 'queued',
+      parent_id: null,
+      created_at: '2026-12-03T10:00:00Z',
+    })
     vi.stubGlobal('fetch', fetchMock)
     const api = new HumanApi(() => 'http://127.0.0.1:8080', async () => null, WID)
-    await api.createIssueRun('i-1', { prompt: 'go' })
+    const comment = await api.createComment('i-1', { body: 'go' })
     const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit]
-    expect(url).toBe(`http://127.0.0.1:8080/api/workspaces/${WID}/issues/i-1/runs`)
+    expect(url).toBe(`http://127.0.0.1:8080/api/workspaces/${WID}/issues/i-1/comments`)
+    expect(init.method).toBe('POST')
     const body = JSON.parse(String(init.body)) as Record<string, unknown>
-    expect(body).toEqual({ prompt: 'go', agent_id: '', model: '', thinking_level: '' })
+    expect(body).toEqual({ body: 'go', agent_id: '', model: '', thinking_level: '', notify: true })
+    expect(comment.id).toBe('c-1')
+    expect(comment.dispatch).toBe('queued')
+  })
+
+  it('createComment sends notify:false and optional fields when given', async () => {
+    const fetchMock = okFetch({
+      id: 'c-2',
+      issue_id: 'i-1',
+      author_type: 'member',
+      type: 'comment',
+      body: '/note 只记录',
+      agent_id: 'a-1',
+      source_task_id: null,
+      trigger_task_id: null,
+      dispatch: 'none',
+      parent_id: null,
+      created_at: '2026-12-03T10:01:00Z',
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    const api = new HumanApi(() => 'http://127.0.0.1:8080', async () => null, WID)
+    await api.createComment('i-1', { body: '/note 只记录', agent_id: 'a-1', notify: false, parent_id: 'c-1' })
+    const body = JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body)) as Record<string, unknown>
+    expect(body).toEqual({
+      body: '/note 只记录',
+      agent_id: 'a-1',
+      model: '',
+      thinking_level: '',
+      notify: false,
+      parent_id: 'c-1',
+    })
+  })
+
+  it('listComments unwraps the comments array and encodes after / limit', async () => {
+    const comment = {
+      id: 'c-1',
+      issue_id: 'i-1',
+      author_type: 'member',
+      type: 'comment',
+      body: 'go',
+      agent_id: null,
+      source_task_id: null,
+      trigger_task_id: null,
+      dispatch: 'queued',
+      parent_id: null,
+      created_at: '2026-12-03T10:00:00Z',
+    }
+    const fetchMock = okFetch({ comments: [comment] })
+    vi.stubGlobal('fetch', fetchMock)
+    const api = new HumanApi(() => 'http://127.0.0.1:8080', async () => null, WID)
+    const comments = await api.listComments('i-1')
+    const [url] = fetchMock.mock.calls[0] as [string]
+    expect(url).toBe(`http://127.0.0.1:8080/api/workspaces/${WID}/issues/i-1/comments`)
+    expect(comments).toHaveLength(1)
+    expect(comments[0].id).toBe('c-1')
+
+    await api.listComments('i-1', { after: '2026-12-03T10:00:00Z', limit: 50 })
+    const [url2] = fetchMock.mock.calls[1] as [string]
+    expect(url2).toBe(
+      `http://127.0.0.1:8080/api/workspaces/${WID}/issues/i-1/comments?after=2026-12-03T10%3A00%3A00Z&limit=50`,
+    )
   })
 
   it('listAgents unwraps the agents array', async () => {

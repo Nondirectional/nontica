@@ -9,6 +9,7 @@ import {
   EventUISnapshot,
   EventUITask,
   EventUIMessages,
+  EventUIComment,
   EventUIFollowupSuggestions,
   EventUIRuntime,
   EventUIPing,
@@ -21,6 +22,7 @@ import {
   EventUIProject,
   EventUIProjectDeleted,
   type Agent,
+  type Comment,
   type Issue,
   type Project,
   type Task,
@@ -402,6 +404,43 @@ describe('frames', () => {
     socket.receive({ type: EventUIFollowupSuggestions, payload: { task_id: 7, followup_suggestions: [] } })
     socket.receive({ type: EventUIFollowupSuggestions, payload: { task_id: 't2' } })
     expect(store.getFollowupSuggestions('t2')).toEqual([])
+  })
+
+  it('routes a ui:comment frame to the store, drops foreign workspaces and malformed ones (12-03)', () => {
+    const env = makeEnv()
+    const store = env.store
+    store.setCurrentWorkspace(WID_A)
+    const client = new RealtimeClient(env.opts(`ws://x/api/workspaces/${WID_A}/ws`))
+    client.connect()
+    const socket = FakeSocket.instances[0]
+    socket.open()
+
+    const comment: Comment = {
+      id: 'c1',
+      issue_id: 'i1',
+      author_type: 'member',
+      type: 'comment',
+      body: '你好',
+      agent_id: null,
+      source_task_id: null,
+      trigger_task_id: null,
+      dispatch: 'queued',
+      parent_id: null,
+      created_at: '2026-12-03T10:00:00Z',
+    }
+    socket.receive({ type: EventUIComment, payload: { workspace_id: WID_A, issue_id: 'i1', comment } })
+    expect(store.getIssueComments('i1').map((c) => c.id)).toEqual(['c1'])
+
+    // Foreign workspace → dropped.
+    socket.receive({ type: EventUIComment, payload: { workspace_id: WID_B, issue_id: 'i1', comment } })
+    expect(store.getIssueComments('i1')).toHaveLength(1)
+
+    // Malformed payloads must not throw nor write anything.
+    socket.receive({ type: EventUIComment, payload: null })
+    socket.receive({ type: EventUIComment, payload: { workspace_id: WID_A, issue_id: 7, comment } })
+    socket.receive({ type: EventUIComment, payload: { workspace_id: WID_A, issue_id: 'i1' } })
+    socket.receive({ type: EventUIComment, payload: { workspace_id: WID_A, issue_id: 'i1', comment: { nope: 1 } } })
+    expect(store.getIssueComments('i1')).toHaveLength(1)
   })
 
   it('routes ui:issue / ui:issue_deleted frames to the store', () => {

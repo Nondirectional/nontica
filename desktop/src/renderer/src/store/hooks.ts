@@ -3,7 +3,7 @@
 import { useEffect, useState, useSyncExternalStore } from 'react'
 import { realtimeStore } from './realtime'
 import { getLastApiErrorStatus, subscribeApiErrors } from '../api/client'
-import type { Agent, Conversation, FollowupSuggestion, Issue, Message, Project, Runtime, Task, Workspace } from '../../../shared/protocol'
+import type { Agent, Comment, Conversation, FollowupSuggestion, Issue, Message, Project, Runtime, Task, Workspace } from '../../../shared/protocol'
 import type { AppView, WsState } from './realtime'
 
 export function useTasks(): Task[] {
@@ -53,6 +53,13 @@ export function useSelectedIssueId(): string | null {
 
 export function useIssueDetailClosed(): boolean {
   return useSyncExternalStore(realtimeStore.subscribe, realtimeStore.getIssueDetailClosed)
+}
+
+/** One issue's comment timeline (ascending), fed by ui:comment frames and
+ * the getIssue load. Returns the same EMPTY array while empty. */
+export function useIssueComments(issueId: string | null): Comment[] {
+  const get = (): Comment[] => realtimeStore.getIssueComments(issueId)
+  return useSyncExternalStore(realtimeStore.subscribe, get)
 }
 
 export function useWsState(): WsState {

@@ -6,6 +6,7 @@
 
 import type {
   Agent,
+  Comment,
   Conversation,
   FollowupSuggestion,
   Issue,
@@ -62,6 +63,27 @@ export function mergeMessages(existing: Message[], incoming: Message[]): Message
 export function maxSeq(messages: Message[]): number | null {
   if (messages.length === 0) return null
   return messages[messages.length - 1]?.seq ?? null
+}
+
+/** Deterministic comment order: created_at ascending (timeline order), id as
+ * the tiebreak. Pure + stable, like sortTasks. */
+export function sortComments(comments: Comment[]): Comment[] {
+  return [...comments].sort((a, b) => {
+    const t = a.created_at.localeCompare(b.created_at)
+    return t !== 0 ? t : a.id.localeCompare(b.id)
+  })
+}
+
+/** Merge one batch of comments into an existing timeline: id dedupe (the NEW
+ * row wins, idempotent overwrite like mergeMessages), then ascending by
+ * created_at. Pure + copy-on-write (returns the same array when incoming is
+ * empty). */
+export function mergeComments(existing: Comment[], incoming: Comment[]): Comment[] {
+  if (incoming.length === 0) return existing
+  const byId = new Map<string, Comment>()
+  for (const c of existing) byId.set(c.id, c)
+  for (const c of incoming) byId.set(c.id, c)
+  return sortComments([...byId.values()])
 }
 
 /** Issue list order: still being worked on first (open / in_progress), then
@@ -159,6 +181,10 @@ interface StoreShape {
   /** Conversations of the current workspace (ui:conversation upserts + REST
    * loads); not part of ui:snapshot, so a workspace switch clears them. */
   conversations: Map<string, Conversation>
+  /** Comment timeline per issue (ui:comment upserts + the getIssue load,
+   * merged). Workspace-scoped through the issue; not part of ui:snapshot, so
+   * a workspace switch clears it (12-03-issue-as-thread). */
+  commentsByIssue: Map<string, Comment[]>
   selectedConversationId: string | null
   /** True once the user explicitly closed the detail pane; IssuesPage then
    *  stops falling back to the first row. Cleared by selectIssue(id)/openIssue. */
@@ -188,6 +214,7 @@ const initialState: StoreShape = {
   selectedTaskId: null,
   selectedIssueId: null,
   conversations: new Map(),
+  commentsByIssue: new Map(),
   selectedConversationId: null,
   issueDetailClosed: false,
   logOpen: false,
@@ -219,6 +246,7 @@ export class RealtimeStore {
     agents: 0,
     issues: 0,
     conversations: 0,
+    comments: 0,
     conversation: 0,
     workspaces: 0,
     projects: 0,
@@ -330,6 +358,14 @@ export class RealtimeStore {
 
   getSelectedConversationId = (): string | null => this.state.selectedConversationId
 
+  /** One issue's comment timeline, ascending by created_at. The same EMPTY
+   * array while it has none, so useSyncExternalStore sees a stable
+   * reference. */
+  getIssueComments = (issueId: string | null): Comment[] => {
+    if (!issueId) return EMPTY_COMMENTS
+    return this.getSnapshot(`comments:${issueId}`, 'comments', () => this.state.commentsByIssue.get(issueId) ?? EMPTY_COMMENTS)
+  }
+
   /** The conversation's turn that is still running / queued, if any. The
    * chat view subscribes to it for live messages and shows a busy state. */
   getActiveConversationTurn = (conversationId: string | null): Task | null => {
@@ -352,6 +388,11 @@ export class RealtimeStore {
   /** Monotonic counter bumped on every applied ui:snapshot (initial connect
    *  and every reconnect); pages with HTTP-loaded lists refetch on change. */
   getSnapshotRevision = (): number => this.revs.snapshot
+
+  /** Monotonic counter bumped on every comment upsert / merge; the issue
+   * detail panel uses it like getTasksRevision (unused for now — the
+   * timeline reads through useIssueComments). */
+  getCommentsRevision = (): number => this.revs.comments
 
   // --- workspaces / projects -----------------------------------------------------
 
@@ -437,12 +478,13 @@ export class RealtimeStore {
       issues: new Map(),
       projects: new Map(this.state.projects),
       conversations: new Map(),
+      commentsByIssue: new Map(),
       selectedTaskId: null,
       selectedIssueId: null,
       selectedConversationId: null,
       issueDetailClosed: false,
     }
-    this.bump('tasks', 'task', 'messages', 'followup', 'agents', 'issues', 'conversations', 'conversation', 'currentWorkspace', 'projects', 'workspaces')
+    this.bump('tasks', 'task', 'messages', 'followup', 'agents', 'issues', 'conversations', 'comments', 'conversation', 'currentWorkspace', 'projects', 'workspaces')
   }
 
   /** ui:snapshot replaces the workspace-scoped maps wholesale (对账). A frame
@@ -641,6 +683,34 @@ export class RealtimeStore {
     this.bump('conversation')
   }
 
+  /** ui:comment: append one comment to the issue's timeline — id dedupe (the
+   * NEW row wins), ascending by created_at, copy-on-write. No workspace
+   * check here: the frame layer (realtime/ws.ts) owns the workspace guard,
+   * mirroring appendMessages. */
+  upsertComment(issueId: string, comment: Comment): void {
+    const existing = this.state.commentsByIssue.get(issueId) ?? EMPTY_COMMENTS
+    const merged = mergeComments(existing, [comment])
+    if (merged === existing) return
+    const commentsByIssue = new Map(this.state.commentsByIssue)
+    commentsByIssue.set(issueId, merged)
+    this.state = { ...this.state, commentsByIssue }
+    this.bump('comments')
+  }
+
+  /** Seed from GET /issues/{id}: MERGE, not replace — ui:comment frames that
+   * arrived while the request was in flight are the fresher rows and must
+   * survive the load (design §6 race note). Id-dedupe keeps both sides
+   * honest; sortComments fixes the order. */
+  setIssueComments(issueId: string, list: readonly Comment[]): void {
+    const existing = this.state.commentsByIssue.get(issueId) ?? EMPTY_COMMENTS
+    const merged = mergeComments(existing, [...list])
+    if (merged === existing) return
+    const commentsByIssue = new Map(this.state.commentsByIssue)
+    commentsByIssue.set(issueId, merged)
+    this.state = { ...this.state, commentsByIssue }
+    this.bump('comments')
+  }
+
   /** ui:agent_deleted: the server refused nothing and the row is gone. */
   removeAgent(id: string): void {
     if (!this.state.agents.has(id)) return
@@ -705,7 +775,13 @@ export class RealtimeStore {
       }
     }
     const issues = new Map(this.state.issues)
-    for (const [iid, i] of issues) if (i.project_id === id) issues.delete(iid)
+    const cascadedIssueIds: string[] = []
+    for (const [iid, i] of issues) {
+      if (i.project_id === id) {
+        issues.delete(iid)
+        cascadedIssueIds.push(iid)
+      }
+    }
     const conversations = new Map(this.state.conversations)
     for (const [cid, c] of conversations) if (c.project_id === id) conversations.delete(cid)
     const selectedTaskId =
@@ -716,18 +792,25 @@ export class RealtimeStore {
       this.state.selectedConversationId !== null && !conversations.has(this.state.selectedConversationId)
         ? null
         : this.state.selectedConversationId
+    // The cascade removed the issues: their comment timelines die with them.
+    let commentsByIssue = this.state.commentsByIssue
+    if (cascadedIssueIds.length > 0) {
+      commentsByIssue = new Map(this.state.commentsByIssue)
+      for (const iid of cascadedIssueIds) commentsByIssue.delete(iid)
+    }
     this.state = {
       ...this.state,
       projects,
       tasks,
       issues,
       conversations,
+      commentsByIssue,
       ...this.dropFollowup(cascadedTaskIds),
       selectedTaskId,
       selectedIssueId,
       selectedConversationId,
     }
-    this.bump('projects', 'tasks', 'task', 'issues', 'conversations', 'conversation', 'followup')
+    this.bump('projects', 'tasks', 'task', 'issues', 'conversations', 'comments', 'conversation', 'followup')
   }
 
   /** Suggestions + pending skeleton of the given turns (a cascade deleted
@@ -823,6 +906,7 @@ export class RealtimeStore {
       agents: 0,
       issues: 0,
       conversations: 0,
+      comments: 0,
       conversation: 0,
       workspaces: 0,
       projects: 0,
@@ -837,6 +921,7 @@ export class RealtimeStore {
 
 const EMPTY_MESSAGES: Message[] = []
 const EMPTY_FOLLOWUP_SUGGESTIONS: FollowupSuggestion[] = []
+const EMPTY_COMMENTS: Comment[] = []
 
 /** App-wide singleton; providers wire the ws client into it. */
 export const realtimeStore = new RealtimeStore()

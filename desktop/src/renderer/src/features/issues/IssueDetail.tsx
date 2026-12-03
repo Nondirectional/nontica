@@ -1,10 +1,12 @@
-// Issue detail panel (R5): header, description, metadata, the run timeline
-// (each run is a task; expand for the transcript), human status actions and
-// the follow-up composer that starts the next run. Data comes from the
-// realtime store — issue rows via ui:issue, runs via ui:task — so a new run
-// pushed by the server shows up without a refetch. The run list itself is
-// NOT in the store snapshot (only issues are), so it is fetched from
-// GET /api/issues/:id and kept locally, keyed by issue id.
+// Issue detail panel (R5, rewritten in 12-03-issue-as-thread): two columns —
+// left the comment timeline (member comments trigger runs; agent/system rows
+// record run outcomes) with a composer at the bottom; right a「Runs」
+// sidebar listing every run (status, duration, failure reason, cancel).
+//
+// Data sources: issue rows via ui:issue (store); the comment timeline via
+// the store's commentsByIssue (seeded from GET /api/issues/:id's comments +
+// live ui:comment frames, merged); runs fetched from GET /api/issues/:id and
+// kept locally, keyed by issue id, reloaded when a task frame lands.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
@@ -21,18 +23,18 @@ import {
   Switch,
 } from '@non/ui'
 import { useConfirm, useToast } from '@non/ui'
-import type { ReactNode } from 'react'
 import type { Issue, IssueDetail as IssueDetailType, Task } from '../../../../shared/protocol'
 import { ApiError, getApi } from '../../api/client'
-import { useAgents, useProject, useTasksRevision } from '../../store/hooks'
+import { useAgents, useIssueComments, useProject, useTasksRevision } from '../../store/hooks'
 import { realtimeStore } from '../../store/realtime'
-import { taskStatusView, isCancelRequested } from '../tasks/task-status'
+import { isCancelRequested, taskStatusView } from '../tasks/task-status'
 import { failureReasonView } from '../tasks/failure-reason'
-import { formatAbsoluteTime, formatRelativeTime } from '../tasks/relative-time'
-import { formatTokens, formatBytes, parseUsage, usageTotal } from '../tasks/usage-summary'
-import { MessageStream } from '../tasks/MessageStream'
+import { formatRelativeTime } from '../tasks/relative-time'
+import { formatBytes, formatTokens, parseUsage, usageTotal } from '../tasks/usage-summary'
 import { Markdown } from '../tasks/Markdown'
 import { NO_AGENT, agentIdFromSelect } from '../agent-select'
+import { CommentTimeline } from './CommentTimeline'
+import { runBlockCancelSummary } from './RunBlock'
 import { issueActions, issueStatusView } from './issue-status'
 
 interface IssueDetailProps {
@@ -64,88 +66,11 @@ export function runsUsageTotal(tasks: Pick<Task, 'result'>[]): string {
   return tokens > 0 ? `${formatTokens(tokens)} tokens` : ''
 }
 
-function MetaRow({ label, children }: { label: string; children: ReactNode }) {
+function MetaRow({ label, children }: { label: string; children: React.ReactNode }) {
   return (
     <div className="flex items-start gap-3 py-1.5">
       <dt className="w-16 shrink-0 text-xs text-fg-subtle">{label}</dt>
       <dd className="min-w-0 flex-1 break-words text-sm text-fg">{children}</dd>
-    </div>
-  )
-}
-
-/** Human label for the model actually used by a run ('' when it is just the default). */
-function runModelLabel(task: Task): string {
-  return task.model ?? ''
-}
-
-interface RunRowProps {
-  index: number
-  task: Task
-  expanded: boolean
-  onToggle: () => void
-}
-
-function RunRow({ index, task, expanded, onToggle }: RunRowProps) {
-  const status = taskStatusView(task)
-  const failure = failureReasonView(task)
-  const duration = runDuration(task)
-  const runUsage = runsUsageTotal([task])
-
-  return (
-    <div className="border-b border-border py-2 last:border-b-0">
-      <button
-        type="button"
-        className="flex w-full items-center gap-3 px-1 py-1 text-left"
-        onClick={onToggle}
-        aria-expanded={expanded}
-        data-testid={`issue-run-${index}`}
-      >
-        <span className="w-6 shrink-0 font-mono text-xs text-fg-subtle">#{index + 1}</span>
-        <StatusDot state={status.dot} label={status.label} />
-        <Badge variant={status.badge}>{status.label}</Badge>
-        <span className="min-w-0 flex-1 truncate text-sm text-fg" title={task.prompt}>
-          {summarize(task.prompt)}
-        </span>
-        <span className="shrink-0 text-xs text-fg-muted tabular-nums">
-          {duration !== '' ? `${duration} · ` : ''}
-          {formatRelativeTime(task.created_at)}
-        </span>
-        {runUsage !== '' ? <span className="shrink-0 text-xs text-fg-subtle tabular-nums">{runUsage}</span> : null}
-      </button>
-      {failure !== null && (
-        <div className="px-1 pb-1 pl-10 text-xs text-fg-muted">
-          <Badge variant={failure.tone === 'danger' ? 'danger' : failure.tone === 'warning' ? 'warning' : 'accent'}>
-            {failure.label}
-          </Badge>
-          <span className="ml-2">{failure.hint}</span>
-        </div>
-      )}
-      {expanded ? (
-        <div className="px-1 pb-2 pl-10">
-          <dl className="mb-2 divide-y divide-border text-xs">
-            <MetaRow label="prompt">
-              <span className="text-xs text-fg-muted">{formatAbsoluteTime(task.created_at)}</span>
-            </MetaRow>
-            <MetaRow label="状态">
-              {task.status}
-              {isCancelRequested(task) ? '（取消中）' : ''}
-            </MetaRow>
-            <MetaRow label="agent">
-              {task.agent_id.slice(0, 8)}
-              {task.model ? <span className="ml-2 text-fg-muted">{runModelLabel(task)}</span> : null}
-            </MetaRow>
-            <MetaRow label="cwd">
-              <InlineCode>{task.cwd}</InlineCode>
-            </MetaRow>
-            {task.error ? (
-              <MetaRow label="error">
-                <span className="whitespace-pre-wrap">{task.error}</span>
-              </MetaRow>
-            ) : null}
-          </dl>
-          <MessageStream taskId={task.id} streaming={task.status === 'running'} running={task.status === 'running'} />
-        </div>
-      ) : null}
     </div>
   )
 }
@@ -159,14 +84,16 @@ export function IssueDetail({ issue }: IssueDetailProps) {
   const toast = useToast()
   const { confirm } = useConfirm()
   const agents = useAgents()
+  const comments = useIssueComments(issue.id)
   const [runs, setRuns] = useState<Task[]>([])
   const [runsLoading, setRunsLoading] = useState(false)
-  const [expanded, setExpanded] = useState<string | null>(null)
   const [composerText, setComposerText] = useState('')
   const [composerAgentId, setComposerAgentId] = useState('') // '' = inherit
+  const [notifyOnly, setNotifyOnly] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [transitioning, setTransitioning] = useState(false)
   const [autoRunToggling, setAutoRunToggling] = useState(false)
+  const [cancelPendingTaskId, setCancelPendingTaskId] = useState<string | null>(null)
 
   // Latest-wins: every request gets a sequence number; a response only lands
   // if it is still the newest request AND the user has not moved to another
@@ -175,12 +102,12 @@ export function IssueDetail({ issue }: IssueDetailProps) {
   const requestSeq = useRef(0)
   const issueIdRef = useRef(issue.id)
   issueIdRef.current = issue.id
-  // Keep toast out of loadRuns' deps so the effect below only re-runs on a
+  // Keep toast out of loadIssue's deps so the effect below only re-runs on a
   // real change (issue switch / task revision), never because a context
   // value identity changed.
   const toastRef = useRef(toast)
   toastRef.current = toast
-  const loadRuns = useCallback((): void => {
+  const loadIssue = useCallback((): void => {
     const id = issue.id
     const seq = ++requestSeq.current
     setRunsLoading(true)
@@ -189,35 +116,39 @@ export function IssueDetail({ issue }: IssueDetailProps) {
       .then((detail: IssueDetailType) => {
         if (seq !== requestSeq.current || issueIdRef.current !== id) return
         setRuns(detail.runs ?? [])
+        // MERGE into the store, never replace: ui:comment frames that
+        // arrived while this request was in flight are the fresher rows and
+        // must survive the load (design §6 race note).
+        realtimeStore.setIssueComments(id, detail.comments ?? [])
       })
       .catch((err: unknown) => {
         if (seq !== requestSeq.current) return
         if (err instanceof ApiError && err.status === 404) return
-        toastRef.current.error(err instanceof Error ? err.message : '加载 run 列表失败')
+        toastRef.current.error(err instanceof Error ? err.message : '加载 issue 详情失败')
       })
       .finally(() => {
         if (seq === requestSeq.current) setRunsLoading(false)
       })
   }, [issue.id])
 
-  // The snapshot only carries issues; runs are fetched per issue. A task
-  // frame for a run of this issue means the local copy is stale → reload.
-  // Tasks are bumped on every ui:task, so watching the tasks revision is a
-  // cheap "something changed" signal (same trick as useTask).
+  // The snapshot only carries issues; runs and comments are fetched per
+  // issue. A task frame for a run of this issue means the local copy is
+  // stale → reload. Tasks are bumped on every ui:task, so watching the
+  // tasks revision is a cheap "something changed" signal.
   const tasksRev = useTasksRevision()
   useEffect(() => {
     // Another issue: drop the previous timeline immediately instead of
     // showing the old runs until the new response arrives.
     setRuns([])
-    loadRuns()
-  }, [loadRuns, tasksRev])
+    loadIssue()
+  }, [loadIssue, tasksRev])
 
   useEffect(() => {
-    setExpanded(null)
     setComposerText('')
+    setNotifyOnly(false)
   }, [issue.id])
 
-  const agentsById = useMemo(() => new Map(agents.map((a) => [a.id, { name: a.name }])), [agents])
+  const agentsById = useMemo(() => new Map(agents.map((a) => [a.id, a.name])), [agents])
   const status = issueStatusView(issue.status)
   const actions = issueActions(issue.status)
   const totalUsage = runsUsageTotal(runs)
@@ -225,9 +156,9 @@ export function IssueDetail({ issue }: IssueDetailProps) {
   // (server-side resolveAgent); show its name when the store knows it.
   const ninoId = agents.find((a) => a.system_key === 'nino')?.id
   const defaultAgentName = issue.default_agent_id
-    ? agentsById.get(issue.default_agent_id)?.name
+    ? agentsById.get(issue.default_agent_id)
     : ninoId !== undefined
-      ? agentsById.get(ninoId)?.name
+      ? agentsById.get(ninoId)
       : undefined
   // Owning project: the name from the store, falling back to the raw id.
   const project = useProject(issue.project_id ?? null)
@@ -235,20 +166,29 @@ export function IssueDetail({ issue }: IssueDetailProps) {
   // Default agent for the next run: the issue's default, else the agent of
   // the latest run, else '' (scheduler picks).
   const nextAgentId = composerAgentId || issue.default_agent_id || runs[0]?.agent_id || ''
+  // /note prefix hint: typing it means record-only regardless of the toggle.
+  const noteMode = composerText.startsWith('/note ')
 
   const submit = (text: string): void => {
-    const prompt = text.trim()
-    if (prompt === '' || submitting) return
+    const body = text.trim()
+    if (body === '' || submitting) return
     const agentId = nextAgentId
     setSubmitting(true)
     getApi()
-      .createIssueRun(issue.id, { prompt, ...(agentId !== '' ? { agent_id: agentId } : {}) })
-      .then(() => {
-        toast.success('已发起 run')
+      .createComment(issue.id, {
+        body,
+        ...(agentId !== '' ? { agent_id: agentId } : {}),
+        ...(notifyOnly && !noteMode ? { notify: false } : {}),
+      })
+      .then((comment) => {
+        // Optimistic visibility: the POST's row lands in the timeline right
+        // away; the follow-up ui:comment frame is an id-dedupe no-op.
+        realtimeStore.upsertComment(issue.id, comment)
+        toast.success(comment.dispatch === 'none' ? '已记录' : '已发送')
         setComposerText('')
       })
       .catch((err: unknown) => {
-        toast.error(err instanceof Error ? err.message : '发起 run 失败')
+        toast.error(err instanceof Error ? err.message : '发送失败')
       })
       .finally(() => setSubmitting(false))
   }
@@ -283,6 +223,35 @@ export function IssueDetail({ issue }: IssueDetailProps) {
       .finally(() => setAutoRunToggling(false))
   }
 
+  const cancelRun = (task: Task): void => {
+    void confirm({
+      title: '取消 run？',
+      description: runBlockCancelSummary(task),
+      confirmText: '取消 run',
+      danger: true,
+    }).then((ok) => {
+      if (!ok) return
+      setCancelPendingTaskId(task.id)
+      getApi()
+        .cancelTask(task.id)
+        .then(() => toast.success('已请求取消，等待 run 结束'))
+        .catch((err: unknown) => {
+          toast.error(err instanceof ApiError ? err.message : err instanceof Error ? err.message : '取消失败')
+        })
+        .finally(() => setCancelPendingTaskId(null))
+    })
+  }
+
+  const timeline = (
+    <CommentTimeline
+      comments={comments}
+      runs={runs}
+      agentNames={agentsById}
+      onCancelRun={cancelRun}
+      cancelPendingTaskId={cancelPendingTaskId}
+    />
+  )
+
   return (
     <div className="flex min-h-0 flex-1 flex-col" data-testid="issue-detail">
       {/* Header */}
@@ -309,48 +278,119 @@ export function IssueDetail({ issue }: IssueDetailProps) {
         </IconButton>
       </div>
 
-      {/* Scrollable body */}
-      <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
-        {issue.description.trim() !== '' ? (
-          <section className="mb-4">
-            <Markdown content={issue.description} />
-          </section>
-        ) : null}
+      {/* Two columns: timeline (left) + runs sidebar (right) */}
+      <div className="flex min-h-0 flex-1">
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col border-r border-border">
+          {/* Metadata */}
+          <div className="border-b border-border px-5 py-3">
+            <dl className="divide-y divide-border">
+              <MetaRow label="Agent">
+                {defaultAgentName ?? '调度器选择'}
+                <span className="ml-2 font-mono text-xs text-fg-subtle">{issue.default_agent_id ?? ''}</span>
+              </MetaRow>
+              <MetaRow label="项目">
+                <span className="font-mono text-xs">{project?.name ?? issue.project_id}</span>
+              </MetaRow>
+              <MetaRow label="cwd">
+                <InlineCode>{issue.cwd}</InlineCode>
+              </MetaRow>
+              {(issue.context_files?.length ?? 0) > 0 ? (
+                <MetaRow label="上下文">
+                  <ul className="space-y-0.5">
+                    {issue.context_files?.map((file) => (
+                      <li key={file.path} className="flex items-center gap-2 text-xs">
+                        <IconFileText size={12} className="shrink-0 text-fg-muted" />
+                        <InlineCode className="min-w-0 truncate">{file.path}</InlineCode>
+                        <span className="shrink-0 text-fg-subtle">{formatBytes(file.size)}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </MetaRow>
+              ) : null}
+              <MetaRow label="描述">
+                {issue.description.trim() !== '' ? <Markdown content={issue.description} /> : <span className="text-fg-subtle">（无）</span>}
+              </MetaRow>
+            </dl>
+          </div>
 
-        <dl className="divide-y divide-border">
-          <MetaRow label="Agent">
-            {defaultAgentName ?? '调度器选择'}
-            <span className="ml-2 font-mono text-xs text-fg-subtle">{issue.default_agent_id ?? ''}</span>
-          </MetaRow>
-          <MetaRow label="项目">
-            <span className="font-mono text-xs">{project?.name ?? issue.project_id}</span>
-          </MetaRow>
-          <MetaRow label="cwd">
-            <InlineCode>{issue.cwd}</InlineCode>
-          </MetaRow>
-          {(issue.context_files?.length ?? 0) > 0 ? (
-            <MetaRow label="上下文">
-              <ul className="space-y-0.5">
-                {issue.context_files?.map((file) => (
-                  <li key={file.path} className="flex items-center gap-2 text-xs">
-                    <IconFileText size={12} className="shrink-0 text-fg-muted" />
-                    <InlineCode className="min-w-0 truncate">{file.path}</InlineCode>
-                    <span className="shrink-0 text-fg-subtle">{formatBytes(file.size)}</span>
-                  </li>
+          {/* Timeline */}
+          <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
+            {comments.length === 0 ? (
+              <p className="px-1 text-sm text-fg-subtle" data-testid="issue-timeline-empty">
+                {runsLoading ? '加载中…' : '还没有发言，在下方说点什么，agent 会接着推进'}
+              </p>
+            ) : (
+              timeline
+            )}
+          </div>
+
+          {/* Action bar + composer */}
+          <div className="border-t border-border px-5 py-3">
+            {actions.length > 0 ? (
+              <div className="mb-3 flex items-center gap-2">
+                {actions.map((action) => (
+                  <Button
+                    key={action.next}
+                    variant={action.variant}
+                    size="sm"
+                    loading={transitioning}
+                    disabled={transitioning}
+                    onClick={() => transition(action.next, action.label)}
+                  >
+                    {action.label}
+                  </Button>
                 ))}
-              </ul>
-            </MetaRow>
-          ) : null}
-          <MetaRow label="创建">
-            <span className="text-xs text-fg-muted">{formatAbsoluteTime(issue.created_at)}</span>
-          </MetaRow>
-          <MetaRow label="更新">
-            <span className="text-xs text-fg-muted">{formatAbsoluteTime(issue.updated_at)}</span>
-          </MetaRow>
-        </dl>
+              </div>
+            ) : null}
+            <div className="flex items-start gap-2">
+              <div className="w-44 shrink-0">
+                <Select
+                  id="issue-run-agent"
+                  aria-label="Agent"
+                  value={composerAgentId === '' ? NO_AGENT : composerAgentId}
+                  onValueChange={(v) => setComposerAgentId(agentIdFromSelect(v))}
+                  placeholder="不指定"
+                >
+                  <SelectItem value={NO_AGENT}>继承 issue（{defaultAgentName ?? '调度器选择'}）</SelectItem>
+                  {agents.map((agent) => (
+                    <SelectItem key={agent.id} value={agent.id}>
+                      {agent.name}
+                    </SelectItem>
+                  ))}
+                </Select>
+              </div>
+              <div className="min-w-0 flex-1">
+                <ChatComposer
+                  value={composerText}
+                  onValueChange={setComposerText}
+                  onSubmit={submit}
+                  disabled={submitting}
+                  placeholder="发言，agent 会接着推进"
+                  hint={
+                    noteMode ? (
+                      <span data-testid="issue-note-hint">将以 /note 发送：只记录不触发 run</span>
+                    ) : notifyOnly ? (
+                      <span data-testid="issue-note-hint">仅记录模式：发送后不触发 run</span>
+                    ) : undefined
+                  }
+                  labels={{ send: '发送', stop: '发送中' }}
+                />
+                <label className="mt-1 flex items-center gap-2 text-xs text-fg-muted">
+                  <input
+                    type="checkbox"
+                    data-testid="issue-notify-only"
+                    checked={notifyOnly}
+                    onChange={(e) => setNotifyOnly(e.target.checked)}
+                  />
+                  仅记录
+                </label>
+              </div>
+            </div>
+          </div>
+        </div>
 
-        {/* Run timeline */}
-        <section className="mt-5">
+        {/* Runs sidebar */}
+        <aside className="hidden w-72 shrink-0 overflow-y-auto px-4 py-4 md:block" data-testid="issue-runs-sidebar" aria-label="Runs">
           <div className="mb-2 flex items-center gap-2">
             <h3 className="text-xs font-medium text-fg-subtle">Runs</h3>
             <Badge variant="neutral">{runs.length}</Badge>
@@ -358,70 +398,61 @@ export function IssueDetail({ issue }: IssueDetailProps) {
             {runsLoading ? <span className="text-xs text-fg-subtle">加载中…</span> : null}
           </div>
           {runs.length === 0 && !runsLoading ? (
-            <p className="px-1 text-sm text-fg-subtle">还没有 run，在下方发起第一次 run</p>
+            <p className="text-sm text-fg-subtle">还没有 run，发言后自动发起</p>
           ) : (
             <div className="space-y-1">
-              {runs.map((task, index) => (
-                <RunRow
-                  key={task.id}
-                  index={index}
-                  task={task}
-                  expanded={expanded === task.id}
-                  onToggle={() => setExpanded(expanded === task.id ? null : task.id)}
-                />
+              {[...runs].reverse().map((task) => (
+                <RunRow key={task.id} task={task} onCancelRun={cancelRun} cancelPending={cancelPendingTaskId === task.id} />
               ))}
             </div>
           )}
-        </section>
+        </aside>
       </div>
+    </div>
+  )
+}
 
-      {/* Action bar */}
-      <div className="border-t border-border px-5 py-3">
-        {actions.length > 0 ? (
-          <div className="mb-3 flex items-center gap-2">
-            {actions.map((action) => (
-              <Button
-                key={action.next}
-                variant={action.variant}
-                size="sm"
-                loading={transitioning}
-                disabled={transitioning}
-                onClick={() => transition(action.next, action.label)}
-              >
-                {action.label}
-              </Button>
-            ))}
-          </div>
+/** Compact row in the Runs sidebar: status, duration, failure reason and a
+ * cancel affordance — transcript expansion lives in the timeline. */
+function RunRow({
+  task,
+  onCancelRun,
+  cancelPending,
+}: {
+  task: Task
+  onCancelRun: (task: Task) => void
+  cancelPending: boolean
+}) {
+  const status = taskStatusView(task)
+  const failure = failureReasonView(task)
+  const duration = runDuration(task)
+  const active =
+    (task.status === 'queued' || task.status === 'dispatched' || task.status === 'running') &&
+    !isCancelRequested(task) &&
+    !cancelPending
+  return (
+    <div className="border-b border-border py-2 last:border-b-0" data-testid={`issue-run-${task.id}`}>
+      <div className="flex items-center gap-2">
+        <StatusDot state={status.dot} label={status.label} />
+        <Badge variant={status.badge}>{status.label}</Badge>
+        <span className="min-w-0 flex-1 truncate font-mono text-xs text-fg-muted" title={task.id}>
+          run {task.id.slice(0, 8)}
+        </span>
+        <span className="shrink-0 text-xs text-fg-muted tabular-nums">{duration !== '' ? duration : formatRelativeTime(task.created_at)}</span>
+        {active ? (
+          <IconButton aria-label={`取消 run ${task.id.slice(0, 8)}`} variant="ghost" size="md" onClick={() => onCancelRun(task)}>
+            <IconX size={14} />
+          </IconButton>
         ) : null}
-        <div className="flex items-start gap-2">
-          <div className="w-44 shrink-0">
-            <Select
-              id="issue-run-agent"
-              aria-label="Agent"
-              value={composerAgentId === '' ? NO_AGENT : composerAgentId}
-              onValueChange={(v) => setComposerAgentId(agentIdFromSelect(v))}
-              placeholder="不指定"
-            >
-              <SelectItem value={NO_AGENT}>继承 issue（{defaultAgentName ?? '调度器选择'}）</SelectItem>
-              {agents.map((agent) => (
-                <SelectItem key={agent.id} value={agent.id}>
-                  {agent.name}
-                </SelectItem>
-              ))}
-            </Select>
-          </div>
-          <div className="min-w-0 flex-1">
-            <ChatComposer
-              value={composerText}
-              onValueChange={setComposerText}
-              onSubmit={submit}
-              disabled={submitting}
-              placeholder="描述这次 run 要做什么，Enter 发起"
-              labels={{ send: '发起 run', stop: '发起中' }}
-            />
-          </div>
-        </div>
       </div>
+      {failure !== null ? (
+        <div className="mt-1 flex items-start gap-2 text-xs text-fg-muted">
+          <Badge variant={failure.tone === 'danger' ? 'danger' : failure.tone === 'warning' ? 'warning' : 'accent'}>
+            {failure.label}
+          </Badge>
+          {task.error ? <span className="min-w-0 flex-1 break-words">{task.error}</span> : <span className="min-w-0 flex-1 break-words">{failure.hint}</span>}
+        </div>
+      ) : null}
     </div>
   )
 }

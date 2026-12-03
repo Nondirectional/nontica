@@ -8,6 +8,7 @@
 import type {
   Agent,
   AutoRunConfig,
+  Comment,
   Conversation,
   ConversationMessagesResponse,
   Issue,
@@ -80,16 +81,20 @@ export interface CreateIssueInput {
   context_files?: CreateTaskContextFile[]
 }
 
-/** POST /api/workspaces/{wid}/issues/{id}/runs: every field except prompt
- * inherits the issue when left empty; the project is always the issue's own
- * (sending a different project_id is a 400); context_files replaces (does
- * not merge with) the issue's. */
-export interface CreateIssueRunInput {
-  prompt: string
+/** POST /api/workspaces/{wid}/issues/{id}/comments: append one timeline
+ * entry. body is the comment text (a leading '/note ' is stripped by the
+ * server = record-only); when notify is false (or no agent is available)
+ * the comment is recorded without triggering a run; otherwise a run is
+ * queued (or coalesced into the queued run / steered into the live one). */
+export interface CreateCommentInput {
+  body: string
   agent_id?: string
   model?: string
   thinking_level?: string
-  context_files?: CreateTaskContextFile[]
+  /** false → record only, never trigger a run (「仅记录」). */
+  notify?: boolean
+  /** Unused by the composer today; reserved for threaded replies. */
+  parent_id?: string
 }
 
 export interface UpdateIssueInput {
@@ -341,24 +346,38 @@ export class HumanApi {
     })
   }
 
-  /** Start a run under an issue; the response is the queued task. The project
-   * (and therefore cwd) is always the issue's own. */
-  async createIssueRun(issueId: string, input: CreateIssueRunInput): Promise<Task> {
-    return this.request<Task>(this.wsPath(`/issues/${issueId}/runs`), {
+  /** Append one comment to the issue's timeline; 201 with the stored row.
+   * The response's dispatch field says how the server dispatched it (none =
+   * record-only). The timeline lives in the store afterwards (ui:comment
+   * frames + getIssue's comments). */
+  async createComment(issueId: string, input: CreateCommentInput): Promise<Comment> {
+    return this.request<Comment>(this.wsPath(`/issues/${issueId}/comments`), {
       method: 'POST',
       body: JSON.stringify({
-        prompt: input.prompt,
+        body: input.body,
         agent_id: input.agent_id ?? '',
         model: input.model ?? '',
         thinking_level: input.thinking_level ?? '',
-        ...(input.context_files !== undefined && input.context_files.length > 0
-          ? { context_files: input.context_files }
-          : {}),
+        notify: input.notify ?? true,
+        ...(input.parent_id !== undefined ? { parent_id: input.parent_id } : {}),
       }),
     })
   }
 
-  /** Issue plus its runs (oldest first), for the detail panel's timeline. */
+  /** The issue's comment timeline, ascending by created_at. after = only
+   * rows created strictly after that RFC3339 timestamp (pagination); the
+   * server caps limit at 500. */
+  async listComments(issueId: string, opts?: { after?: string; limit?: number }): Promise<Comment[]> {
+    const params = new URLSearchParams()
+    if (opts?.after !== undefined) params.set('after', opts.after)
+    if (opts?.limit !== undefined) params.set('limit', String(opts.limit))
+    const query = params.size > 0 ? `?${params.toString()}` : ''
+    const body = await this.request<{ comments: Comment[] }>(this.wsPath(`/issues/${issueId}/comments${query}`))
+    return body.comments
+  }
+
+  /** Issue plus its runs (oldest first) plus its comment timeline, for the
+   * detail panel. comments is absent from older servers → []. */
   async getIssue(issueId: string): Promise<IssueDetail> {
     return this.request<IssueDetail>(this.wsPath(`/issues/${issueId}`))
   }

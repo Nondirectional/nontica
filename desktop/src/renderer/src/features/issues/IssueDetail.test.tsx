@@ -1,21 +1,24 @@
-// IssueDetail component tests: run timeline, transcript expansion, the
-// follow-up composer payload (agent inheritance from the issue), and the
-// status buttons that only exist for in_review / done.
+// IssueDetail component tests (rewritten in 12-03-issue-as-thread): the
+// comment timeline (member / agent / system rows in order), the dispatch
+// receipt, the comment composer payload, the /note hint, transcript
+// expansion + the subscribe-on-expand wiring, and status / auto-run / cancel.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { ConfirmProvider, ToastProvider } from '@non/ui'
 import { IssueDetail, runDuration, runsUsageTotal } from './IssueDetail'
 import { realtimeStore } from '../../store/realtime'
-import type { Agent, Issue, Task } from '../../../../shared/protocol'
+import type { Agent, Comment, Issue, Message, Task } from '../../../../shared/protocol'
 
-const { api, toastError } = vi.hoisted(() => ({
+const { api, toastError, subscribeSpy } = vi.hoisted(() => ({
   api: {
     getIssue: vi.fn(),
-    createIssueRun: vi.fn(),
+    createComment: vi.fn(),
     updateIssue: vi.fn(),
+    cancelTask: vi.fn(),
   },
   toastError: vi.fn(),
+  subscribeSpy: vi.fn(),
 }))
 
 vi.mock('../../api/client', () => ({
@@ -29,6 +32,16 @@ vi.mock('../../api/client', () => ({
     }
   },
   getApi: () => api,
+}))
+
+// Transcript expansion goes RunBlock → requestTaskSubscribe (ws.ts channel)
+// → client.subscribe. Spy on the module function instead of the socket.
+vi.mock('../../realtime/ws', () => ({
+  requestTaskSubscribe: subscribeSpy,
+  requestRealtimeRedial: vi.fn(),
+  onTaskSubscribe: vi.fn(() => () => {}),
+  onRealtimeRedial: vi.fn(() => () => {}),
+  connectRealtime: vi.fn(),
 }))
 
 vi.mock('@non/ui', async (importOriginal) => {
@@ -59,6 +72,22 @@ const agent: Agent = {
   extensions_inherit_pi: false,
   created_at: '2026-11-28T10:00:00Z',
   updated_at: '2026-11-28T10:00:00Z',
+}
+
+function comment(partial: Partial<Comment> & { id: string }): Comment {
+  return {
+    issue_id: 'i1',
+    author_type: 'member',
+    type: 'comment',
+    body: '第一轮意见',
+    agent_id: null,
+    source_task_id: null,
+    trigger_task_id: null,
+    dispatch: 'queued',
+    parent_id: null,
+    created_at: '2026-11-28T10:00:00Z',
+    ...partial,
+  }
 }
 
 function issue(partial: Partial<Issue> = {}): Issue {
@@ -94,6 +123,8 @@ function run(partial: Partial<Task> & { id: string }): Task {
     started_at: '2026-11-28T10:01:05Z',
     completed_at: '2026-11-28T10:02:05Z',
     issue_id: 'i1',
+    trigger_comment_id: null,
+    coalesced_comment_ids: [],
     ...partial,
   }
 }
@@ -123,11 +154,48 @@ beforeEach(() => {
   cleanup()
   realtimeStore.reset()
   api.getIssue.mockReset()
-  api.getIssue.mockResolvedValue({ ...issue(), runs: [run({ id: 'r1' }), run({ id: 'r2', status: 'failed', failure_reason: 'agent_error' })] })
-  api.createIssueRun.mockReset()
-  api.createIssueRun.mockResolvedValue(run({ id: 'r3', status: 'queued' }))
+  api.getIssue.mockResolvedValue({
+    ...issue(),
+    comments: [
+      comment({ id: 'c-member', created_at: '2026-11-28T10:00:00Z' }),
+      comment({
+        id: 'c-result',
+        created_at: '2026-11-28T10:02:00Z',
+        author_type: 'agent',
+        type: 'run_result',
+        body: '改完了',
+        agent_id: 'a1',
+        source_task_id: 'r1',
+        parent_id: 'c-member',
+      }),
+      comment({
+        id: 'c-error',
+        created_at: '2026-11-28T10:03:00Z',
+        author_type: 'system',
+        type: 'run_error',
+        body: 'provider 超时',
+        source_task_id: 'r2',
+        parent_id: 'c-member',
+      }),
+      comment({
+        id: 'c-status',
+        created_at: '2026-11-28T10:04:00Z',
+        author_type: 'system',
+        type: 'status_change',
+        body: 'open → in_progress',
+      }),
+    ],
+    runs: [
+      run({ id: 'r1', trigger_comment_id: 'c-member' }),
+      run({ id: 'r2', status: 'failed', failure_reason: 'agent_error', trigger_comment_id: 'c-member' }),
+    ],
+  })
+  api.createComment.mockReset()
+  api.createComment.mockResolvedValue(comment({ id: 'c-new', dispatch: 'queued' }))
   api.updateIssue.mockReset()
   api.updateIssue.mockResolvedValue(issue({ status: 'done' }))
+  api.cancelTask.mockReset()
+  api.cancelTask.mockResolvedValue({})
 })
 
 afterEach(() => {
@@ -139,56 +207,171 @@ describe('IssueDetail', () => {
   it('falls back to the workspace agent name when the issue has no default agent', async () => {
     realtimeStore.upsertAgent({ ...agent, id: 'a-nino', name: 'Nino', system_key: 'nino' })
     renderDetail({ default_agent_id: null })
-    await screen.findByTestId('issue-run-0')
+    await screen.findByTestId('issue-run-r1')
     // Meta row + composer option both show the resolved workspace agent.
     expect(screen.getAllByText('Nino').length).toBeGreaterThanOrEqual(1)
-    expect(screen.getByText(/继承 issue（Nino）/)).toBeTruthy()
+    expect(screen.getAllByText(/继承 issue（Nino）/).length).toBeGreaterThanOrEqual(1)
   })
 
   it('shows 调度器选择 when neither a default agent nor Nino exists', async () => {
     renderDetail({ default_agent_id: null })
-    await screen.findByTestId('issue-run-0')
-    expect(screen.getByText('调度器选择')).toBeTruthy()
-    expect(screen.getByText(/继承 issue（调度器选择）/)).toBeTruthy()
+    await screen.findByTestId('issue-run-r1')
+    expect(screen.getAllByText('调度器选择').length).toBeGreaterThanOrEqual(1)
   })
 
-  it('loads the runs from GET /api/issues/:id and renders one timeline row per run', async () => {
+  it('renders the timeline rows in order: member, agent run_result, system run_error, status_change', async () => {
     renderDetail()
-    expect(api.getIssue).toHaveBeenCalledWith('i1')
-    await waitFor(() => {
-      expect(screen.getByText('Runs')).toBeTruthy()
+    const member = await screen.findByTestId('comment-row-c-member')
+    const agentRow = screen.getByTestId('comment-row-c-result')
+    const errorRow = screen.getByTestId('comment-row-c-error')
+    const statusRow = screen.getByTestId('comment-row-c-status')
+    // Oldest → newest visual order.
+    expect(member.compareDocumentPosition(agentRow) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(agentRow.compareDocumentPosition(errorRow) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(errorRow.compareDocumentPosition(statusRow) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    // Member bubble author is 我; agent bubble shows the agent name.
+    expect(within(member).getByText('我')).toBeTruthy()
+    expect(within(agentRow).getByText('coder')).toBeTruthy()
+    // run_error renders the plain-text body in an error-styled row.
+    expect(within(errorRow).getByText('provider 超时')).toBeTruthy()
+    // status_change is the centered divider with the body text.
+    expect(within(statusRow).getByText('open → in_progress')).toBeTruthy()
+  })
+
+  it('renders a run block under the member comment that triggered it', async () => {
+    renderDetail()
+    const member = await screen.findByTestId('comment-row-c-member')
+    expect(within(member).getByTestId('run-block-r1')).toBeTruthy()
+    expect(within(member).getByTestId('run-block-r2')).toBeTruthy()
+  })
+
+  it('shows the steer receipt only (no run block) for a steered member comment', async () => {
+    api.getIssue.mockResolvedValue({
+      ...issue(),
+      comments: [
+        comment({ id: 'c-trigger', created_at: '2026-11-28T10:00:00Z' }),
+        comment({ id: 'c-steer', created_at: '2026-11-28T10:01:00Z', dispatch: 'steered', body: '再紧凑一点' }),
+      ],
+      runs: [run({ id: 'r1', trigger_comment_id: 'c-trigger', status: 'running' })],
     })
-    expect(await screen.findByTestId('issue-run-0')).toBeTruthy()
-    expect(screen.getByTestId('issue-run-1')).toBeTruthy()
-    expect(screen.getByText('修复登录崩溃')).toBeTruthy()
-    // duration of r1 = 60s → "1m"
-    expect(screen.getByTestId('issue-run-0').textContent).toContain('1m · ')
+    renderDetail()
+    const steer = await screen.findByTestId('comment-row-c-steer')
+    expect(within(steer).getByTestId('comment-dispatch-c-steer').textContent).toContain('已注入运行中的 run')
+    expect(within(steer).queryByTestId('run-block-r1')).toBeNull()
+    // The run itself lives under its own trigger comment.
+    expect(within(screen.getByTestId('comment-row-c-trigger')).getByTestId('run-block-r1')).toBeTruthy()
   })
 
-  it('expands a run to show its transcript (MessageStream) and metadata', async () => {
+  it('the composer calls createComment with the typed body and the inherited agent', async () => {
     renderDetail()
-    fireEvent.click(await screen.findByTestId('issue-run-0'))
-    // transcript region for r1 is mounted (useMessages('r1') → empty list placeholder)
-    expect(screen.getAllByText('first pass').length).toBeGreaterThanOrEqual(2)
-  })
-
-  it('sends POST /runs with the prompt and the issue default agent when none is picked', async () => {
-    renderDetail()
-    await screen.findByTestId('issue-run-0')
-    const textarea = screen.getByPlaceholderText(/描述这次 run/)
-    fireEvent.change(textarea, { target: { value: '再来一次' } })
-    fireEvent.click(screen.getByRole('button', { name: '发起 run' }))
+    await screen.findByTestId('comment-row-c-member')
+    const textarea = screen.getByPlaceholderText('发言，agent 会接着推进')
+    fireEvent.change(textarea, { target: { value: '再来一轮' } })
+    fireEvent.click(screen.getByRole('button', { name: '发送' }))
     await waitFor(() => {
-      expect(api.createIssueRun).toHaveBeenCalledTimes(1)
+      expect(api.createComment).toHaveBeenCalledTimes(1)
     })
-    expect(api.createIssueRun).toHaveBeenCalledWith('i1', { prompt: '再来一次', agent_id: 'a1' })
+    expect(api.createComment).toHaveBeenCalledWith('i1', { body: '再来一轮', agent_id: 'a1' })
+    // The optimistic row lands in the timeline via the store.
+    await waitFor(() => {
+      expect(screen.getByTestId('comment-row-c-new')).toBeTruthy()
+    })
+    // A follow-up ui:comment frame with the same id is an id-dedupe no-op.
+    realtimeStore.upsertComment('i1', comment({ id: 'c-new', body: '再来一轮' }))
+    expect(screen.getAllByTestId('comment-row-c-new')).toHaveLength(1)
   })
 
   it('does not send when the composer is empty', async () => {
     renderDetail()
-    await screen.findByTestId('issue-run-0')
-    fireEvent.click(screen.getByRole('button', { name: '发起 run' }))
-    expect(api.createIssueRun).not.toHaveBeenCalled()
+    await screen.findByTestId('comment-row-c-member')
+    fireEvent.click(screen.getByRole('button', { name: '发送' }))
+    expect(api.createComment).not.toHaveBeenCalled()
+  })
+
+  it('/note prefix shows the record-only hint and the body is sent as typed', async () => {
+    renderDetail()
+    await screen.findByTestId('comment-row-c-member')
+    const textarea = screen.getByPlaceholderText('发言，agent 会接着推进')
+    fireEvent.change(textarea, { target: { value: '/note 只记录不改代码' } })
+    expect(screen.getByTestId('issue-note-hint').textContent).toContain('只记录不触发 run')
+    fireEvent.click(screen.getByRole('button', { name: '发送' }))
+    await waitFor(() => {
+      // As typed — the server strips the prefix; /note implies record-only so
+      // no notify:false needs to be sent.
+      expect(api.createComment).toHaveBeenCalledWith('i1', { body: '/note 只记录不改代码', agent_id: 'a1' })
+    })
+  })
+
+  it('the 仅记录 toggle sets notify:false', async () => {
+    renderDetail()
+    await screen.findByTestId('comment-row-c-member')
+    fireEvent.click(screen.getByTestId('issue-notify-only'))
+    const textarea = screen.getByPlaceholderText('发言，agent 会接着推进')
+    fireEvent.change(textarea, { target: { value: '记一下' } })
+    fireEvent.click(screen.getByRole('button', { name: '发送' }))
+    await waitFor(() => {
+      expect(api.createComment).toHaveBeenCalledWith('i1', {
+        body: '记一下',
+        agent_id: 'a1',
+        notify: false,
+      })
+    })
+  })
+
+  it('expanding a run transcript subscribes to that task (wiring: RunBlock → ws channel → subscribe)', async () => {
+    renderDetail()
+    const member = await screen.findByTestId('comment-row-c-member')
+    fireEvent.click(within(member).getByTestId('run-block-toggle-r1'))
+    expect(subscribeSpy).toHaveBeenCalledWith('r1')
+    // The transcript region mounted for r1.
+    expect(screen.getByTestId('run-block-transcript-r1')).toBeTruthy()
+  })
+
+  it('expanding a run shows its transcript (messages from the store)', async () => {
+    realtimeStore.appendMessages('r1', [
+      {
+        id: 'm1',
+        task_id: 'r1',
+        seq: 1,
+        type: 'text',
+        content: '第一轮输出',
+        created_at: '2026-11-28T10:01:30Z',
+      } satisfies Message,
+    ])
+    renderDetail()
+    const member = await screen.findByTestId('comment-row-c-member')
+    fireEvent.click(within(member).getByTestId('run-block-toggle-r1'))
+    expect(screen.getByTestId('run-block-transcript-r1').textContent).toContain('第一轮输出')
+  })
+
+  it('cancel flows through confirm → cancelTask for an active run', async () => {
+    api.getIssue.mockResolvedValue({
+      ...issue(),
+      comments: [comment({ id: 'c-member', created_at: '2026-11-28T10:00:00Z' })],
+      runs: [run({ id: 'r-active', status: 'running', trigger_comment_id: 'c-member' })],
+    })
+    renderDetail()
+    const sidebar = await screen.findByTestId('issue-runs-sidebar')
+    // The sidebar row cancel (the timeline RunBlock has its own button too).
+    fireEvent.click(within(sidebar).getByRole('button', { name: '取消 run r-active' }))
+    const dialog = await screen.findByRole('dialog')
+    fireEvent.click(within(dialog).getByRole('button', { name: '取消 run' }))
+    await waitFor(() => {
+      expect(api.cancelTask).toHaveBeenCalledWith('r-active')
+    })
+  })
+
+  it('sidebar lists every run newest first with status and duration', async () => {
+    renderDetail()
+    const sidebar = await screen.findByTestId('issue-runs-sidebar')
+    expect(within(sidebar).getByTestId('issue-run-r1')).toBeTruthy()
+    expect(within(sidebar).getByTestId('issue-run-r2')).toBeTruthy()
+    // r1 duration = 60s → "1m".
+    expect(within(sidebar).getByTestId('issue-run-r1').textContent).toContain('1m')
+    // Newest first: the r2 row (text "run r2") precedes the r1 row ("run r1").
+    const text = sidebar.textContent ?? ''
+    expect(text.indexOf('run r2')).toBeGreaterThan(-1)
+    expect(text.indexOf('run r2')).toBeLessThan(text.indexOf('run r1'))
   })
 
   it('in_review shows 验收通过 / 打回; done shows 重新打开; in_progress shows 还回队列; open shows none', async () => {
@@ -199,7 +382,7 @@ describe('IssueDetail', () => {
         </ConfirmProvider>
       </ToastProvider>,
     )
-    await screen.findByTestId('issue-run-0')
+    await screen.findByTestId('issue-detail')
     expect(screen.queryByRole('button', { name: '验收通过' })).toBeNull()
     expect(screen.queryByRole('button', { name: '打回' })).toBeNull()
     expect(screen.getByRole('button', { name: '还回队列' })).toBeTruthy()
@@ -211,7 +394,7 @@ describe('IssueDetail', () => {
         </ConfirmProvider>
       </ToastProvider>,
     )
-    await screen.findByTestId('issue-run-0')
+    await screen.findByTestId('issue-detail')
     expect(screen.getByRole('button', { name: '验收通过' })).toBeTruthy()
     expect(screen.getByRole('button', { name: '打回' })).toBeTruthy()
     cleanup()
@@ -222,7 +405,7 @@ describe('IssueDetail', () => {
         </ConfirmProvider>
       </ToastProvider>,
     )
-    await screen.findByTestId('issue-run-0')
+    await screen.findByTestId('issue-detail')
     expect(screen.getByRole('button', { name: '重新打开' })).toBeTruthy()
     expect(screen.queryByRole('button', { name: '验收通过' })).toBeNull()
     cleanup()
@@ -233,7 +416,7 @@ describe('IssueDetail', () => {
         </ConfirmProvider>
       </ToastProvider>,
     )
-    await screen.findByTestId('issue-run-0')
+    await screen.findByTestId('issue-detail')
     expect(screen.queryByRole('button', { name: '验收通过' })).toBeNull()
     expect(screen.queryByRole('button', { name: '打回' })).toBeNull()
     expect(screen.queryByRole('button', { name: '重新打开' })).toBeNull()
@@ -241,7 +424,7 @@ describe('IssueDetail', () => {
 
   it('验收通过 confirms then PATCHes status=done', async () => {
     renderDetail({ status: 'in_review' })
-    await screen.findByTestId('issue-run-0')
+    await screen.findByTestId('issue-detail')
     fireEvent.click(screen.getByRole('button', { name: '验收通过' }))
     const dialog = await screen.findByRole('dialog')
     fireEvent.click(within(dialog).getByRole('button', { name: '验收通过' }))
@@ -252,7 +435,7 @@ describe('IssueDetail', () => {
 
   it('the header 自动推进 switch PATCHes {auto_run} and updates only via the store', async () => {
     renderDetail({ auto_run: false })
-    await screen.findByTestId('issue-run-0')
+    await screen.findByTestId('issue-detail')
     const toggle = screen.getByRole('switch', { name: '自动推进' })
     expect(toggle.getAttribute('aria-checked')).toBe('false')
     fireEvent.click(toggle)
@@ -265,16 +448,16 @@ describe('IssueDetail', () => {
   it('an auto-run toggle failure surfaces the error message', async () => {
     api.updateIssue.mockRejectedValue(new Error('数据库忙'))
     renderDetail({ auto_run: true })
-    await screen.findByTestId('issue-run-0')
+    await screen.findByTestId('issue-detail')
     fireEvent.click(screen.getByRole('switch', { name: '自动推进' }))
     await waitFor(() => {
       expect(toastError).toHaveBeenCalledWith('数据库忙')
     })
   })
 
-  it('reloads the run list when a task frame arrives (tasks revision bump)', async () => {
+  it('reloads when a task frame arrives (tasks revision bump)', async () => {
     renderDetail()
-    await screen.findByTestId('issue-run-0')
+    await screen.findByTestId('comment-row-c-member')
     const before = api.getIssue.mock.calls.length
     realtimeStore.upsertTask(run({ id: 'r9', status: 'running' }))
     await waitFor(() => {
