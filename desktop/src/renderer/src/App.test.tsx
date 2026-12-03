@@ -1,19 +1,15 @@
-// App shell integration test: the "task list → detail pane" wiring.
-//
-// Regression for the bug where clicking a row updated the store but the
-// right-hand pane stayed on the empty state: App read
-// `realtimeStore.getSelectedTaskId()` directly (a one-time, non-reactive
-// read) instead of subscribing through useSyncExternalStore, so the
-// selection never triggered a re-render. No test covered list → detail
-// before, which is why 200+ green tests missed it.
+// App shell integration test: rail navigation, workspace bootstrapping and
+// the cold-start / redial wiring. The dedicated tasks view is gone
+// (12-03-remove-tasks-view); run details now live in the issue timeline's
+// RunBlocks, so the old list → detail cases were removed with it.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { ConfirmProvider, ToastProvider, TooltipProvider } from '@non/ui'
 import App from './App'
 import { getApi } from './api/client'
 import { realtimeStore } from './store/realtime'
-import type { Agent, Message, Runtime, Task } from '../../shared/protocol'
+import type { Agent, Runtime, Task } from '../../shared/protocol'
 
 // Hoisted mock surface: the preload bridge (window.nontica) and the WS
 // client. App must render without a real Electron main process.
@@ -142,24 +138,6 @@ const agent: Agent = {
   updated_at: '2026-11-26T10:00:00Z',
 }
 
-function task(id: string, prompt: string): Task {
-  return {
-    id,
-    agent_id: 'a1',
-    workspace_id: WID,
-    project_id: 'p1',
-    source: 'api',
-    archived: false,
-    status: 'queued',
-    priority: 0,
-    prompt,
-    cwd: '/tmp',
-    attempt: 1,
-    max_attempts: 3,
-    created_at: '2026-11-26T10:00:00Z',
-  }
-}
-
 /** A workspace row + selection: the app gates the canvas on a workspace. */
 function seedWorkspace(): void {
   realtimeStore.upsertWorkspace({
@@ -199,122 +177,39 @@ function renderApp(): void {
   )
 }
 
-describe('App list → detail wiring', () => {
-  it('shows the empty state before a task is selected', () => {
-    renderApp()
-    expect(screen.getByText('选择一个任务查看详情')).toBeInTheDocument()
-  })
-
-  it('renders the detail pane for the clicked task (reactive selection)', () => {
-    snapshot({ tasks: [task('task-aaaa-1111', 'first prompt'), task('task-bbbb-2222', 'second prompt')], runtimes: [runtime], agents: [agent] })
-    renderApp()
-
-    // Nothing is selected yet; the pane must still show the empty state.
-    expect(screen.getByText('选择一个任务查看详情')).toBeInTheDocument()
-    expect(screen.queryByText('消息流')).not.toBeInTheDocument()
-
-    fireEvent.click(screen.getByText('second prompt'))
-    expect(screen.queryByText('选择一个任务查看详情')).not.toBeInTheDocument()
-    // The detail pane is the region holding the 消息流 heading; the row in
-    // the list also carries the prompt text, so scope the lookup to it.
-    const detail = screen.getByText('消息流').closest('div.flex-1') as HTMLElement
-    expect(detail).toBeInTheDocument()
-    expect(within(detail).getByText('second prompt')).toBeInTheDocument()
-    expect(within(detail).queryByText('first prompt')).not.toBeInTheDocument()
-
-    // Switching to another row swaps the detail.
-    fireEvent.click(screen.getByText('first prompt'))
-    const detailAfter = screen.getByText('消息流').closest('div.flex-1') as HTMLElement
-    expect(within(detailAfter).getByText('first prompt')).toBeInTheDocument()
-    expect(within(detailAfter).queryByText('second prompt')).not.toBeInTheDocument()
-  })
-
-  it('shows the user bubble followed by the assistant turn in the message stream', () => {
-    const userMessage: Message = {
-      id: 'msg-u1',
-      task_id: 'task-cccc-3333',
-      seq: 1,
-      type: 'user',
-      content: '帮我检查登录流程',
-      created_at: '2026-11-26T10:01:00Z',
-    }
-    const textMessage: Message = {
-      id: 'msg-t1',
-      task_id: 'task-cccc-3333',
-      seq: 2,
-      type: 'text',
-      content: '好的，我来检查。',
-      created_at: '2026-11-26T10:01:05Z',
-    }
-    snapshot({ tasks: [task('task-cccc-3333', 'check login')], runtimes: [runtime], agents: [agent] })
-    realtimeStore.appendMessages('task-cccc-3333', [userMessage, textMessage])
-    renderApp()
-
-    fireEvent.click(screen.getByText('check login'))
-    const detail = screen.getByText('消息流').closest('div.flex-1') as HTMLElement
-    expect(within(detail).getByTestId('user-bubble')).toHaveTextContent('帮我检查登录流程')
-    const userRow = within(detail).getByTestId('user-bubble').closest('[data-turn="user"]')
-    expect(userRow).not.toBeNull()
-    const assistantTurns = within(detail).getAllByText('好的，我来检查。')
-    expect(assistantTurns.length).toBeGreaterThanOrEqual(1)
-  })
-})
-
 describe('App view switch (11-28-desktop-agent-settings)', () => {
-  it('switches to the Agents page and back without losing the selected task', () => {
-    snapshot({
-      tasks: [task('task-aaaa-1111', 'first prompt'), task('task-bbbb-2222', 'second prompt')],
-      runtimes: [runtime],
-      agents: [{ ...agent, id: 'ag-x', name: 'reviewer' }],
-    })
+  it('switches to the Agents page and back to the default Issues canvas', () => {
+    snapshot({ runtimes: [runtime], agents: [{ ...agent, id: 'ag-x', name: 'reviewer' }] })
     renderApp()
-    fireEvent.click(screen.getByText('second prompt'))
-    expect(screen.getByText('消息流')).toBeInTheDocument()
+    // 12-03-remove-tasks-view: 'issues' is the default view.
+    expect(realtimeStore.getView()).toBe('issues')
+    expect(screen.getByText('选择一个 issue 查看详情')).toBeInTheDocument()
 
-    // Rail items are role="tab"; the Agents page replaces the sidebar + detail pair.
+    // Rail items are role="tab"; the Agents page replaces the issue canvas.
     fireEvent.click(screen.getByRole('tab', { name: 'Agents' }))
-    expect(screen.queryByText('消息流')).not.toBeInTheDocument()
+    expect(screen.queryByText('选择一个 issue 查看详情')).not.toBeInTheDocument()
     const tabs = screen.getAllByRole('tab')
     expect(tabs.find((t) => t.textContent === 'Agents')?.getAttribute('aria-selected')).toBe('true')
     expect(screen.getByRole('row', { name: /reviewer/ })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '新建 agent' })).toBeInTheDocument()
 
-    // Back to tasks: the previously selected task is still the detail pane.
-    fireEvent.click(screen.getByRole('tab', { name: '任务' }))
-    expect(screen.getByText('消息流')).toBeInTheDocument()
-    const detail = screen.getByText('消息流').closest('div.flex-1') as HTMLElement
-    expect(within(detail).getByText('second prompt')).toBeInTheDocument()
+    // Back to Issues: the empty detail state again.
+    fireEvent.click(screen.getByRole('tab', { name: 'Issues' }))
+    expect(screen.getByText('选择一个 issue 查看详情')).toBeInTheDocument()
   })
 })
 
 describe('App shell (11-29-desktop-ui-layout)', () => {
-  it('renders rail + toolbar + canvas and keeps the selected task when the list is folded', () => {
-    snapshot({
-      tasks: [task('task-aaaa-1111', 'first prompt'), task('task-bbbb-2222', 'second prompt')],
-      runtimes: [runtime],
-      agents: [agent],
-    })
+  it('renders rail + toolbar + canvas with the Issues canvas as the default view', () => {
+    snapshot({ runtimes: [runtime], agents: [agent] })
     renderApp()
     expect(screen.getByRole('navigation', { name: '主导航' })).toBeInTheDocument()
     expect(screen.getByRole('toolbar', { name: '窗口工具栏' })).toBeInTheDocument()
     expect(screen.getByTestId('content-region')).toBeInTheDocument()
+    // 12-03-remove-tasks-view: the rail has no 任务 tab; Issues is first.
     expect(screen.getByTestId('sidebar-panel')).not.toHaveAttribute('aria-hidden')
-
-    fireEvent.click(screen.getByText('second prompt'))
-    expect(screen.getByText('消息流')).toBeInTheDocument()
-
-    // Fold the list: the detail stays, the collapsed bar offers "unfold".
-    fireEvent.click(screen.getByRole('button', { name: '折叠列表' }))
-    expect(screen.getByTestId('sidebar-panel')).toHaveAttribute('aria-hidden', 'true')
-    expect(screen.getByText('消息流')).toBeInTheDocument()
-    // The folded list stays mounted (inert + aria-hidden); the role query must
-    // no longer see the list row while the detail pane is still exposed.
-    expect(within(screen.getByTestId('sidebar-panel')).queryByRole('button')).toBeNull()
-    expect(screen.getByRole('button', { name: '展开列表' })).toBeInTheDocument()
-
-    fireEvent.click(screen.getByRole('button', { name: '展开列表' }))
-    expect(screen.getByTestId('sidebar-panel')).not.toHaveAttribute('aria-hidden')
-    expect(within(screen.getByTestId('sidebar-panel')).getByText('second prompt')).toBeInTheDocument()
+    expect(within(screen.getByTestId('sidebar-panel')).getByText('Issues')).toBeInTheDocument()
+    expect(screen.getByText('选择一个 issue 查看详情')).toBeInTheDocument()
   })
 
   it('exposes the global entry points on the rail', () => {
@@ -322,12 +217,10 @@ describe('App shell (11-29-desktop-ui-layout)', () => {
     expect(screen.getByRole('button', { name: '连接设置' })).toBeInTheDocument()
     // "日志" exists twice on purpose: rail icon button + toolbar text button.
     expect(screen.getAllByRole('button', { name: '日志' }).length).toBe(2)
-    // "新建任务": panel header icon; with no tasks the empty state adds a text one.
-    expect(screen.getAllByRole('button', { name: '新建任务' }).length).toBe(2)
     // Rail tabs are vertical and carry the four views (workspace switcher in
-    // the toolbar, 项目 page between Issues and Agents).
+    // the toolbar, 项目 page between 对话 and Agents). AC1: no 任务 tab.
     const tablist = screen.getByRole('tablist', { name: '主导航' })
-    expect(within(tablist).getAllByRole('tab').map((t) => t.textContent)).toEqual(['任务', 'Issues', '对话', '项目', 'Agents'])
+    expect(within(tablist).getAllByRole('tab').map((t) => t.textContent)).toEqual(['Issues', '对话', '项目', 'Agents'])
     expect(screen.getByRole('button', { name: '切换 workspace' })).toBeInTheDocument()
   })
 })
@@ -730,96 +623,5 @@ describe('App cold start with a valid persisted selection (12-01-cold-start-pers
     redialSpies.handler?.()
     expect(client.retarget).toHaveBeenCalledTimes(1)
     expect(client.retarget).toHaveBeenLastCalledWith('ws://127.0.0.1:18080/api/workspaces/' + WID + '/ws')
-  })
-})
-
-describe('App selection → subscribe replay wiring (11-30-fix-task-detail-message-replay)', () => {
-  it('calls client.subscribe(id, lastSeq) when a task is selected, and nothing when deselected', async () => {
-    snapshot({
-      tasks: [task('some-id', 'replay me')],
-      runtimes: [runtime],
-      agents: [agent],
-    })
-    renderApp()
-    // Nothing selected yet: the effect must not have fired for the initial null.
-    const client = await vi.waitFor(() => {
-      const c = connectSpies.connectRealtime.mock.results.find((r) => r.type === 'return')?.value
-      if (c == null) throw new Error('connectRealtime has not been called yet')
-      return c
-    })
-    const subscribe = vi.mocked(client.subscribe)
-    expect(subscribe).not.toHaveBeenCalled()
-
-    // Selecting a task replays its transcript; the store has no cached rows,
-    // so lastSeq is 0 → full replay (after_seq 0).
-    act(() => {
-      realtimeStore.selectTask('some-id')
-    })
-    expect(subscribe).toHaveBeenCalledWith('some-id', 0)
-
-    // Deselecting sends nothing (ui:subscribe is a stateless one-shot replay
-    // server-side; there is nothing to unsubscribe).
-    subscribe.mockClear()
-    act(() => {
-      realtimeStore.selectTask(null)
-    })
-    expect(subscribe).not.toHaveBeenCalled()
-  })
-})
-
-describe('App archive wiring (12-02-archive-bulk, AC9)', () => {
-  it('archiving the selected row empties the detail pane once the archived frame lands', async () => {
-    snapshot({
-      tasks: [task('task-aaaa-1111', 'first prompt'), { ...task('task-bbbb-2222', 'second prompt'), status: 'completed' }],
-      runtimes: [runtime],
-      agents: [agent],
-    })
-    renderApp()
-    // A terminal row shows a cancel confirm; fire it through the store API
-    // the way the real bulk loop does (archiveTask → DELETE 204).
-    act(() => {
-      realtimeStore.selectTask('task-bbbb-2222')
-    })
-    expect(screen.getByText('消息流')).toBeInTheDocument()
-
-    // The bulk loop's DELETE succeeds against the stubbed fetch…
-    fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = String(input)
-      if (init?.method === 'DELETE' && url.endsWith('/api/workspaces/' + WID + '/tasks/task-bbbb-2222')) {
-        return new Response(null, { status: 204 })
-      }
-      return new Response(JSON.stringify({ workspaces: [] }), { status: 200 })
-    })
-    await act(async () => {
-      await getApi().archiveTask('task-bbbb-2222')
-    })
-    expect(fetchMock.mock.calls.some(([u, i]) => String(u).endsWith('/tasks/task-bbbb-2222') && (i as RequestInit | undefined)?.method === 'DELETE')).toBe(true)
-
-    // …then the server's archived ui:task frame lands (ws.ts routes it to
-    // removeTaskFromList): the row disappears and the selection clears, so
-    // the detail pane falls back to the empty state (AC9, D8).
-    act(() => {
-      realtimeStore.removeTaskFromList('task-bbbb-2222')
-    })
-    expect(screen.getByText('选择一个任务查看详情')).toBeInTheDocument()
-    expect(screen.queryByText('消息流')).toBeNull()
-  })
-
-  it('archiving a NON-selected row keeps the detail pane (AC9)', () => {
-    snapshot({
-      tasks: [{ ...task('task-aaaa-1111', 'first prompt'), status: 'completed' }, { ...task('task-bbbb-2222', 'second prompt'), status: 'completed' }],
-      runtimes: [runtime],
-      agents: [agent],
-    })
-    renderApp()
-    act(() => {
-      realtimeStore.selectTask('task-aaaa-1111')
-    })
-    expect(screen.getByText('消息流')).toBeInTheDocument()
-    act(() => {
-      realtimeStore.removeTaskFromList('task-bbbb-2222')
-    })
-    expect(screen.getByText('消息流')).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: /first prompt/ })).toBeInTheDocument()
   })
 })

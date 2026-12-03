@@ -42,7 +42,7 @@ export function matchIssueFilter(issue: Pick<Issue, 'status'>, filter: IssueFilt
 }
 
 // NO_AGENT / agentIdFromSelect / agentIdToSelect moved to features/agent-select.ts
-// (shared with NewTaskDialog since 11-29-workspace-default-agent).
+// (shared by NewIssueDialog and the IssueDetail composer since 11-29-workspace-default-agent).
 export { NO_AGENT, agentIdFromSelect, agentIdToSelect } from '../agent-select'
 
 export const ISSUE_FILTER_OPTIONS: { value: IssueFilter; label: string }[] = [

@@ -170,26 +170,61 @@ describe('CommentTimeline (render)', () => {
     expect(within(screen.getByTestId('comment-row-c-trigger')).getByTestId('run-block-r-main')).toBeTruthy()
   })
 
-  it('renders the status_change row as a centered divider and the run link opens the Tasks view', () => {
+  it('renders the status_change row as a centered divider and the run link expands the RunBlock in place', () => {
     const comments = [
       comment({ id: 'c-status', author_type: 'system', type: 'status_change', body: 'open → in_progress' }),
+      comment({ id: 'c-trigger', created_at: '2026-11-28T10:00:30Z' }),
       comment({
         id: 'c-result',
+        created_at: '2026-11-28T10:02:00Z',
         author_type: 'agent',
         type: 'run_result',
         body: 'done',
         agent_id: 'a1',
         source_task_id: 'r1',
         dispatch: 'none',
+        parent_id: 'c-trigger',
       }),
     ]
-    const runs = [run({ id: 'r1' })]
-    render(<CommentTimeline comments={comments} runs={runs} agentNames={agentNames} />)
+    const runs = [run({ id: 'r1', trigger_comment_id: 'c-trigger' })]
+    const onExpandRun = vi.fn()
+    render(
+      <CommentTimeline
+        comments={comments}
+        runs={runs}
+        agentNames={agentNames}
+        expandedRunId={null}
+        onExpandRun={onExpandRun}
+      />,
+    )
     expect(screen.getByTestId('comment-row-c-status').textContent).toContain('open → in_progress')
+    // Collapsed by default: no transcript.
+    expect(screen.queryByTestId('run-block-transcript-r1')).toBeNull()
+    // 12-03-remove-tasks-view: the run link asks the parent to expand the
+    // matching RunBlock in the timeline instead of switching to the removed
+    // Tasks view.
     fireEvent.click(screen.getByTestId('comment-run-link-c-result'))
-    // openRun: the Tasks view with the run selected.
-    expect(realtimeStore.getSelectedTaskId()).toBe('r1')
-    expect(realtimeStore.getView()).toBe('tasks')
+    expect(onExpandRun).toHaveBeenCalledWith('r1')
+
+    // With the expansion applied (controlled), the transcript appears.
+    cleanup()
+    render(
+      <CommentTimeline
+        comments={comments}
+        runs={runs}
+        agentNames={agentNames}
+        expandedRunId="r1"
+        onExpandRun={onExpandRun}
+      />,
+    )
+    expect(screen.getByTestId('run-block-transcript-r1')).toBeTruthy()
+    // Clicking the same run link again asks the parent to collapse (toggle).
+    fireEvent.click(screen.getByTestId('comment-run-link-c-result'))
+    expect(onExpandRun).toHaveBeenLastCalledWith(null)
+    // The RunBlock header toggle follows the same contract: false → collapse
+    // this run (null), never another id.
+    fireEvent.click(screen.getByTestId('run-block-toggle-r1'))
+    expect(onExpandRun).toHaveBeenLastCalledWith(null)
   })
 
   it('falls back to the raw agent id (then "agent") when the name is unknown', () => {

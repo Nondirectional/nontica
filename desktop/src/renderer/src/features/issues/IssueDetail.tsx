@@ -94,6 +94,10 @@ export function IssueDetail({ issue }: IssueDetailProps) {
   const [transitioning, setTransitioning] = useState(false)
   const [autoRunToggling, setAutoRunToggling] = useState(false)
   const [cancelPendingTaskId, setCancelPendingTaskId] = useState<string | null>(null)
+  // The run whose RunBlock is expanded in the timeline (run links and the
+  // Runs sidebar expand it in place — the run detail lives only here since
+  // 12-03-remove-tasks-view). Reset on issue switch below.
+  const [expandedRunId, setExpandedRunId] = useState<string | null>(null)
 
   // Latest-wins: every request gets a sequence number; a response only lands
   // if it is still the newest request AND the user has not moved to another
@@ -143,9 +147,13 @@ export function IssueDetail({ issue }: IssueDetailProps) {
     loadIssue()
   }, [loadIssue, tasksRev])
 
+  // IssuesPage mounts the detail with key={issue.id}, so this remount-safe
+  // reset is a defensive duplicate: it only matters if a caller ever renders
+  // IssueDetail without the key.
   useEffect(() => {
     setComposerText('')
     setNotifyOnly(false)
+    setExpandedRunId(null)
   }, [issue.id])
 
   const agentsById = useMemo(() => new Map(agents.map((a) => [a.id, a.name])), [agents])
@@ -249,6 +257,8 @@ export function IssueDetail({ issue }: IssueDetailProps) {
       agentNames={agentsById}
       onCancelRun={cancelRun}
       cancelPendingTaskId={cancelPendingTaskId}
+      expandedRunId={expandedRunId}
+      onExpandRun={setExpandedRunId}
     />
   )
 
@@ -402,7 +412,14 @@ export function IssueDetail({ issue }: IssueDetailProps) {
           ) : (
             <div className="space-y-1">
               {[...runs].reverse().map((task) => (
-                <RunRow key={task.id} task={task} onCancelRun={cancelRun} cancelPending={cancelPendingTaskId === task.id} />
+                <RunRow
+                  key={task.id}
+                  task={task}
+                  onCancelRun={cancelRun}
+                  cancelPending={cancelPendingTaskId === task.id}
+                  onExpand={() => setExpandedRunId(expandedRunId === task.id ? null : task.id)}
+                  expanded={expandedRunId === task.id}
+                />
               ))}
             </div>
           )}
@@ -413,15 +430,21 @@ export function IssueDetail({ issue }: IssueDetailProps) {
 }
 
 /** Compact row in the Runs sidebar: status, duration, failure reason and a
- * cancel affordance — transcript expansion lives in the timeline. */
+ * cancel affordance. Clicking the row expands the matching RunBlock in the
+ * timeline (the single run-detail entry since 12-03-remove-tasks-view); the
+ * cancel affordance swallows the click so it does not expand. */
 function RunRow({
   task,
   onCancelRun,
   cancelPending,
+  onExpand,
+  expanded,
 }: {
   task: Task
   onCancelRun: (task: Task) => void
   cancelPending: boolean
+  onExpand: () => void
+  expanded: boolean
 }) {
   const status = taskStatusView(task)
   const failure = failureReasonView(task)
@@ -431,7 +454,21 @@ function RunRow({
     !isCancelRequested(task) &&
     !cancelPending
   return (
-    <div className="border-b border-border py-2 last:border-b-0" data-testid={`issue-run-${task.id}`}>
+    <div
+      className="cursor-pointer border-b border-border py-2 last:border-b-0 hover:bg-accent-soft/40"
+      data-testid={`issue-run-${task.id}`}
+      role="button"
+      tabIndex={0}
+      aria-expanded={expanded}
+      title={`展开 / 折叠 run ${task.id.slice(0, 8)} 的详情`}
+      onClick={onExpand}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault()
+          onExpand()
+        }
+      }}
+    >
       <div className="flex items-center gap-2">
         <StatusDot state={status.dot} label={status.label} />
         <Badge variant={status.badge}>{status.label}</Badge>
@@ -440,7 +477,16 @@ function RunRow({
         </span>
         <span className="shrink-0 text-xs text-fg-muted tabular-nums">{duration !== '' ? duration : formatRelativeTime(task.created_at)}</span>
         {active ? (
-          <IconButton aria-label={`取消 run ${task.id.slice(0, 8)}`} variant="ghost" size="md" onClick={() => onCancelRun(task)}>
+          <IconButton
+            aria-label={`取消 run ${task.id.slice(0, 8)}`}
+            variant="ghost"
+            size="md"
+            onClick={(e) => {
+              // The row itself is the expand toggle; a cancel click must not expand it.
+              e.stopPropagation()
+              onCancelRun(task)
+            }}
+          >
             <IconX size={14} />
           </IconButton>
         ) : null}

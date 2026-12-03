@@ -1,10 +1,12 @@
 // RunBlock tests (12-03-issue-as-thread): status badge, wall-clock
 // duration, failure reason row, expand → transcript (with the
 // requestTaskSubscribe wiring) and the cancel affordance for active runs.
+// 12-03-remove-tasks-view added the expanded detail section cases: usage
+// table, attempt chain + retry origin, model / thinking / cwd / work dir.
 
 import type { ReactElement } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { RunBlock, runBlockCancelSummary, runBlockDuration } from './RunBlock'
 import { realtimeStore } from '../../store/realtime'
 import type { Task } from '../../../../shared/protocol'
@@ -143,14 +145,88 @@ describe('RunBlock (render)', () => {
     expect(onCancel).toHaveBeenCalledWith(expect.objectContaining({ id: 'r-a' }))
   })
 
-  it('compact mode hides the expand toggle and transcript', async () => {
-    const task = run({ id: 'r-c' })
-    render(<RunBlock task={task} compact />)
-    expect(screen.queryByTestId('run-block-toggle-r-c')).toBeNull()
-    // Even after re-render cycles there is no transcript region.
-    await waitFor(() => {
-      expect(screen.queryByTestId('run-block-transcript-r-c')).toBeNull()
-    })
-    expect(subscribeSpy).not.toHaveBeenCalled()
+})
+
+describe('RunBlock expanded details (12-03-remove-tasks-view, AC4)', () => {
+  const expand = (task: Task): void => {
+    render(<RunBlock task={task} />)
+    fireEvent.click(screen.getByTestId(`run-block-toggle-${task.id}`))
+  }
+
+  it('renders model / thinking / cwd / work dir metadata with the agent-default fallbacks', () => {
+    expand(run({ id: 'r-meta', model: 'magpie/auto/deepseek-v4.1-flash', thinking_level: 'high', work_dir: '/repo/.runs/w1' }))
+    const details = screen.getByTestId('run-block-details-r-meta')
+    expect(details.textContent).toContain('magpie/auto/deepseek-v4.1-flash')
+    expect(details.textContent).toContain('thinking: high')
+    expect(details.textContent).toContain('/repo')
+    expect(details.textContent).toContain('/repo/.runs/w1')
+  })
+
+  it('falls back to 「agent 默认」 and 「—」 when model / work_dir are unset', () => {
+    expand(run({ id: 'r-default' }))
+    const details = screen.getByTestId('run-block-details-r-default')
+    expect(details.textContent).toContain('agent 默认')
+    expect(details.textContent).toContain('—')
+    expect(details.textContent).not.toContain('thinking:')
+  })
+
+  it('shows the attempt row only when attempt > 1, with the retry origin for parent_task_id', () => {
+    // attempt 1: no attempt row at all.
+    expand(run({ id: 'r-first' }))
+    expect(screen.getByTestId('run-block-details-r-first').textContent).not.toContain('尝试')
+    cleanup()
+    // attempt 3 without a parent: counts only.
+    expand(run({ id: 'r-retry', attempt: 3, max_attempts: 5 }))
+    const retry = screen.getByTestId('run-block-details-r-retry')
+    expect(retry.textContent).toContain('尝试')
+    expect(retry.textContent).toContain('3 / 5')
+    expect(retry.textContent).not.toContain('重试自')
+    cleanup()
+    // attempt 2 with a parent: 「重试自 <id8>」.
+    expand(run({ id: 'r-child', attempt: 2, parent_task_id: 'abcdef12-3333-4333-8333-333333333333' }))
+    const child = screen.getByTestId('run-block-details-r-child')
+    expect(child.textContent).toContain('2 / 3')
+    expect(child.textContent).toContain('重试自 abcdef12')
+  })
+
+  it('renders the usage table only when result.usage parses to rows, with a total row for several models', () => {
+    const usage = [
+      { model: 'm-a', input: 1200, output: 300, cache_read: 0, cache_write: 0 },
+      { model: 'm-b', input: 40, output: 960000, cache_read: 500, cache_write: 25 },
+    ]
+    expand(run({ id: 'r-usage', result: { output: 'ok', usage } }))
+    const details = screen.getByTestId('run-block-details-r-usage')
+    expect(details.textContent).toContain('用量')
+    // Per-model rows with formatted token counts.
+    expect(details.textContent).toContain('m-a')
+    expect(details.textContent).toContain('1.2k')
+    // 960000 → k >= 100 rounds to '960k' (formatTokens contract).
+    expect(details.textContent).toContain('960k')
+    // Two models → the aggregate row appears.
+    expect(details.textContent).toContain('全部模型')
+    // Column headers survive.
+    expect(details.textContent).toContain('cache_read')
+    cleanup()
+    // No usage → no table section at all.
+    expand(run({ id: 'r-nousage' }))
+    expect(screen.getByTestId('run-block-details-r-nousage').textContent).not.toContain('用量')
+  })
+
+  it('expanding is controllable: expanded/onExpandedChange win over the inner state', () => {
+    const onExpandedChange = vi.fn()
+    const { rerender } = render(
+      <RunBlock task={run({ id: 'r-ctl' })} expanded={false} onExpandedChange={onExpandedChange} />,
+    )
+    expect(screen.queryByTestId('run-block-transcript-r-ctl')).toBeNull()
+    fireEvent.click(screen.getByTestId('run-block-toggle-r-ctl'))
+    // Controlled: nothing renders until the parent applies the change, but
+    // the request went out.
+    expect(onExpandedChange).toHaveBeenCalledWith(true)
+    expect(screen.queryByTestId('run-block-transcript-r-ctl')).toBeNull()
+    rerender(<RunBlock task={run({ id: 'r-ctl' })} expanded onExpandedChange={onExpandedChange} />)
+    expect(screen.getByTestId('run-block-transcript-r-ctl')).toBeTruthy()
+    // Collapsing reports null and unsubscribes nothing (one-shot replay).
+    fireEvent.click(screen.getByTestId('run-block-toggle-r-ctl'))
+    expect(onExpandedChange).toHaveBeenLastCalledWith(false)
   })
 })

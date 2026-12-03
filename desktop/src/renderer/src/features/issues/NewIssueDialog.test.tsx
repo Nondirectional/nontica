@@ -138,6 +138,23 @@ describe('NewIssueDialog', () => {
     )
   })
 
+  it('lets the user switch back from Nino to 不指定 and submits default_agent_id \'\' (regression from the removed NewTaskDialog test)', async () => {
+    renderDialog()
+    realtimeStore.upsertAgent(ninoAgent)
+    // Nino is auto-selected; the user explicitly picks 不指定 (NO_AGENT sentinel:
+    // a bare '' SelectItem is unreachable on the Radix path).
+    selectCombobox('默认 Agent', '不指定')
+    await waitFor(() => {
+      expect(screen.getByLabelText('默认 Agent').textContent).not.toContain('Nino')
+    })
+    fireEvent.change(screen.getByLabelText(/标题/), { target: { value: 'no agent' } })
+    fireEvent.click(screen.getByRole('button', { name: '创建' }))
+    await waitFor(() => {
+      expect(api.createIssue).toHaveBeenCalledTimes(1)
+    })
+    expect(api.createIssue).toHaveBeenCalledWith(expect.objectContaining({ default_agent_id: '' }))
+  })
+
   it('keeps 不指定 when the store has no workspace agent', async () => {
     renderDialog()
     // Only the generic agent is offered; nothing is auto-selected.

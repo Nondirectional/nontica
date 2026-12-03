@@ -288,31 +288,6 @@ export class HumanApi {
     await this.request(this.wsPath(`/tasks/${taskId}/cancel`), { method: 'POST', body: '{}' })
   }
 
-  /** Task list; archived=1 → archived only (archived_at DESC), archived=0 →
-   * active only, absent → all. Server caps limit at 500. */
-  async listTasks(opts?: { archived?: boolean; limit?: number }): Promise<Task[]> {
-    const params = new URLSearchParams()
-    if (opts?.archived !== undefined) params.set('archived', opts.archived ? '1' : '0')
-    if (opts?.limit !== undefined) params.set('limit', String(opts.limit))
-    const query = params.size > 0 ? `?${params.toString()}` : ''
-    const body = await this.request<{ tasks: Task[] }>(this.wsPath(`/tasks${query}`))
-    return body.tasks
-  }
-
-  /** Delete = archive. 204 on success; 409 while the task is not terminal
-   * (cancel it first). Idempotent: 204 again on an already archived task. */
-  async archiveTask(taskId: string): Promise<void> {
-    await this.request(this.wsPath(`/tasks/${taskId}`), { method: 'DELETE' })
-  }
-
-  /** Un-archive. 200 with the task JSON; 404 when it is not archived. */
-  async restoreTask(taskId: string): Promise<Task> {
-    return this.request<Task>(this.wsPath(`/tasks/${taskId}/restore`), {
-      method: 'POST',
-      body: '{}',
-    })
-  }
-
   async steerTask(taskId: string, message: string): Promise<void> {
     await this.request(this.wsPath(`/tasks/${taskId}/steer`), {
       method: 'POST',

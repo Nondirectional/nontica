@@ -79,10 +79,11 @@ export class RealtimeClient {
    *  bootstrap is still in flight (reconnect storms). Reset by retarget/close. */
   private ninoBootstrapping = false
   /** Last task id passed to subscribe() (11-30-fix-task-detail-message-replay):
-   *  the replay target on the next snapshot. The selection can happen BEFORE
-   *  the socket exists (App's [selectedTaskId] effect runs while clientRef is
+   *  the replay target on the next snapshot. The subscribe can happen BEFORE
+   *  the socket exists (RunBlock's expand effect runs while clientRef is
    *  still null during the startup race), so the snapshot branch must find
-   *  the target here instead of only through the store's implicit state. */
+   *  the target here instead of reading any store-side selection — the store
+   *  no longer tracks a selected task (12-03-remove-tasks-view). */
   private subscribedTaskId: string | null = null
 
   constructor(private readonly opts: WSClientOptions) {
@@ -155,7 +156,7 @@ export class RealtimeClient {
 
   /** Ask the server to replay transcript rows with seq > afterSeq.
    *  ui:subscribe is a stateless one-shot replay server-side, so calling this
-   *  repeatedly (selection change, reconnect) has no server-side effect; the
+   *  repeatedly (RunBlock expansion, reconnect) has no server-side effect; the
    *  id is remembered so the next snapshot replays the same task. */
   subscribe(taskId: string, afterSeq: number): void {
     this.subscribedTaskId = taskId
@@ -232,16 +233,16 @@ export class RealtimeClient {
         // snapshot (after reconnect) retries. ui:agent / upsertAgent are
         // idempotent.
         this.maybeBootstrapNino()
-        // After a (re)connect, backfill the transcript of the open task.
-        // Prefer the task we explicitly subscribe()d: the selection may
-        // predate the socket (App's effect ran while clientRef was still
-        // null), and only the store fallback covers paths that never went
-        // through subscribe() (11-30-fix-task-detail-message-replay).
-        const selected = this.subscribedTaskId ?? this.opts.store.getSelectedTaskId()
+        // After a (re)connect, backfill the transcript of the open task:
+        // the one we explicitly subscribe()d (a RunBlock expansion in the
+        // issue timeline, 12-03-remove-tasks-view). The store no longer has
+        // a selected-task fallback (11-30-fix-task-detail-message-replay:
+        // remembering the target here covers the before-the-socket race).
+        const selected = this.subscribedTaskId
         if (selected) {
           this.subscribe(selected, this.opts.store.lastSeq(selected))
         }
-        // The open conversation's live turn is not the selected task; backfill
+        // The open conversation's live turn is not necessarily the subscribed task; backfill
         // it too so deltas missed while disconnected are not lost.
         const turn = this.opts.store.getActiveConversationTurn(this.opts.store.getSelectedConversationId())
         if (turn && turn.id !== selected) {
@@ -249,8 +250,7 @@ export class RealtimeClient {
         }
         break
       case EventUITask:
-        // Archived rows leave the active task map (and auto-close the detail
-        // pane when selected); live rows upsert as usual.
+        // Archived rows leave the active task map; live rows upsert as usual.
         if (frame.payload.archived) this.opts.store.removeTaskFromList(frame.payload.id)
         else this.opts.store.upsertTask(frame.payload)
         break
@@ -447,7 +447,7 @@ export function requestRealtimeRedial(): void {
 
 // Out-of-band task subscribe channel (12-03-issue-as-thread): the run
 // transcript inside an issue timeline expands without changing the app's
-// selected task, so the RunBlock must ask the CURRENT client to subscribe —
+// store-level task selection, so the RunBlock must ask the CURRENT client to subscribe —
 // but it cannot reach App's clientRef. This mirrors the redial channel:
 // connectRealtime registers the live client, subscribers unsubscribe on
 // cleanup so a StrictMode remount cannot leave a stale handler behind. On a

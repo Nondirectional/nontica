@@ -1,4 +1,4 @@
-// Pure helpers for the NewTaskDialog "context files" attachments. No JSX.
+// Pure helpers for the dialogs' "context files" attachments. No JSX.
 //
 // A ContextAttachment is a file the user picked (absolute sourcePath on this
 // machine) plus the relative `path` the server will store it under
@@ -105,3 +105,9 @@ export function pathsFromDrop(
   }
   return out
 }
+
+/** Sentinel for the "not picked yet" state of the required ProjectSelect
+ *  (the kit Select swallows '' on the Radix path, like NO_AGENT). Lives here
+ *  so both new-item dialogs share it without a dialog importing another
+ *  dialog (12-03-remove-tasks-view moved it out of NewTaskDialog). */
+export const NO_PROJECT = '__no_project__'

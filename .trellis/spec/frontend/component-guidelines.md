@@ -16,9 +16,9 @@
 | Kind | Location | Examples |
 |---|---|---|
 | Generic, reusable, no nontica concepts | the kit (`@non/ui`) | `DataTable`, `SplitPane`, `AppDialog`, `Select`, `StatusDot`, `Badge`, `Disclosure`, `JsonView`, `useConfirm`, `useToast` |
-| Nontica business widget | `renderer/src/features/tasks/` | `TaskList`, `TaskDetail`, `MessageStream`, `NewTaskDialog`, `Markdown` |
+| Nontica business widget | `renderer/src/features/tasks/` | `MessageStream`, `ActivityRollup`, `Markdown`, `UsageTable` (run presentation shared by issues / conversations; the standalone task widgets were removed by 12-03-remove-tasks-view) |
 | Nontica business widget | `renderer/src/features/agents/` | `AgentsPage`, `AgentDialog` |
-| Nontica business widget | `renderer/src/features/issues/` | `IssuesPage`, `IssueDetail`, `NewIssueDialog` |
+| Nontica business widget | `renderer/src/features/issues/` | `IssuesPage`, `IssueDetail`, `CommentTimeline`, `RunBlock`, `NewIssueDialog` |
 | App chrome | `renderer/src/components/` | `LogDrawer` |
 | Pure presentation logic | a `.ts` sibling next to the widget, no JSX | `task-status.ts`, `pair-tool-calls.ts`, `prompt-summary.ts`, `relative-time.ts`, `context-attachments.ts`, `failure-reason.ts`, `usage-summary.ts`, `issues/issue-status.ts` |
 
@@ -31,7 +31,7 @@ The daemon persists **one row per pi delta** (`internal/agent/pi.go` forwards ev
 - `pair-tool-calls.ts` must know every non-tool message kind **before** its unknown→status fallback: `StreamItem` is `{kind:'text'|'thinking'|'status'|'error'|'user', message}` | `{kind:'tool', use, result}`. Adding a message type on the daemon side without extending this union makes it render as a grey status activity — and, since 12-02, one that is dropped from any round with real content (easy to miss: the symptom is a vanishing row, not a grey line).
 - `TaskTranscriptView({ messages, streaming?, running? })` (memoized on the messages reference — the store caches it — **and** on `running`) lays out with `{ running }` and renders one `RoundSegmentView` per round: user bubble (right-aligned `bg-accent-soft`, `data-testid="user-bubble"`) → `ActivityRollup` → result `<Markdown content streaming>` (non-empty only) → error rows (danger + `IconAlertTriangle`, `data-activity="error"`, below the result, outside the window). `RoundSegmentsView({ rounds })` renders pre-laid-out rounds directly (ConversationView's queued-turn fallback).
 - `ActivityRollup` (`features/tasks/ActivityRollup.tsx`) collapses the activity list to the newest `ACTIVITY_WINDOW = 15` rows with a header「执行过程 · 共 N 条」 and 展开全部 / 收起 (ghost sm Button, only when > 15). Each row is `data-activity="thinking|tool|tool_group|text|status"` + per-kind icon (`IconBrain` / `IconPipeline` / `IconPipeline` / `IconChat` / `IconInfo`) + one-line summary (`summarizeForList`: whitespace-collapsed, 60 chars; tools reuse `toolCallSummary`) and expands via Disclosure: thinking/text/status → pre-wrap full text, tool → INPUT/OUTPUT detail (JsonView / output pre / 已截断 / 无结果 / 无调用 badges — migrated from the old ToolRow). A `tool_group` row (`ToolGroupRow`) is an **uncontrolled** `Disclosure` (`defaultOpen = tools.some(t => t.result === null)`, D5) whose summary reads「`bash` `×3` `ls -la · rg foo · cat bar.ts`」— tool name (fallback `'工具调用'`), `Badge variant="neutral"` with the count, then the member summaries with their leading tool name stripped (`stripToolName`), joined ` · `, truncated to 60; members without an argument contribute nothing (no dangling ` · `, no empty span). Group badges roll the members up: any `output_truncated` → 已截断, any `result === null` → 无结果. Expanded, it renders `tools.map(ActivityRow)` inside a nested `<ol>`, so every member keeps `data-activity="tool"` and its own INPUT/OUTPUT Disclosure. The window and「共 N 条」count **groups, not members**. Because the row is keyed by the group id (= first member's `call_id`-stable id) the user's manual open/closed choice survives stream re-renders; the default only applies on a real mount, so a group that opened while pending **stays open** after its results arrive (R3 — deliberately not auto-collapsed, so a user reading the output is not yanked). Tests must count **direct children** of the list (`[data-activity-list] > ol > [data-activity]`): jsdom keeps a closed `<details>`'s content in the DOM, so a descendant selector over-counts once groups exist.
-- Streaming cursor: `TaskDetail` / `IssueDetail` pass `streaming={task.status === 'running'}`; the transcript forwards it **only to the last round and only if its result is non-empty** (a trailing tool row or user bubble means pi is not generating text). `running` (same value, also passed by `ConversationView` for the live turn as `turn.running`) is the layout-time signal above; the two names are deliberately distinct — `streaming` means "draw a cursor", `running` means "the turn is still in flight, so a status-only trailing round is still empty". When the task finishes, `running` flips to false with the same `messages` array and the memo comparator re-lays out, so a status-only finished turn gets its block back. `Markdown` renders `<span class="streaming-cursor">` styled by the kit's `markdown.css`; its memo compares `content` **and** `streaming`.
+- Streaming cursor: `RunBlock` (issue timeline) / `ConversationView` pass `streaming={task.status === 'running'}`; the transcript forwards it **only to the last round and only if its result is non-empty** (a trailing tool row or user bubble means pi is not generating text). `running` (same value, also passed by `ConversationView` for the live turn as `turn.running`) is the layout-time signal above; the two names are deliberately distinct — `streaming` means "draw a cursor", `running` means "the turn is still in flight, so a status-only trailing round is still empty". When the task finishes, `running` flips to false with the same `messages` array and the memo comparator re-lays out, so a status-only finished turn gets its block back. `Markdown` renders `<span class="streaming-cursor">` styled by the kit's `markdown.css`; its memo compares `content` **and** `streaming`.
 - `toolCallSummary(tool, input)` renders the collapsed tool line (tool name + first string argument, ≤ 60 chars); `output_truncated` renders a visible 已截断 marker.
 - Long histories: only the latest 500 **messages** render, older ones load on demand with CSS `content-visibility: auto` — no virtual list yet (known trade-off, upgrade the kit if a real task makes it crawl).
 - Auto-scroll stays the hand-rolled `autoScroll` state + `useLayoutEffect` pin (pause when > 80 px from the bottom, 回到底部 button). The kit's `useStickToBottom` uses `scrollTo({behavior:'smooth'})`, which queues animations under high-frequency deltas — deliberately not used (ConversationView's outer scroller does use the hook: structural re-stick only).
@@ -67,8 +67,8 @@ The daemon persists **one row per pi delta** (`internal/agent/pi.go` forwards ev
 - Page titles and the primary create action go in the shell `PanelHeader` (h-12, `IconButton`
   with an `aria-label`), not in a `PageHeader` inside the page body; page bodies are scroll
   containers (`min-h-0 flex-1 overflow-auto`).
-- **Light sidebar lists** (`features/tasks/TaskList.tsx`, since 11-30-simplify-task-list-ui): the
-  sidebar is too narrow for a multi-column `DataTable`; a task row is one `<button>` =
+- **Light sidebar lists** (`features/issues/IssuesPage.tsx` list, `features/conversations/ConversationList.tsx`; the rule comes from 11-30-simplify-task-list-ui, the task list it was written for was retired by 12-03-remove-tasks-view): the
+  sidebar is too narrow for a multi-column `DataTable`; a row is one `<button>` = `
   `<StatusDot state={taskStatusView(task).dot} label={status.label} />` + single-line
   `truncate` summary, classed like the kit's `NavItem` (`text-xs`, `rounded-md px-2 py-1.5`,
   `text-fg-muted hover:bg-surface-hover hover:text-fg`, selected `bg-accent-soft text-accent`).
@@ -77,7 +77,7 @@ The daemon persists **one row per pi delta** (`internal/agent/pi.go` forwards ev
   Information that no longer has a column (status label / agent / `#attempt` / created time)
   goes into the row `title` so it stays reachable on hover; `StatusDot` already renders an
   `sr-only` label, so the status text never needs to be visible inline.
-- **Multi-select row shape** (since 12-02-archive-bulk; `TaskList.tsx`, `ConversationList.tsx`): HTML
+- **Multi-select row shape** (since 12-02-archive-bulk; `ConversationList.tsx`; the task list that shared it was removed by 12-03-remove-tasks-view): HTML
   forbids a `<button>` inside a `<button>`, so when a list gains checkboxes the row becomes
   `<li>` → [`<Checkbox>` when `selecting`] + the **unchanged** inner `<button aria-current
   data-<kind>-selected>`. Never move `aria-current` / `data-task-selected` onto the `<li>` or the
@@ -104,16 +104,17 @@ The daemon persists **one row per pi delta** (`internal/agent/pi.go` forwards ev
   flip-flops back and the mode "revives". This reproduces in a real browser, not only in jsdom.
   Rule: a Tabs `onValueChange` that does more than set state must be idempotent — both lists keep a
   `lastFilterRef = useRef(filter)` and `return` early when `next === lastFilterRef.current` before
-  running side effects (`TaskList.tsx`, `ConversationList.tsx`). A test that enters multi-select, ticks a
+  running side effects (`ConversationList.tsx`). A test that enters multi-select, ticks a
   row and switches Tab must assert the bar is gone (it would fail without the guard).
 - **Archived Tab** is a separate data source, not a filter over the store (archived rows are not in the
-  store — `state-management.md` §Archived rows): `useArchivedTasks` / `useArchivedConversations`
-  REST pages with 「正在加载…」 / `EmptyState` 「没有已归档的任务」/「没有已归档的对话」. Labels: task Tabs
-  全部/进行中/已完成/失败/已取消/已归档, conversation Tabs 活跃/已归档. Toast copy: full success
-  「已归档 n 条」/「已恢复 n 条」, partial 「归档 n 条，跳过 m 条」/「恢复 n 条，跳过 m 条」. Archive is
-  initiated **only** from the list (no per-row or detail-pane archive button, D8); `TaskDetail` shows a
-  `Banner` 「该任务已归档」 (`data-testid="task-archived-banner"`) with 取消 disabled as the CLI-archive
-  defence path.
+  store — `state-management.md` §Archived rows): `ConversationsPage`'s 已归档 Tab (`useArchivedConversations`)
+  is a REST page with 「正在加载…」 / `EmptyState` 「没有已归档的对话」; conversation Tabs 活跃/已归档. Toast
+  copy: full success 「已归档 n 条」/「已恢复 n 条」, partial 「归档 n 条，跳过 m 条」/「恢复 n 条，跳过 m 条」.
+  Archive is initiated **only** from the list (no per-row or detail-pane archive button, D8). Tasks have no
+  archive UI any more since 12-03-remove-tasks-view — the CLI `task archive` / `task restore` and
+  `DELETE /api/tasks/{id}` + `POST …/restore` remain; an archived run simply leaves the store and the issue
+  timeline (`GET /api/issues/:id` no longer lists it). Archive / restore frames are still routed by
+  `realtime/ws.ts` (`removeTaskFromList`).
 
 ## Settings forms: one create / edit dialog, diff-only PATCH (`features/agents/AgentDialog.tsx`)
 
@@ -156,7 +157,7 @@ The daemon persists **one row per pi delta** (`internal/agent/pi.go` forwards ev
   is fine, JSX is not) or the kit stops filtering that item. Options come from
   `modelOptions(runtimes, runtimeId)` — a runtime-bound dialog lists that runtime's models, an
   unbound one the union of all online runtimes with a source suffix — and any select that can
-  change the runtime (runtime Select, agent Select in `NewTaskDialog`) must clear a picked
+  change the runtime (runtime Select in `AgentDialog`) must clear a picked
   model the new runtime does not list (`modelBelongsTo`), because `/api/tasks` does not
   validate. A stored model missing from the list is kept as an option labelled
   `（当前值，不在列表中）` so opening the dialog never silently rewrites it.
@@ -165,8 +166,8 @@ The daemon persists **one row per pi delta** (`internal/agent/pi.go` forwards ev
 
 ## File attachments in a form (`features/tasks/useContextAttachments.ts`, since 11-28-desktop-task-attachments)
 
-- The state and IPC live in the `useContextAttachments(cwd)` hook (shared by `NewTaskDialog` and
-  `NewIssueDialog`); the **JSX block is per dialog** and is built from `FormField` + a
+- The state and IPC live in the `useContextAttachments(cwd)` hook (shared by the new-item dialogs;
+  today only `NewIssueDialog` uses it — `NewTaskDialog` was removed by 12-03-remove-tasks-view); the **JSX block is per dialog** and is built from `FormField` + a
   dashed-border `div` (drag-over highlight from the hook's `dragOver`) + a `secondary` Button for
   the native picker. The list is a plain `<ul aria-label>` of `IconFileText` + `InlineCode` path +
   muted size + `IconButton aria-label="移除 <path>"`. Do not copy a dropzone in from elsewhere —
@@ -181,13 +182,15 @@ The daemon persists **one row per pi delta** (`internal/agent/pi.go` forwards ev
 
 ## Master-detail pages (`features/issues/IssuesPage.tsx`, since 11-28-issue-layer)
 
-- Same skeleton as the tasks view: `SidebarPanel` left = list, right = detail (`SidebarCollapsedBar`
+- The master-detail skeleton: `SidebarPanel` left = list, right = detail (`SidebarCollapsedBar`
   over the detail when folded), `EmptyState` when the selection is empty. Rows are full-width
   `<button>`s that carry their own selected state — `aria-current="true"` + `data-<kind>-selected`
   + `bg-accent-soft text-accent` classes (see “Light sidebar lists” under Styling rules). Do **not**
   reintroduce `DataTable` cells or `index.css` `:has()` row hacks here.
-- Selection lives in the store (`selectedIssueId`), not in component state, so the TaskDetail →
-  issue link (`realtimeStore.openIssue`) can land on the right row. When the stored selection is
+- Selection lives in the store (`selectedIssueId`), not in component state, so cross-reference
+  entry points (`realtimeStore.openIssue` — e.g. a future run → issue link) can land on the right row.
+  Since 12-03-remove-tasks-view there is no `TaskDetail` calling it; the Issues view is the default view
+  and the only place a run is inspected. When the stored selection is
   missing or points at a deleted / filtered-out issue, the page falls back to the first row of
   the **sorted** list; the fallback is derived at render time and is never written back to the
   store (otherwise filtering would silently move the user's selection).
@@ -201,24 +204,25 @@ The daemon persists **one row per pi delta** (`internal/agent/pi.go` forwards ev
   loops the render.
 - `@non/ui` `Select` swallows `''` on the Radix path, so "不指定" must be a sentinel value
   (`NO_AGENT` / `agentIdFromSelect` / `agentIdToSelect` in `features/agent-select.ts`, shared by
-  `NewTaskDialog`, `NewIssueDialog` and the `IssueDetail` composer since 11-29-workspace-default-agent),
+  `NewIssueDialog` and the `IssueDetail` composer since 11-29-workspace-default-agent),
   mapped back to `''` on submit — never `<SelectItem value="">`. This matters exactly when a value is
   pre-selected: the dialog auto-selects the workspace agent, so the user must be able to switch back to
-  不指定 (regression test: `NewTaskDialog.test.tsx` "lets the user switch back from Nino to 不指定").
+  不指定 (regression test: `NewIssueDialog.test.tsx` "lets the user switch back from Nino to 不指定" —
+  the case moved there from the removed `NewTaskDialog.test.tsx`).
 
 ### Conversation view (`features/conversations/`, since 11-29-agent-chat)
 
 - `ConversationsPage` (master-detail like `IssuesPage`): `SidebarPanel` 'nontica.sidebar.conversations' + `ConversationList` + `ConversationView key={effective.id}` (keyed so per-conversation state resets on switch). Effective selection = selected non-archived ?? first non-archived.
 - `ConversationView` renders `<ol aria-label="对话消息">` of `StitchedTurn {taskId, status, createdAt, nodeKey, messages, synthesized, streaming, running}` — finished turns from REST replay, the active turn from the store (`useMessages`), both through the shared `TaskTranscriptView` (exported from `MessageStream.tsx`) so round layout / tool pairing / markdown stay identical to the task detail; the queued-turn fallback renders `promptOnlySegment(prompt)` through `RoundSegmentsView`. `useStickToBottom` from `@non/ui` keeps the stream pinned (deps `turns.length` + `lastNodeKey` = live-turn structure identity `${rounds}:${lastActivities}:${result}`); a failed/cancelled turn gets a `conversation-turn-note`.
-- **Project-less conversations** (since `11-30-projectless-conversation`): `Conversation.project_id` / `Task.project_id` are `string | null`. `NewConversationDialog` offers a fixed first option「工作区对话（不选项目）」(sentinel `WORKSPACE_LEVEL = '__workspace_level__'`, local to the dialog — `@non/ui` `Select` swallows `''` like `NO_AGENT` / `NO_PROJECT`) and defaults to it when the workspace has **no** project (else to `projects[0]`), so a fresh workspace reaches the create button; submit maps the sentinel to `project_id: null`. `ConversationList` badge「工作区」, `ConversationView` badge「工作区对话」for such rows. `useProject(null)` already returns null. Tasks / issues keep requiring a project (`NewTaskDialog` / `NewIssueDialog` unchanged).
+- **Project-less conversations** (since `11-30-projectless-conversation`): `Conversation.project_id` / `Task.project_id` are `string | null`. `NewConversationDialog` offers a fixed first option「工作区对话（不选项目）」(sentinel `WORKSPACE_LEVEL = '__workspace_level__'`, local to the dialog — `@non/ui` `Select` swallows `''` like `NO_AGENT` / `NO_PROJECT`) and defaults to it when the workspace has **no** project (else to `projects[0]`), so a fresh workspace reaches the create button; submit maps the sentinel to `project_id: null`. `ConversationList` badge「工作区」, `ConversationView` badge「工作区对话」for such rows. `useProject(null)` already returns null. Issues keep requiring a project (`NewIssueDialog`; `NewTaskDialog` was removed by 12-03-remove-tasks-view).
 - `ChatComposer` (from `@non/ui`) handles Enter = send / Shift+Enter = newline / IME; the view only supplies `busy={active !== null}`, `onStop` → `cancelTask(active.id)`, and maps 409 `conversation is busy` to `toast.warning('上一条消息还在处理，请等它结束')` instead of a red error.
 - Testing: jsdom lacks `Element.scrollTo` (called by `useStickToBottom`) — stub `window.HTMLElement.prototype.scrollTo` in `beforeEach`; `instanceof ApiError` only works with the class exported by the **mocked** `../../api/client` module.
 - **Follow-up suggestion strip** (since `12-01-chat-followup-suggestions`): `features/conversations/FollowupSuggestionsStrip.tsx` renders inside each conversation `<li>` AFTER the transcript, only for `status === 'completed'` turns — never under a failed / cancelled / queued / live turn. States: nothing when the task has no suggestions and is not pending; a skeleton (`aria-busy`, three `animate-pulse` pills matching `size="sm"` height, `sr-only`「正在生成后续提问建议…」) while `followupPending` says so; otherwise muted heading「接下来可以问」+ one `Button variant="secondary" size="sm"` per suggestion, label truncated, wrapped in the kit `Tooltip` whose label is the **full prompt** (the user has never seen the text a click will send — learn-then-commit), `disabled={busy}` (a streaming turn makes every strip inert). Click = the view's ordinary `handleSend(prompt)` path, so the 409 busy toast comes for free. The pending deadline lives in the store (`FOLLOWUP_PENDING_MS = 75_000` > the daemon's 60 s run), seeded by `ConversationView` when the turn it watched streaming completes with the conversation's agent flag on — never persisted server-side, so a reopened conversation shows no stale skeletons. Pills never break the stick-to-bottom: the skeleton occupies the same height the pills replace. The agent switch (「后续提问建议」) lives in `AgentCapabilities.tsx` next to the other two gates, diffed like `extensions_inherit_pi` (sent only when flipped). Regenerate (换一批) is out of the MVP by design; the storage shape (`task.followup_suggestions` JSONB + `_at`) already supports it.
 
 ### Workspace & project UI (since 11-29-workspace-project)
 
-- **The project is required; cwd no longer exists as a field.** `NewTaskDialog` / `NewIssueDialog` have a
-  `项目` `Select` (sentinel `NO_PROJECT = '__no_project__'` exported from `features/tasks/NewTaskDialog.tsx`
+- **The project is required; cwd no longer exists as a field.** `NewIssueDialog` (and, until 12-03-remove-tasks-view, `NewTaskDialog`) has a
+  `项目` `Select` (sentinel `NO_PROJECT = '__no_project__'` exported from `features/tasks/context-attachments.ts` since 12-03-remove-tasks-view
   for the "nothing picked" value — same reason as `NO_AGENT`: `@non/ui` `Select` swallows `''`). An effect
   keyed on `[open, projectId, projects]` auto-picks `projects[0]` while `projectId === ''`, so the only way to
   reach the「请选择项目」guard is a workspace with **no** project (placeholder「暂无项目」, hint「先在「项目」页创建一个项目」).
@@ -285,7 +289,7 @@ The daemon persists **one row per pi delta** (`internal/agent/pi.go` forwards ev
   upgraded install may still call it `default`). `AgentsPage` pins system agents to the top (then
   `name.localeCompare`), shows the「工作区」`Badge` and hides the delete button; `AgentDialog` disables the
   name `Input` for them (hint「工作区 agent 不可改名」) — the server also rejects a rename with 400.
-- `NewTaskDialog` / `NewIssueDialog` auto-select the workspace agent when it appears in the store, **including
+- `NewIssueDialog` (and, until 12-03-remove-tasks-view, `NewTaskDialog`) auto-selects the workspace agent when it appears in the store, **including
   when the snapshot / `ui:agent` frame lands after the dialog opened**: an effect keyed on
   `[open, agentId, nino]` sets the id while `agentId === ''`. An `agentTouchedRef` (set by the user's own
   `onValueChange`, reset when the dialog closes) makes the auto-selection stand down once the user picked

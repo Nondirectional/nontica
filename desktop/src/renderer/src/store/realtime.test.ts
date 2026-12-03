@@ -522,7 +522,6 @@ describe('workspaces / projects / switching', () => {
     store.upsertWorkspace(workspace(WID_B, 'other'))
     store.setCurrentWorkspace(WID_A)
     store.upsertTask(task({ id: 't1' }))
-    store.selectTask('t1')
 
     store.removeWorkspace(WID_A)
 
@@ -530,7 +529,6 @@ describe('workspaces / projects / switching', () => {
     expect(store.getCurrentWorkspace()).toBeNull()
     expect(window.localStorage.getItem(WORKSPACE_STORAGE_KEY)).toBeNull()
     expect(store.getTasks()).toEqual([])
-    expect(store.getSelectedTaskId()).toBeNull()
     // Deleting a non-current workspace leaves the selection alone.
     store.setCurrentWorkspace(WID_B)
     store.removeWorkspace('missing')
@@ -544,7 +542,6 @@ describe('workspaces / projects / switching', () => {
     store.appendMessages('t1', [msg(1)])
     store.upsertAgent(agent('a1'))
     store.upsertIssue(issue('i1'))
-    store.selectTask('t1')
     store.selectIssue('i1')
     store.upsertProject(project('p-a', WID_A))
 
@@ -555,7 +552,6 @@ describe('workspaces / projects / switching', () => {
     expect(store.getTasks()).toEqual([])
     expect(store.getAgents()).toEqual([])
     expect(store.getIssues()).toEqual([])
-    expect(store.getSelectedTaskId()).toBeNull()
     expect(store.getSelectedIssueId()).toBeNull()
     expect(store.getMessages('t1')).toEqual([])
     // Projects are global metadata: the old workspace's row survives in the
@@ -632,7 +628,6 @@ describe('workspaces / projects / switching', () => {
     store.upsertIssue({ ...issue('i-keep'), project_id: 'p2' })
     store.upsertConversation(conversation('c-gone', 'p1'))
     store.upsertConversation(conversation('c-keep', 'p2'))
-    store.selectTask('t-gone')
     store.selectIssue('i-gone')
     store.selectConversation('c-gone')
 
@@ -641,18 +636,8 @@ describe('workspaces / projects / switching', () => {
     expect(store.getTasks().map((t) => t.id)).toEqual(['t-keep'])
     expect(store.getIssues().map((i) => i.id)).toEqual(['i-keep'])
     expect(store.getConversations().map((c) => c.id)).toEqual(['c-keep'])
-    expect(store.getSelectedTaskId()).toBeNull()
     expect(store.getSelectedIssueId()).toBeNull()
     expect(store.getSelectedConversationId()).toBeNull()
-    // Other selections survive.
-    const other = new RealtimeStore()
-    other.setCurrentWorkspace(WID_A)
-    other.upsertProject(project('p1'))
-    other.upsertTask(task({ id: 't1', project_id: 'p1' }))
-    other.upsertTask(task({ id: 't2', project_id: 'p2' }))
-    other.selectTask('t2')
-    other.removeProject('p1')
-    expect(other.getSelectedTaskId()).toBe('t2')
   })
 })
 
@@ -877,7 +862,7 @@ describe('pure helpers', () => {
 })
 
 describe('archive: store rules (12-02-archive-bulk)', () => {
-  it('removeTaskFromList drops the row, clears a matching selection and keeps another one', () => {
+  it('removeTaskFromList drops the archived row and keeps the others', () => {
     const store = new RealtimeStore()
     store.setCurrentWorkspace(WID_A)
     store.applySnapshot({
@@ -886,14 +871,10 @@ describe('archive: store rules (12-02-archive-bulk)', () => {
       runtimes: [],
       agents: [],
     })
-    store.selectTask('t1')
     store.removeTaskFromList('t1')
     expect(store.getTasks().map((t) => t.id)).toEqual(['t2'])
-    expect(store.getSelectedTaskId()).toBeNull()
-    // A selection pointing elsewhere survives.
-    store.selectTask('t2')
-    store.removeTaskFromList('t3')
-    expect(store.getSelectedTaskId()).toBe('t2')
+    // An unknown id is ignored (already gone).
+    store.removeTaskFromList('t1')
     expect(store.getTasks()).toHaveLength(1)
   })
 
@@ -917,19 +898,17 @@ describe('archive: store rules (12-02-archive-bulk)', () => {
     expect(store.getTask('t1')).toBeDefined()
   })
 
-  it('archived ui:task removes the row and clears the selection; unarchived frames still upsert', () => {
+  it('archived ui:task removes the row; unarchived frames still upsert', () => {
     const store = new RealtimeStore()
     store.setCurrentWorkspace(WID_A)
     const client = new RealtimeClient({ url: 'ws://example.test/ws', store })
     client.handleFrame({ type: EventUITask, payload: task({ id: 't1', status: 'completed' }) })
     client.handleFrame({ type: EventUITask, payload: task({ id: 't2', status: 'completed' }) })
-    store.selectTask('t1')
     client.handleFrame({
       type: EventUITask,
       payload: task({ id: 't1', status: 'completed', archived: true, archived_at: '2026-12-02T00:00:00Z' }),
     })
     expect(store.getTasks().map((t) => t.id)).toEqual(['t2'])
-    expect(store.getSelectedTaskId()).toBeNull()
     // Regression: a live (unarchived) frame still upserts.
     client.handleFrame({ type: EventUITask, payload: task({ id: 't2', status: 'failed' }) })
     expect(store.getTask('t2')?.status).toBe('failed')

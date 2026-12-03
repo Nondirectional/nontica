@@ -21,11 +21,6 @@ export function useSnapshotRevision(): number {
   return useSyncExternalStore(realtimeStore.subscribe, realtimeStore.getSnapshotRevision)
 }
 
-export function useTask(id: string | null): Task | null {
-  const get = (): Task | null => realtimeStore.getTask(id)
-  return useSyncExternalStore(realtimeStore.subscribe, get)
-}
-
 export function useMessages(taskId: string | null): Message[] {
   const get = (): Message[] => realtimeStore.getMessages(taskId)
   return useSyncExternalStore(realtimeStore.subscribe, get)
@@ -83,12 +78,7 @@ export function useLogOpen(): boolean {
   return useSyncExternalStore(realtimeStore.subscribe, realtimeStore.getLogOpen)
 }
 
-/** Currently selected task id (null = detail pane shows the empty state). */
-export function useSelectedTaskId(): string | null {
-  return useSyncExternalStore(realtimeStore.subscribe, realtimeStore.getSelectedTaskId)
-}
-
-/** Main view switch (tasks / issues / projects / agents). */
+/** Main view switch (issues / projects / agents / conversations). */
 export function useView(): AppView {
   return useSyncExternalStore(realtimeStore.subscribe, realtimeStore.getView)
 }

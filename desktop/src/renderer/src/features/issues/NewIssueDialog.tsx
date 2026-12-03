@@ -25,7 +25,7 @@ import { useAgents, useCurrentProjects } from '../../store/hooks'
 import { realtimeStore } from '../../store/realtime'
 import { formatBytes } from '../tasks/usage-summary'
 import { NO_AGENT, agentIdFromSelect, agentIdToSelect } from '../agent-select'
-import { NO_PROJECT } from '../tasks/NewTaskDialog'
+import { NO_PROJECT } from '../tasks/context-attachments'
 import { contextFilesPayload, useContextAttachments } from '../tasks/useContextAttachments'
 
 interface NewIssueDialogProps {

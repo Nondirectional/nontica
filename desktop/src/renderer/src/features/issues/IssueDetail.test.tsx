@@ -374,6 +374,39 @@ describe('IssueDetail', () => {
     expect(text.indexOf('run r2')).toBeLessThan(text.indexOf('run r1'))
   })
 
+  it('clicking a Runs sidebar row expands the matching RunBlock in the timeline (R2)', async () => {
+    renderDetail()
+    await screen.findByTestId('issue-runs-sidebar')
+    // Collapsed: no transcript yet.
+    expect(screen.queryByTestId('run-block-transcript-r1')).toBeNull()
+    // The sidebar row is a button-like row (click = expand, R2 parity with
+    // the timeline run link).
+    const row = within(screen.getByTestId('issue-runs-sidebar')).getByTestId('issue-run-r1')
+    expect(row.getAttribute('aria-expanded')).toBe('false')
+    fireEvent.click(row)
+    expect(screen.getByTestId('run-block-transcript-r1')).toBeTruthy()
+    expect(subscribeSpy).toHaveBeenCalledWith('r1')
+    expect(row.getAttribute('aria-expanded')).toBe('true')
+    // Same row again collapses it (toggle semantics, AC3).
+    fireEvent.click(row)
+    expect(screen.queryByTestId('run-block-transcript-r1')).toBeNull()
+  })
+
+  it('clicking a Runs sidebar row cancel button cancels without expanding the run', async () => {
+    api.getIssue.mockResolvedValue({
+      ...issue(),
+      comments: [comment({ id: 'c-member', created_at: '2026-11-28T10:00:00Z' })],
+      runs: [run({ id: 'r-active', status: 'running', trigger_comment_id: 'c-member' })],
+    })
+    renderDetail()
+    const sidebar = await screen.findByTestId('issue-runs-sidebar')
+    fireEvent.click(within(sidebar).getByRole('button', { name: '取消 run r-active' }))
+    // The confirm dialog opened, and the row did not toggle its RunBlock.
+    await screen.findByRole('dialog')
+    expect(screen.queryByTestId('run-block-transcript-r-active')).toBeNull()
+    expect(within(sidebar).getByTestId('issue-run-r-active').getAttribute('aria-expanded')).toBe('false')
+  })
+
   it('in_review shows 验收通过 / 打回; done shows 重新打开; in_progress shows 还回队列; open shows none', async () => {
     render(
       <ToastProvider>

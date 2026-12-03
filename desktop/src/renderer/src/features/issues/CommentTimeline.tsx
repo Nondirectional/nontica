@@ -16,15 +16,7 @@ import { IconAlertTriangle } from '@non/ui'
 import type { Comment, Task } from '../../../../shared/protocol'
 import { Markdown } from '../tasks/Markdown'
 import { formatRelativeTime } from '../tasks/relative-time'
-import { realtimeStore } from '../../store/realtime'
 import { RunBlock } from './RunBlock'
-
-/** Run-link click inside an agent comment: jump to the Tasks view with the
- * run selected (the same path TaskDetail's issue link uses in reverse). */
-export function openRun(taskId: string): void {
-  realtimeStore.selectTask(taskId)
-  realtimeStore.setView('tasks')
-}
 
 interface CommentTimelineProps {
   comments: Comment[]
@@ -35,6 +27,11 @@ interface CommentTimelineProps {
   agentNames: Map<string, string>
   onCancelRun?: (task: Task) => void
   cancelPendingTaskId?: string | null
+  /** The run currently expanded (controlled so a run link or the Runs
+   *  sidebar can expand its block in place); null = all collapsed. */
+  expandedRunId?: string | null
+  /** Called on every expansion change from any RunBlock in the timeline. */
+  onExpandRun?: (taskId: string | null) => void
 }
 
 /** The dispatch receipt line under a member comment. */
@@ -74,8 +71,26 @@ export function runsForComment(comment: Comment, runs: Task[], comments: Comment
   return result
 }
 
-export function CommentTimeline({ comments, runs, agentNames, onCancelRun, cancelPendingTaskId }: CommentTimelineProps) {
-  const handleRunLink = useCallback((taskId: string) => openRun(taskId), [])
+export function CommentTimeline({
+  comments,
+  runs,
+  agentNames,
+  onCancelRun,
+  cancelPendingTaskId,
+  expandedRunId = null,
+  onExpandRun,
+}: CommentTimelineProps) {
+  // A run link toggles: same id again collapses it (the timeline owns the
+  // expansion state; there is no separate Tasks view — 12-03-remove-tasks-view).
+  const handleRunLink = useCallback(
+    (taskId: string) => onExpandRun?.(expandedRunId === taskId ? null : taskId),
+    [onExpandRun, expandedRunId],
+  )
+  // RunBlock header toggle → same toggle semantics (false = collapse this one).
+  const handleRunExpandedChange = useCallback(
+    (taskId: string, next: boolean) => onExpandRun?.(next ? taskId : expandedRunId === taskId ? null : taskId),
+    [onExpandRun, expandedRunId],
+  )
   return (
     <div className="space-y-3" data-testid="comment-timeline">
       {comments.map((comment) => {
@@ -114,6 +129,8 @@ export function CommentTimeline({ comments, runs, agentNames, onCancelRun, cance
                     <RunBlock
                       key={task.id}
                       task={task}
+                      expanded={expandedRunId === task.id}
+                      onExpandedChange={(next) => handleRunExpandedChange(task.id, next)}
                       onCancel={onCancelRun}
                       cancelPending={cancelPendingTaskId === task.id}
                     />

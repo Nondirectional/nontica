@@ -1,5 +1,9 @@
 // Token usage presentation: defensive parsing of task.result.usage into rows
-// the detail panel can render. Pure functions, unit-tested.
+// a run panel can render. Pure functions, unit-tested; the <UsageTable>
+// component (moved out of the removed TaskDetail, 12-03-remove-tasks-view)
+// renders those rows with a per-model breakdown and a total row.
+
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@non/ui'
 //
 // Shape (protocol.TaskResult):
 //   { output?, session_id?, work_dir?, usage?: [{ model?, input, output, cache_read, cache_write }] }
@@ -77,4 +81,57 @@ export function formatBytes(n: number): string {
   if (n < 1024) return `${n} B`
   if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KiB`
   return `${(n / (1024 * 1024)).toFixed(1)} MiB`
+}
+
+const USAGE_COLUMNS: { key: keyof Omit<UsageRow, 'model' | 'total'>; label: string }[] = [
+  { key: 'input', label: 'input' },
+  { key: 'output', label: 'output' },
+  { key: 'cacheRead', label: 'cache_read' },
+  { key: 'cacheWrite', label: 'cache_write' },
+]
+
+/** Per-model usage table + total row; the caller decides when to render it
+ *  (only when result.usage parsed to at least one row). The total row appears
+ *  only when several models contributed. */
+export function UsageTable({ rows }: { rows: UsageRow[] }) {
+  const total = usageTotal(rows)
+  return (
+    <Table className="text-xs">
+      <TableHeader>
+        <TableRow>
+          <TableHead>model</TableHead>
+          {USAGE_COLUMNS.map((c) => (
+            <TableHead key={c.key} className="text-right">
+              {c.label}
+            </TableHead>
+          ))}
+          <TableHead className="text-right">合计</TableHead>
+        </TableRow>
+      </TableHeader>
+      <TableBody>
+        {rows.map((r) => (
+          <TableRow key={r.model}>
+            <TableCell className="font-mono">{r.model}</TableCell>
+            {USAGE_COLUMNS.map((c) => (
+              <TableCell key={c.key} className="text-right font-mono">
+                {formatTokens(r[c.key])}
+              </TableCell>
+            ))}
+            <TableCell className="text-right font-mono">{formatTokens(r.total)}</TableCell>
+          </TableRow>
+        ))}
+        {rows.length > 1 ? (
+          <TableRow>
+            <TableCell className="font-medium">全部模型</TableCell>
+            {USAGE_COLUMNS.map((c) => (
+              <TableCell key={c.key} className="text-right font-mono">
+                {formatTokens(total[c.key])}
+              </TableCell>
+            ))}
+            <TableCell className="text-right font-mono">{formatTokens(total.total)}</TableCell>
+          </TableRow>
+        ) : null}
+      </TableBody>
+    </Table>
+  )
 }

@@ -33,10 +33,10 @@ desktop/
         api/client.ts          HumanApi — HTTP writes + bootstrapping reads
         realtime/ws.ts         RealtimeClient — WS connect/reconnect/subscribe
         store/realtime.ts      RealtimeStore + pure helpers (sortTasks, mergeMessages, maxSeq)
-        store/hooks.ts         useTasks/useTask/useMessages/useRuntimes/useAgents/useWsState/useOnline
+        store/hooks.ts         useTasks/useMessages/useRuntimes/useAgents/useIssues/useWsState/useOnline (no useTask / useSelectedTaskId since 12-03-remove-tasks-view)
         store/providers.tsx    Confirm/Toast/Tooltip providers
         store/status-labels.ts supervisor state → Chinese label
-        features/tasks/        business widgets: TaskList, TaskDetail, MessageStream, NewTaskDialog, Markdown,
+        features/tasks/        business widgets: MessageStream, ActivityRollup, Markdown, UsageTable + the run helpers (task-status, failure-reason, …) — the standalone TaskList / TaskDetail / NewTaskDialog were removed by 12-03-remove-tasks-view; runs live in features/issues/RunBlock,
                               pair-tool-calls, task-status, prompt-summary, relative-time
         components/LogDrawer.tsx
         test/setup.ts

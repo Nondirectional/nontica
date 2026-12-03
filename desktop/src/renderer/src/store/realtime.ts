@@ -175,8 +175,7 @@ interface StoreShape {
   /** True once a socket reached 'open' since the last target change —
    * distinguishes "server down" (never opened) from "connection dropped". */
   wsEverOpened: boolean
-  selectedTaskId: string | null
-  /** Selected issue in the Issues view; independent of selectedTaskId. */
+  /** Selected issue in the Issues view. */
   selectedIssueId: string | null
   /** Conversations of the current workspace (ui:conversation upserts + REST
    * loads); not part of ui:snapshot, so a workspace switch clears them. */
@@ -190,13 +189,15 @@ interface StoreShape {
    *  stops falling back to the first row. Cleared by selectIssue(id)/openIssue. */
   issueDetailClosed: boolean
   logOpen: boolean
-  /** Which main view App renders; 'tasks' keeps the task SplitPane,
-   * 'agents' shows the agent settings page, 'issues' the issue list + detail,
-   * 'projects' the project management page, 'conversations' the chat view. */
+  /** Which main view App renders; 'agents' shows the agent settings page,
+   * 'issues' the issue list + detail, 'projects' the project management
+   * page, 'conversations' the chat view. The dedicated tasks view is gone
+   * (12-03-remove-tasks-view): a run's details expand in place inside the
+   * issue timeline's RunBlocks. */
   view: AppView
 }
 
-export type AppView = 'tasks' | 'issues' | 'projects' | 'agents' | 'conversations'
+export type AppView = 'issues' | 'projects' | 'agents' | 'conversations'
 
 const initialState: StoreShape = {
   tasks: new Map(),
@@ -211,14 +212,13 @@ const initialState: StoreShape = {
   currentWorkspaceId: null,
   wsState: 'connecting',
   wsEverOpened: false,
-  selectedTaskId: null,
   selectedIssueId: null,
   conversations: new Map(),
   commentsByIssue: new Map(),
   selectedConversationId: null,
   issueDetailClosed: false,
   logOpen: false,
-  view: 'tasks',
+  view: 'issues',
 }
 
 export class RealtimeStore {
@@ -331,8 +331,6 @@ export class RealtimeStore {
   getWsState = (): WsState => this.state.wsState
 
   getWsEverOpened = (): boolean => this.state.wsEverOpened
-
-  getSelectedTaskId = (): string | null => this.state.selectedTaskId
 
   getIssues = (): Issue[] => this.getSnapshot('issues', 'issues', () => sortIssues([...this.state.issues.values()]))
 
@@ -479,7 +477,6 @@ export class RealtimeStore {
       projects: new Map(this.state.projects),
       conversations: new Map(),
       commentsByIssue: new Map(),
-      selectedTaskId: null,
       selectedIssueId: null,
       selectedConversationId: null,
       issueDetailClosed: false,
@@ -534,12 +531,6 @@ export class RealtimeStore {
 
   // --- mutations ----------------------------------------------------------------
 
-  selectTask(taskId: string | null): void {
-    if (this.state.selectedTaskId === taskId) return
-    this.state = { ...this.state, selectedTaskId: taskId }
-    this.bump('task')
-  }
-
   selectIssue(issueId: string | null): void {
     const issueDetailClosed = issueId === null
     if (this.state.selectedIssueId === issueId && this.state.issueDetailClosed === issueDetailClosed) return
@@ -549,7 +540,8 @@ export class RealtimeStore {
 
   getIssueDetailClosed = (): boolean => this.state.issueDetailClosed
 
-  /** Issues view → open the owning issue (TaskDetail link). */
+  /** Switch to the Issues view and select the issue (cross-reference entry
+   *  point for run → issue navigation). */
   openIssue(issueId: string): void {
     this.state = { ...this.state, view: 'issues', selectedIssueId: issueId, issueDetailClosed: false }
     this.bump('issues')
@@ -592,14 +584,12 @@ export class RealtimeStore {
   }
 
   /** ui:task with archived=true: the active task map carries active rows
-   * only, so the row leaves the map; if it was selected, auto-close the
-   * detail pane (D8). No-op when the row is already gone and unselected. */
+   * only, so the row leaves the map. No-op when the row is already gone. */
   removeTaskFromList(id: string): void {
-    if (!this.state.tasks.has(id) && this.state.selectedTaskId !== id) return
+    if (!this.state.tasks.has(id)) return
     const tasks = new Map(this.state.tasks)
     tasks.delete(id)
-    const selectedTaskId = this.state.selectedTaskId === id ? null : this.state.selectedTaskId
-    this.state = { ...this.state, tasks, selectedTaskId }
+    this.state = { ...this.state, tasks }
     this.bump('tasks', 'task')
   }
 
@@ -788,8 +778,6 @@ export class RealtimeStore {
     }
     const conversations = new Map(this.state.conversations)
     for (const [cid, c] of conversations) if (c.project_id === id) conversations.delete(cid)
-    const selectedTaskId =
-      this.state.selectedTaskId !== null && !tasks.has(this.state.selectedTaskId) ? null : this.state.selectedTaskId
     const selectedIssueId =
       this.state.selectedIssueId !== null && !issues.has(this.state.selectedIssueId) ? null : this.state.selectedIssueId
     const selectedConversationId =
@@ -810,7 +798,6 @@ export class RealtimeStore {
       conversations,
       commentsByIssue,
       ...this.dropFollowup(cascadedTaskIds),
-      selectedTaskId,
       selectedIssueId,
       selectedConversationId,
     }

@@ -1,4 +1,4 @@
-// Context-file attachment state shared by NewTaskDialog and NewIssueDialog:
+// Context-file attachment state shared by the new-item dialogs (NewIssueDialog;
 // the visible list plus the base64 bodies read at add time (keyed by target
 // path, never re-read from disk at submit). Purely additive merges, so a
 // rejected read halfway through cannot leave a half entry.

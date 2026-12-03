@@ -5,29 +5,21 @@ import {
   Banner,
   Button,
   EmptyState,
-  IconCheck,
   IconInbox,
   IconChat,
   IconDept,
-  IconPipeline,
-  IconPlus,
   IconUsers,
-  IconButton,
 } from '@non/ui'
 import { AppRail, type ShellView } from './components/shell/AppRail'
 import { MainCanvas } from './components/shell/MainCanvas'
-import { SidebarCollapsedBar, SidebarPanel } from './components/shell/SidebarPanel'
 import { StatusReadout, ToolbarButton, WindowToolbar } from './components/shell/WindowToolbar'
 import { WorkspaceSwitcher } from './components/shell/WorkspaceSwitcher'
-import { useSidebarState } from './components/shell/useSidebarState'
 import {
   useWsState,
   useWsEverOpened,
   useOnline,
   useLogOpen,
-  useTask,
   useLastApiErrorStatus,
-  useSelectedTaskId,
   useView,
   useWorkspaces,
   useCurrentWorkspaceId,
@@ -46,12 +38,8 @@ import {
 } from './realtime/ws'
 import { getApi } from './api/client'
 import { hostLabel, wsUrlFor } from '../../shared/urls'
-import type { Task } from '../../shared/protocol'
 import { connectionIssue } from './features/connection/connection-issue'
 import { ConnectionSettings } from './features/connection/ConnectionSettings'
-import { TaskList } from './features/tasks/TaskList'
-import { TaskDetail } from './features/tasks/TaskDetail'
-import { NewTaskDialog } from './features/tasks/NewTaskDialog'
 import { AgentsPage } from './features/agents/AgentsPage'
 import { IssuesPage } from './features/issues/IssuesPage'
 import { ProjectsPage } from './features/projects/ProjectList'
@@ -88,20 +76,8 @@ export default function App() {
   // (connection banner), never claim "no workspace exists" and invite a
   // create that would fail.
   const [workspacesLoaded, setWorkspacesLoaded] = useState(false)
-  const [newTaskOpen, setNewTaskOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
-  // Task multi-select mode: owned here so both the expanded panel and the
-  // collapsed bar's header IconButtons render the same state; the selection
-  // set itself lives in TaskList (useBulkSelection).
-  const [tasksSelecting, setTasksSelecting] = useState(false)
-  const toggleTasksSelecting = useCallback(() => setTasksSelecting((s) => !s), [])
-  // Must be the reactive hook: reading realtimeStore.getSelectedTaskId()
-  // directly captured the first-render value (null) forever, so clicking a
-  // row updated the store but never re-rendered the detail pane.
-  const selectedTaskId = useSelectedTaskId()
-  const selectedTask = useTask(selectedTaskId)
   const view = useView()
-  const sidebar = useSidebarState('nontica.sidebar.tasks')
   const clientRef = useRef<RealtimeClient | null>(null)
   // Torn-down flag for the status effect (below). Only the status effect's
   // ASYNC paths (getStatus / onStatus callbacks) check it — a promise that
@@ -315,26 +291,13 @@ export default function App() {
     }
   }, [workspaceId, connectForWorkspace])
 
-  // Replay the transcript when the selected task changes
-  // (11-30-fix-task-detail-message-replay, spec hook-guidelines.md §WS client
-  // lifecycle: "when the selected task changes, call client.subscribe(taskId,
-  // lastSeq) from the effect that tracks selection"). selectTask() only bumps
-  // the store; without this the detail pane stayed on 「暂无消息」 for every
-  // already-finished task (live frames reach every socket regardless).
-  // - selectedTaskId comes from useSelectedTaskId(): a bare getter here would
-  //   capture the first-render value forever (state-management.md).
-  // - lastSeq 0 → full replay; cached rows → incremental after_seq.
-  // - No cleanup: ui:subscribe is a stateless one-shot replay server-side, so
-  //   there is nothing to unsubscribe and a deselection sends no frame.
-  // - clientRef.current === null (task picked before the workspace socket
-  //   exists, the startup race): skip here — the ws client's snapshot branch
-  //   replays the explicitly tracked task once the socket opens.
-  useEffect(() => {
-    if (selectedTaskId === null) return
-    const client = clientRef.current
-    if (client === null) return
-    client.subscribe(selectedTaskId, realtimeStore.lastSeq(selectedTaskId))
-  }, [selectedTaskId])
+  // Transcript replay is subscription-driven since 12-03-remove-tasks-view:
+  // there is no "selected task" any more — a RunBlock that expands calls
+  // requestTaskSubscribe(taskId) and the ws client replays it with
+  // lastSeq(taskId) (0 → full replay; cached rows → incremental after_seq).
+  // ui:subscribe is a stateless one-shot replay server-side, so a collapse
+  // sends no frame; the snapshot branch re-subscribes the tracked task after a
+  // reconnect.
 
   const isRemote = status?.mode === 'remote'
   // Switching to remote hides the log drawer (no local processes); make sure
@@ -351,7 +314,6 @@ export default function App() {
   }
 
   const railItems: ReadonlyArray<{ view: ShellView; label: string; icon: ReactNode }> = [
-    { view: 'tasks', label: '任务', icon: <IconPipeline size={20} /> },
     { view: 'issues', label: 'Issues', icon: <IconInbox size={20} /> },
     { view: 'conversations', label: '对话', icon: <IconChat size={20} /> },
     { view: 'projects', label: '项目', icon: <IconDept size={20} /> },
@@ -442,87 +404,15 @@ export default function App() {
             <ProjectsPage />
           ) : view === 'agents' ? (
             <AgentsPage />
-          ) : (
-            <>
-              <SidebarPanel
-                state={sidebar}
-                title="任务"
-                actions={
-                  <>
-                    <IconButton
-                      aria-label={tasksSelecting ? '退出多选' : '多选'}
-                      aria-pressed={tasksSelecting}
-                      variant={tasksSelecting ? 'active' : 'ghost'}
-                      size="md"
-                      onClick={toggleTasksSelecting}
-                    >
-                      <IconCheck />
-                    </IconButton>
-                    <IconButton aria-label="新建任务" variant="active" size="md" onClick={() => setNewTaskOpen(true)}>
-                      <IconPlus />
-                    </IconButton>
-                  </>
-                }
-              >
-                <TaskList
-                  selectedTaskId={selectedTaskId}
-                  onSelect={(id) => realtimeStore.selectTask(id)}
-                  onNewTask={() => setNewTaskOpen(true)}
-                  selecting={tasksSelecting}
-                  onToggleSelecting={toggleTasksSelecting}
-                />
-              </SidebarPanel>
-              <div className="relative flex min-w-0 flex-1 flex-col overflow-hidden">
-                {sidebar.hidden && (
-                  <SidebarCollapsedBar
-                    state={sidebar}
-                    title="任务"
-                    actions={
-                      <>
-                        <IconButton
-                          aria-label={tasksSelecting ? '退出多选' : '多选'}
-                          aria-pressed={tasksSelecting}
-                          variant={tasksSelecting ? 'active' : 'ghost'}
-                          size="md"
-                          onClick={toggleTasksSelecting}
-                        >
-                          <IconCheck />
-                        </IconButton>
-                        <IconButton aria-label="新建任务" variant="active" size="md" onClick={() => setNewTaskOpen(true)}>
-                          <IconPlus />
-                        </IconButton>
-                      </>
-                    }
-                  />
-                )}
-                <TaskDetailOrEmpty selectedTask={selectedTask} />
-              </div>
-            </>
-          )}
+          ) : null}
         </MainCanvas>
       </div>
-
-      <NewTaskDialog open={newTaskOpen} onOpenChange={setNewTaskOpen} />
 
       <ConnectionSettings open={settingsOpen} onOpenChange={setSettingsOpen} />
 
       {!isRemote && <LogDrawer open={logOpen} onClose={() => realtimeStore.setLogOpen(false)} />}
     </div>
   )
-}
-
-function TaskDetailOrEmpty({ selectedTask }: { selectedTask: Task | null }) {
-  if (selectedTask === null) {
-    return (
-      <div className="flex min-h-0 flex-1 items-center justify-center">
-        <EmptyState
-          title="选择一个任务查看详情"
-          description="在左侧列表中选择任务，或新建一个任务"
-        />
-      </div>
-    )
-  }
-  return <TaskDetail task={selectedTask} />
 }
 
 function statusBadgeVariant(

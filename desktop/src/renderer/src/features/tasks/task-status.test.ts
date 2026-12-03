@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { taskStatusView, isTerminalStatus, isCancelRequested, filterTasks, matchTaskFilter } from './task-status'
+import { taskStatusView, isTerminalStatus, isCancelRequested } from './task-status'
 import type { Task } from '../../../../shared/protocol'
 
 function task(partial: Partial<Task>): Task {
@@ -75,38 +75,5 @@ describe('taskStatusView', () => {
 
   it('falls back to the raw status string for unknown values', () => {
     expect(taskStatusView(task({ status: 'mysterious' })).label).toBe('mysterious')
-  })
-})
-
-describe('filterTasks / matchTaskFilter', () => {
-  const tasks = [
-    task({ id: '1', status: 'queued' }),
-    task({ id: '2', status: 'running' }),
-    task({ id: '3', status: 'running', cancel_requested_at: 'x' }),
-    task({ id: '4', status: 'completed' }),
-    task({ id: '5', status: 'failed' }),
-    task({ id: '6', status: 'cancelled' }),
-  ]
-
-  it('「全部」keeps everything', () => {
-    expect(filterTasks(tasks, 'all')).toHaveLength(6)
-  })
-
-  it('「进行中」covers queued / dispatched / running / cancel-pending, excludes terminal', () => {
-    const ids = filterTasks(tasks, 'active').map((t) => t.id)
-    expect(ids).toEqual(['1', '2', '3'])
-    expect(matchTaskFilter(tasks[3], 'active')).toBe(false)
-  })
-
-  it('「已完成」/「失败」/「已取消」pick the exact terminal status', () => {
-    expect(filterTasks(tasks, 'completed').map((t) => t.id)).toEqual(['4'])
-    expect(filterTasks(tasks, 'failed').map((t) => t.id)).toEqual(['5'])
-    expect(filterTasks(tasks, 'cancelled').map((t) => t.id)).toEqual(['6'])
-  })
-
-  it('「已归档」matches only archived rows (12-02-archive-bulk)', () => {
-    expect(matchTaskFilter(task({ id: '9', status: 'completed', archived: true }), 'archived')).toBe(true)
-    expect(matchTaskFilter(task({ id: '9', status: 'completed', archived: false }), 'archived')).toBe(false)
-    expect(filterTasks(tasks, 'archived')).toHaveLength(0)
   })
 })

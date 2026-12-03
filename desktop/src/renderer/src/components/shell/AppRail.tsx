@@ -5,7 +5,9 @@
 import type { ReactNode } from 'react'
 import { IconFileText, IconSliders, IconButton, Tooltip } from '@non/ui'
 
-export type ShellView = 'tasks' | 'issues' | 'projects' | 'agents' | 'conversations'
+/** The dedicated tasks view is gone (12-03-remove-tasks-view); a run's
+ *  details expand in place inside the issue timeline's RunBlocks. */
+export type ShellView = 'issues' | 'projects' | 'agents' | 'conversations'
 
 export interface RailItem {
   view: ShellView
