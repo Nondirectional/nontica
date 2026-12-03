@@ -16,7 +16,7 @@ import { EmptyState, IconCheck, IconPlus, IconButton, useToast } from '@non/ui'
 import { SidebarCollapsedBar, SidebarPanel } from '../../components/shell/SidebarPanel'
 import { useSidebarState } from '../../components/shell/useSidebarState'
 import { ApiError, getApi } from '../../api/client'
-import { useConversations, useCurrentProjects, useCurrentWorkspaceId, useSelectedConversationId, useSnapshotRevision } from '../../store/hooks'
+import { useConversations, useCurrentWorkspaceId, useSelectedConversationId, useSnapshotRevision } from '../../store/hooks'
 import { realtimeStore } from '../../store/realtime'
 import { ConversationList } from './ConversationList'
 import { ConversationView } from './ConversationView'
@@ -27,13 +27,13 @@ export function ConversationsPage() {
   const workspaceId = useCurrentWorkspaceId()
   const conversations = useConversations()
   const storeSelectedId = useSelectedConversationId()
-  // R3.1 (12-03-issue-as-thread): a conversation is the WORKSPACE-level
-  // escape hatch only. When the workspace owns projects, the「新建对话」
-  // entries hide and the page points at Issues instead. There is no explicit
-  // "selected project" concept in the store, so "inside a project context"
-  // is approximated by "the workspace has projects".
-  const projects = useCurrentProjects()
-  const inProjectContext = projects.length > 0
+  // 「新建对话」entry (12-03-restore-new-conversation-entry): the create
+  // IconButton is ALWAYS rendered — in both SidebarPanel.actions and
+  // SidebarCollapsedBar.actions — regardless of how many projects the
+  // workspace has (this reverts the R3.1 gate of 12-03-issue-as-thread; the
+  // user's workflow is a project-bound conversation first, then
+  // create_issue from inside it). NewConversationDialog defaults to
+  // projects[0] when the workspace has projects, else the workspace level.
   const [newOpen, setNewOpen] = useState(false)
   // Multi-select mode: the flag lives here (both header IconButtons render
   // it), the selection set itself lives in ConversationList.
@@ -84,22 +84,15 @@ export function ConversationsPage() {
       >
         <IconCheck />
       </IconButton>
-      {!inProjectContext ? (
-        <IconButton aria-label="新建对话" variant="active" size="md" onClick={() => setNewOpen(true)}>
-          <IconPlus />
-        </IconButton>
-      ) : null}
+      <IconButton aria-label="新建对话" variant="active" size="md" onClick={() => setNewOpen(true)}>
+        <IconPlus />
+      </IconButton>
     </>
   )
 
   return (
     <>
       <SidebarPanel state={sidebar} title="对话" actions={newAction}>
-        {inProjectContext ? (
-          <p className="border-b border-border px-3 py-2 text-xs text-fg-muted" data-testid="conversations-issue-hint">
-            项目内请使用 Issue：在 Issues 页新建 issue 并在时间线发言
-          </p>
-        ) : null}
         <ConversationList
           onNewConversation={() => setNewOpen(true)}
           selecting={selecting}

@@ -1,11 +1,12 @@
-// ConversationsPage tests (12-03-issue-as-thread R3.1): the「新建对话」
-// header entry is a workspace-level escape hatch — hidden while the current
-// workspace owns projects (the page then points at Issues), shown when the
-// workspace has none. Child views are mocked: only the sidebar chrome and
-// the hint row are under test here.
+// ConversationsPage tests (12-03-restore-new-conversation-entry): the
+// 「新建对话」 header entry is ALWAYS rendered (in both SidebarPanel.actions
+// and SidebarCollapsedBar.actions) no matter whether the current workspace
+// owns projects, and no issue hint is shown — this reverts the R3.1 gate of
+// 12-03-issue-as-thread. Child views are mocked: only the sidebar chrome is
+// under test here.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { act } from '@testing-library/react'
 import { ToastProvider } from '@non/ui'
 import { ConversationsPage } from './ConversationsPage'
@@ -104,31 +105,41 @@ afterEach(() => {
   realtimeStore.reset()
 })
 
-describe('ConversationsPage (12-03-issue-as-thread)', () => {
-  it('hides 新建对话 and shows the issue hint while the workspace has projects', () => {
+describe('ConversationsPage (12-03-restore-new-conversation-entry)', () => {
+  it('keeps 新建对话 and renders no issue hint while the workspace has projects', () => {
     realtimeStore.upsertProject(project({ id: 'p1' }))
     renderPage()
-    expect(screen.queryByRole('button', { name: '新建对话' })).toBeNull()
-    expect(screen.getByTestId('conversations-issue-hint').textContent).toBe(
-      '项目内请使用 Issue：在 Issues 页新建 issue 并在时间线发言',
-    )
-    // Multi-select stays available in project context.
+    expect(screen.getByRole('button', { name: '新建对话' })).toBeTruthy()
+    expect(screen.queryByTestId('conversations-issue-hint')).toBeNull()
+    // Multi-select stays available beside the create entry.
     expect(screen.getByRole('button', { name: '多选' })).toBeTruthy()
   })
 
-  it('keeps 新建对话 and no hint when the workspace has no projects', () => {
+  it('keeps 新建对话 when the workspace has no projects', () => {
     renderPage()
     expect(screen.getByRole('button', { name: '新建对话' })).toBeTruthy()
     expect(screen.queryByTestId('conversations-issue-hint')).toBeNull()
   })
 
-  it('re-enters project mode live when a project lands via the store', () => {
+  it('a project landing via the store does not hide 新建对话', () => {
     renderPage()
     expect(screen.getByRole('button', { name: '新建对话' })).toBeTruthy()
     act(() => {
       realtimeStore.upsertProject(project({ id: 'p2' }))
     })
-    expect(screen.queryByRole('button', { name: '新建对话' })).toBeNull()
-    expect(screen.getByTestId('conversations-issue-hint')).toBeTruthy()
+    expect(screen.getByRole('button', { name: '新建对话' })).toBeTruthy()
+    expect(screen.queryByTestId('conversations-issue-hint')).toBeNull()
+  })
+
+  // Folding hides the panel (<aside aria-hidden inert>), so the button that
+  // remains reachable is the SidebarCollapsedBar copy of the same actions.
+  it('keeps 新建对话 on the collapsed bar after folding with projects present', () => {
+    realtimeStore.upsertProject(project({ id: 'p1' }))
+    renderPage()
+    fireEvent.click(screen.getByRole('button', { name: '折叠列表' }))
+    expect(screen.getByRole('button', { name: '展开列表' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: '新建对话' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: '多选' })).toBeTruthy()
+    expect(screen.queryByTestId('conversations-issue-hint')).toBeNull()
   })
 })
