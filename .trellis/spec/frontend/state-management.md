@@ -76,7 +76,7 @@ the composer's 「仅记录」 switch sends `notify:false`.
 
 - `CommentTimeline.tsx` renders the four row kinds (`member` bubble + dispatch receipt; `agent` = Markdown +
   link to its run; `system` = `run_error` / `run_cancelled` as a pre block; `status_change` as a centred
-  divider). `runsForComment(comment, runs)` hangs the run whose `trigger_comment_id` is the comment **and**
+  divider). `runsForComment(comment, runs, comments)` (third arg = the whole timeline, to pick the earliest comment referencing a coalesced run) hangs the run whose `trigger_comment_id` is the comment **and**
   the run that lists it in `coalesced_comment_ids` (only under the earliest comment that references that run,
   so a coalesced run renders once); a `steered` comment shows only its receipt.
 - `RunBlock.tsx` (status badge via `taskStatusView`, duration from `started_at ?? dispatched_at`, failure
