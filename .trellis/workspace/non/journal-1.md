@@ -1106,3 +1106,48 @@ Issue 从「需求单 + 手动起 run」变成「话题」：成员发言、agen
 - 需人工走查（起 daemon + 桌面端）：AC1 连发评论合并、AC2 运行中发言 supplement 注入、AC3 不同 agent 并行、AC4 终态评论与状态推导、AC5 第二条评论复用会话、AC6 `run_issue` 留评论、AC7 桌面端 `ui:comment` 实时出行、AC8 in_review 上发言重启
 - nit：重连后只重放最后一个 `subscribedTaskId`，其它已展开的 RunBlock transcript 不补帧（缓存行不丢）；`ConversationList` 空态「新建第一个对话」按钮未随 project 上下文隐藏（范围外）
 - 未做（PRD Out of Scope）：评论线程树 UI、编辑/删除评论、@mention、附件、conversation 迁移
+
+## 2026-12-03 · 移除独立「任务」视图：run 只在 issue 时间线里看 — 12-03-remove-tasks-view
+
+### Summary
+
+桌面端退役独立的 Tasks 视图（左栏「任务」、`TaskList` / `TaskDetail` / `NewTaskDialog`），首开默认落在 Issues；run 的发起与查看只剩 issue 时间线一个入口（PRD-only 轻量任务，后端零改动）。背景：12-03-issue-as-thread 之后 issue 侧的 run 必须由评论发起，Tasks 页还能从 `POST /tasks` 造出孤儿 run，两套入口语义冲突。
+
+### Main Changes
+
+- desktop shell：`ShellView` / `AppView` 去掉 `'tasks'`，默认 `view: 'issues'`，rail 顺序 Issues → 对话 → 项目 → Agents；`App.tsx` 删除任务 SplitPane 分支、`TaskDetailOrEmpty`、`nontica.sidebar.tasks`、App 级 `[selectedTaskId] → client.subscribe` effect
+- store / hooks / client：删除 `selectedTaskId` / `selectTask` / `getSelectedTaskId` / `useTask` / `useSelectedTaskId`、`listTasks` / `archiveTask` / `restoreTask`；`getTask` / `openIssue` 作为通用 store API 保留；`ws.ts` 快照回填只认 `subscribedTaskId`
+- `RunBlock` 成为唯一 run 详情入口：受控 / 非受控 `expanded` 双模式；展开区新增 `UsageTable`（`usage-summary.tsx`）、`attempt / max_attempts` + 「重试自 <id8>」、model / thinking / cwd / 执行目录元数据（从 TaskDetail 搬过来）；`compact` 模式删除
+- `CommentTimeline` 的 run 链接与 `IssueDetail` 右侧 Runs 侧栏 `RunRow`（整行 `role="button"` + `aria-expanded`）都就地展开对应 RunBlock，同 id 再点折叠；取消按钮直接 `stopPropagation`
+- `NO_PROJECT` 迁到 `features/tasks/context-attachments.ts`；`task-status.ts` 删除无消费者的 `TaskFilter` / `matchTaskFilter` / `filterTasks` / `isTaskSelectable`
+- 测试：删除 3 个组件测试文件与 App.test 中 list→detail / selection→subscribe / archive wiring 用例；新增 NO_AGENT 回切回归（从 NewTaskDialog.test 迁到 NewIssueDialog.test）、链接 / 侧栏 toggle、点取消不展开、RunBlock 展开区 5 例
+- spec：component-guidelines / state-management / hook-guidelines / directory-structure / index + README 桌面段同步
+
+### Key Decisions
+
+- 订阅改为 RunBlock 展开驱动（`requestTaskSubscribe` 通道），`RealtimeClient` 仍无 unsubscribe——折叠只是替换 tracked id（已知 nit：多个 RunBlock 同时展开时重连只回填最后一个）
+- `getTask` / `openIssue` 保留：run 快照与消息缓存仍按 task 维度存，去掉的只是「选中任务」这个 UI 概念
+- `listTasks` / `archiveTask` / `restoreTask` 一并删除（TaskList 删除后零消费者）；`POST /api/tasks` 与 CLI `task` 命令不动
+- 实施方式：worker 子代理在 30 分钟硬超时前完成了全部代码与 prd 实现决策（只是没写报告），由主会话核对后接手文档与收尾
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `b27755b` | feat(desktop): remove the standalone Tasks view — runs live in the issue timeline |
+| `8ea0c0a` | chore(task): archive 12-03-remove-tasks-view |
+
+### Testing
+
+- [OK] desktop `npm run typecheck` 0 errors；`npm test -- --run` 48 files / 633 passed / 7 skipped
+- [OK] `go build ./... && go vet ./... && golangci-lint run ./...` 无问题（后端零改动）
+- reviewer 子代理一轮（review-1.md）：6 MEDIUM + 7 LOW 全部处理（链接 / 侧栏 toggle、RunRow 可访问性、ws.ts 注释、spec 残留、README 残留、compact / ExpandRun / TaskFilter 死代码）
+
+### Status
+
+[OK] **Completed** — 2 commits on main，任务已归档
+
+### Next Steps / 遗留
+
+- 需人工走查：AC1 首开默认 Issues + rail 四入口；AC3 时间线 run 链接 / 侧栏行点击就地展开与折叠；AC4 真实 run 的用量表 / 重试链渲染；侧栏折叠（原 App.test 的 fold-list 用例删除后无自动化覆盖）
+- `desktop/electron.vite.config.ts`（`strictPort: true`）是任务外的本地改动，未纳入提交
