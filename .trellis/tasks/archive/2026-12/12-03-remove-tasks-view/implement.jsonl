@@ -1,0 +1,5 @@
+{"file": ".trellis/spec/frontend/index.md", "reason": "Frontend pre-dev checklist + quality gate"}
+{"file": ".trellis/spec/frontend/component-guidelines.md", "reason": "Where components live, master-detail skeleton, RunBlock/IssueDetail rules, archived Tab section to update"}
+{"file": ".trellis/spec/frontend/state-management.md", "reason": "Store shape (view/selectedTaskId), archived rows routing, ws reconnect subscribe path"}
+{"file": ".trellis/spec/frontend/hook-guidelines.md", "reason": "Effect/subscribe rules (selection → subscribe wording), async effect cancel guard"}
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "Type safety (no any / non-null assertions), test conventions"}
