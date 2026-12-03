@@ -364,12 +364,11 @@ export class HumanApi {
     })
   }
 
-  /** The issue's comment timeline, ascending by created_at. after = only
-   * rows created strictly after that RFC3339 timestamp (pagination); the
-   * server caps limit at 500. */
-  async listComments(issueId: string, opts?: { after?: string; limit?: number }): Promise<Comment[]> {
+  /** The issue's comment timeline, ascending by created_at. There is no
+   * cursor yet: the server returns the first `limit` rows (default 200,
+   * capped at 1000). */
+  async listComments(issueId: string, opts?: { limit?: number }): Promise<Comment[]> {
     const params = new URLSearchParams()
-    if (opts?.after !== undefined) params.set('after', opts.after)
     if (opts?.limit !== undefined) params.set('limit', String(opts.limit))
     const query = params.size > 0 ? `?${params.toString()}` : ''
     const body = await this.request<{ comments: Comment[] }>(this.wsPath(`/issues/${issueId}/comments${query}`))

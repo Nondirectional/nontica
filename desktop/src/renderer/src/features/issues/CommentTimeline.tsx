@@ -124,8 +124,8 @@ export function CommentTimeline({ comments, runs, agentNames, onCancelRun, cance
           )
         }
         if (comment.type === 'run_result') {
-          const name = (comment.agent_id !== null ? agentNames.get(comment.agent_id) : undefined) ?? comment.agent_id ?? 'agent'
-          const run = comment.source_task_id !== null ? runs.find((t) => t.id === comment.source_task_id) : undefined
+          const name = (comment.agent_id ? agentNames.get(comment.agent_id) : undefined) ?? comment.agent_id ?? 'agent'
+          const run = comment.source_task_id ? runs.find((t) => t.id === comment.source_task_id) : undefined
           return (
             <div key={comment.id} className="flex flex-col items-start gap-1" data-testid={`comment-row-${comment.id}`}>
               <div className="flex max-w-[85%] items-center gap-2">

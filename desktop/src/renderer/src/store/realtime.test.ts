@@ -158,9 +158,20 @@ describe('issues', () => {
     expect(store.getIssues().map((i) => i.status)).toEqual(['in_progress'])
     store.selectIssue('i1')
     expect(store.getSelectedIssueId()).toBe('i1')
+    store.upsertComment('i1', {
+      id: 'c1',
+      issue_id: 'i1',
+      author_type: 'member',
+      type: 'comment',
+      body: 'gone with the issue',
+      dispatch: 'none',
+      created_at: '2026-12-03T10:01:00Z',
+    })
     store.removeIssue('i1')
     expect(store.getIssues()).toEqual([])
     expect(store.getSelectedIssueId()).toBeNull()
+    // The thread goes with the issue (same as the removeProject cascade).
+    expect(store.getIssueComments('i1')).toEqual([])
     store.removeIssue('missing')
   })
 

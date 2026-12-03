@@ -633,6 +633,10 @@ export class RealtimeStore {
     // so the fallback-to-first-row rule still applies when it was open.
     const selectedIssueId = this.state.selectedIssueId === id ? null : this.state.selectedIssueId
     this.state = { ...this.state, issues, selectedIssueId }
+    // The thread goes with the issue (same cascade removeProject does for
+    // every issue of a deleted project); ids are UUIDs so the rows would
+    // never be reused, but leaving them is a leak.
+    if (this.state.commentsByIssue.delete(id)) this.bump('comments')
     this.bump('issues')
   }
 

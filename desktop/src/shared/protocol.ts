@@ -249,23 +249,24 @@ export interface Issue {
 /** One entry of an issue's timeline: a member comment (the trigger of a
  * run), an agent/system run outcome (run_result / run_error / run_cancelled
  * with source_task_id), or a derived status_change row. Mirrors
- * issueCommentResponse (internal/service/comment.go). */
+ * commentResponse (internal/handler/comment.go); the nullable ids are
+ * `*string` + omitempty there, i.e. absent (not null) when empty. */
 export interface Comment {
   id: string
   issue_id: string
   author_type: 'member' | 'agent' | 'system'
   type: 'comment' | 'status_change' | 'run_result' | 'run_error' | 'run_cancelled'
   body: string
-  /** Present on agent/system run comments; null otherwise. */
-  agent_id: string | null
+  /** Present on agent/system run comments; absent otherwise. */
+  agent_id?: string | null
   /** The run that produced it (run_result / run_error / run_cancelled). */
-  source_task_id: string | null
+  source_task_id?: string | null
   /** Member comment: the run it triggered / folded into / steered. */
-  trigger_task_id: string | null
+  trigger_task_id?: string | null
   /** Meaningful on member comments: how the server dispatched it. */
   dispatch: 'none' | 'queued' | 'coalesced' | 'steered'
   /** Run comments: the member comment that triggered the run. */
-  parent_id: string | null
+  parent_id?: string | null
   created_at: string
 }
 

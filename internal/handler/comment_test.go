@@ -116,6 +116,76 @@ func TestCommentDispatchDispatchedRunStartsNewRun(t *testing.T) {
 	}
 }
 
+// TestCommentDispatchCoalescesQueuedRun pins AC1 end to end: two comments for
+// the same agent while the first run is still queued produce ONE run whose
+// prompt carries both bodies in the design §2.2 merge format, the second
+// comment's dispatch is "coalesced" and both comments point at that run; the
+// third comment, after a different agent's run is the only queued one, starts
+// a new run for its own agent.
+func TestCommentDispatchCoalescesQueuedRun(t *testing.T) {
+	pool := newTestPool(t)
+	notifier := &fakeNotifier{}
+	_, q, router := newUIHandler(t, pool, notifier)
+	env := seedEnv(t, q, 4, 4)
+	ctx := context.Background()
+	issue := seedIssueFor(t, q, env, env.Agent.ID, "coalesce")
+	other, err := q.CreateAgent(ctx, db.CreateAgentParams{
+		WorkspaceID:        env.WS.ID,
+		Name:               "other-agent",
+		Provider:           "pi",
+		RuntimeID:          env.RuntimeID,
+		MaxConcurrentTasks: 4,
+	})
+	if err != nil {
+		t.Fatalf("create agent: %v", err)
+	}
+
+	first := commentOn(t, router, env, issue.ID, "first")
+	if first.Dispatch != "queued" || first.Run == nil {
+		t.Fatalf("first dispatch = %q, want queued with a run", first.Dispatch)
+	}
+	second := commentOn(t, router, env, issue.ID, "second")
+	if second.Dispatch != "coalesced" || second.Run == nil || second.Run.ID != first.Run.ID {
+		t.Fatalf("second dispatch = %q run = %v, want coalesced into %s", second.Dispatch, second.Run, first.Run.ID)
+	}
+	runs, err := q.ListTasksByIssue(ctx, issue.ID)
+	if err != nil {
+		t.Fatalf("list runs: %v", err)
+	}
+	if len(runs) != 1 {
+		t.Fatalf("runs under issue = %d, want 1", len(runs))
+	}
+	if prompt := runs[0].Prompt; !strings.HasPrefix(prompt, "first\n\n---\n[追加评论 ") || !strings.HasSuffix(prompt, "]\nsecond") {
+		t.Fatalf("coalesced prompt = %q", prompt)
+	}
+	if len(runs[0].CoalescedCommentIds) != 1 || uuidString(runs[0].CoalescedCommentIds[0]) != second.ID {
+		t.Fatalf("coalesced_comment_ids = %v", runs[0].CoalescedCommentIds)
+	}
+	if uuidString(runs[0].TriggerCommentID) != first.ID {
+		t.Fatalf("trigger_comment_id = %v, want the first comment", runs[0].TriggerCommentID)
+	}
+	// Timeline: both member comments point at the same run.
+	comments := listIssueComments(t, router, env, issue.ID)
+	if len(comments) != 2 {
+		t.Fatalf("comments = %d, want 2", len(comments))
+	}
+	for _, c := range comments {
+		if c.TriggerTaskID == nil || *c.TriggerTaskID != first.Run.ID {
+			t.Fatalf("comment %s trigger_task_id = %v, want %s", c.ID, c.TriggerTaskID, first.Run.ID)
+		}
+	}
+	// A different agent's comment is never folded into this run.
+	rec := postJSON(t, router, issueCommentPath(env, issue.ID), fmt.Sprintf(`{"body":"other","agent_id":%q}`, uuidString(other.ID)))
+	requireStatus(t, rec, http.StatusCreated)
+	third := decodeBody[commentResponse](t, rec)
+	if third.Dispatch != "queued" || third.Run == nil || third.Run.ID == first.Run.ID || third.Run.AgentID != uuidString(other.ID) {
+		t.Fatalf("other-agent dispatch = %q run = %v", third.Dispatch, third.Run)
+	}
+	if got := issueStatus(t, q, issue.ID); got != service.IssueStatusOpen {
+		t.Fatalf("issue status = %q, want open while runs are queued", got)
+	}
+}
+
 // TestCommentNoteAndNotifyFalse pins R2.3: a `/note` prefix or notify=false
 // keeps the comment on the timeline with dispatch=none and queues nothing.
 func TestCommentNoteAndNotifyFalse(t *testing.T) {

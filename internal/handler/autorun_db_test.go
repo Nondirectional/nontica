@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"strings"
 	"testing"
 	"time"
 
@@ -274,8 +273,20 @@ func TestUpdateIssueInProgressToOpen(t *testing.T) {
 	if cancelled == nil {
 		t.Fatalf("no run_cancelled comment on the timeline: %+v", comments)
 	}
-	if !strings.Contains(cancelled.Body, "partial answer") || (cancelled.SourceTaskID == nil || *cancelled.SourceTaskID != blockedCreated.ID) {
-		t.Fatalf("run_cancelled comment = %+v", cancelled)
+	// Design §3.2 / service.runCommentBody: the fixed marker, a blank line,
+	// 已产出：, then the partial output the daemon acked with.
+	if want := "（run 已取消）\n\n已产出：\npartial answer"; cancelled.Body != want {
+		t.Fatalf("run_cancelled body = %q, want %q", cancelled.Body, want)
+	}
+	if cancelled.AuthorType != "system" || cancelled.SourceTaskID == nil || *cancelled.SourceTaskID != blockedCreated.ID || cancelled.ParentID == nil {
+		t.Fatalf("run_cancelled comment = %+v, want system author, the run as source and the triggering comment as parent", cancelled)
+	}
+	first, err := q.GetFirstMemberComment(ctx, blocked.ID)
+	if err != nil {
+		t.Fatalf("first member comment: %v", err)
+	}
+	if *cancelled.ParentID != uuidString(first.ID) {
+		t.Fatalf("run_cancelled parent = %s, want the triggering member comment %s", *cancelled.ParentID, uuidString(first.ID))
 	}
 	// Already open: in_progress→open is no longer a legal from-state.
 	rec = requestJSON(t, router, http.MethodPatch, issuePath(env, blocked.ID), `{"status":"open"}`)

@@ -198,11 +198,9 @@ describe('HumanApi', () => {
     expect(comments).toHaveLength(1)
     expect(comments[0].id).toBe('c-1')
 
-    await api.listComments('i-1', { after: '2026-12-03T10:00:00Z', limit: 50 })
+    await api.listComments('i-1', { limit: 50 })
     const [url2] = fetchMock.mock.calls[1] as [string]
-    expect(url2).toBe(
-      `http://127.0.0.1:8080/api/workspaces/${WID}/issues/i-1/comments?after=2026-12-03T10%3A00%3A00Z&limit=50`,
-    )
+    expect(url2).toBe(`http://127.0.0.1:8080/api/workspaces/${WID}/issues/i-1/comments?limit=50`)
   })
 
   it('listAgents unwraps the agents array', async () => {
