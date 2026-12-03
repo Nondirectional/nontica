@@ -28,6 +28,12 @@ ORDER BY created_at ASC;
 -- another workspace is indistinguishable from a missing one (404, no leak).
 SELECT * FROM issue WHERE id = @id AND workspace_id = @workspace_id;
 
+-- name: GetIssueForUpdate :one
+-- Row lock for the comment dispatch transaction (design §2.2): serialises
+-- comment creation on one issue so two comments cannot both read "no active
+-- run" and spawn parallel runs. Same workspace guard as GetIssueInWorkspace.
+SELECT * FROM issue WHERE id = @id AND workspace_id = @workspace_id FOR UPDATE;
+
 -- name: ListIssues :many
 -- Workspace-scoped since 008: callers must pass workspace_id.
 SELECT * FROM issue
@@ -90,3 +96,15 @@ WHERE issue_id = @issue_id
   AND status IN ('completed','failed','cancelled')
 ORDER BY completed_at DESC, id DESC
 LIMIT 1;
+
+-- name: GetIssueSessionRef :one
+-- agent_id -> session file name map for the runs that touched this issue.
+SELECT session_ref FROM issue WHERE id = @issue_id;
+
+-- name: SetIssueSessionRef :execrows
+-- Records (or replaces) the session file of one agent on this issue. Only the
+-- agent's own latest run wins; the key is the agent id so two agents on the
+-- same issue keep separate sessions.
+UPDATE issue
+SET session_ref = jsonb_set(session_ref, ARRAY[@agent_id::text], to_jsonb(@filename::text))
+WHERE id = @issue_id;

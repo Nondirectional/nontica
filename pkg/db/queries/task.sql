@@ -97,6 +97,16 @@ WHERE id = (
                   AND active2.status IN ('dispatched', 'running')
             ) < r.max_concurrent_tasks
       )
+      -- One in-flight run per (issue, agent): a follow-up run resumes the
+      -- agent's issue session, so two concurrent runs would write the same
+      -- session file. A queued run whose sibling is dispatched or running
+      -- waits here until the sibling reaches a terminal state.
+      AND NOT EXISTS (
+          SELECT 1 FROM task sibling
+          WHERE sibling.issue_id = t.issue_id
+            AND sibling.agent_id = t.agent_id
+            AND sibling.status IN ('dispatched', 'running')
+      )
     ORDER BY t.priority DESC, t.created_at ASC, t.id ASC
     LIMIT 1
     FOR UPDATE SKIP LOCKED
@@ -163,26 +173,31 @@ WHERE runtime_id = @runtime_id
   AND cancel_requested_at IS NOT NULL;
 
 -- name: MarkTaskCancelled :one
+-- result is the partial output the daemon managed to produce before the
+-- cancel ack; NULL keeps whatever an earlier attempt wrote.
 UPDATE task
-SET status = 'cancelled', completed_at = now()
+SET status = 'cancelled', completed_at = now(),
+    result = COALESCE(sqlc.narg('result'), result)
 WHERE id = @id
   AND status IN ('dispatched', 'running')
   AND cancel_requested_at IS NOT NULL
 RETURNING *;
 
 -- name: CreateRetryTask :one
--- Copies the parent row including project_id / workspace_id / cwd / conversation_id:
--- a retry reruns in the same project directory for the same workspace, and a
--- chat turn retries into the same conversation session file.
+-- Copies the parent row including project_id / workspace_id / cwd / conversation_id
+-- plus the comment linkage (trigger_comment_id / coalesced_comment_ids), so a
+-- retry still shows which comment it answers and its terminal comment still
+-- rolls up to the right place.
 INSERT INTO task (
     agent_id, runtime_id, source, status, priority, prompt, cwd,
     model, thinking_level, attempt, max_attempts, parent_task_id, context_files, issue_id,
-    project_id, workspace_id, conversation_id
+    project_id, workspace_id, conversation_id, trigger_comment_id, coalesced_comment_ids
 )
 SELECT
     parent.agent_id, NULL, parent.source, 'queued', parent.priority, parent.prompt, parent.cwd,
     parent.model, parent.thinking_level, parent.attempt + 1, parent.max_attempts, parent.id,
-    parent.context_files, parent.issue_id, parent.project_id, parent.workspace_id, parent.conversation_id
+    parent.context_files, parent.issue_id, parent.project_id, parent.workspace_id, parent.conversation_id,
+    parent.trigger_comment_id, parent.coalesced_comment_ids
 FROM task AS parent
 WHERE parent.id = @parent_task_id
   AND parent.cancel_requested_at IS NULL
@@ -287,3 +302,14 @@ SELECT * FROM task
 WHERE conversation_id = @conversation_id
 ORDER BY created_at DESC, id DESC
 LIMIT @lim;
+
+-- name: ListActiveRunsByIssueAgent :many
+-- In-flight runs (queued / dispatched / running) of one agent on one issue,
+-- oldest first. Read inside the GetIssueForUpdate transaction to decide where
+-- a new member comment goes: steer the running run, fold into the oldest
+-- queued one, or start a new run.
+SELECT * FROM task
+WHERE issue_id = @issue_id
+  AND agent_id = @agent_id
+  AND status IN ('queued', 'dispatched', 'running')
+ORDER BY created_at ASC, id ASC;

@@ -45,7 +45,7 @@ const createIssue = `-- name: CreateIssue :one
 
 INSERT INTO issue (title, description, status, default_agent_id, cwd, context_files, project_id, workspace_id, auto_run)
 VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9)
-RETURNING id, title, description, status, default_agent_id, cwd, context_files, created_at, updated_at, project_id, workspace_id, auto_run
+RETURNING id, title, description, status, default_agent_id, cwd, context_files, created_at, updated_at, project_id, workspace_id, auto_run, session_ref
 `
 
 type CreateIssueParams struct {
@@ -93,6 +93,7 @@ func (q *Queries) CreateIssue(ctx context.Context, arg CreateIssueParams) (Issue
 		&i.ProjectID,
 		&i.WorkspaceID,
 		&i.AutoRun,
+		&i.SessionRef,
 	)
 	return i, err
 }
@@ -118,7 +119,7 @@ func (q *Queries) DetachTasksFromIssue(ctx context.Context, issueID pgtype.UUID)
 }
 
 const getIssue = `-- name: GetIssue :one
-SELECT id, title, description, status, default_agent_id, cwd, context_files, created_at, updated_at, project_id, workspace_id, auto_run FROM issue WHERE id = $1
+SELECT id, title, description, status, default_agent_id, cwd, context_files, created_at, updated_at, project_id, workspace_id, auto_run, session_ref FROM issue WHERE id = $1
 `
 
 func (q *Queries) GetIssue(ctx context.Context, id pgtype.UUID) (Issue, error) {
@@ -137,12 +138,46 @@ func (q *Queries) GetIssue(ctx context.Context, id pgtype.UUID) (Issue, error) {
 		&i.ProjectID,
 		&i.WorkspaceID,
 		&i.AutoRun,
+		&i.SessionRef,
+	)
+	return i, err
+}
+
+const getIssueForUpdate = `-- name: GetIssueForUpdate :one
+SELECT id, title, description, status, default_agent_id, cwd, context_files, created_at, updated_at, project_id, workspace_id, auto_run, session_ref FROM issue WHERE id = $1 AND workspace_id = $2 FOR UPDATE
+`
+
+type GetIssueForUpdateParams struct {
+	ID          pgtype.UUID
+	WorkspaceID pgtype.UUID
+}
+
+// Row lock for the comment dispatch transaction (design §2.2): serialises
+// comment creation on one issue so two comments cannot both read "no active
+// run" and spawn parallel runs. Same workspace guard as GetIssueInWorkspace.
+func (q *Queries) GetIssueForUpdate(ctx context.Context, arg GetIssueForUpdateParams) (Issue, error) {
+	row := q.db.QueryRow(ctx, getIssueForUpdate, arg.ID, arg.WorkspaceID)
+	var i Issue
+	err := row.Scan(
+		&i.ID,
+		&i.Title,
+		&i.Description,
+		&i.Status,
+		&i.DefaultAgentID,
+		&i.Cwd,
+		&i.ContextFiles,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.ProjectID,
+		&i.WorkspaceID,
+		&i.AutoRun,
+		&i.SessionRef,
 	)
 	return i, err
 }
 
 const getIssueInWorkspace = `-- name: GetIssueInWorkspace :one
-SELECT id, title, description, status, default_agent_id, cwd, context_files, created_at, updated_at, project_id, workspace_id, auto_run FROM issue WHERE id = $1 AND workspace_id = $2
+SELECT id, title, description, status, default_agent_id, cwd, context_files, created_at, updated_at, project_id, workspace_id, auto_run, session_ref FROM issue WHERE id = $1 AND workspace_id = $2
 `
 
 type GetIssueInWorkspaceParams struct {
@@ -168,8 +203,21 @@ func (q *Queries) GetIssueInWorkspace(ctx context.Context, arg GetIssueInWorkspa
 		&i.ProjectID,
 		&i.WorkspaceID,
 		&i.AutoRun,
+		&i.SessionRef,
 	)
 	return i, err
+}
+
+const getIssueSessionRef = `-- name: GetIssueSessionRef :one
+SELECT session_ref FROM issue WHERE id = $1
+`
+
+// agent_id -> session file name map for the runs that touched this issue.
+func (q *Queries) GetIssueSessionRef(ctx context.Context, issueID pgtype.UUID) ([]byte, error) {
+	row := q.db.QueryRow(ctx, getIssueSessionRef, issueID)
+	var session_ref []byte
+	err := row.Scan(&session_ref)
+	return session_ref, err
 }
 
 const latestTerminalRun = `-- name: LatestTerminalRun :one
@@ -190,7 +238,7 @@ func (q *Queries) LatestTerminalRun(ctx context.Context, issueID pgtype.UUID) (s
 }
 
 const listIssues = `-- name: ListIssues :many
-SELECT id, title, description, status, default_agent_id, cwd, context_files, created_at, updated_at, project_id, workspace_id, auto_run FROM issue
+SELECT id, title, description, status, default_agent_id, cwd, context_files, created_at, updated_at, project_id, workspace_id, auto_run, session_ref FROM issue
 WHERE workspace_id = $1
   AND ($2::text IS NULL OR status = $2::text)
 ORDER BY updated_at DESC
@@ -232,6 +280,7 @@ func (q *Queries) ListIssues(ctx context.Context, arg ListIssuesParams) ([]Issue
 			&i.ProjectID,
 			&i.WorkspaceID,
 			&i.AutoRun,
+			&i.SessionRef,
 		); err != nil {
 			return nil, err
 		}
@@ -244,7 +293,7 @@ func (q *Queries) ListIssues(ctx context.Context, arg ListIssuesParams) ([]Issue
 }
 
 const listOpenAutoRunIssues = `-- name: ListOpenAutoRunIssues :many
-SELECT id, title, description, status, default_agent_id, cwd, context_files, created_at, updated_at, project_id, workspace_id, auto_run FROM issue
+SELECT id, title, description, status, default_agent_id, cwd, context_files, created_at, updated_at, project_id, workspace_id, auto_run, session_ref FROM issue
 WHERE workspace_id = $1
   AND auto_run = true
   AND status = 'open'
@@ -275,6 +324,7 @@ func (q *Queries) ListOpenAutoRunIssues(ctx context.Context, workspaceID pgtype.
 			&i.ProjectID,
 			&i.WorkspaceID,
 			&i.AutoRun,
+			&i.SessionRef,
 		); err != nil {
 			return nil, err
 		}
@@ -287,7 +337,7 @@ func (q *Queries) ListOpenAutoRunIssues(ctx context.Context, workspaceID pgtype.
 }
 
 const listTasksByIssue = `-- name: ListTasksByIssue :many
-SELECT id, agent_id, runtime_id, source, status, priority, prompt, cwd, model, thinking_level, session_id, work_dir, attempt, max_attempts, parent_task_id, failure_reason, result, error, created_at, dispatched_at, started_at, completed_at, cancel_requested_at, context_files, issue_id, project_id, workspace_id, conversation_id, followup_suggestions, followup_suggestions_at, archived_at FROM task WHERE issue_id = $1 ORDER BY created_at ASC, id ASC
+SELECT id, agent_id, runtime_id, source, status, priority, prompt, cwd, model, thinking_level, session_id, work_dir, attempt, max_attempts, parent_task_id, failure_reason, result, error, created_at, dispatched_at, started_at, completed_at, cancel_requested_at, context_files, issue_id, project_id, workspace_id, conversation_id, followup_suggestions, followup_suggestions_at, archived_at, trigger_comment_id, coalesced_comment_ids FROM task WHERE issue_id = $1 ORDER BY created_at ASC, id ASC
 `
 
 func (q *Queries) ListTasksByIssue(ctx context.Context, issueID pgtype.UUID) ([]Task, error) {
@@ -331,6 +381,8 @@ func (q *Queries) ListTasksByIssue(ctx context.Context, issueID pgtype.UUID) ([]
 			&i.FollowupSuggestions,
 			&i.FollowupSuggestionsAt,
 			&i.ArchivedAt,
+			&i.TriggerCommentID,
+			&i.CoalescedCommentIds,
 		); err != nil {
 			return nil, err
 		}
@@ -342,6 +394,29 @@ func (q *Queries) ListTasksByIssue(ctx context.Context, issueID pgtype.UUID) ([]
 	return items, nil
 }
 
+const setIssueSessionRef = `-- name: SetIssueSessionRef :execrows
+UPDATE issue
+SET session_ref = jsonb_set(session_ref, ARRAY[$1::text], to_jsonb($2::text))
+WHERE id = $3
+`
+
+type SetIssueSessionRefParams struct {
+	AgentID  string
+	Filename string
+	IssueID  pgtype.UUID
+}
+
+// Records (or replaces) the session file of one agent on this issue. Only the
+// agent's own latest run wins; the key is the agent id so two agents on the
+// same issue keep separate sessions.
+func (q *Queries) SetIssueSessionRef(ctx context.Context, arg SetIssueSessionRefParams) (int64, error) {
+	result, err := q.db.Exec(ctx, setIssueSessionRef, arg.AgentID, arg.Filename, arg.IssueID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const updateIssue = `-- name: UpdateIssue :one
 UPDATE issue
 SET title = COALESCE($1, title),
@@ -351,7 +426,7 @@ SET title = COALESCE($1, title),
     auto_run = COALESCE($7, auto_run),
     updated_at = now()
 WHERE id = $8
-RETURNING id, title, description, status, default_agent_id, cwd, context_files, created_at, updated_at, project_id, workspace_id, auto_run
+RETURNING id, title, description, status, default_agent_id, cwd, context_files, created_at, updated_at, project_id, workspace_id, auto_run, session_ref
 `
 
 type UpdateIssueParams struct {
@@ -394,6 +469,7 @@ func (q *Queries) UpdateIssue(ctx context.Context, arg UpdateIssueParams) (Issue
 		&i.ProjectID,
 		&i.WorkspaceID,
 		&i.AutoRun,
+		&i.SessionRef,
 	)
 	return i, err
 }

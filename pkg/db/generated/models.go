@@ -66,6 +66,21 @@ type Issue struct {
 	ProjectID      pgtype.UUID
 	WorkspaceID    pgtype.UUID
 	AutoRun        bool
+	SessionRef     []byte
+}
+
+type IssueComment struct {
+	ID            pgtype.UUID
+	IssueID       pgtype.UUID
+	AuthorType    string
+	Type          string
+	Body          string
+	AgentID       pgtype.UUID
+	SourceTaskID  pgtype.UUID
+	TriggerTaskID pgtype.UUID
+	Dispatch      string
+	ParentID      pgtype.UUID
+	CreatedAt     pgtype.Timestamptz
 }
 
 type Project struct {
@@ -112,6 +127,8 @@ type Task struct {
 	FollowupSuggestions   []byte
 	FollowupSuggestionsAt pgtype.Timestamptz
 	ArchivedAt            pgtype.Timestamptz
+	TriggerCommentID      pgtype.UUID
+	CoalescedCommentIds   []pgtype.UUID
 }
 
 type TaskMessage struct {

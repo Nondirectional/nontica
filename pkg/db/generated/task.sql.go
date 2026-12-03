@@ -14,7 +14,7 @@ import (
 const archiveTask = `-- name: ArchiveTask :one
 UPDATE task SET archived_at = now()
 WHERE id = $1 AND archived_at IS NULL AND status IN ('completed', 'failed', 'cancelled')
-RETURNING id, agent_id, runtime_id, source, status, priority, prompt, cwd, model, thinking_level, session_id, work_dir, attempt, max_attempts, parent_task_id, failure_reason, result, error, created_at, dispatched_at, started_at, completed_at, cancel_requested_at, context_files, issue_id, project_id, workspace_id, conversation_id, followup_suggestions, followup_suggestions_at, archived_at
+RETURNING id, agent_id, runtime_id, source, status, priority, prompt, cwd, model, thinking_level, session_id, work_dir, attempt, max_attempts, parent_task_id, failure_reason, result, error, created_at, dispatched_at, started_at, completed_at, cancel_requested_at, context_files, issue_id, project_id, workspace_id, conversation_id, followup_suggestions, followup_suggestions_at, archived_at, trigger_comment_id, coalesced_comment_ids
 `
 
 // Soft delete for terminal tasks only. The status predicate is the atomic
@@ -58,6 +58,8 @@ func (q *Queries) ArchiveTask(ctx context.Context, id pgtype.UUID) (Task, error)
 		&i.FollowupSuggestions,
 		&i.FollowupSuggestionsAt,
 		&i.ArchivedAt,
+		&i.TriggerCommentID,
+		&i.CoalescedCommentIds,
 	)
 	return i, err
 }
@@ -66,7 +68,7 @@ const cancelQueuedTask = `-- name: CancelQueuedTask :one
 UPDATE task
 SET status = 'cancelled', completed_at = now()
 WHERE id = $1 AND status = 'queued'
-RETURNING id, agent_id, runtime_id, source, status, priority, prompt, cwd, model, thinking_level, session_id, work_dir, attempt, max_attempts, parent_task_id, failure_reason, result, error, created_at, dispatched_at, started_at, completed_at, cancel_requested_at, context_files, issue_id, project_id, workspace_id, conversation_id, followup_suggestions, followup_suggestions_at, archived_at
+RETURNING id, agent_id, runtime_id, source, status, priority, prompt, cwd, model, thinking_level, session_id, work_dir, attempt, max_attempts, parent_task_id, failure_reason, result, error, created_at, dispatched_at, started_at, completed_at, cancel_requested_at, context_files, issue_id, project_id, workspace_id, conversation_id, followup_suggestions, followup_suggestions_at, archived_at, trigger_comment_id, coalesced_comment_ids
 `
 
 func (q *Queries) CancelQueuedTask(ctx context.Context, id pgtype.UUID) (Task, error) {
@@ -104,6 +106,8 @@ func (q *Queries) CancelQueuedTask(ctx context.Context, id pgtype.UUID) (Task, e
 		&i.FollowupSuggestions,
 		&i.FollowupSuggestionsAt,
 		&i.ArchivedAt,
+		&i.TriggerCommentID,
+		&i.CoalescedCommentIds,
 	)
 	return i, err
 }
@@ -137,11 +141,21 @@ WHERE id = (
                   AND active2.status IN ('dispatched', 'running')
             ) < r.max_concurrent_tasks
       )
+      -- One in-flight run per (issue, agent): a follow-up run resumes the
+      -- agent's issue session, so two concurrent runs would write the same
+      -- session file. A queued run whose sibling is dispatched or running
+      -- waits here until the sibling reaches a terminal state.
+      AND NOT EXISTS (
+          SELECT 1 FROM task sibling
+          WHERE sibling.issue_id = t.issue_id
+            AND sibling.agent_id = t.agent_id
+            AND sibling.status IN ('dispatched', 'running')
+      )
     ORDER BY t.priority DESC, t.created_at ASC, t.id ASC
     LIMIT 1
     FOR UPDATE SKIP LOCKED
 )
-RETURNING id, agent_id, runtime_id, source, status, priority, prompt, cwd, model, thinking_level, session_id, work_dir, attempt, max_attempts, parent_task_id, failure_reason, result, error, created_at, dispatched_at, started_at, completed_at, cancel_requested_at, context_files, issue_id, project_id, workspace_id, conversation_id, followup_suggestions, followup_suggestions_at, archived_at
+RETURNING id, agent_id, runtime_id, source, status, priority, prompt, cwd, model, thinking_level, session_id, work_dir, attempt, max_attempts, parent_task_id, failure_reason, result, error, created_at, dispatched_at, started_at, completed_at, cancel_requested_at, context_files, issue_id, project_id, workspace_id, conversation_id, followup_suggestions, followup_suggestions_at, archived_at, trigger_comment_id, coalesced_comment_ids
 `
 
 type ClaimNextTaskParams struct {
@@ -192,6 +206,8 @@ func (q *Queries) ClaimNextTask(ctx context.Context, arg ClaimNextTaskParams) (T
 		&i.FollowupSuggestions,
 		&i.FollowupSuggestionsAt,
 		&i.ArchivedAt,
+		&i.TriggerCommentID,
+		&i.CoalescedCommentIds,
 	)
 	return i, err
 }
@@ -205,7 +221,7 @@ SET status = 'completed',
     work_dir = COALESCE(NULLIF($3::text, ''), work_dir),
     error = NULL
 WHERE id = $4 AND status = 'running'
-RETURNING id, agent_id, runtime_id, source, status, priority, prompt, cwd, model, thinking_level, session_id, work_dir, attempt, max_attempts, parent_task_id, failure_reason, result, error, created_at, dispatched_at, started_at, completed_at, cancel_requested_at, context_files, issue_id, project_id, workspace_id, conversation_id, followup_suggestions, followup_suggestions_at, archived_at
+RETURNING id, agent_id, runtime_id, source, status, priority, prompt, cwd, model, thinking_level, session_id, work_dir, attempt, max_attempts, parent_task_id, failure_reason, result, error, created_at, dispatched_at, started_at, completed_at, cancel_requested_at, context_files, issue_id, project_id, workspace_id, conversation_id, followup_suggestions, followup_suggestions_at, archived_at, trigger_comment_id, coalesced_comment_ids
 `
 
 type CompleteTaskParams struct {
@@ -255,6 +271,8 @@ func (q *Queries) CompleteTask(ctx context.Context, arg CompleteTaskParams) (Tas
 		&i.FollowupSuggestions,
 		&i.FollowupSuggestionsAt,
 		&i.ArchivedAt,
+		&i.TriggerCommentID,
+		&i.CoalescedCommentIds,
 	)
 	return i, err
 }
@@ -263,21 +281,23 @@ const createRetryTask = `-- name: CreateRetryTask :one
 INSERT INTO task (
     agent_id, runtime_id, source, status, priority, prompt, cwd,
     model, thinking_level, attempt, max_attempts, parent_task_id, context_files, issue_id,
-    project_id, workspace_id, conversation_id
+    project_id, workspace_id, conversation_id, trigger_comment_id, coalesced_comment_ids
 )
 SELECT
     parent.agent_id, NULL, parent.source, 'queued', parent.priority, parent.prompt, parent.cwd,
     parent.model, parent.thinking_level, parent.attempt + 1, parent.max_attempts, parent.id,
-    parent.context_files, parent.issue_id, parent.project_id, parent.workspace_id, parent.conversation_id
+    parent.context_files, parent.issue_id, parent.project_id, parent.workspace_id, parent.conversation_id,
+    parent.trigger_comment_id, parent.coalesced_comment_ids
 FROM task AS parent
 WHERE parent.id = $1
   AND parent.cancel_requested_at IS NULL
-RETURNING id, agent_id, runtime_id, source, status, priority, prompt, cwd, model, thinking_level, session_id, work_dir, attempt, max_attempts, parent_task_id, failure_reason, result, error, created_at, dispatched_at, started_at, completed_at, cancel_requested_at, context_files, issue_id, project_id, workspace_id, conversation_id, followup_suggestions, followup_suggestions_at, archived_at
+RETURNING id, agent_id, runtime_id, source, status, priority, prompt, cwd, model, thinking_level, session_id, work_dir, attempt, max_attempts, parent_task_id, failure_reason, result, error, created_at, dispatched_at, started_at, completed_at, cancel_requested_at, context_files, issue_id, project_id, workspace_id, conversation_id, followup_suggestions, followup_suggestions_at, archived_at, trigger_comment_id, coalesced_comment_ids
 `
 
-// Copies the parent row including project_id / workspace_id / cwd / conversation_id:
-// a retry reruns in the same project directory for the same workspace, and a
-// chat turn retries into the same conversation session file.
+// Copies the parent row including project_id / workspace_id / cwd / conversation_id
+// plus the comment linkage (trigger_comment_id / coalesced_comment_ids), so a
+// retry still shows which comment it answers and its terminal comment still
+// rolls up to the right place.
 func (q *Queries) CreateRetryTask(ctx context.Context, parentTaskID pgtype.UUID) (Task, error) {
 	row := q.db.QueryRow(ctx, createRetryTask, parentTaskID)
 	var i Task
@@ -313,6 +333,8 @@ func (q *Queries) CreateRetryTask(ctx context.Context, parentTaskID pgtype.UUID)
 		&i.FollowupSuggestions,
 		&i.FollowupSuggestionsAt,
 		&i.ArchivedAt,
+		&i.TriggerCommentID,
+		&i.CoalescedCommentIds,
 	)
 	return i, err
 }
@@ -321,7 +343,7 @@ const createTask = `-- name: CreateTask :one
 
 INSERT INTO task (agent_id, source, priority, prompt, cwd, model, thinking_level, context_files, issue_id, project_id, workspace_id, conversation_id)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
-RETURNING id, agent_id, runtime_id, source, status, priority, prompt, cwd, model, thinking_level, session_id, work_dir, attempt, max_attempts, parent_task_id, failure_reason, result, error, created_at, dispatched_at, started_at, completed_at, cancel_requested_at, context_files, issue_id, project_id, workspace_id, conversation_id, followup_suggestions, followup_suggestions_at, archived_at
+RETURNING id, agent_id, runtime_id, source, status, priority, prompt, cwd, model, thinking_level, session_id, work_dir, attempt, max_attempts, parent_task_id, failure_reason, result, error, created_at, dispatched_at, started_at, completed_at, cancel_requested_at, context_files, issue_id, project_id, workspace_id, conversation_id, followup_suggestions, followup_suggestions_at, archived_at, trigger_comment_id, coalesced_comment_ids
 `
 
 type CreateTaskParams struct {
@@ -397,6 +419,8 @@ func (q *Queries) CreateTask(ctx context.Context, arg CreateTaskParams) (Task, e
 		&i.FollowupSuggestions,
 		&i.FollowupSuggestionsAt,
 		&i.ArchivedAt,
+		&i.TriggerCommentID,
+		&i.CoalescedCommentIds,
 	)
 	return i, err
 }
@@ -413,7 +437,7 @@ WHERE id IN (
       AND t.status IN ('dispatched', 'running')
     FOR UPDATE SKIP LOCKED
 )
-RETURNING id, agent_id, runtime_id, source, status, priority, prompt, cwd, model, thinking_level, session_id, work_dir, attempt, max_attempts, parent_task_id, failure_reason, result, error, created_at, dispatched_at, started_at, completed_at, cancel_requested_at, context_files, issue_id, project_id, workspace_id, conversation_id, followup_suggestions, followup_suggestions_at, archived_at
+RETURNING id, agent_id, runtime_id, source, status, priority, prompt, cwd, model, thinking_level, session_id, work_dir, attempt, max_attempts, parent_task_id, failure_reason, result, error, created_at, dispatched_at, started_at, completed_at, cancel_requested_at, context_files, issue_id, project_id, workspace_id, conversation_id, followup_suggestions, followup_suggestions_at, archived_at, trigger_comment_id, coalesced_comment_ids
 `
 
 // Daemon recovery: fail every in-flight task still bound to a runtime that a
@@ -461,6 +485,8 @@ func (q *Queries) FailActiveTasksForRuntime(ctx context.Context, runtimeID pgtyp
 			&i.FollowupSuggestions,
 			&i.FollowupSuggestionsAt,
 			&i.ArchivedAt,
+			&i.TriggerCommentID,
+			&i.CoalescedCommentIds,
 		); err != nil {
 			return nil, err
 		}
@@ -482,7 +508,7 @@ SET status = 'failed',
     work_dir = COALESCE(NULLIF($4::text, ''), work_dir),
     result = COALESCE($5, result)
 WHERE id = $6 AND status IN ('dispatched', 'running')
-RETURNING id, agent_id, runtime_id, source, status, priority, prompt, cwd, model, thinking_level, session_id, work_dir, attempt, max_attempts, parent_task_id, failure_reason, result, error, created_at, dispatched_at, started_at, completed_at, cancel_requested_at, context_files, issue_id, project_id, workspace_id, conversation_id, followup_suggestions, followup_suggestions_at, archived_at
+RETURNING id, agent_id, runtime_id, source, status, priority, prompt, cwd, model, thinking_level, session_id, work_dir, attempt, max_attempts, parent_task_id, failure_reason, result, error, created_at, dispatched_at, started_at, completed_at, cancel_requested_at, context_files, issue_id, project_id, workspace_id, conversation_id, followup_suggestions, followup_suggestions_at, archived_at, trigger_comment_id, coalesced_comment_ids
 `
 
 type FailTaskParams struct {
@@ -539,6 +565,8 @@ func (q *Queries) FailTask(ctx context.Context, arg FailTaskParams) (Task, error
 		&i.FollowupSuggestions,
 		&i.FollowupSuggestionsAt,
 		&i.ArchivedAt,
+		&i.TriggerCommentID,
+		&i.CoalescedCommentIds,
 	)
 	return i, err
 }
@@ -563,7 +591,7 @@ SET status = 'failed',
     failure_reason = 'runtime_offline'
 FROM victims
 WHERE t.id = victims.id AND t.status IN ('dispatched', 'running')
-RETURNING t.id, t.agent_id, t.runtime_id, t.source, t.status, t.priority, t.prompt, t.cwd, t.model, t.thinking_level, t.session_id, t.work_dir, t.attempt, t.max_attempts, t.parent_task_id, t.failure_reason, t.result, t.error, t.created_at, t.dispatched_at, t.started_at, t.completed_at, t.cancel_requested_at, t.context_files, t.issue_id, t.project_id, t.workspace_id, t.conversation_id, t.followup_suggestions, t.followup_suggestions_at, t.archived_at
+RETURNING t.id, t.agent_id, t.runtime_id, t.source, t.status, t.priority, t.prompt, t.cwd, t.model, t.thinking_level, t.session_id, t.work_dir, t.attempt, t.max_attempts, t.parent_task_id, t.failure_reason, t.result, t.error, t.created_at, t.dispatched_at, t.started_at, t.completed_at, t.cancel_requested_at, t.context_files, t.issue_id, t.project_id, t.workspace_id, t.conversation_id, t.followup_suggestions, t.followup_suggestions_at, t.archived_at, t.trigger_comment_id, t.coalesced_comment_ids
 `
 
 type FailTasksForOfflineRuntimesParams struct {
@@ -615,6 +643,8 @@ func (q *Queries) FailTasksForOfflineRuntimes(ctx context.Context, arg FailTasks
 			&i.FollowupSuggestions,
 			&i.FollowupSuggestionsAt,
 			&i.ArchivedAt,
+			&i.TriggerCommentID,
+			&i.CoalescedCommentIds,
 		); err != nil {
 			return nil, err
 		}
@@ -627,7 +657,7 @@ func (q *Queries) FailTasksForOfflineRuntimes(ctx context.Context, arg FailTasks
 }
 
 const getTask = `-- name: GetTask :one
-SELECT id, agent_id, runtime_id, source, status, priority, prompt, cwd, model, thinking_level, session_id, work_dir, attempt, max_attempts, parent_task_id, failure_reason, result, error, created_at, dispatched_at, started_at, completed_at, cancel_requested_at, context_files, issue_id, project_id, workspace_id, conversation_id, followup_suggestions, followup_suggestions_at, archived_at FROM task WHERE id = $1
+SELECT id, agent_id, runtime_id, source, status, priority, prompt, cwd, model, thinking_level, session_id, work_dir, attempt, max_attempts, parent_task_id, failure_reason, result, error, created_at, dispatched_at, started_at, completed_at, cancel_requested_at, context_files, issue_id, project_id, workspace_id, conversation_id, followup_suggestions, followup_suggestions_at, archived_at, trigger_comment_id, coalesced_comment_ids FROM task WHERE id = $1
 `
 
 func (q *Queries) GetTask(ctx context.Context, id pgtype.UUID) (Task, error) {
@@ -665,12 +695,14 @@ func (q *Queries) GetTask(ctx context.Context, id pgtype.UUID) (Task, error) {
 		&i.FollowupSuggestions,
 		&i.FollowupSuggestionsAt,
 		&i.ArchivedAt,
+		&i.TriggerCommentID,
+		&i.CoalescedCommentIds,
 	)
 	return i, err
 }
 
 const getTaskInWorkspace = `-- name: GetTaskInWorkspace :one
-SELECT id, agent_id, runtime_id, source, status, priority, prompt, cwd, model, thinking_level, session_id, work_dir, attempt, max_attempts, parent_task_id, failure_reason, result, error, created_at, dispatched_at, started_at, completed_at, cancel_requested_at, context_files, issue_id, project_id, workspace_id, conversation_id, followup_suggestions, followup_suggestions_at, archived_at FROM task WHERE id = $1 AND workspace_id = $2
+SELECT id, agent_id, runtime_id, source, status, priority, prompt, cwd, model, thinking_level, session_id, work_dir, attempt, max_attempts, parent_task_id, failure_reason, result, error, created_at, dispatched_at, started_at, completed_at, cancel_requested_at, context_files, issue_id, project_id, workspace_id, conversation_id, followup_suggestions, followup_suggestions_at, archived_at, trigger_comment_id, coalesced_comment_ids FROM task WHERE id = $1 AND workspace_id = $2
 `
 
 type GetTaskInWorkspaceParams struct {
@@ -715,8 +747,81 @@ func (q *Queries) GetTaskInWorkspace(ctx context.Context, arg GetTaskInWorkspace
 		&i.FollowupSuggestions,
 		&i.FollowupSuggestionsAt,
 		&i.ArchivedAt,
+		&i.TriggerCommentID,
+		&i.CoalescedCommentIds,
 	)
 	return i, err
+}
+
+const listActiveRunsByIssueAgent = `-- name: ListActiveRunsByIssueAgent :many
+SELECT id, agent_id, runtime_id, source, status, priority, prompt, cwd, model, thinking_level, session_id, work_dir, attempt, max_attempts, parent_task_id, failure_reason, result, error, created_at, dispatched_at, started_at, completed_at, cancel_requested_at, context_files, issue_id, project_id, workspace_id, conversation_id, followup_suggestions, followup_suggestions_at, archived_at, trigger_comment_id, coalesced_comment_ids FROM task
+WHERE issue_id = $1
+  AND agent_id = $2
+  AND status IN ('queued', 'dispatched', 'running')
+ORDER BY created_at ASC, id ASC
+`
+
+type ListActiveRunsByIssueAgentParams struct {
+	IssueID pgtype.UUID
+	AgentID pgtype.UUID
+}
+
+// In-flight runs (queued / dispatched / running) of one agent on one issue,
+// oldest first. Read inside the GetIssueForUpdate transaction to decide where
+// a new member comment goes: steer the running run, fold into the oldest
+// queued one, or start a new run.
+func (q *Queries) ListActiveRunsByIssueAgent(ctx context.Context, arg ListActiveRunsByIssueAgentParams) ([]Task, error) {
+	rows, err := q.db.Query(ctx, listActiveRunsByIssueAgent, arg.IssueID, arg.AgentID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Task{}
+	for rows.Next() {
+		var i Task
+		if err := rows.Scan(
+			&i.ID,
+			&i.AgentID,
+			&i.RuntimeID,
+			&i.Source,
+			&i.Status,
+			&i.Priority,
+			&i.Prompt,
+			&i.Cwd,
+			&i.Model,
+			&i.ThinkingLevel,
+			&i.SessionID,
+			&i.WorkDir,
+			&i.Attempt,
+			&i.MaxAttempts,
+			&i.ParentTaskID,
+			&i.FailureReason,
+			&i.Result,
+			&i.Error,
+			&i.CreatedAt,
+			&i.DispatchedAt,
+			&i.StartedAt,
+			&i.CompletedAt,
+			&i.CancelRequestedAt,
+			&i.ContextFiles,
+			&i.IssueID,
+			&i.ProjectID,
+			&i.WorkspaceID,
+			&i.ConversationID,
+			&i.FollowupSuggestions,
+			&i.FollowupSuggestionsAt,
+			&i.ArchivedAt,
+			&i.TriggerCommentID,
+			&i.CoalescedCommentIds,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listCancelRequestedTaskIDsByRuntime = `-- name: ListCancelRequestedTaskIDsByRuntime :many
@@ -749,7 +854,7 @@ func (q *Queries) ListCancelRequestedTaskIDsByRuntime(ctx context.Context, runti
 }
 
 const listConversationTasksTail = `-- name: ListConversationTasksTail :many
-SELECT id, agent_id, runtime_id, source, status, priority, prompt, cwd, model, thinking_level, session_id, work_dir, attempt, max_attempts, parent_task_id, failure_reason, result, error, created_at, dispatched_at, started_at, completed_at, cancel_requested_at, context_files, issue_id, project_id, workspace_id, conversation_id, followup_suggestions, followup_suggestions_at, archived_at FROM task
+SELECT id, agent_id, runtime_id, source, status, priority, prompt, cwd, model, thinking_level, session_id, work_dir, attempt, max_attempts, parent_task_id, failure_reason, result, error, created_at, dispatched_at, started_at, completed_at, cancel_requested_at, context_files, issue_id, project_id, workspace_id, conversation_id, followup_suggestions, followup_suggestions_at, archived_at, trigger_comment_id, coalesced_comment_ids FROM task
 WHERE conversation_id = $1
 ORDER BY created_at DESC, id DESC
 LIMIT $2
@@ -805,6 +910,8 @@ func (q *Queries) ListConversationTasksTail(ctx context.Context, arg ListConvers
 			&i.FollowupSuggestions,
 			&i.FollowupSuggestionsAt,
 			&i.ArchivedAt,
+			&i.TriggerCommentID,
+			&i.CoalescedCommentIds,
 		); err != nil {
 			return nil, err
 		}
@@ -817,7 +924,7 @@ func (q *Queries) ListConversationTasksTail(ctx context.Context, arg ListConvers
 }
 
 const listTasks = `-- name: ListTasks :many
-SELECT id, agent_id, runtime_id, source, status, priority, prompt, cwd, model, thinking_level, session_id, work_dir, attempt, max_attempts, parent_task_id, failure_reason, result, error, created_at, dispatched_at, started_at, completed_at, cancel_requested_at, context_files, issue_id, project_id, workspace_id, conversation_id, followup_suggestions, followup_suggestions_at, archived_at FROM task
+SELECT id, agent_id, runtime_id, source, status, priority, prompt, cwd, model, thinking_level, session_id, work_dir, attempt, max_attempts, parent_task_id, failure_reason, result, error, created_at, dispatched_at, started_at, completed_at, cancel_requested_at, context_files, issue_id, project_id, workspace_id, conversation_id, followup_suggestions, followup_suggestions_at, archived_at, trigger_comment_id, coalesced_comment_ids FROM task
 WHERE workspace_id = $1
   AND ($2::text IS NULL OR status = $2::text)
   AND ($3::uuid IS NULL OR agent_id = $3::uuid)
@@ -900,6 +1007,8 @@ func (q *Queries) ListTasks(ctx context.Context, arg ListTasksParams) ([]Task, e
 			&i.FollowupSuggestions,
 			&i.FollowupSuggestionsAt,
 			&i.ArchivedAt,
+			&i.TriggerCommentID,
+			&i.CoalescedCommentIds,
 		); err != nil {
 			return nil, err
 		}
@@ -913,15 +1022,23 @@ func (q *Queries) ListTasks(ctx context.Context, arg ListTasksParams) ([]Task, e
 
 const markTaskCancelled = `-- name: MarkTaskCancelled :one
 UPDATE task
-SET status = 'cancelled', completed_at = now()
-WHERE id = $1
+SET status = 'cancelled', completed_at = now(),
+    result = COALESCE($1, result)
+WHERE id = $2
   AND status IN ('dispatched', 'running')
   AND cancel_requested_at IS NOT NULL
-RETURNING id, agent_id, runtime_id, source, status, priority, prompt, cwd, model, thinking_level, session_id, work_dir, attempt, max_attempts, parent_task_id, failure_reason, result, error, created_at, dispatched_at, started_at, completed_at, cancel_requested_at, context_files, issue_id, project_id, workspace_id, conversation_id, followup_suggestions, followup_suggestions_at, archived_at
+RETURNING id, agent_id, runtime_id, source, status, priority, prompt, cwd, model, thinking_level, session_id, work_dir, attempt, max_attempts, parent_task_id, failure_reason, result, error, created_at, dispatched_at, started_at, completed_at, cancel_requested_at, context_files, issue_id, project_id, workspace_id, conversation_id, followup_suggestions, followup_suggestions_at, archived_at, trigger_comment_id, coalesced_comment_ids
 `
 
-func (q *Queries) MarkTaskCancelled(ctx context.Context, id pgtype.UUID) (Task, error) {
-	row := q.db.QueryRow(ctx, markTaskCancelled, id)
+type MarkTaskCancelledParams struct {
+	Result []byte
+	ID     pgtype.UUID
+}
+
+// result is the partial output the daemon managed to produce before the
+// cancel ack; NULL keeps whatever an earlier attempt wrote.
+func (q *Queries) MarkTaskCancelled(ctx context.Context, arg MarkTaskCancelledParams) (Task, error) {
+	row := q.db.QueryRow(ctx, markTaskCancelled, arg.Result, arg.ID)
 	var i Task
 	err := row.Scan(
 		&i.ID,
@@ -955,6 +1072,8 @@ func (q *Queries) MarkTaskCancelled(ctx context.Context, id pgtype.UUID) (Task, 
 		&i.FollowupSuggestions,
 		&i.FollowupSuggestionsAt,
 		&i.ArchivedAt,
+		&i.TriggerCommentID,
+		&i.CoalescedCommentIds,
 	)
 	return i, err
 }
@@ -985,7 +1104,7 @@ WHERE id IN (
     LIMIT $4::int
     FOR UPDATE SKIP LOCKED
 )
-RETURNING id, agent_id, runtime_id, source, status, priority, prompt, cwd, model, thinking_level, session_id, work_dir, attempt, max_attempts, parent_task_id, failure_reason, result, error, created_at, dispatched_at, started_at, completed_at, cancel_requested_at, context_files, issue_id, project_id, workspace_id, conversation_id, followup_suggestions, followup_suggestions_at, archived_at
+RETURNING id, agent_id, runtime_id, source, status, priority, prompt, cwd, model, thinking_level, session_id, work_dir, attempt, max_attempts, parent_task_id, failure_reason, result, error, created_at, dispatched_at, started_at, completed_at, cancel_requested_at, context_files, issue_id, project_id, workspace_id, conversation_id, followup_suggestions, followup_suggestions_at, archived_at, trigger_comment_id, coalesced_comment_ids
 `
 
 type ReclaimStaleActiveTasksParams struct {
@@ -1049,6 +1168,8 @@ func (q *Queries) ReclaimStaleActiveTasks(ctx context.Context, arg ReclaimStaleA
 			&i.FollowupSuggestions,
 			&i.FollowupSuggestionsAt,
 			&i.ArchivedAt,
+			&i.TriggerCommentID,
+			&i.CoalescedCommentIds,
 		); err != nil {
 			return nil, err
 		}
@@ -1064,7 +1185,7 @@ const requestTaskCancel = `-- name: RequestTaskCancel :one
 UPDATE task
 SET cancel_requested_at = now()
 WHERE id = $1 AND status IN ('dispatched', 'running')
-RETURNING id, agent_id, runtime_id, source, status, priority, prompt, cwd, model, thinking_level, session_id, work_dir, attempt, max_attempts, parent_task_id, failure_reason, result, error, created_at, dispatched_at, started_at, completed_at, cancel_requested_at, context_files, issue_id, project_id, workspace_id, conversation_id, followup_suggestions, followup_suggestions_at, archived_at
+RETURNING id, agent_id, runtime_id, source, status, priority, prompt, cwd, model, thinking_level, session_id, work_dir, attempt, max_attempts, parent_task_id, failure_reason, result, error, created_at, dispatched_at, started_at, completed_at, cancel_requested_at, context_files, issue_id, project_id, workspace_id, conversation_id, followup_suggestions, followup_suggestions_at, archived_at, trigger_comment_id, coalesced_comment_ids
 `
 
 func (q *Queries) RequestTaskCancel(ctx context.Context, id pgtype.UUID) (Task, error) {
@@ -1102,6 +1223,8 @@ func (q *Queries) RequestTaskCancel(ctx context.Context, id pgtype.UUID) (Task, 
 		&i.FollowupSuggestions,
 		&i.FollowupSuggestionsAt,
 		&i.ArchivedAt,
+		&i.TriggerCommentID,
+		&i.CoalescedCommentIds,
 	)
 	return i, err
 }
@@ -1109,7 +1232,7 @@ func (q *Queries) RequestTaskCancel(ctx context.Context, id pgtype.UUID) (Task, 
 const restoreTask = `-- name: RestoreTask :one
 UPDATE task SET archived_at = NULL
 WHERE id = $1 AND archived_at IS NOT NULL
-RETURNING id, agent_id, runtime_id, source, status, priority, prompt, cwd, model, thinking_level, session_id, work_dir, attempt, max_attempts, parent_task_id, failure_reason, result, error, created_at, dispatched_at, started_at, completed_at, cancel_requested_at, context_files, issue_id, project_id, workspace_id, conversation_id, followup_suggestions, followup_suggestions_at, archived_at
+RETURNING id, agent_id, runtime_id, source, status, priority, prompt, cwd, model, thinking_level, session_id, work_dir, attempt, max_attempts, parent_task_id, failure_reason, result, error, created_at, dispatched_at, started_at, completed_at, cancel_requested_at, context_files, issue_id, project_id, workspace_id, conversation_id, followup_suggestions, followup_suggestions_at, archived_at, trigger_comment_id, coalesced_comment_ids
 `
 
 // Un-archives only an archived row; a never-archived task matches zero rows so
@@ -1149,6 +1272,8 @@ func (q *Queries) RestoreTask(ctx context.Context, id pgtype.UUID) (Task, error)
 		&i.FollowupSuggestions,
 		&i.FollowupSuggestionsAt,
 		&i.ArchivedAt,
+		&i.TriggerCommentID,
+		&i.CoalescedCommentIds,
 	)
 	return i, err
 }
@@ -1157,7 +1282,7 @@ const setTaskFollowupSuggestions = `-- name: SetTaskFollowupSuggestions :one
 UPDATE task
 SET followup_suggestions = $1::jsonb, followup_suggestions_at = now()
 WHERE id = $2 AND conversation_id IS NOT NULL AND status = 'completed'
-RETURNING id, agent_id, runtime_id, source, status, priority, prompt, cwd, model, thinking_level, session_id, work_dir, attempt, max_attempts, parent_task_id, failure_reason, result, error, created_at, dispatched_at, started_at, completed_at, cancel_requested_at, context_files, issue_id, project_id, workspace_id, conversation_id, followup_suggestions, followup_suggestions_at, archived_at
+RETURNING id, agent_id, runtime_id, source, status, priority, prompt, cwd, model, thinking_level, session_id, work_dir, attempt, max_attempts, parent_task_id, failure_reason, result, error, created_at, dispatched_at, started_at, completed_at, cancel_requested_at, context_files, issue_id, project_id, workspace_id, conversation_id, followup_suggestions, followup_suggestions_at, archived_at, trigger_comment_id, coalesced_comment_ids
 `
 
 type SetTaskFollowupSuggestionsParams struct {
@@ -1205,6 +1330,8 @@ func (q *Queries) SetTaskFollowupSuggestions(ctx context.Context, arg SetTaskFol
 		&i.FollowupSuggestions,
 		&i.FollowupSuggestionsAt,
 		&i.ArchivedAt,
+		&i.TriggerCommentID,
+		&i.CoalescedCommentIds,
 	)
 	return i, err
 }
@@ -1218,7 +1345,7 @@ WHERE id = $1
   AND runtime_id = $2
   AND dispatched_at = $3
   AND cancel_requested_at IS NULL
-RETURNING id, agent_id, runtime_id, source, status, priority, prompt, cwd, model, thinking_level, session_id, work_dir, attempt, max_attempts, parent_task_id, failure_reason, result, error, created_at, dispatched_at, started_at, completed_at, cancel_requested_at, context_files, issue_id, project_id, workspace_id, conversation_id, followup_suggestions, followup_suggestions_at, archived_at
+RETURNING id, agent_id, runtime_id, source, status, priority, prompt, cwd, model, thinking_level, session_id, work_dir, attempt, max_attempts, parent_task_id, failure_reason, result, error, created_at, dispatched_at, started_at, completed_at, cancel_requested_at, context_files, issue_id, project_id, workspace_id, conversation_id, followup_suggestions, followup_suggestions_at, archived_at, trigger_comment_id, coalesced_comment_ids
 `
 
 type StartTaskForClaimParams struct {
@@ -1264,6 +1391,8 @@ func (q *Queries) StartTaskForClaim(ctx context.Context, arg StartTaskForClaimPa
 		&i.FollowupSuggestions,
 		&i.FollowupSuggestionsAt,
 		&i.ArchivedAt,
+		&i.TriggerCommentID,
+		&i.CoalescedCommentIds,
 	)
 	return i, err
 }

@@ -673,7 +673,7 @@ func (h *Handler) AckTaskCancelled(w http.ResponseWriter, r *http.Request) {
 	}
 
 	ctx := r.Context()
-	task, err := h.DB.MarkTaskCancelled(ctx, taskID)
+	task, err := h.DB.MarkTaskCancelled(ctx, db.MarkTaskCancelledParams{ID: taskID})
 	if errors.Is(err, pgx.ErrNoRows) {
 		// The transition missed because the task already finished (a race with
 		// completion/failure, or a replayed ack) or because it was never
