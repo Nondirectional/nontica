@@ -149,7 +149,7 @@ export function CommentTimeline({
                 <span className="text-xs text-fg-muted">{name}</span>
                 <span className="text-xs text-fg-subtle">{formatRelativeTime(comment.created_at)}</span>
               </div>
-              <div className="max-w-[85%] rounded-lg border border-border px-3 py-2 text-sm text-fg">
+              <div className="max-w-[85%] text-sm text-fg">
                 <Markdown content={comment.body} />
               </div>
               {run !== undefined ? (

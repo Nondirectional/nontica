@@ -152,6 +152,11 @@ describe('CommentTimeline (render)', () => {
     expect(within(result).getByText('coder')).toBeTruthy()
     expect(within(result).getByTestId('comment-run-link-c-result')).toBeTruthy()
     expect(within(result).getByText('**已完成**')).toBeTruthy()
+    // AC9 (12-04-issue-detail-chat-layout): the agent body container (the
+    // Markdown parent, the element right before the run link) is borderless —
+    // it flows like ConversationView's markdown instead of a bordered card.
+    const agentBody = within(result).getByTestId('comment-run-link-c-result').previousElementSibling
+    expect(agentBody?.className ?? '').not.toContain('border')
     // The cancelled system row shows its badge and the plain-text body.
     expect(within(cancelled).getByText('run 已取消')).toBeTruthy()
     expect(within(cancelled).getByText('用户取消了这次 run')).toBeTruthy()

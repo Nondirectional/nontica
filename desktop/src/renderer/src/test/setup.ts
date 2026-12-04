@@ -46,3 +46,15 @@ if (typeof globalThis.ResizeObserver !== 'function') {
 if (typeof Element.prototype.scrollIntoView !== 'function') {
   Element.prototype.scrollIntoView = (): void => {}
 }
+
+// The stick-to-bottom hook (useStickToBottom) calls container.scrollTo —
+// jsdom implements no Element.scrollTo, so any test rendering such a
+// scroller (IssueDetail timeline, ConversationView) would throw. Instances
+// can still override it (configurable: true) for scroll spy assertions.
+if (typeof Element.prototype.scrollTo !== 'function') {
+  Object.defineProperty(Element.prototype, 'scrollTo', {
+    writable: true,
+    configurable: true,
+    value: (): void => {},
+  })
+}

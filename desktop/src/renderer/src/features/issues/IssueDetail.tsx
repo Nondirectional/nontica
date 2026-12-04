@@ -1,7 +1,14 @@
-// Issue detail panel (R5, rewritten in 12-03-issue-as-thread): two columns —
-// left the comment timeline (member comments trigger runs; agent/system rows
-// record run outcomes) with a composer at the bottom; right a「Runs」
-// sidebar listing every run (status, duration, failure reason, cancel).
+// Issue detail panel (12-04-issue-detail-chat-layout, 方案 B chat-first):
+// two columns. The header spans both: row 1 = status dot + label + id badge,
+// then the status transition buttons, right-aligned the auto-run switch and
+// the close button; row 2 = the title; row 3 = a compact meta chip line
+// (agent · project · cwd) ending in a「详情」Disclosure folding the
+// description markdown and the context file list. The left column is
+// chat-first: the comment timeline (member comments trigger runs; agent /
+// system rows record run outcomes) sticks to the bottom via useStickToBottom
+// with a floating 回到底部 button, and below it the composer keeps its own
+// toolbar (agent select, 仅记录 checkbox, send hint). The right column is
+// the unchanged「Runs」sidebar (status, duration, failure reason, cancel).
 //
 // Data sources: issue rows via ui:issue (store); the comment timeline via
 // the store's commentsByIssue (seeded from GET /api/issues/:id's comments +
@@ -9,10 +16,13 @@
 // kept locally, keyed by issue id, reloaded when a task frame lands.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import type { UIEvent } from 'react'
 import {
   Badge,
   Button,
   ChatComposer,
+  Checkbox,
+  Disclosure,
   IconButton,
   IconFileText,
   IconX,
@@ -21,6 +31,7 @@ import {
   SelectItem,
   StatusDot,
   Switch,
+  useStickToBottom,
 } from '@non/ui'
 import { useConfirm, useToast } from '@non/ui'
 import type { Issue, IssueDetail as IssueDetailType, Task } from '../../../../shared/protocol'
@@ -40,6 +51,9 @@ import { issueActions, issueStatusView } from './issue-status'
 interface IssueDetailProps {
   issue: Issue
 }
+
+/** 距底小于该值视为「在底部」，继续跟随新内容；向上滚远即暂停跟随。 */
+const BOTTOM_FOLLOW_THRESHOLD_PX = 80
 
 /** Wall-clock duration of a run, '' when it has not started / finished yet. */
 export function runDuration(task: Pick<Task, 'started_at' | 'completed_at'>): string {
@@ -66,15 +80,6 @@ export function runsUsageTotal(tasks: Pick<Task, 'result'>[]): string {
   return tokens > 0 ? `${formatTokens(tokens)} tokens` : ''
 }
 
-function MetaRow({ label, children }: { label: string; children: React.ReactNode }) {
-  return (
-    <div className="flex items-start gap-3 py-1.5">
-      <dt className="w-16 shrink-0 text-xs text-fg-subtle">{label}</dt>
-      <dd className="min-w-0 flex-1 break-words text-sm text-fg">{children}</dd>
-    </div>
-  )
-}
-
 function summarize(text: string): string {
   const line = text.split('\n', 1)[0] ?? ''
   return line.length > 80 ? line.slice(0, 80) + '…' : line
@@ -98,6 +103,30 @@ export function IssueDetail({ issue }: IssueDetailProps) {
   // Runs sidebar expand it in place — the run detail lives only here since
   // 12-03-remove-tasks-view). Reset on issue switch below.
   const [expandedRunId, setExpandedRunId] = useState<string | null>(null)
+
+  // Timeline stick-to-bottom, mirroring ConversationView: re-stick on
+  // structural changes only (comments / runs / expansion), never per streamed
+  // delta — the expanded RunBlock's nested MessageStream follows those with
+  // its own autoScroll (spec: scrollTo smooth queues animations under
+  // high-frequency deltas). runsStateKey covers run appearance AND status
+  // changes in one primitive.
+  const runsStateKey = runs.map((t) => t.status).join(',')
+  const lastCommentId = comments[comments.length - 1]?.id ?? null
+  const stick = useStickToBottom<HTMLDivElement>({
+    threshold: BOTTOM_FOLLOW_THRESHOLD_PX,
+    deps: [comments.length, lastCommentId, runs.length, runsStateKey, expandedRunId],
+  })
+  // The hook keeps its stuck state in a ref (no re-render); mirror it here so
+  // the「回到底部」button can appear/disappear.
+  const [stuck, setStuck] = useState(true)
+  const handleScroll = (event: UIEvent<HTMLDivElement>): void => {
+    stick.onScroll(event)
+    setStuck(stick.isStuck())
+  }
+  const jumpToBottom = (): void => {
+    stick.stick()
+    setStuck(true)
+  }
 
   // Latest-wins: every request gets a sequence number; a response only lands
   // if it is still the newest request AND the user has not moved to another
@@ -180,6 +209,9 @@ export function IssueDetail({ issue }: IssueDetailProps) {
   const submit = (text: string): void => {
     const body = text.trim()
     if (body === '' || submitting) return
+    // Speaking from a scrolled-up state must still show the user's own
+    // bubble: force the follow before the request goes out.
+    jumpToBottom()
     const agentId = nextAgentId
     setSubmitting(true)
     getApi()
@@ -264,137 +296,146 @@ export function IssueDetail({ issue }: IssueDetailProps) {
 
   return (
     <div className="flex min-h-0 flex-1 flex-col" data-testid="issue-detail">
-      {/* Header */}
-      <div className="flex items-start justify-between gap-3 border-b border-border px-5 py-3">
-        <div className="min-w-0">
-          <div className="flex items-center gap-2">
-            <StatusDot state={status.dot} label={status.label} />
-            <span className="text-sm font-medium text-fg">{status.label}</span>
-            <Badge variant="neutral">{issue.id.slice(0, 8)}</Badge>
+      {/* Header: status + transition buttons / auto-run + close, title, meta chips + 详情 Disclosure */}
+      <div className="border-b border-border px-5 py-3" data-testid="issue-header">
+        <div className="flex flex-wrap items-center gap-2 gap-y-1">
+          <StatusDot state={status.dot} label={status.label} />
+          <span className="text-sm font-medium text-fg">{status.label}</span>
+          <Badge variant="neutral">{issue.id.slice(0, 8)}</Badge>
+          {actions.map((action) => (
+            <Button
+              key={action.next}
+              variant={action.variant}
+              size="sm"
+              loading={transitioning}
+              disabled={transitioning}
+              onClick={() => transition(action.next, action.label)}
+            >
+              {action.label}
+            </Button>
+          ))}
+          <div className="ml-auto flex items-center gap-3">
+            <label className="flex items-center gap-2 text-xs text-fg-muted">
+              <Switch
+                checked={issue.auto_run ?? false}
+                disabled={autoRunToggling}
+                aria-label="自动推进"
+                onCheckedChange={toggleAutoRun}
+              />
+              自动推进
+            </label>
+            <IconButton aria-label="关闭 issue 详情" onClick={() => realtimeStore.selectIssue(null)}>
+              <IconX size={14} />
+            </IconButton>
           </div>
-          <h2 className="mt-1 break-words text-base font-semibold text-fg">{issue.title}</h2>
-          <label className="mt-2 flex items-center gap-2 text-xs text-fg-muted">
-            <Switch
-              checked={issue.auto_run ?? false}
-              disabled={autoRunToggling}
-              aria-label="自动推进"
-              onCheckedChange={toggleAutoRun}
-            />
-            自动推进
-          </label>
         </div>
-        <IconButton aria-label="关闭 issue 详情" onClick={() => realtimeStore.selectIssue(null)}>
-          <IconX size={14} />
-        </IconButton>
+        <h2 className="mt-1 break-words text-base font-semibold text-fg">{issue.title}</h2>
+        <div
+          className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-fg-muted"
+          data-testid="issue-meta"
+        >
+          <span>{defaultAgentName ?? '调度器选择'}</span>
+          <span className="text-fg-subtle">·</span>
+          <span>{project?.name ?? issue.project_id}</span>
+          <span className="text-fg-subtle">·</span>
+          <InlineCode>{issue.cwd}</InlineCode>
+          <Disclosure summary="详情" className="ml-auto" defaultOpen={false}>
+            {issue.description.trim() !== '' ? (
+              <Markdown content={issue.description} />
+            ) : (
+              <span className="text-fg-subtle">（无）</span>
+            )}
+            {(issue.context_files?.length ?? 0) > 0 ? (
+              <ul className="mt-2 space-y-0.5">
+                {issue.context_files?.map((file) => (
+                  <li key={file.path} className="flex items-center gap-2 text-xs">
+                    <IconFileText size={12} className="shrink-0 text-fg-muted" />
+                    <InlineCode className="min-w-0 truncate">{file.path}</InlineCode>
+                    <span className="shrink-0 text-fg-subtle">{formatBytes(file.size)}</span>
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+          </Disclosure>
+        </div>
       </div>
 
       {/* Two columns: timeline (left) + runs sidebar (right) */}
       <div className="flex min-h-0 flex-1">
         <div className="flex min-h-0 min-w-0 flex-1 flex-col border-r border-border">
-          {/* Metadata */}
-          <div className="border-b border-border px-5 py-3">
-            <dl className="divide-y divide-border">
-              <MetaRow label="Agent">
-                {defaultAgentName ?? '调度器选择'}
-                <span className="ml-2 font-mono text-xs text-fg-subtle">{issue.default_agent_id ?? ''}</span>
-              </MetaRow>
-              <MetaRow label="项目">
-                <span className="font-mono text-xs">{project?.name ?? issue.project_id}</span>
-              </MetaRow>
-              <MetaRow label="cwd">
-                <InlineCode>{issue.cwd}</InlineCode>
-              </MetaRow>
-              {(issue.context_files?.length ?? 0) > 0 ? (
-                <MetaRow label="上下文">
-                  <ul className="space-y-0.5">
-                    {issue.context_files?.map((file) => (
-                      <li key={file.path} className="flex items-center gap-2 text-xs">
-                        <IconFileText size={12} className="shrink-0 text-fg-muted" />
-                        <InlineCode className="min-w-0 truncate">{file.path}</InlineCode>
-                        <span className="shrink-0 text-fg-subtle">{formatBytes(file.size)}</span>
-                      </li>
-                    ))}
-                  </ul>
-                </MetaRow>
-              ) : null}
-              <MetaRow label="描述">
-                {issue.description.trim() !== '' ? <Markdown content={issue.description} /> : <span className="text-fg-subtle">（无）</span>}
-              </MetaRow>
-            </dl>
-          </div>
-
-          {/* Timeline */}
-          <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
-            {comments.length === 0 ? (
-              <p className="px-1 text-sm text-fg-subtle" data-testid="issue-timeline-empty">
-                {runsLoading ? '加载中…' : '还没有发言，在下方说点什么，agent 会接着推进'}
-              </p>
-            ) : (
-              timeline
-            )}
-          </div>
-
-          {/* Action bar + composer */}
-          <div className="border-t border-border px-5 py-3">
-            {actions.length > 0 ? (
-              <div className="mb-3 flex items-center gap-2">
-                {actions.map((action) => (
-                  <Button
-                    key={action.next}
-                    variant={action.variant}
-                    size="sm"
-                    loading={transitioning}
-                    disabled={transitioning}
-                    onClick={() => transition(action.next, action.label)}
-                  >
-                    {action.label}
-                  </Button>
-                ))}
-              </div>
+          {/* Timeline: sticks to the bottom while the user is near it; the
+              floating 回到底部 button restores the follow after scrolling up. */}
+          <div className="relative flex min-h-0 flex-1 flex-col">
+            <div
+              ref={stick.containerRef}
+              onScroll={handleScroll}
+              className="min-h-0 flex-1 overflow-y-auto px-5 py-4"
+              data-testid="issue-timeline"
+            >
+              {comments.length === 0 ? (
+                <p className="px-1 text-sm text-fg-subtle" data-testid="issue-timeline-empty">
+                  {runsLoading ? '加载中…' : '还没有发言，在下方说点什么，agent 会接着推进'}
+                </p>
+              ) : (
+                timeline
+              )}
+            </div>
+            {!stuck ? (
+              <button
+                type="button"
+                onClick={jumpToBottom}
+                className="absolute bottom-3 left-1/2 -translate-x-1/2 rounded-full border border-border bg-surface px-3 py-1 text-xs text-fg-muted shadow-md transition-colors hover:bg-surface-hover hover:text-fg"
+              >
+                回到底部
+              </button>
             ) : null}
-            <div className="flex items-start gap-2">
-              <div className="w-44 shrink-0">
-                <Select
-                  id="issue-run-agent"
-                  aria-label="Agent"
-                  value={composerAgentId === '' ? NO_AGENT : composerAgentId}
-                  onValueChange={(v) => setComposerAgentId(agentIdFromSelect(v))}
-                  placeholder="不指定"
-                >
-                  <SelectItem value={NO_AGENT}>继承 issue（{defaultAgentName ?? '调度器选择'}）</SelectItem>
-                  {agents.map((agent) => (
-                    <SelectItem key={agent.id} value={agent.id}>
-                      {agent.name}
-                    </SelectItem>
-                  ))}
-                </Select>
-              </div>
-              <div className="min-w-0 flex-1">
-                <ChatComposer
-                  value={composerText}
-                  onValueChange={setComposerText}
-                  onSubmit={submit}
-                  disabled={submitting}
-                  placeholder="发言，agent 会接着推进"
-                  hint={
-                    noteMode ? (
-                      <span data-testid="issue-note-hint">将以 /note 发送：只记录不触发 run</span>
-                    ) : notifyOnly ? (
-                      <span data-testid="issue-note-hint">仅记录模式：发送后不触发 run</span>
-                    ) : undefined
-                  }
-                  labels={{ send: '发送', stop: '发送中' }}
+          </div>
+
+          {/* Composer with its own toolbar below (agent select / 仅记录 / hint) */}
+          <div className="shrink-0 border-t border-border px-5 py-3">
+            <ChatComposer
+              value={composerText}
+              onValueChange={setComposerText}
+              onSubmit={submit}
+              disabled={submitting}
+              placeholder="发言，agent 会接着推进"
+              labels={{ send: '发送', stop: '发送中' }}
+            />
+            <div className="mt-2 flex items-center gap-3" data-testid="issue-composer-toolbar">
+              <Select
+                width="auto"
+                id="issue-run-agent"
+                aria-label="Agent"
+                value={composerAgentId === '' ? NO_AGENT : composerAgentId}
+                onValueChange={(v) => setComposerAgentId(agentIdFromSelect(v))}
+                placeholder="不指定"
+              >
+                <SelectItem value={NO_AGENT}>继承 issue（{defaultAgentName ?? '调度器选择'}）</SelectItem>
+                {agents.map((agent) => (
+                  <SelectItem key={agent.id} value={agent.id}>
+                    {agent.name}
+                  </SelectItem>
+                ))}
+              </Select>
+              <label className="flex items-center gap-1.5 text-xs text-fg-muted">
+                <Checkbox
+                  checked={notifyOnly}
+                  onCheckedChange={(v) => setNotifyOnly(v === true)}
+                  data-testid="issue-notify-only"
+                  aria-label="仅记录"
                 />
-                <label className="mt-1 flex items-center gap-2 text-xs text-fg-muted">
-                  <input
-                    type="checkbox"
-                    data-testid="issue-notify-only"
-                    checked={notifyOnly}
-                    onChange={(e) => setNotifyOnly(e.target.checked)}
-                  />
-                  仅记录
-                </label>
-              </div>
+                仅记录
+              </label>
+              <span
+                className="ml-auto text-xs text-fg-subtle"
+                data-testid={noteMode || notifyOnly ? 'issue-note-hint' : undefined}
+              >
+                {noteMode
+                  ? '将以 /note 发送：只记录不触发 run'
+                  : notifyOnly
+                    ? '仅记录模式：发送后不触发 run'
+                    : 'Enter 发送 · Shift+Enter 换行'}
+              </span>
             </div>
           </div>
         </div>

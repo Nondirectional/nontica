@@ -1,0 +1,4 @@
+{"file": ".trellis/spec/frontend/index.md", "reason": "Quality Check checklist to run against: tsc --noEmit 0 errors, pnpm test green, Simplified Chinese copy, no new ipcRenderer usage"}
+{"file": ".trellis/spec/frontend/component-guidelines.md", "reason": "Verify Tailwind + token-only styling (no inline style / raw hex), @non/ui-first rule (Checkbox / Disclosure / useStickToBottom from the kit barrel), IssueDetail keyed mounting untouched, NO_AGENT sentinel preserved in the composer Select"}
+{"file": ".trellis/spec/frontend/state-management.md", "reason": "§Issue comment timeline: commentsByIssue merge rules, optimistic upsertComment after createComment, /note + notify:false semantics, RunBlock subscribe channel — all must remain unchanged"}
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "Test conventions and the headless GUI caveat: GUI layout must not be claimed from unit tests"}

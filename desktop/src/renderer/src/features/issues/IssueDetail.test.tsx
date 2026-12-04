@@ -2,11 +2,15 @@
 // comment timeline (member / agent / system rows in order), the dispatch
 // receipt, the comment composer payload, the /note hint, transcript
 // expansion + the subscribe-on-expand wiring, and status / auto-run / cancel.
+// 12-04-issue-detail-chat-layout adds the chat-first layout describe:
+// header transition buttons, meta chips + 详情 Disclosure, the composer
+// toolbar and the stick-to-bottom timeline.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { ConfirmProvider, ToastProvider } from '@non/ui'
 import { IssueDetail, runDuration, runsUsageTotal } from './IssueDetail'
+import { formatBytes } from '../tasks/usage-summary'
 import { realtimeStore } from '../../store/realtime'
 import type { Agent, Comment, Issue, Message, Task } from '../../../../shared/protocol'
 
@@ -496,6 +500,238 @@ describe('IssueDetail', () => {
     await waitFor(() => {
       expect(api.getIssue.mock.calls.length).toBeGreaterThan(before)
     })
+  })
+})
+
+describe('对话优先布局', () => {
+  // AC1: transition buttons live in the header per status; open has none and
+  // the composer area never carries them.
+  it('header holds the status transition buttons per status, and the composer area has none (AC1)', async () => {
+    const scenarios: { status: Issue['status']; present: string[]; absent: string[] }[] = [
+      { status: 'in_progress', present: ['还回队列'], absent: ['验收通过', '打回', '重新打开'] },
+      { status: 'in_review', present: ['验收通过', '打回'], absent: ['还回队列', '重新打开'] },
+      { status: 'done', present: ['重新打开'], absent: ['验收通过', '打回', '还回队列'] },
+      { status: 'open', present: [], absent: ['验收通过', '打回', '重新打开', '还回队列'] },
+    ]
+    for (const { status, present, absent } of scenarios) {
+      cleanup()
+      renderDetail({ status })
+      await screen.findByTestId('issue-detail')
+      const header = screen.getByTestId('issue-header')
+      for (const label of present) {
+        const button = within(header).getByRole('button', { name: label })
+        expect(button).toBeTruthy()
+        // Non-transitioning: the kit Button renders enabled with its label text.
+        expect((button as HTMLButtonElement).disabled).toBe(false)
+        expect(button.textContent).toContain(label)
+      }
+      for (const label of absent) {
+        expect(within(header).queryByRole('button', { name: label })).toBeNull()
+      }
+      // R2.2: none of the transitions render inside the composer area.
+      const composerArea = screen.getByTestId('issue-composer-toolbar').parentElement
+      if (composerArea === null) throw new Error('composer area not found')
+      for (const label of ['验收通过', '打回', '重新打开', '还回队列']) {
+        expect(within(composerArea).queryByRole('button', { name: label })).toBeNull()
+      }
+    }
+  })
+
+  // AC2: the meta chip line shows only values (agent · project · cwd); the
+  //「详情」summary is its last child and the old <dl> labels are gone.
+  it('meta chip line shows agent/project/cwd values only, 详情 is last, old dl labels are gone (AC2)', async () => {
+    renderDetail({ default_agent_id: 'a1', status: 'in_progress' })
+    realtimeStore.upsertAgent(agent)
+    await screen.findByTestId('issue-run-r1')
+    const meta = screen.getByTestId('issue-meta')
+    const text = meta.textContent ?? ''
+    expect(text).toContain('coder')
+    expect(text).toContain('主仓库')
+    expect(text).toContain('/repo')
+    expect(text).toContain('·')
+    // Chip line carries no old <dl> label words.
+    expect(text).not.toContain('描述')
+    expect(text).not.toContain('上下文')
+    expect(text).not.toContain('项目')
+    expect(text).not.toContain('cwd')
+    expect(text).not.toContain('Agent')
+    // 详情 summary is the last visible child of the chip line.
+    expect(meta.lastElementChild?.tagName).toBe('DETAILS')
+    expect(within(meta.lastElementChild as HTMLElement).getByText('详情')).toBeTruthy()
+    // The whole header carries none of the old dl labels as text either.
+    const headerText = screen.getByTestId('issue-header').textContent ?? ''
+    expect(headerText).not.toContain('描述')
+    expect(headerText).not.toContain('上下文')
+    expect(headerText).not.toContain('cwd')
+    expect(headerText).not.toContain('Agent')
+  })
+
+  // AC3: the description Disclosure is collapsed by default and expands via
+  // a summary click (jsdom 29 implements details/summary toggling).
+  it('描述 Disclosure starts collapsed, expands on summary click and shows the description (AC3)', async () => {
+    renderDetail({ default_agent_id: 'a1' })
+    await screen.findByTestId('issue-run-r1')
+    const details = screen.getByTestId('issue-meta').querySelector('details')
+    if (details === null) throw new Error('details not found')
+    expect(details.open).toBe(false)
+    expect(details.textContent).toContain('步骤：…')
+    fireEvent.click(within(details).getByText('详情'))
+    expect(details.open).toBe(true)
+    expect(details.textContent).toContain('步骤：…')
+  })
+
+  // AC3: an empty description renders「（无）」and context file rows show
+  // path + formatBytes size.
+  it('empty description shows （无） and context files show path + size after expanding (AC3)', async () => {
+    const contextFile = { path: 'docs/spec.md', size: 2048 }
+    renderDetail({ description: '  ', context_files: [contextFile] })
+    await screen.findByTestId('issue-run-r1')
+    const details = screen.getByTestId('issue-meta').querySelector('details')
+    if (details === null) throw new Error('details not found')
+    expect(details.open).toBe(false)
+    fireEvent.click(within(details).getByText('详情'))
+    expect(details.open).toBe(true)
+    expect(details.textContent).toContain('（无）')
+    expect(details.textContent).toContain('docs/spec.md')
+    expect(details.textContent).toContain(formatBytes(contextFile.size))
+  })
+
+  // AC4: the composer toolbar holds the agent combobox and the 仅记录
+  // checkbox; the hint is right-aligned; the textarea sits outside the toolbar.
+  it('composer toolbar holds the Agent combobox and 仅记录 checkbox, hint right-aligned, textarea outside (AC4)', async () => {
+    renderDetail({ default_agent_id: 'a1' })
+    await screen.findByTestId('issue-run-r1')
+    const toolbar = screen.getByTestId('issue-composer-toolbar')
+    expect(within(toolbar).getByRole('combobox', { name: 'Agent' })).toBeTruthy()
+    expect(within(toolbar).getByRole('checkbox', { name: '仅记录' })).toBeTruthy()
+    const hint = toolbar.querySelector('span.ml-auto')
+    expect(hint).toBeTruthy()
+    expect(hint?.className).toContain('ml-auto')
+    expect(hint?.className).toContain('text-xs')
+    expect(hint?.className).toContain('text-fg-subtle')
+    // The textarea is NOT inside the toolbar (composer sits above it).
+    const textarea = screen.getByPlaceholderText('发言，agent 会接着推进')
+    expect(textarea.closest('[data-testid="issue-composer-toolbar"]')).toBeNull()
+    expect(toolbar.querySelector('textarea')).toBeNull()
+  })
+
+  // AC5: the 仅记录 kit Checkbox root is a role=checkbox button and its
+  // aria-checked flips on click.
+  it('仅记录 checkbox flips aria-checked on click (AC5)', async () => {
+    renderDetail({ default_agent_id: 'a1' })
+    await screen.findByTestId('issue-run-r1')
+    const checkbox = screen.getByTestId('issue-notify-only')
+    expect(checkbox.getAttribute('role')).toBe('checkbox')
+    expect(checkbox.getAttribute('aria-checked')).toBe('false')
+    fireEvent.click(checkbox)
+    expect(checkbox.getAttribute('aria-checked')).toBe('true')
+    fireEvent.click(checkbox)
+    expect(checkbox.getAttribute('aria-checked')).toBe('false')
+  })
+
+  // AC6: the hint span covers three states — /note prefix, notify-only
+  // checked (testid appears) and the default Enter-to-send text (no testid).
+  it('hint covers /note prefix, notify-only mode and the default key hints (AC6)', async () => {
+    renderDetail({ default_agent_id: 'a1' })
+    await screen.findByTestId('issue-run-r1')
+    const textarea = screen.getByPlaceholderText('发言，agent 会接着推进')
+    // Default state: key hints, no issue-note-hint testid.
+    expect(screen.getByText('Enter 发送 · Shift+Enter 换行')).toBeTruthy()
+    expect(screen.queryByTestId('issue-note-hint')).toBeNull()
+    // /note prefix → record-only hint.
+    fireEvent.change(textarea, { target: { value: '/note 只记录' } })
+    expect(screen.getByTestId('issue-note-hint').textContent).toContain('只记录不触发 run')
+    // Clear back to default.
+    fireEvent.change(textarea, { target: { value: '' } })
+    expect(screen.queryByTestId('issue-note-hint')).toBeNull()
+    // Checking 仅记录 switches the hint to notify-only mode.
+    fireEvent.click(screen.getByTestId('issue-notify-only'))
+    expect(screen.getByTestId('issue-note-hint').textContent).toContain('不触发 run')
+    expect(screen.getByTestId('issue-note-hint').textContent).toContain('仅记录模式')
+  })
+
+  // AC7: stick-to-bottom (same jsdom recipe as ConversationView.test —
+  // stub the scroller metrics, drive scroll via fireEvent). Covers: new
+  // comment sticks while at the bottom; scrolled-up pauses the follow and
+  // shows 回到底部; clicking it scrolls to the bottom and restores the
+  // follow; sending a comment re-sticks.
+  it('timeline sticks to the bottom, pauses when scrolled up, and 回到底部 / sending restore it (AC7)', async () => {
+    renderDetail({ default_agent_id: 'a1' })
+    await screen.findByTestId('issue-run-r1')
+
+    const scroller = screen.getByTestId('issue-timeline')
+    const scrollHeight = 1000
+    Object.defineProperty(scroller, 'scrollHeight', { configurable: true, get: () => scrollHeight })
+    Object.defineProperty(scroller, 'clientHeight', { configurable: true, get: () => 200 })
+    const scrollTo = vi.fn()
+    Object.defineProperty(scroller, 'scrollTo', { configurable: true, value: scrollTo })
+
+    // At the bottom: a new comment arrival sticks (layout effect scrollTo).
+    realtimeStore.upsertComment('i1', comment({ id: 'c-live', body: '新评论到达', created_at: '2026-11-28T10:05:00Z' }))
+    await screen.findByText('新评论到达')
+    expect(scrollTo).toHaveBeenCalledWith({ top: scrollHeight, behavior: 'smooth' })
+    expect(screen.queryByRole('button', { name: '回到底部' })).toBeNull()
+
+    // Scroll 300px up (< 1000 - 200 - 80): detached → button appears.
+    Object.defineProperty(scroller, 'scrollTop', { configurable: true, get: () => 300 })
+    fireEvent.scroll(scroller)
+    expect(screen.getByRole('button', { name: '回到底部' })).toBeTruthy()
+
+    // New comment while detached: no stick, button stays.
+    const callsBefore = scrollTo.mock.calls.length
+    realtimeStore.upsertComment('i1', comment({ id: 'c-live-2', body: '上滚期间的评论', created_at: '2026-11-28T10:06:00Z' }))
+    await screen.findByText('上滚期间的评论')
+    expect(scrollTo.mock.calls.length).toBe(callsBefore)
+    expect(screen.getByRole('button', { name: '回到底部' })).toBeTruthy()
+
+    // Click 回到底部: scrollTo(bottom, smooth) and the button disappears.
+    fireEvent.click(screen.getByRole('button', { name: '回到底部' }))
+    expect(scrollTo).toHaveBeenLastCalledWith({ top: scrollHeight, behavior: 'smooth' })
+    expect(screen.queryByRole('button', { name: '回到底部' })).toBeNull()
+
+    // Sending a comment (from any scroll state) forces the follow again.
+    Object.defineProperty(scroller, 'scrollTop', { configurable: true, get: () => 300 })
+    fireEvent.scroll(scroller)
+    expect(screen.getByRole('button', { name: '回到底部' })).toBeTruthy()
+    const callsBeforeSend = scrollTo.mock.calls.length
+    const textarea = screen.getByPlaceholderText('发言，agent 会接着推进')
+    fireEvent.change(textarea, { target: { value: '贴底发言' } })
+    fireEvent.click(screen.getByRole('button', { name: '发送' }))
+    await waitFor(() => {
+      expect(api.createComment).toHaveBeenCalledWith('i1', { body: '贴底发言', agent_id: 'a1' })
+    })
+    // submit() calls jumpToBottom() before the request goes out.
+    expect(scrollTo.mock.calls.length).toBeGreaterThan(callsBeforeSend)
+    expect(scrollTo).toHaveBeenLastCalledWith({ top: scrollHeight, behavior: 'smooth' })
+  })
+
+  // AC8: structural classes — scroller scrolls in a relative wrapper with
+  // min-h-0 flex-1; the button is a sibling of the scroller; the composer
+  // area is shrink-0 border-t.
+  it('timeline structure: overflow scroller in a relative wrapper, button sibling, composer shrink-0 border-t (AC8)', async () => {
+    renderDetail({ default_agent_id: 'a1' })
+    await screen.findByTestId('issue-run-r1')
+
+    const scroller = screen.getByTestId('issue-timeline')
+    expect(scroller.className).toContain('overflow-y-auto')
+    expect(scroller.className).toContain('min-h-0')
+    expect(scroller.className).toContain('flex-1')
+    const wrapper = scroller.parentElement
+    if (wrapper === null) throw new Error('timeline wrapper not found')
+    expect(wrapper.className).toContain('relative')
+
+    // Render the button by scrolling away, then check it is a sibling.
+    Object.defineProperty(scroller, 'scrollHeight', { configurable: true, get: () => 1000 })
+    Object.defineProperty(scroller, 'clientHeight', { configurable: true, get: () => 200 })
+    Object.defineProperty(scroller, 'scrollTop', { configurable: true, get: () => 300 })
+    fireEvent.scroll(scroller)
+    const button = screen.getByRole('button', { name: '回到底部' })
+    expect(button.parentElement).toBe(wrapper)
+
+    const composerArea = screen.getByTestId('issue-composer-toolbar').parentElement
+    if (composerArea === null) throw new Error('composer area not found')
+    expect(composerArea.className).toContain('shrink-0')
+    expect(composerArea.className).toContain('border-t')
   })
 })
 

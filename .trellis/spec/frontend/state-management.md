@@ -74,7 +74,7 @@ refetches the issue on every `useTasksRevision()` change (runs move) with a late
 responses for an issue the user already left; after a successful `createComment` it **optimistically**
 `upsertComment`s the returned row so the timeline shows it at once (the server's own `ui:comment` frame is
 then deduped by id). `/note …` is sent verbatim (the server strips the prefix and implies `notify:false`);
-the composer's 「仅记录」 switch sends `notify:false`.
+the composer toolbar's 「仅记录」 kit `Checkbox` (since 12-04-issue-detail-chat-layout; a native `<input type=checkbox>` before) sends `notify:false`.
 
 - `CommentTimeline.tsx` renders the four row kinds (`member` bubble + dispatch receipt; `agent` = Markdown +
   link to its run; `system` = `run_error` / `run_cancelled` as a pre block; `status_change` as a centred

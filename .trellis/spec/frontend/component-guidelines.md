@@ -34,7 +34,7 @@ The daemon persists **one row per pi delta** (`internal/agent/pi.go` forwards ev
 - Streaming cursor: `RunBlock` (issue timeline) / `ConversationView` pass `streaming={task.status === 'running'}`; the transcript forwards it **only to the last round and only if its result is non-empty** (a trailing tool row or user bubble means pi is not generating text). `running` (same value, also passed by `ConversationView` for the live turn as `turn.running`) is the layout-time signal above; the two names are deliberately distinct — `streaming` means "draw a cursor", `running` means "the turn is still in flight, so a status-only trailing round is still empty". When the task finishes, `running` flips to false with the same `messages` array and the memo comparator re-lays out, so a status-only finished turn gets its block back. `Markdown` renders `<span class="streaming-cursor">` styled by the kit's `markdown.css`; its memo compares `content` **and** `streaming`.
 - `toolCallSummary(tool, input)` renders the collapsed tool line (tool name + first string argument, ≤ 60 chars); `output_truncated` renders a visible 已截断 marker.
 - Long histories: only the latest 500 **messages** render, older ones load on demand with CSS `content-visibility: auto` — no virtual list yet (known trade-off, upgrade the kit if a real task makes it crawl).
-- Auto-scroll stays the hand-rolled `autoScroll` state + `useLayoutEffect` pin (pause when > 80 px from the bottom, 回到底部 button). The kit's `useStickToBottom` uses `scrollTo({behavior:'smooth'})`, which queues animations under high-frequency deltas — deliberately not used (ConversationView's outer scroller does use the hook: structural re-stick only).
+- Auto-scroll stays the hand-rolled `autoScroll` state + `useLayoutEffect` pin (pause when > 80 px from the bottom, 回到底部 button). The kit's `useStickToBottom` uses `scrollTo({behavior:'smooth'})`, which queues animations under high-frequency deltas — deliberately not used. The **outer** scrollers do use the hook, structural re-stick only: ConversationView (deps `turns.length` + `lastNodeKey`) and, since 12-04-issue-detail-chat-layout, the `IssueDetail` timeline (deps `comments.length` + `lastCommentId` + `runs.length` + a `runs.map(status).join(',')` signature + `expandedRunId` — all primitives, constant array length, as the hook's `useLayoutEffect(…, deps)` requires). **Never put an expanded run's `messages.length` in those deps**: every streamed delta would re-stick the outer scroller, the exact animation-queue pattern above; the nested `MessageStream` follows its own deltas with `autoScroll` (known limit, nested scroll is a separate task). The hook keeps stuck state in a ref, so the view mirrors it (`const [stuck, setStuck] = useState(true)`, `handleScroll` → `stick.onScroll(e); setStuck(stick.isStuck())`) to show 回到底部; the button is a **sibling** of the scroller inside a `relative` wrapper, `submit()` calls `jumpToBottom()` first so speaking from a scrolled-up state still shows the user's bubble. Both scrollers repeat the same button — extracting it is a listed follow-up, not done.
 
 ## Markdown / code highlighting
 
@@ -216,7 +216,7 @@ The daemon persists **one row per pi delta** (`internal/agent/pi.go` forwards ev
 - `ConversationView` renders `<ol aria-label="对话消息">` of `StitchedTurn {taskId, status, createdAt, nodeKey, messages, synthesized, streaming, running}` — finished turns from REST replay, the active turn from the store (`useMessages`), both through the shared `TaskTranscriptView` (exported from `MessageStream.tsx`) so round layout / tool pairing / markdown stay identical to the task detail; the queued-turn fallback renders `promptOnlySegment(prompt)` through `RoundSegmentsView`. `useStickToBottom` from `@non/ui` keeps the stream pinned (deps `turns.length` + `lastNodeKey` = live-turn structure identity `${rounds}:${lastActivities}:${result}`); a failed/cancelled turn gets a `conversation-turn-note`.
 - **Project-less conversations** (since `11-30-projectless-conversation`): `Conversation.project_id` / `Task.project_id` are `string | null`. `NewConversationDialog` offers a fixed first option「工作区对话（不选项目）」(sentinel `WORKSPACE_LEVEL = '__workspace_level__'`, local to the dialog — `@non/ui` `Select` swallows `''` like `NO_AGENT` / `NO_PROJECT`) and defaults to it when the workspace has **no** project (else to `projects[0]`), so a fresh workspace reaches the create button; submit maps the sentinel to `project_id: null`. `ConversationList` badge「工作区」, `ConversationView` badge「工作区对话」for such rows. `useProject(null)` already returns null. Issues keep requiring a project (`NewIssueDialog`; `NewTaskDialog` was removed by 12-03-remove-tasks-view).
 - `ChatComposer` (from `@non/ui`) handles Enter = send / Shift+Enter = newline / IME; the view only supplies `busy={active !== null}`, `onStop` → `cancelTask(active.id)`, and maps 409 `conversation is busy` to `toast.warning('上一条消息还在处理，请等它结束')` instead of a red error.
-- Testing: jsdom lacks `Element.scrollTo` (called by `useStickToBottom`) — stub `window.HTMLElement.prototype.scrollTo` in `beforeEach`; `instanceof ApiError` only works with the class exported by the **mocked** `../../api/client` module.
+- Testing: jsdom lacks `Element.scrollTo` (called by `useStickToBottom`). Since 12-04-issue-detail-chat-layout `test/setup.ts` installs a global no-op (`Object.defineProperty(Element.prototype, 'scrollTo', { writable: true, configurable: true })`, guarded by `typeof … !== 'function'`), so any view rendering a stick-to-bottom scroller works out of the box; per-test `beforeEach` stubs (as this file still has) are harmless and an instance-level `scrollTo = vi.fn()` still overrides for call assertions; `instanceof ApiError` only works with the class exported by the **mocked** `../../api/client` module.
 - **Follow-up suggestion strip** (since `12-01-chat-followup-suggestions`): `features/conversations/FollowupSuggestionsStrip.tsx` renders inside each conversation `<li>` AFTER the transcript, only for `status === 'completed'` turns — never under a failed / cancelled / queued / live turn. States: nothing when the task has no suggestions and is not pending; a skeleton (`aria-busy`, three `animate-pulse` pills matching `size="sm"` height, `sr-only`「正在生成后续提问建议…」) while `followupPending` says so; otherwise muted heading「接下来可以问」+ one `Button variant="secondary" size="sm"` per suggestion, label truncated, wrapped in the kit `Tooltip` whose label is the **full prompt** (the user has never seen the text a click will send — learn-then-commit), `disabled={busy}` (a streaming turn makes every strip inert). Click = the view's ordinary `handleSend(prompt)` path, so the 409 busy toast comes for free. The pending deadline lives in the store (`FOLLOWUP_PENDING_MS = 75_000` > the daemon's 60 s run), seeded by `ConversationView` when the turn it watched streaming completes with the conversation's agent flag on — never persisted server-side, so a reopened conversation shows no stale skeletons. Pills never break the stick-to-bottom: the skeleton occupies the same height the pills replace. The agent switch (「后续提问建议」) lives in `AgentCapabilities.tsx` next to the other two gates, diffed like `extensions_inherit_pi` (sent only when flipped). Regenerate (换一批) is out of the MVP by design; the storage shape (`task.followup_suggestions` JSONB + `_at`) already supports it.
 
 ### Workspace & project UI (since 11-29-workspace-project)
@@ -300,10 +300,27 @@ The daemon persists **one row per pi delta** (`internal/agent/pi.go` forwards ev
 - Status transitions are server-derived. The UI only offers the human transitions
   (`in_review → done | open`, `done → open`, `in_progress → open`), generated from
   `issueActions(status)` in `issue-status.ts` so the buttons and the confirm copy never drift.
-  **Since 12-03-issue-as-thread a follow-up run is a comment**: `IssueDetail` is a two-column
-  layout — left `CommentTimeline` (member / agent / system / status_change rows, see
-  state-management § Issue comment timeline) + composer (`createComment`, Enter to send,
-  「仅记录」 switch = `notify:false`, `/note` hint; agent defaults to `issue.default_agent_id`,
-  then the latest run's agent — never inherit silently from the *previous* issue), right a
-  「Runs」 sidebar of `RunBlock compact` rows with cancel. `POST /api/issues/:id/runs` is gone
-  from the client (`createIssueRun` deleted); the server answers 404.
+  **Since 12-03-issue-as-thread a follow-up run is a comment**, and the buttons render in the
+  header, right after the status badge (12-04-issue-detail-chat-layout, 方案 B chat-first): a
+  `Button size="sm"` per `issueActions(status)` (`open` → none), the header row 1 right side
+  holds the 自动推进 `Switch` (label text + `aria-label`) and the close `IconButton`. There is
+  **no** action strip above the composer any more.
+  `IssueDetail` is a two-column layout under that header. Header = three rows: status +
+  transition buttons / `h2` title / a `data-testid="issue-meta"` chip line (`agent · project ·
+  cwd`, values only — no `<dl>` labels — `flex-wrap`, `text-xs text-fg-muted`) ending in a kit
+  `Disclosure summary="详情" className="ml-auto" defaultOpen={false}` (`className` lands on the
+  `<details>`) that folds the description `Markdown` (「（无）」 when blank) and the context file
+  list (`IconFileText` + `InlineCode` + `formatBytes`); expanding it pushes the timeline down,
+  accepted. Left column = `CommentTimeline` (member / agent / system / status_change rows, see
+  state-management § Issue comment timeline) inside the stick-to-bottom scroller (see §Message
+  stream for the deps rule) + composer (`createComment`, Enter to send) with its **own toolbar**
+  below (`data-testid="issue-composer-toolbar"`: kit `Select width="auto" aria-label="Agent"` for
+  the run agent — defaults to `issue.default_agent_id`, then the latest run's agent, never
+  inherit silently from the *previous* issue — a kit `Checkbox data-testid="issue-notify-only"
+  aria-label="仅记录"` inside a `<label>` for `notify:false`, and an `ml-auto` hint: `/note`
+  prefix → 「将以 /note 发送：只记录不触发 run」, checkbox → 「仅记录模式：发送后不触发 run」,
+  else 「Enter 发送 · Shift+Enter 换行」; `ChatComposer`'s `hint` prop is unused). The agent
+  `run_result` row in `CommentTimeline` is borderless left-aligned `max-w-[85%]` Markdown like
+  ConversationView, not a card. Right column = a 「Runs」 sidebar of `RunBlock compact` rows with
+  cancel (unchanged). `POST /api/issues/:id/runs` is gone from the client (`createIssueRun`
+  deleted); the server answers 404.
