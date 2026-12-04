@@ -1,0 +1,2 @@
+{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "检查 slog Warn 用法、测试规则（不需要 Postgres、-race）"}
+{"file": ".trellis/spec/backend/deployment-guidelines.md", "reason": "确认文档更新与 deploy.sh 交叉编译配方一致，且 Dockerfile 未被改动"}

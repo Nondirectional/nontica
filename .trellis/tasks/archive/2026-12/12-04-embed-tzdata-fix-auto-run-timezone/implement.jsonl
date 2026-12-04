@@ -1,0 +1,3 @@
+{"file": ".trellis/spec/backend/deployment-guidelines.md", "reason": "生产镜像 alpine:3.22 + COPY 静态二进制、无 tzdata 的事实（第 22 行）与 Change checklist；嵌入 time/tzdata 需与此文档保持一致"}
+{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "Logging 约定（slog、Warn 级别语义）与 Testing rules（DB 测试缺 DATABASE_URL 时 skip、-race 门禁）"}
+{"file": ".trellis/spec/backend/directory-structure.md", "reason": "package main 入口（cmd/server、cmd/migrate、cmd/nontica）的模块组织与命名约定"}
