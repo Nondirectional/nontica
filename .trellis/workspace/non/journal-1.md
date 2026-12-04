@@ -1427,3 +1427,27 @@ non-ui-kit Button 基类补齐 inline-flex items-center justify-center gap-1.5 s
 - `index.css` @theme 新增 `--animate-nontica-spin-slow` keyframes
 - 测试重写适配 ContextMenu+Icon 模式，9 tests pass / 660 全量 pass
 - commit: f6f44dc
+
+
+## Session 35: issue 工具扩展静态化：go:embed 资产 + env 凭据通道 + 工具分层
+<!-- trellis-session: v=2 fp=e1a4362ad6198e28 -->
+
+**Date**: 2026-12-04
+**Task**: issue 工具扩展静态化：go:embed 资产 + env 凭据通道 + 工具分层
+**Branch**: `main`
+
+### Summary
+
+任务 12-04-optimize-issue-tool-extension 完成并归档。三 worker 分阶段实施 + reviewer 质检全过：/tmp 每任务渲染 JS（含明文凭据）改为 go:embed 静态资产解包至 ~/.nontica/extensions/（mutex+原子 rename+孤儿清扫），per-run 值全部走 ExecOptions.Env（9 个 NONTICA_* 标量 + NONTICA_MCP_SERVERS JSON）；pi.go filteredEnv 剥离 daemon 自身 NONTICA_* 覆盖，修复凭据旁路泄露；工具面改为 nontica_run_issue/nontica_create_issue/nontica_api(action 分发)；删旧渲染层 -1289 行；node harness 6 测试 + env 精确性测试 + Execute 异步竞态测试教训；README/注释/spec 同步。3 commit：资产+通道、切换+删除、文案+spec。遗留：desktop/electron.vite.config.ts 为另一窗口改动未提交。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `0b5e435` | feat(daemon): static pi extension assets + ExecOptions.Env credential channel |
+| `5d38a6b` | refactor(daemon): inject pi extensions from unpacked assets, drop per-run /tmp rendering |
+| `7d9fbf7` | docs(daemon): sync tool naming, README, and spec for static extension injection |
+
+### Status
+
+[OK] **Completed**

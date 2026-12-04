@@ -8,7 +8,7 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-1.md`
-- **Total Sessions**: 32
+- **Total Sessions**: 35
 - **Last Active**: 2026-12-04
 <!-- @@@/auto:current-status -->
 
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-1.md` | ~1348 | Active |
+| `journal-1.md` | ~1453 | Active |
 <!-- @@@/auto:active-documents -->
 
 ---
@@ -29,6 +29,7 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 35 | 2026-12-04 | issue 工具扩展静态化：go:embed 资产 + env 凭据通道 + 工具分层 | `0b5e435`, `5d38a6b`, `7d9fbf7` | `main` |
 | 32 | 2026-12-04 | create_issue 工具创建的 issue 继承对话 agent | `58f8129` | `main` |
 | 31 | 2026-12-04 | 修复 Button 在 flex 行内换行（任务 12-04-button-nowrap-shrink-0） | `0abfba5`, `3b8a21a` | `main` |
 | 30 | 2026-12-04 | 修复生产容器时区校验失败：嵌入 time/tzdata（12-04-embed-tzdata-fix-auto-run-timezone） | `e1266b0`, `139dec3` | `main` |
