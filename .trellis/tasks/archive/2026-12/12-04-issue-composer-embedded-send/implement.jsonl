@@ -1,0 +1,2 @@
+{"file": ".trellis/spec/frontend/component-guidelines.md", "reason": "ConversationView 与 IssueDetail 对 ChatComposer 的既有约定（第 219、317-323 行），升级后需同步更新"}
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "前端质量门：typecheck / test 要求"}

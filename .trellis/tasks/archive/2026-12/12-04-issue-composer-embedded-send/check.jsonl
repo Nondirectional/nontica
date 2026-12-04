@@ -1,0 +1,2 @@
+{"file": ".trellis/spec/frontend/component-guidelines.md", "reason": "核对 IssueDetail composer 描述（toolbar 在框下方、hint 三态）在新布局下仍成立"}
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "检查 typecheck 与测试是否全绿"}
