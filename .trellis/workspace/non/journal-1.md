@@ -1346,3 +1346,39 @@ non-ui-kit Button 基类补齐 inline-flex items-center justify-center gap-1.5 s
 ### Status
 
 [OK] **Completed**
+
+
+## Session 33: Issue 输入区发送按钮嵌入框内、2–5 行自适应
+<!-- trellis-session: v=2 fp=8dadea722dc5acf7 -->
+
+**Date**: 2026-12-04
+**Task**: Issue 输入区：发送按钮嵌入输入框，初始 2 行、最高 5 行
+**Branch**: `main`
+
+### Summary
+
+跨三仓库的 kit 升级。non-ui-kit 0.8.0：`ChatComposer` 布局重写为 `relative` 容器 + `Textarea field-sizing-content`（minRows 2 / maxRows 5，1–12 档 `min-h-[20n+50px]` 查表、越界内联 px）+ 框内右下角圆形 icon-only 发送/停止按钮（↑ / ■，`aria-label` 仍为 labels.send / stop，R3 行为逐行保持 0.7.1）；新增 `IconArrowUp` / `IconStop`。nontica 只升 pin（消费方代码零改动，现有 `getByRole('button', { name: '发送' })` 查询靠 aria-label 继续命中）；zhiyu 零改动重装验证通过。reviewer 发现两处文档偏差（spec「inside the textarea」实为兄弟节点；CHANGELOG 旧浏览器回退描述）已修正，kit tag 移到文档修正提交。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `c0c6c13` (kit) | feat(ChatComposer): 发送按钮嵌入输入框，2–5 行自适应（0.8.0） |
+| `7bb85c1` (kit) | docs(CHANGELOG): 修正 0.8.0 旧浏览器回退描述 |
+| `cd8cdd6` | fix(desktop): @non/ui 升级至 v0.8.0，输入区发送按钮嵌入框内、2–5 行自适应 |
+| `a2a5c0f` | docs(spec): ChatComposer 按钮为 textarea 的兄弟节点，修正措辞并补行高前提 |
+
+### Status
+
+[OK] **Completed** — AC1–AC8 全部勾选（AC8 用户在 Electron 中确认）；kit tag `v0.8.0` → `7bb85c1`，nontica 已 push。
+
+### Notes
+
+- 高度公式成立前提：dense `text-sm` 行高 20px、`py-2`、border 1px；`pb-10`(40) = `size-8`(32) + `bottom-2`(8)，末行文字不与按钮重叠。消费方若经 `textareaProps.className` 改字号会偏差——用 `minRows` / `maxRows`，不要覆盖 `min-h-*`（kit 无 tailwind-merge）。
+- zhiyu 聊天框随 kit 变为 2 行起、按钮框内（预期效果，未人工看）。
+
+### Next Steps
+
+- `IssueDetail.tsx:402` 传了 `labels={{ stop: '发送中' }}` 但从不传 `busy`，该 label 是死配置（0.7.1 起就有），可单独清理
+- `icons.tsx` 的 `IconArrowUp` / `IconStop` JSDoc 绑定了 ChatComposer，若日后别处复用建议改为通用描述
+- zhiyu `pnpm-workspace.yaml` 的 `allowBuilds` 仍是占位文本，`pnpm install` 以 `ERR_PNPM_IGNORED_BUILDS` 退出（既有问题，与 @non/ui 无关）
