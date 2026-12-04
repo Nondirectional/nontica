@@ -64,3 +64,24 @@ html.sidebar-resizing * {
   cursor: col-resize !important;
   user-select: none !important;
 }
+
+/*
+ * 悬浮层入场动效（issue composer dock 的模式条与「回到底部」按钮）：
+ * Tailwind v4 在 @theme 中定义 --animate-* + keyframes 即生成 animate-<name>
+ * 工具类；名称加 nontica- 前缀避免与 kit 将来的 keyframes 撞名。
+ * 消费方配 motion-reduce:animate-none（prefers-reduced-motion 下直出）。
+ */
+@theme {
+  --animate-nontica-fade-up: nontica-fade-up 150ms cubic-bezier(0.23, 1, 0.32, 1) both;
+
+  @keyframes nontica-fade-up {
+    from {
+      opacity: 0;
+      transform: translateY(8px);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  }
+}

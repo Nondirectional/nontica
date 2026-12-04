@@ -3,8 +3,11 @@
 // receipt, the comment composer payload, the /note hint, transcript
 // expansion + the subscribe-on-expand wiring, and status / auto-run / cancel.
 // 12-04-issue-detail-chat-layout adds the chat-first layout describe:
-// header transition buttons, meta chips + 详情 Disclosure, the composer
-// toolbar and the stick-to-bottom timeline.
+// header transition buttons, meta chips + 详情 Disclosure and the
+// stick-to-bottom timeline. 12-04-issue-composer-floating-mode-bar moves
+// the composer toolbar into a floating mode bar (dock above the timeline
+// bottom edge: Agent chip + FloatingMenu, 仅记录 toggle chip, two-state
+// note hint, 回到底部 at the dock's right end; composer = ChatComposer only).
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
@@ -212,9 +215,17 @@ describe('IssueDetail', () => {
     realtimeStore.upsertAgent({ ...agent, id: 'a-nino', name: 'Nino', system_key: 'nino' })
     renderDetail({ default_agent_id: null })
     await screen.findByTestId('issue-run-r1')
-    // Meta row + composer option both show the resolved workspace agent.
+    // Meta row shows the resolved workspace agent.
     expect(screen.getAllByText('Nino').length).toBeGreaterThanOrEqual(1)
-    expect(screen.getAllByText(/继承 issue（Nino）/).length).toBeGreaterThanOrEqual(1)
+    // The agent chip inherits: label = 继承 issue · Nino.
+    const chip = screen.getByRole('combobox', { name: 'Agent' })
+    expect(chip.textContent).toContain('继承 issue')
+    expect(chip.textContent).toContain('Nino')
+    // The menu's inherit item carries the（Nino）form.
+    fireEvent.click(chip)
+    expect(
+      within(screen.getByRole('menu', { name: '选择 Agent' })).getByRole('menuitemradio', { name: /继承 issue（Nino）/ }),
+    ).toBeTruthy()
   })
 
   it('shows 调度器选择 when neither a default agent nor Nino exists', async () => {
@@ -470,6 +481,24 @@ describe('IssueDetail', () => {
     })
   })
 
+  it('Escape still closes a confirm dialog opened while the agent menu is open (menu key handling never cuts off Radix)', async () => {
+    renderDetail({ status: 'in_review' })
+    await screen.findByTestId('issue-detail')
+    fireEvent.click(screen.getByRole('combobox', { name: 'Agent' }))
+    expect(screen.getByRole('menu')).toBeTruthy()
+    // Keyboard path: Tab from the open menu reaches the header actions.
+    fireEvent.click(screen.getByRole('button', { name: '打回' }))
+    const dialog = await screen.findByRole('dialog')
+    // Radix listens on document capture, the menu on document bubble: the
+    // dialog wins and the menu must not have swallowed the key.
+    fireEvent.keyDown(dialog, { key: 'Escape' })
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).toBeNull()
+    })
+    expect(screen.queryByRole('menu')).toBeNull()
+    expect(api.updateIssue).not.toHaveBeenCalled()
+  })
+
   it('the header 自动推进 switch PATCHes {auto_run} and updates only via the store', async () => {
     renderDetail({ auto_run: false })
     await screen.findByTestId('issue-detail')
@@ -528,11 +557,13 @@ describe('对话优先布局', () => {
       for (const label of absent) {
         expect(within(header).queryByRole('button', { name: label })).toBeNull()
       }
-      // R2.2: none of the transitions render inside the composer area.
-      const composerArea = screen.getByTestId('issue-composer-toolbar').parentElement
-      if (composerArea === null) throw new Error('composer area not found')
+      // R2.2: none of the transitions render inside the composer area
+      // (the ChatComposer-only div below the dock).
+      const composerArea = screen.getByTestId('issue-composer-dock').parentElement?.nextElementSibling
+      if (composerArea === null || composerArea === undefined) throw new Error('composer area not found')
+      const composerAreaEl = composerArea as HTMLElement
       for (const label of ['验收通过', '打回', '重新打开', '还回队列']) {
-        expect(within(composerArea).queryByRole('button', { name: label })).toBeNull()
+        expect(within(composerAreaEl).queryByRole('button', { name: label })).toBeNull()
       }
     }
   })
@@ -596,58 +627,117 @@ describe('对话优先布局', () => {
     expect(details.textContent).toContain(formatBytes(contextFile.size))
   })
 
-  // AC4: the composer toolbar holds the agent combobox and the 仅记录
-  // checkbox; the hint is right-aligned; the textarea sits outside the toolbar.
-  it('composer toolbar holds the Agent combobox and 仅记录 checkbox, hint right-aligned, textarea outside (AC4)', async () => {
+  // AC4 (new): the dock is a sibling of the timeline scroller inside the
+  // relative wrapper; the mode bar (role=toolbar) sits inside the 限宽 wrapper
+  // and carries the agent chip, the 仅记录 chip and no hint by default; the
+  // textarea stays outside in the composer area below.
+  it('floating dock: relative wrapper sibling, toolbar inside 限宽 wrapper with both chips, no default hint (AC2/AC3/AC4)', async () => {
     renderDetail({ default_agent_id: 'a1' })
     await screen.findByTestId('issue-run-r1')
+
+    const scroller = screen.getByTestId('issue-timeline')
+    const wrapper = scroller.parentElement
+    if (wrapper === null) throw new Error('timeline wrapper not found')
+    expect(wrapper.className).toContain('relative')
+
+    const dock = screen.getByTestId('issue-composer-dock')
+    expect(dock.parentElement).toBe(wrapper)
+    expect(dock.className).toContain('pointer-events-none')
+    expect(dock.className).toContain('absolute')
+    expect(dock.className).toContain('inset-x-0')
+    expect(dock.className).toContain('bottom-3')
+    expect(dock.className).toContain('justify-center')
+
     const toolbar = screen.getByTestId('issue-composer-toolbar')
+    expect(within(dock).getByRole('toolbar', { name: '发送模式' })).toBe(toolbar)
+    expect(toolbar.className).toContain('rounded-lg')
+    expect(toolbar.className).toContain('border')
+    expect(toolbar.className).toContain('bg-surface')
+    expect(toolbar.className).toContain('shadow-lg')
+    expect(toolbar.parentElement?.className).toContain('max-w-[calc(100%-7rem)]')
+    expect(toolbar.parentElement?.className).toContain('pointer-events-auto')
+
     expect(within(toolbar).getByRole('combobox', { name: 'Agent' })).toBeTruthy()
-    expect(within(toolbar).getByRole('checkbox', { name: '仅记录' })).toBeTruthy()
-    const hint = toolbar.querySelector('span.ml-auto')
-    expect(hint).toBeTruthy()
-    expect(hint?.className).toContain('ml-auto')
-    expect(hint?.className).toContain('text-xs')
-    expect(hint?.className).toContain('text-fg-subtle')
-    // The textarea is NOT inside the toolbar (composer sits above it).
+    expect(within(toolbar).getByRole('button', { name: '仅记录', pressed: false })).toBeTruthy()
+    // Default state: no hint at all and no key hints anywhere.
+    expect(screen.queryByTestId('issue-note-hint')).toBeNull()
+    expect(screen.queryByText('Enter 发送 · Shift+Enter 换行')).toBeNull()
+
+    // The textarea is NOT inside the toolbar (composer sits below the dock).
     const textarea = screen.getByPlaceholderText('发言，agent 会接着推进')
     expect(textarea.closest('[data-testid="issue-composer-toolbar"]')).toBeNull()
     expect(toolbar.querySelector('textarea')).toBeNull()
   })
 
-  // AC5: the 仅记录 kit Checkbox root is a role=checkbox button and its
-  // aria-checked flips on click.
-  it('仅记录 checkbox flips aria-checked on click (AC5)', async () => {
+  // AC4 (new): the agent chip opens the FloatingMenu upward; picking an
+  // agent closes the menu and switches the chip to the active style; picking
+  // 继承 restores the inherit label.
+  it('agent chip opens the menu, picking an agent marks it active, picking 继承 restores the label (AC4)', async () => {
+    realtimeStore.upsertAgent({ ...agent, id: 'a-nino', name: 'Nino', system_key: 'nino' })
     renderDetail({ default_agent_id: 'a1' })
     await screen.findByTestId('issue-run-r1')
-    const checkbox = screen.getByTestId('issue-notify-only')
-    expect(checkbox.getAttribute('role')).toBe('checkbox')
-    expect(checkbox.getAttribute('aria-checked')).toBe('false')
-    fireEvent.click(checkbox)
-    expect(checkbox.getAttribute('aria-checked')).toBe('true')
-    fireEvent.click(checkbox)
-    expect(checkbox.getAttribute('aria-checked')).toBe('false')
+    const chip = screen.getByRole('combobox', { name: 'Agent' })
+    expect(chip.getAttribute('aria-expanded')).toBe('false')
+    expect(chip.className).not.toContain('bg-accent-soft')
+
+    fireEvent.click(chip)
+    const menu = screen.getByRole('menu', { name: '选择 Agent' })
+    expect(chip.getAttribute('aria-expanded')).toBe('true')
+    const items = within(menu).getAllByRole('menuitemradio')
+    expect(items).toHaveLength(3) // 继承 + coder + Nino
+    expect(items[0]?.getAttribute('aria-checked')).toBe('true')
+
+    fireEvent.click(within(menu).getByRole('menuitemradio', { name: 'coder' }))
+    expect(screen.queryByRole('menu')).toBeNull()
+    const active = screen.getByRole('combobox', { name: 'Agent' })
+    expect(active.textContent).toContain('coder')
+    expect(active.getAttribute('aria-expanded')).toBe('false')
+    expect(active.className).toContain('bg-accent-soft')
+
+    fireEvent.click(active)
+    fireEvent.click(within(screen.getByRole('menu')).getByRole('menuitemradio', { name: /继承 issue/ }))
+    expect(screen.queryByRole('menu')).toBeNull()
+    expect(screen.getByRole('combobox', { name: 'Agent' }).textContent).toContain('继承 issue · coder')
   })
 
-  // AC6: the hint span covers three states — /note prefix, notify-only
-  // checked (testid appears) and the default Enter-to-send text (no testid).
-  it('hint covers /note prefix, notify-only mode and the default key hints (AC6)', async () => {
+  // AC5 (new): the 仅记录 chip is an aria-pressed toggle button; active adds
+  // the accent-soft style; the notify:false payload test above keeps covering
+  // the wire behaviour.
+  it('仅记录 toggle chip flips aria-pressed and takes the accent-soft active style (AC5)', async () => {
+    renderDetail({ default_agent_id: 'a1' })
+    await screen.findByTestId('issue-run-r1')
+    const chip = screen.getByRole('button', { name: '仅记录', pressed: false })
+    expect(chip.className).not.toContain('bg-accent-soft')
+    fireEvent.click(chip)
+    const active = screen.getByRole('button', { name: '仅记录', pressed: true })
+    expect(active).toBe(chip)
+    expect(active.className).toContain('bg-accent-soft')
+    fireEvent.click(chip)
+    const inactive = screen.getByRole('button', { name: '仅记录', pressed: false })
+    expect(inactive).toBe(chip)
+    expect(inactive.className).not.toContain('bg-accent-soft')
+  })
+
+  // AC6 (new): only two hint states — /note prefix and notify-only; the
+  // default state renders neither a hint nor the old key hints (AC1).
+  it('hint covers /note prefix and notify-only mode; default state has no hint and no key hints (AC1/AC6)', async () => {
     renderDetail({ default_agent_id: 'a1' })
     await screen.findByTestId('issue-run-r1')
     const textarea = screen.getByPlaceholderText('发言，agent 会接着推进')
-    // Default state: key hints, no issue-note-hint testid.
-    expect(screen.getByText('Enter 发送 · Shift+Enter 换行')).toBeTruthy()
+    // Default state: no hint testid, no key hints.
     expect(screen.queryByTestId('issue-note-hint')).toBeNull()
+    expect(screen.queryByText('Enter 发送 · Shift+Enter 换行')).toBeNull()
     // /note prefix → record-only hint.
     fireEvent.change(textarea, { target: { value: '/note 只记录' } })
     expect(screen.getByTestId('issue-note-hint').textContent).toContain('只记录不触发 run')
-    // Clear back to default.
+    // Clear back to default: hint disappears entirely.
     fireEvent.change(textarea, { target: { value: '' } })
     expect(screen.queryByTestId('issue-note-hint')).toBeNull()
-    // Checking 仅记录 switches the hint to notify-only mode.
+    // 仅记录 chip → notify-only hint.
     fireEvent.click(screen.getByTestId('issue-notify-only'))
-    expect(screen.getByTestId('issue-note-hint').textContent).toContain('不触发 run')
-    expect(screen.getByTestId('issue-note-hint').textContent).toContain('仅记录模式')
+    const hint = screen.getByTestId('issue-note-hint')
+    expect(hint.textContent).toContain('仅记录模式')
+    expect(hint.textContent).toContain('不触发 run')
   })
 
   // AC7: stick-to-bottom (same jsdom recipe as ConversationView.test —
@@ -705,10 +795,11 @@ describe('对话优先布局', () => {
     expect(scrollTo).toHaveBeenLastCalledWith({ top: scrollHeight, behavior: 'smooth' })
   })
 
-  // AC8: structural classes — scroller scrolls in a relative wrapper with
-  // min-h-0 flex-1; the button is a sibling of the scroller; the composer
-  // area is shrink-0 border-t.
-  it('timeline structure: overflow scroller in a relative wrapper, button sibling, composer shrink-0 border-t (AC8)', async () => {
+  // AC8 (new): structural classes — scroller scrolls with pb-14 in a relative
+  // wrapper; 回到底部 lives at the dock's right end and both it and the mode
+  // bar carry the fade-up animation with the motion-reduce off switch; the
+  // composer area below holds ONLY the ChatComposer (no toolbar row, no hint).
+  it('timeline structure: pb-14 scroller, dock carries jump button + animation, composer only ChatComposer (AC7/AC8)', async () => {
     renderDetail({ default_agent_id: 'a1' })
     await screen.findByTestId('issue-run-r1')
 
@@ -716,22 +807,40 @@ describe('对话优先布局', () => {
     expect(scroller.className).toContain('overflow-y-auto')
     expect(scroller.className).toContain('min-h-0')
     expect(scroller.className).toContain('flex-1')
+    expect(scroller.className).toContain('pb-14')
     const wrapper = scroller.parentElement
     if (wrapper === null) throw new Error('timeline wrapper not found')
     expect(wrapper.className).toContain('relative')
 
-    // Render the button by scrolling away, then check it is a sibling.
+    // Render the button by scrolling away, then check it lives at the dock's
+    // right end (right-3, no left-1/2) with the animation classes.
     Object.defineProperty(scroller, 'scrollHeight', { configurable: true, get: () => 1000 })
     Object.defineProperty(scroller, 'clientHeight', { configurable: true, get: () => 200 })
     Object.defineProperty(scroller, 'scrollTop', { configurable: true, get: () => 300 })
     fireEvent.scroll(scroller)
     const button = screen.getByRole('button', { name: '回到底部' })
-    expect(button.parentElement).toBe(wrapper)
+    expect(button.closest('[data-testid="issue-composer-dock"]')).not.toBeNull()
+    expect(button.parentElement?.className).toContain('absolute')
+    expect(button.parentElement?.className).toContain('right-3')
+    expect(button.parentElement?.className).not.toContain('left-1/2')
+    expect(button.className).toContain('animate-nontica-fade-up')
+    expect(button.className).toContain('motion-reduce:animate-none')
 
-    const composerArea = screen.getByTestId('issue-composer-toolbar').parentElement
+    // The mode bar animates too.
+    const toolbar = screen.getByTestId('issue-composer-toolbar')
+    expect(toolbar.className).toContain('animate-nontica-fade-up')
+    expect(toolbar.className).toContain('motion-reduce:animate-none')
+
+    // Composer area (the dock wrapper's next sibling) holds only the
+    // ChatComposer root, and that root has no hint row inside.
+    const composerArea = wrapper.nextElementSibling
     if (composerArea === null) throw new Error('composer area not found')
     expect(composerArea.className).toContain('shrink-0')
     expect(composerArea.className).toContain('border-t')
+    expect(composerArea.childElementCount).toBe(1)
+    const chatRoot = composerArea.children[0] as HTMLElement
+    expect(within(chatRoot).getByPlaceholderText('发言，agent 会接着推进')).toBeTruthy()
+    expect(chatRoot.childElementCount).toBe(1)
   })
 })
 

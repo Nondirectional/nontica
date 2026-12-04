@@ -1,14 +1,18 @@
-// Issue detail panel (12-04-issue-detail-chat-layout, 方案 B chat-first):
-// two columns. The header spans both: row 1 = status dot + label + id badge,
-// then the status transition buttons, right-aligned the auto-run switch and
-// the close button; row 2 = the title; row 3 = a compact meta chip line
-// (agent · project · cwd) ending in a「详情」Disclosure folding the
-// description markdown and the context file list. The left column is
-// chat-first: the comment timeline (member comments trigger runs; agent /
-// system rows record run outcomes) sticks to the bottom via useStickToBottom
-// with a floating 回到底部 button, and below it the composer keeps its own
-// toolbar (agent select, 仅记录 checkbox, send hint). The right column is
-// the unchanged「Runs」sidebar (status, duration, failure reason, cancel).
+// Issue detail panel (12-04-issue-detail-chat-layout, 方案 B chat-first;
+// 12-04-issue-composer-floating-mode-bar moves the composer toolbar into a
+// floating mode bar): two columns. The header spans both: row 1 = status dot
+// + label + id badge, then the status transition buttons, right-aligned the
+// auto-run switch and the close button; row 2 = the title; row 3 = a compact
+// meta chip line (agent · project · cwd) ending in a「详情」Disclosure folding
+// the description markdown and the context file list. The left column is
+// chat-first: the comment timeline sticks to the bottom via useStickToBottom
+// and carries a pointer-events-none dock row pinned above its bottom edge
+// (absolute inset-x-0 bottom-3) — centered the floating mode bar (Agent chip
+// with the upward FloatingMenu, 仅记录 toggle chip, conditional note hint) and
+// at its right end the 回到底部 button; the composer below holds only the
+// ChatComposer. The dock does not take layout height, so the timeline gets
+// pb-14 to keep the last comment unobscured. The right column is the
+// unchanged「Runs」sidebar (status, duration, failure reason, cancel).
 //
 // Data sources: issue rows via ui:issue (store); the comment timeline via
 // the store's commentsByIssue (seeded from GET /api/issues/:id's comments +
@@ -21,14 +25,13 @@ import {
   Badge,
   Button,
   ChatComposer,
-  Checkbox,
+  cn,
   Disclosure,
   IconButton,
+  IconChevronDown,
   IconFileText,
   IconX,
   InlineCode,
-  Select,
-  SelectItem,
   StatusDot,
   Switch,
   useStickToBottom,
@@ -43,6 +46,7 @@ import { failureReasonView } from '../tasks/failure-reason'
 import { formatRelativeTime } from '../tasks/relative-time'
 import { formatBytes, formatTokens, parseUsage, usageTotal } from '../tasks/usage-summary'
 import { Markdown } from '../tasks/Markdown'
+import { FloatingMenu } from '../../components/FloatingMenu'
 import { NO_AGENT, agentIdFromSelect } from '../agent-select'
 import { CommentTimeline } from './CommentTimeline'
 import { runBlockCancelSummary } from './RunBlock'
@@ -85,6 +89,13 @@ function summarize(text: string): string {
   return line.length > 80 ? line.slice(0, 80) + '…' : line
 }
 
+/** Floating mode-bar chip shape: h-6 pill, single-line label, kit tokens only. */
+const chipBase = 'inline-flex h-6 min-w-0 max-w-64 shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-md border px-2 text-xs font-medium transition-colors'
+/** Inherit / inactive chip: transparent border, muted label, hover + open highlight. */
+const chipMuted = 'border-transparent text-fg-muted hover:bg-surface-hover hover:text-fg aria-expanded:bg-surface-hover'
+/** Picked / active chip: accent-soft fill with a faint accent border. */
+const chipActive = 'border-accent/30 bg-accent-soft text-fg hover:bg-accent-soft'
+
 export function IssueDetail({ issue }: IssueDetailProps) {
   const toast = useToast()
   const { confirm } = useConfirm()
@@ -95,6 +106,7 @@ export function IssueDetail({ issue }: IssueDetailProps) {
   const [composerText, setComposerText] = useState('')
   const [composerAgentId, setComposerAgentId] = useState('') // '' = inherit
   const [notifyOnly, setNotifyOnly] = useState(false)
+  const [agentMenuOpen, setAgentMenuOpen] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [transitioning, setTransitioning] = useState(false)
   const [autoRunToggling, setAutoRunToggling] = useState(false)
@@ -182,6 +194,7 @@ export function IssueDetail({ issue }: IssueDetailProps) {
   useEffect(() => {
     setComposerText('')
     setNotifyOnly(false)
+    setAgentMenuOpen(false)
     setExpandedRunId(null)
   }, [issue.id])
 
@@ -199,6 +212,9 @@ export function IssueDetail({ issue }: IssueDetailProps) {
       : undefined
   // Owning project: the name from the store, falling back to the raw id.
   const project = useProject(issue.project_id ?? null)
+  // Chip label for the picked agent: the name from the store, or the raw id
+  // when the agent row has not landed yet.
+  const composerAgentName = composerAgentId ? (agentsById.get(composerAgentId) ?? composerAgentId) : null
 
   // Default agent for the next run: the issue's default, else the agent of
   // the latest run, else '' (scheduler picks).
@@ -363,13 +379,16 @@ export function IssueDetail({ issue }: IssueDetailProps) {
       {/* Two columns: timeline (left) + runs sidebar (right) */}
       <div className="flex min-h-0 flex-1">
         <div className="flex min-h-0 min-w-0 flex-1 flex-col border-r border-border">
-          {/* Timeline: sticks to the bottom while the user is near it; the
-              floating 回到底部 button restores the follow after scrolling up. */}
+          {/* Timeline: sticks to the bottom while the user is near it. The
+              dock row pinned over its bottom edge carries the floating mode
+              bar and the 回到底部 button; pointer-events-none lets wheel
+              events and text selection pass through around them. pb-14 keeps
+              the last comment clear of the dock when scrolled to the bottom. */}
           <div className="relative flex min-h-0 flex-1 flex-col">
             <div
               ref={stick.containerRef}
               onScroll={handleScroll}
-              className="min-h-0 flex-1 overflow-y-auto px-5 py-4"
+              className="min-h-0 flex-1 overflow-y-auto px-5 py-4 pb-14"
               data-testid="issue-timeline"
             >
               {comments.length === 0 ? (
@@ -380,18 +399,85 @@ export function IssueDetail({ issue }: IssueDetailProps) {
                 timeline
               )}
             </div>
-            {!stuck ? (
-              <button
-                type="button"
-                onClick={jumpToBottom}
-                className="absolute bottom-3 left-1/2 -translate-x-1/2 rounded-full border border-border bg-surface px-3 py-1 text-xs text-fg-muted shadow-md transition-colors hover:bg-surface-hover hover:text-fg"
-              >
-                回到底部
-              </button>
-            ) : null}
+            <div
+              className="pointer-events-none absolute inset-x-0 bottom-3 z-20 flex min-h-10 items-center justify-center"
+              data-testid="issue-composer-dock"
+            >
+              <div className="pointer-events-auto flex min-w-0 max-w-[calc(100%-7rem)] justify-center">
+                <div
+                  role="toolbar"
+                  aria-label="发送模式"
+                  data-testid="issue-composer-toolbar"
+                  className="animate-nontica-fade-up flex min-w-0 items-center gap-1 rounded-lg border border-border bg-surface px-2 py-1.5 shadow-lg motion-reduce:animate-none"
+                >
+                  <FloatingMenu
+                    open={agentMenuOpen}
+                    onOpenChange={setAgentMenuOpen}
+                    label="选择 Agent"
+                    align="start"
+                    anchor={
+                      <button
+                        type="button"
+                        role="combobox"
+                        aria-label="Agent"
+                        aria-haspopup="menu"
+                        aria-expanded={agentMenuOpen}
+                        data-testid="issue-agent-chip"
+                        className={cn(chipBase, composerAgentName ? chipActive : chipMuted)}
+                        onClick={() => setAgentMenuOpen((v) => !v)}
+                      >
+                        {composerAgentName ? (
+                          <span className="truncate">{composerAgentName}</span>
+                        ) : (
+                          <>
+                            <span className="truncate">继承 issue <span className="text-fg-subtle">·</span> {defaultAgentName ?? '调度器选择'}</span>
+                          </>
+                        )}
+                        <IconChevronDown size={12} className="shrink-0 text-fg-muted" />
+                      </button>
+                    }
+                    items={[
+                      {
+                        value: NO_AGENT,
+                        label: `继承 issue（${defaultAgentName ?? '调度器选择'}）`,
+                        description: '由 issue 的默认 agent / 调度器决定',
+                        selected: composerAgentId === '',
+                      },
+                      ...agents.map((a) => ({ value: a.id, label: a.name, selected: a.id === composerAgentId })),
+                    ]}
+                    onSelect={(v) => setComposerAgentId(agentIdFromSelect(v))}
+                  />
+                  <button
+                    type="button"
+                    aria-pressed={notifyOnly}
+                    data-testid="issue-notify-only"
+                    onClick={() => setNotifyOnly((v) => !v)}
+                    className={cn(chipBase, notifyOnly ? chipActive : chipMuted)}
+                  >
+                    仅记录
+                  </button>
+                  {noteMode || notifyOnly ? (
+                    <span data-testid="issue-note-hint" className="min-w-0 truncate px-1 text-xs text-fg-muted">
+                      {noteMode ? '将以 /note 发送：只记录不触发 run' : '仅记录模式：发送后不触发 run'}
+                    </span>
+                  ) : null}
+                </div>
+              </div>
+              {!stuck ? (
+                <div className="absolute right-3 top-1/2 -translate-y-1/2">
+                  <button
+                    type="button"
+                    onClick={jumpToBottom}
+                    className="pointer-events-auto animate-nontica-fade-up motion-reduce:animate-none rounded-full border border-border bg-surface px-3 py-1 text-xs text-fg-muted shadow-md transition-colors hover:bg-surface-hover hover:text-fg"
+                  >
+                    回到底部
+                  </button>
+                </div>
+              ) : null}
+            </div>
           </div>
 
-          {/* Composer with its own toolbar below (agent select / 仅记录 / hint) */}
+          {/* Composer: only the ChatComposer — the mode bar lives in the dock. */}
           <div className="shrink-0 border-t border-border px-5 py-3">
             <ChatComposer
               value={composerText}
@@ -401,42 +487,6 @@ export function IssueDetail({ issue }: IssueDetailProps) {
               placeholder="发言，agent 会接着推进"
               labels={{ send: '发送', stop: '发送中' }}
             />
-            <div className="mt-2 flex items-center gap-3" data-testid="issue-composer-toolbar">
-              <Select
-                width="auto"
-                id="issue-run-agent"
-                aria-label="Agent"
-                value={composerAgentId === '' ? NO_AGENT : composerAgentId}
-                onValueChange={(v) => setComposerAgentId(agentIdFromSelect(v))}
-                placeholder="不指定"
-              >
-                <SelectItem value={NO_AGENT}>继承 issue（{defaultAgentName ?? '调度器选择'}）</SelectItem>
-                {agents.map((agent) => (
-                  <SelectItem key={agent.id} value={agent.id}>
-                    {agent.name}
-                  </SelectItem>
-                ))}
-              </Select>
-              <label className="flex items-center gap-1.5 text-xs text-fg-muted">
-                <Checkbox
-                  checked={notifyOnly}
-                  onCheckedChange={(v) => setNotifyOnly(v === true)}
-                  data-testid="issue-notify-only"
-                  aria-label="仅记录"
-                />
-                仅记录
-              </label>
-              <span
-                className="ml-auto text-xs text-fg-subtle"
-                data-testid={noteMode || notifyOnly ? 'issue-note-hint' : undefined}
-              >
-                {noteMode
-                  ? '将以 /note 发送：只记录不触发 run'
-                  : notifyOnly
-                    ? '仅记录模式：发送后不触发 run'
-                    : 'Enter 发送 · Shift+Enter 换行'}
-              </span>
-            </div>
           </div>
         </div>
 

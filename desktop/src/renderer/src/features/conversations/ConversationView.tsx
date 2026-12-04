@@ -379,7 +379,6 @@ export function ConversationView({ conversation }: ConversationViewProps) {
           onSubmit={handleSend}
           busy={busy}
           onStop={handleStop}
-          hint="Enter 发送 · Shift+Enter 换行"
           disabled={conversation.archived || loadError !== null}
           placeholder={conversation.archived ? '对话已归档' : '给 Agent 发消息'}
         />

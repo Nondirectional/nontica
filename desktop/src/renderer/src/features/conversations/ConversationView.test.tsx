@@ -284,6 +284,13 @@ describe('ConversationView', () => {
     expect(screen.queryByRole('button', { name: '回到底部' })).toBeNull()
   })
 
+  it('renders no shortcut hint under the composer', async () => {
+    render(<ConversationView conversation={conversation('c1')} />)
+    await screen.findByTestId('conversation-view')
+    expect(screen.queryByText(/Enter 发送/)).toBeNull()
+    expect(screen.queryByText(/Shift\+Enter/)).toBeNull()
+  })
+
   it('labels a project-less conversation as 工作区对话 in the header', async () => {
     render(<ConversationView conversation={{ ...conversation('c1'), project_id: null }} />)
     await screen.findByText('你好')
