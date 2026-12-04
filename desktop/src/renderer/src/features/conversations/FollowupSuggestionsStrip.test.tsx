@@ -103,6 +103,17 @@ describe('FollowupSuggestionsStrip', () => {
     expect(document.querySelector('[data-followup-suggestions]')).toBeNull()
   })
 
+  it('the button keeps max-w-full so a long label truncates instead of pushing the row wider', () => {
+    realtimeStore.setFollowupSuggestions('t1', [
+      { label: '这是一个非常非常长的追问建议文案'.repeat(4), prompt: 'p' },
+    ])
+    renderStrip()
+    const button = screen.getByRole('button', { name: /长/ })
+    expect(button.className).toContain('max-w-full')
+    expect(button.className).toContain('shrink-0')
+    expect(button.querySelector('span.truncate')).not.toBeNull()
+  })
+
   it('a suggestions frame arriving during pending replaces the skeleton with pills', () => {
     realtimeStore.markFollowupPending('t1', Date.now() + 75_000)
     renderStrip()

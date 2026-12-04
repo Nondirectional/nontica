@@ -16,7 +16,7 @@
     "test:watch": "vitest"
   },
   "dependencies": {
-    "@non/ui": "github:Nondirectional/non-ui-kit#29270c516c8504caa267f1dc22b792e482732395",
+    "@non/ui": "github:Nondirectional/non-ui-kit#d062ea9f3903b382cde7e01ce65de355925c031c",
     "@shikijs/engine-javascript": "4.6.0",
     "@shikijs/langs": "4.6.0",
     "@shikijs/themes": "4.6.0",

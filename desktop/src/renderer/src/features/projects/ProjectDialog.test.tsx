@@ -133,6 +133,17 @@ describe('ProjectDialog edit mode', () => {
     expect(screen.getAllByRole('alert').map((el) => el.textContent)).not.toContain('root_path 必须是绝对路径')
   })
 
+  it('root_path row: the input shrinks (min-w-0 flex-1) and 「选择目录…」 never wraps (12-04-button-nowrap-shrink-0)', () => {
+    renderDialog(null)
+    const input = screen.getByLabelText(/root_path/)
+    expect(input).toHaveClass('min-w-0', 'flex-1')
+    // The no-wrap / no-shrink guarantee lives in the kit's Button base classes
+    // (v0.7.1), not per call site — jsdom cannot lay out, so the class names
+    // are the contract.
+    const pick = screen.getByRole('button', { name: '选择目录…' })
+    expect(pick).toHaveClass('shrink-0', 'whitespace-nowrap')
+  })
+
   it('touching the picker replaces the list with what it shows (saved files are not re-sent)', async () => {
     bridge.selectFiles.mockResolvedValue(['/work/shop/docs/new.md'])
     renderDialog(savedProject())

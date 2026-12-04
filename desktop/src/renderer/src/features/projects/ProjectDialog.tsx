@@ -227,6 +227,7 @@ export function ProjectDialog({ open, onOpenChange, project }: ProjectDialogProp
           <div className="flex items-center gap-2">
             <Input
               id="project-root-path"
+              className="min-w-0 flex-1"
               value={form.rootPath}
               onChange={(e) => set('rootPath', e.target.value)}
               placeholder="选择或输入绝对路径"
