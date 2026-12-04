@@ -8,7 +8,7 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-1.md`
-- **Total Sessions**: 30
+- **Total Sessions**: 31
 - **Last Active**: 2026-12-04
 <!-- @@@/auto:current-status -->
 
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-1.md` | ~1281 | Active |
+| `journal-1.md` | ~1326 | Active |
 <!-- @@@/auto:active-documents -->
 
 ---
@@ -29,6 +29,7 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 31 | 2026-12-04 | 修复 Button 在 flex 行内换行（任务 12-04-button-nowrap-shrink-0） | `0abfba5`, `3b8a21a` | `main` |
 | 30 | 2026-12-04 | 修复生产容器时区校验失败：嵌入 time/tzdata（12-04-embed-tzdata-fix-auto-run-timezone） | `e1266b0`, `139dec3` | `main` |
 | 29 | 2026-12-04 | IssueDetail 对话优先布局（方案 B） | `b4befd6` | `main` |
 | 27 | 2026-12-02 | deploy-daemon + streaming status flash (12-02) | `a8c60e7`, `ca5054c`, `dd2437b`, `55c570e` | `main` |

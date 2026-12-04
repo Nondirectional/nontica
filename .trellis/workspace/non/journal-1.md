@@ -1279,3 +1279,48 @@ Issue 从「需求单 + 手动起 run」变成「话题」：成员发言、agen
 - AC6 待人工确认：桌面端重新保存一次闲时推进配置（Asia/Shanghai），应不再报错；服务器日志若再出现 auto-run: unparseable timezone 即说明有越界写入的坏时区
 - 坑：golang:1.26-alpine 镜像自带 /usr/local/go/lib/time/zoneinfo.zip，Go 会回退到 /lib/time/zoneinfo.zip，做 RED 对照必须用 bare alpine:3.22 或同时毒化 GOROOT
 - desktop/electron.vite.config.ts（strictPort: true）仍是任务外的本地改动，未纳入提交
+
+
+## Session 31: 修复 Button 在 flex 行内换行（任务 12-04-button-nowrap-shrink-0）
+<!-- trellis-session: v=2 fp=d5c3f1cc8e8d6295 -->
+
+**Date**: 2026-12-04
+**Task**: 修复 Button 在 flex 行内换行（任务 12-04-button-nowrap-shrink-0）
+**Branch**: `main`
+
+### Summary
+
+non-ui-kit Button 基类补齐 inline-flex items-center justify-center gap-1.5 shrink-0 whitespace-nowrap 并发布 v0.7.1（commit d062ea9，tag 已推送）；桌面端升级依赖，ProjectDialog 根目录行 Input 加 min-w-0 flex-1，形成「输入框可缩、按钮不可缩」分工。修复点在组件库单一来源（方案 B），应用侧不逐个加类。
+
+### Main Changes
+
+- non-ui-kit（/Users/non/Projects/non-ui-kit，commit d062ea9，tag v0.7.1，已推 master+tag）：Button.tsx 共享行为类 inline-flex items-center justify-center gap-1.5 shrink-0 whitespace-nowrap；loading spinner 改为容器 gap-1.5 对齐，删除 mr-1.5 / align-[-2px]；Button.test.tsx 新增 10 组变体×尺寸 + loading 用例；package.json 0.7.1 + CHANGELOG ## 0.7.1
+- desktop/package.json + pnpm-lock.yaml：@non/ui pin 29270c5（v0.6.0）→ d062ea9（v0.7.1），顺带引入 v0.7.0 的 AppDialog width=xl（纯新增）；lockfile 其余差异为 pnpm 版本导致的 (supports-color) peer 后缀与 4 处 semver 7.7.4→7.8.6 快照，已核对为良性
+- ProjectDialog.tsx 根目录行 Input 加 className=min-w-0 flex-1；ProjectDialog.test.tsx 锁定输入框可缩 / 「选择目录…」shrink-0 + whitespace-nowrap；FollowupSuggestionsStrip.test.tsx 锁定 shrink-0 之下 max-w-full + 内部 span.truncate 截断链路仍有效（reviewer S2）
+- spec：component-guidelines.md §@non/ui 新增 Button 规则——Button 不可收缩，把 min-w-0 flex-1 放在兄弟 Input 上；cn() 是纯拼接（无 tailwind-merge），禁止通过 className 传 shrink/grow/basis-*/inline-block/block/justify-*/whitespace-*，安全类 w-full / max-w-full / margin / ml-auto；gap-1.5 作用于每个子元素，图标+文案按钮不要再加 ml-1.5 / mr-1.5
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `0abfba5` | fix(desktop): @non/ui 升级至 v0.7.1，Button 不再在 flex 行内换行 |
+| `3b8a21a` | chore(task): archive 12-04-button-nowrap-shrink-0，spec 补充 Button 不可收缩规则 |
+
+### Testing
+
+- [OK] non-ui-kit：pnpm test 47 files / 372 tests 全绿，pnpm typecheck 通过
+- [OK] desktop：pnpm exec tsc --noEmit 0 错误；pnpm test 49 files，645 passed | 7 skipped（新增 2 条用例）
+- [OK] reviewer（acp_delegate reviewer 代替 trellis-check）：ready to commit；S1 gap-1.5 让 4 个「IconPlus + 文案」按钮多出 6px 间距并图标垂直居中（可见变化、属改进）；S2 截断链路核实有效并补契约测试；S3 spec 规则已补
+- [OK] AC7 手动项未做（无显示环境）：窄窗口下打开「新建项目」弹窗确认「选择目录…」单行、输入框被压缩
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- AC7 待人工确认：桌面端窄窗口打开「新建项目」弹窗，「选择目录…」应保持单行
+- 下次 kit 发版勘误 CHANGELOG 0.7.1「唯一可见差异」措辞：gap-1.5 也改变了图标+文案按钮的间距
+- WorkspaceSwitcher.tsx:139-160 有同样的 Input+Button 同行结构但未加 min-w-0 flex-1，可顺手补或另起任务
+- 仓库无 packageManager 字段，spec 写 pnpm 12 而本机为 pnpm 11.7.0；建议加 packageManager pin 统一 lockfile 格式
+- desktop/electron.vite.config.ts（dev server port 5173 / strictPort）仍是任务外的本地改动，未纳入提交
