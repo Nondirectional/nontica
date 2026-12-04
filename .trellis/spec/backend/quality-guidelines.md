@@ -103,12 +103,19 @@ type ExecOptions struct {
     // --append-system-prompt, in order. Files are owned by the caller and must
     // be removed by it after the run.
     AppendSystemPrompts []string
+    // Env lists extra environment variables ("KEY=VALUE") for the pi child
+    // process. NONTICA_* entries may only arrive here: pi.go strips any
+    // NONTICA_* variables the daemon process itself carries, so opts.Env is
+    // the single sanctioned source for the run's NONTICA_* contract.
+    Env []string
     // Skills are extra skill paths passed as one --skill <path> each (agent-level
     // skills stored on the agent row; absolute paths on the runtime).
     Skills []string
-    // MCPExtensionPath is a generated pi extension that registerMcpServer()s
-    // the agent's MCP servers. Non-empty replaces --no-mcp with
-    // -e builtin:mcp -e <path>. Owned by the caller.
+    // MCPExtensionPath, when set, drops --no-mcp and loads the extension at
+    // that path plus the builtin MCP support it needs. The file registers the
+    // agent's servers through pi.registerMcpServer. The daemon passes a path
+    // unpacked from go:embed assets; per-run server config travels in Env as
+    // NONTICA_MCP_SERVERS instead.
     MCPExtensionPath string
     // InheritPiMCP, when true and MCPExtensionPath is empty, also drops
     // --no-mcp: pi then connects whatever its builtin MCP extension finds in the
@@ -173,6 +180,86 @@ type ExecOptions struct {
 - Brief: `taskContextFilesSection(task)` appends a `## Context files` block between `taskBriefHeader` and `## Task`, listing absolute paths `<cwd>/.nontica/context/<path>` and telling the agent to read, not modify. No files → no section.
 - The app does **not** manage `.gitignore` (same principle as no-worktree): README tells the user to ignore `.nontica/` themselves.
 - CLI: `nontica task create --context <path>` (repeatable, relative to `--cwd`, read and base64-encoded client-side by `readContextFiles`; a path outside `--cwd` is sent under its base name). Any read error aborts before the POST.
+
+### Static extension assets & task-run env credentials (since 12-04-optimize-issue-tool-extension)
+
+#### 1. Scope / Trigger
+
+- Trigger: infra change — how nontica's in-tool extension (`nontica_run_issue` / `nontica_create_issue` / `nontica_api`) and per-agent MCP servers reach the pi process. Previously each task run rendered ~300 lines of JS into `/tmp` with the run's credentials baked into the file (readable at that path for the run's lifetime, stranded on SIGKILL). Since 12-04 the JS is a static go:embed asset unpacked once to `~/.nontica/extensions/`, and every per-run value — credentials included — travels as environment variables through `ExecOptions.Env`.
+
+#### 2. Signatures
+
+```go
+// internal/daemon/extension_assets.go
+//go:embed assets/nontica-issue-tools.js
+var nonticaIssueToolsJS []byte
+//go:embed assets/nontica-mcp.js
+var nonticaMCPJS []byte
+
+func ensureIssueToolExtensionPath(logger *slog.Logger) (string, error)
+func ensureMCPExtensionPath(logger *slog.Logger) (string, error)
+// both → ensureExtensionAsset(logger, name, content []byte) (string, error)
+// unpack to ~/.nontica/extensions/<name>, mode 0644 (content is credential-free)
+
+// internal/agent/pi.go
+func filteredEnv(env []string, prefix string) []string
+// used as: cmd.Env = append(filteredEnv(os.Environ(), "NONTICA_"), opts.Env...)
+
+// internal/daemon/daemon.go — handleTask assembles:
+taskEnv := []string{
+    "NONTICA_SERVER_URL=", "NONTICA_TOKEN=", "NONTICA_WORKSPACE_ID=",
+    "NONTICA_PROJECT_ID=", "NONTICA_PROJECT_ROOT=", "NONTICA_CONVERSATION_ID=",
+    "NONTICA_ISSUE_ID=", "NONTICA_TASK_ID=", "NONTICA_AGENT_ID=",
+    // plus "NONTICA_MCP_SERVERS=" + mcpServersEnvJSON(servers) when the agent has MCP servers
+}
+```
+
+#### 3. Contracts
+
+- Env keys consumed by `assets/nontica-issue-tools.js`: `NONTICA_SERVER_URL` (required, trailing `/` stripped), `NONTICA_TOKEN` (required), `NONTICA_WORKSPACE_ID` (required) — missing any of the three makes the asset **throw at load time**, so a misconfigured run fails the whole extension load instead of surfacing per-tool errors the model retries. Optional: `NONTICA_PROJECT_ID`, `NONTICA_PROJECT_ROOT` (reserved, rendered for parity), `NONTICA_CONVERSATION_ID`, `NONTICA_ISSUE_ID`, `NONTICA_TASK_ID`, `NONTICA_AGENT_ID` — empty string and missing are equivalent on the JS side.
+- `NONTICA_MCP_SERVERS` (consumed by `assets/nontica-mcp.js`): JSON array of `[{"name": string, "config": {…}}]` built by `mcpServersEnvJSON` (internal/daemon/mcp_extension.go). Exposure defaults to `"direct"` (pi's mcp.json default `codemode` is deliberately overridden — these servers are what the model works with). Empty / non-array / invalid JSON → the extension registers nothing or throws; a missing `NONTICA_MCP_SERVERS` is an error only when the daemon said it would pass it (i.e. when `MCPExtensionPath` is set).
+- Tool surface is exactly three names: `nontica_run_issue`, `nontica_create_issue` (registered only when `NONTICA_PROJECT_ID` is set — issue scope requires a project), `nontica_api` (action dispatcher: create_project / list_projects / update_project / delete_project). **Never rename these without grepping the brief copy** — `internal/daemon/prompt_files.go` and desktop comments reference them.
+- Unpack invariants: single `extensionAssetsMu` serializes both ensure calls; up-to-date file (byte-equal) is a no-op read; replacement is `CreateTemp(dir, ".nontica-*.tmp")` + `os.Rename` (atomic); the sweep at function start removes any `.nontica-*.tmp` orphan a SIGKILL could have stranded.
+
+#### 4. Validation & Error Matrix
+
+- missing required env (`SERVER_URL`/`TOKEN`/`WORKSPACE_ID`) → extension load throws → pi run starts with no nontica tools (task proceeds, brief still describes them — acceptable because the daemon's `config.go:230` `Validate()` already rejects an agent/task without server URL+token, so the fail-fast path is defense in depth)
+- `NONTICA_MCP_SERVERS` invalid JSON → `nontica-mcp.js` throws at load → same outcome as above
+- unpack failure (home unresolvable, dir unwritable) → `ensureExtensionAsset` error → `handleTask` fails the attempt with a terminal report (same treatment as the old `writeMCPExtension` errors)
+- daemon process itself exports `NONTICA_*` (config overrides) → `filteredEnv` strips them; `opts.Env` is the only NONTICA_* source that reaches the child
+
+#### 5. Good/Base/Bad Cases
+
+- Good: task with token+issue → `ensureIssueToolExtensionPath` returns the unpacked path → argv gets `-e <path>` → `taskEnv` carries all nine scalars → model sees three `nontica_*` tools.
+- Base: agent with MCP servers → additionally `-e builtin:mcp -e <mcp.js path>` + `NONTICA_MCP_SERVERS` env; no servers → neither the flag pair nor the env key.
+- Bad (forbidden): rendering a per-run JS file into `/tmp` with credentials in its bytes; passing `NONTICA_*` via `cmd.Env = os.Environ()` append-only; logging any `NONTICA_TOKEN` value; writing `mcp.json` to the trusted task dir (cwd pollution, pi loads it automatically).
+
+#### 6. Tests Required
+
+- `internal/daemon/extension_assets_test.go` `TestEnsureExtensionAssets`: first unpack byte-equals the embed; drift repaired; up-to-date file untouched (sealed dir proof); no `.nontica-*` leftovers.
+- `internal/daemon/extension_assets_test.go` `TestEnsureExtensionAssetsSweepsOrphanTmp`: seeded `.nontica-orphan.tmp` removed even when the asset is already up to date.
+- `internal/agent/pi_test.go` `TestFilteredEnv` + `TestPiExecuteEnvIsolation`: fake pi (`printenv > dump`) must be driven to a settled session — **`Execute` is asynchronous, it returns a Session immediately; assert the dump only after `for range sess.Messages {}` + `<-sess.Result`**, or the read races the child's `printenv` and flakes.
+- `internal/daemon/handle_task_extension_env_test.go`: per-run env exactness (nine scalars, precise `NONTICA_MCP_SERVERS` JSON) + the on-disk brief/extension files contain no credential substrings.
+- `internal/daemon/assets_issue_tools_node_test.go`: node harness (skips without `node` in PATH) — registration counts, fail-fast on missing required env, run_issue body/bearer/guard, nontica_api action validation, create_issue registration gate, MCP parse behavior.
+
+#### 7. Wrong vs Correct
+
+Wrong (pre-12-04, reverted by this task):
+```go
+// per task: render JS with credentials baked into bytes → /tmp file 0600, defer remove
+path := writeIssueToolExtension(taskLog, cfg) // cfg carried the human token
+// pi.go:
+cmd.Env = os.Environ() // daemon's NONTICA_* config overrides silently ride along
+```
+Correct:
+```go
+// once per process (idempotent, mutex-guarded, atomic rename):
+path, err := ensureIssueToolExtensionPath(taskLog)
+// per run: values travel as env, never as file bytes:
+taskEnv := buildTaskEnv(task) // KEY=VALUE strings, secrets included
+// pi.go:
+cmd.Env = append(filteredEnv(os.Environ(), "NONTICA_"), opts.Env...)
+```
 
 ### Goroutine hygiene in the daemon
 

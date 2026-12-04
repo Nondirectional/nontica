@@ -123,7 +123,7 @@ describe('ConversationList tabs (12-02-archive-bulk)', () => {
     renderList(false)
     expect(screen.getByText('还没有对话')).toBeInTheDocument()
     // 12-03-restore-new-conversation-entry: the empty copy points at the
-    // project conversation → discuss → agent create_issue path.
+    // project conversation → discuss → agent nontica_create_issue path.
     expect(
       screen.getByText(/聊清楚了可以直接让 Agent 建 issue、新建项目/),
     ).toBeInTheDocument()

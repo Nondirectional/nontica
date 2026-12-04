@@ -51,8 +51,9 @@ type Config struct {
 	PiExecutable          string        `yaml:"pi_executable"`
 	DeviceName            string        `yaml:"device_name"`
 	// HumanToken authenticates the issue tools a conversation turn gets
-	// (create_issue / run_issue call the human API as the user would). Empty
-	// disables the tools; the brief then tells the agent they are absent.
+	// (nontica_create_issue / nontica_run_issue call the human API as the user
+	// would). Empty disables the tools; the brief then tells the agent they
+	// are absent.
 	HumanToken string `yaml:"human_token"`
 }
 

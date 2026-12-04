@@ -32,7 +32,7 @@ export function ConversationsPage() {
   // SidebarCollapsedBar.actions — regardless of how many projects the
   // workspace has (this reverts the R3.1 gate of 12-03-issue-as-thread; the
   // user's workflow is a project-bound conversation first, then
-  // create_issue from inside it). NewConversationDialog defaults to
+  // nontica_create_issue from inside it). NewConversationDialog defaults to
   // projects[0] when the workspace has projects, else the workspace level.
   const [newOpen, setNewOpen] = useState(false)
   // Multi-select mode: the flag lives here (both header IconButtons render

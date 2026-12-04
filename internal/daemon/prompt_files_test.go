@@ -178,7 +178,7 @@ func TestWritePromptFilesConversationBrief(t *testing.T) {
 
 // TestWritePromptFilesProjectlessBrief pins R4: the turn of a project-less
 // conversation is told it runs in the workspace directory and gets every tool
-// except create_issue (an issue needs a project); the project tools are
+// except nontica_create_issue (an issue needs a project); the project tools are
 // advertised in both variants.
 func TestWritePromptFilesProjectlessBrief(t *testing.T) {
 	task := protocol.ClaimedTask{ID: "turn-1", Prompt: "帮我建个项目", ConversationID: "conv-1"}
@@ -203,8 +203,8 @@ func TestWritePromptFilesProjectlessBrief(t *testing.T) {
 		if !strings.Contains(brief, conversationBriefProjectless) {
 			t.Fatalf("[%s] brief must carry the project-less paragraph:\n%s", name, brief)
 		}
-		if strings.Contains(brief, conversationBriefTools) || strings.Contains(brief, "create_issue") {
-			t.Fatalf("[%s] project-less brief must not advertise create_issue:\n%s", name, brief)
+		if strings.Contains(brief, conversationBriefTools) || strings.Contains(brief, "nontica_create_issue") {
+			t.Fatalf("[%s] project-less brief must not advertise nontica_create_issue:\n%s", name, brief)
 		}
 		hasTools := strings.Contains(brief, conversationBriefProjectlessTools)
 		hasNoTools := strings.Contains(brief, conversationBriefNoTools)
@@ -224,7 +224,7 @@ func TestConversationBriefMentionsProjectTools(t *testing.T) {
 		"tools":       conversationBriefTools,
 		"projectless": conversationBriefProjectlessTools,
 	} {
-		for _, want := range []string{"list_projects", "update_project", "delete_project", "确认", "不可恢复"} {
+		for _, want := range []string{"nontica_api", "list_projects", "update_project", "delete_project", "确认", "不可恢复"} {
 			if !strings.Contains(brief, want) {
 				t.Fatalf("%s brief lacks %q", name, want)
 			}
