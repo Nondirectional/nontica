@@ -211,6 +211,22 @@ The daemon persists **one row per pi delta** (`internal/agent/pi.go` forwards ev
   不指定 (regression test: `NewIssueDialog.test.tsx` "lets the user switch back from Nino to 不指定" —
   the case moved there from the removed `NewTaskDialog.test.tsx`).
 
+- **Row-end hover actions (since 12-04-row-hover-archive-cancel-button):** list rows (issues, conversations)
+  end in a hover-revealed icon button, not a timestamp. Pattern (`IssuesPage.tsx` `RowActionIcon`, mirrored in
+  `ConversationList.tsx`): the row wrapper carries Tailwind `group`; the action sits as a **sibling** of the
+  row `<button>` (never nested — HTML forbids button-in-button; clicking it must not select the row) with
+  `opacity-0 transition-opacity group-hover:opacity-100`. In `ConversationList` the `<li>` is a constant
+  `group flex items-center` (the selecting branch keeps its Checkbox spacing), and the row `<button>` is
+  `min-w-0 flex-1` so the action stays right-aligned. Click contract: **no confirm dialog, no optimistic
+  store write** — `await` the API call, toast「已取消 issue」/「已重新打开」/「已归档」/「已恢复」 on success,
+  surface `ApiError.message` directly (409 `issue has active runs` reads fine as-is), and reuse the
+  `ToggleRow.toggle` busy-guard (`useState` + `.finally` reset). The row then updates itself: issues via the
+  `ui:issue` frame, conversation archive/restore via the `ui:conversation` frame (§ Archived rows in
+  state-management). In selecting mode row actions are not rendered (the bulk toolbar owns the row).
+  Icons come from the `@non/ui` barrel; the kit has no archive/rotate icon, so the standing mapping is
+  取消=`IconX`, 归档=`IconInbox`, 恢复/重新打开=`IconArrowUp`. Tests assert via `getByTitle`, the suppressed
+  modes via `queryByTitle('…') === null`, and "no timestamp" via a regex over the relative-time formats.
+
 ### Conversation view (`features/conversations/`, since 11-29-agent-chat)
 
 - `ConversationsPage` (master-detail like `IssuesPage`): `SidebarPanel` 'nontica.sidebar.conversations' + `ConversationList` + `ConversationView key={effective.id}` (keyed so per-conversation state resets on switch). Effective selection = selected non-archived ?? first non-archived. The create `IconButton aria-label="新建对话"` (and the 多选 toggle) live in the header `actions` slot of both `SidebarPanel` and `SidebarCollapsedBar` and are **always rendered** — the 12-03-issue-as-thread R3.1 gate (hidden while the workspace had projects, plus an issue hint) was reverted by 12-03-restore-new-conversation-entry because the user's workflow is a project-bound conversation first, then `create_issue` from inside it; `NewConversationDialog` defaults to `projects[0]` when projects exist (else workspace level).

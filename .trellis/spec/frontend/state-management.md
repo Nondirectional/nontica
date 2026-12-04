@@ -56,6 +56,8 @@ current. Guard: a response for an issue the user has already left is dropped, ne
 point (no desktop caller since the TaskDetail → issue link went away with 12-03-remove-tasks-view; kept
 because it is the one way a future run → issue link should land on the right row).
 
+**Issue statuses & sorting (since 12-04-row-hover-archive-cancel-button):** the `IssueStatus` union in `shared/protocol.ts` mirrors the Go wire values — five since `cancelled` landed. Two `Record<IssueStatus, …>` exhaustiveness points fail compilation when the union grows, and that is the designed gate: `features/issues/issue-status.ts` (`STATUS_VIEW` label/dot/badge + `IssueFilter` tab + `matchIssueFilter` + `issueActions`, all extended together) and `store/realtime.ts` `ISSUE_RANK` (`cancelled: 3`, sinks below `done`). Status PATCHes from row actions never write the store optimistically — the server's `ui:issue` frame is the only writer, same rule as `ToggleRow`. `IssueDetail` header actions derive from `issueActions`, so `cancelled → 重新打开` appears there with zero extra code — keep it that way and never hand-roll status-specific buttons in the detail pane.
+
 ### Issue comment timeline (since 12-03-issue-as-thread)
 
 An issue is a topic: members, agents and the system write one timeline (`issue_comment`), and a member
