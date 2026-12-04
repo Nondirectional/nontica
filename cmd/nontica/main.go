@@ -7,6 +7,10 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	// Embed the IANA tz database: the prod image (alpine:3.22) has no
+	// tzdata package and the binary is built CGO_ENABLED=0, so without this
+	// time.LoadLocation fails in the container for any non-UTC zone.
+	_ "time/tzdata"
 
 	"github.com/spf13/cobra"
 )

@@ -59,7 +59,10 @@ func IsIdleAt(cfg AutoRunConfig, now time.Time) bool {
 	tz, err := time.LoadLocation(cfg.Timezone)
 	if err != nil {
 		// validateAutoRunConfig rejects unparseable zones; an unknown one that
-		// slipped in (e.g. edited out-of-band) is treated as never idle.
+		// slipped in (e.g. edited out-of-band) is treated as never idle, with
+		// a warning logged so the silent-forever-busy symptom is diagnosable.
+		slog.Warn("auto-run: unparseable timezone, treating as never idle",
+			"timezone", cfg.Timezone, "error", err)
 		return false
 	}
 	local := now.In(tz)
