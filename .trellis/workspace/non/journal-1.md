@@ -1417,3 +1417,13 @@ non-ui-kit Button 基类补齐 inline-flex items-center justify-center gap-1.5 s
 - 手动冒烟：时间线贴底时末条评论不被 dock 遮挡；Agent 菜单向上弹；窄窗口下 chip 不被 hint 挤压（已加 `shrink-0 whitespace-nowrap`，未实测）。
 - FloatingMenu 已知限制：无首项自动聚焦、无方向键导航；kit 出 menu widget 后替换。
 - 「回到底部」按钮在 ConversationView 与 IssueDetail 重复，提取仍是 listed follow-up。
+
+## 2026-12-04 issue-autorun-context-menu
+
+- 将 issue 列表行级 AutoRunToggle Switch 替换为：
+  - `AutoRunIcon`：auto_run=true 时行尾显示 14px 循环箭头 SVG，3s/圈慢速旋转（`animate-nontica-spin-slow`），hover tooltip "自动推进已开启"
+  - `ToggleRow`：右键 Radix ContextMenu，菜单项"开启/关闭自动推进"，PATCH 后 toast
+- 新增依赖 `@radix-ui/react-context-menu` v2.4.1
+- `index.css` @theme 新增 `--animate-nontica-spin-slow` keyframes
+- 测试重写适配 ContextMenu+Icon 模式，9 tests pass / 660 全量 pass
+- commit: f6f44dc
