@@ -1,0 +1,3 @@
+{"file": ".trellis/spec/frontend/component-guidelines.md", "reason": "§@non/ui — mandatory wiring：kit 以 commit hash pin，升级 = 改 hash → pnpm install → tsc --noEmit（kit 以源码形式参与类型检查）；缺 widget 时改 kit 仓库并发 tag，不在本仓库复制"}
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "§Toolchain（pnpm -C desktop exec tsc --noEmit / test）与 §Build & packaging gotchas 第 3、5 条：@non/ui source-direct、按 commit hash pin 可无代理安装"}
+{"file": ".trellis/spec/frontend/type-safety.md", "reason": "tsc --noEmit 是门禁且包含 @non/ui 源码；升级 kit 后以类型门禁验证无破坏"}
