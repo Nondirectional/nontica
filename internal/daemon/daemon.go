@@ -685,19 +685,37 @@ func (d *Daemon) handleTask(ctx context.Context, task protocol.ClaimedTask) {
 	}
 	defer removePromptFiles(taskLog, promptFiles)
 
-	// Agent-scoped MCP servers reach pi through a generated extension (see
-	// writeMCPExtension). The gate is explicit per agent: a server runs an
-	// arbitrary command on this runtime, so an enabled flag on the server side
-	// is not enough to make the daemon run it. Inheriting the daemon user's Pi
-	// MCP config is a separate, equally explicit gate (InheritPiMCP below).
+	// Both extensions are static files unpacked into ~/.nontica/extensions/
+	// (see extension_assets.go) and loaded with -e; what varies per run is the
+	// configuration, which reaches the module through NONTICA_* environment
+	// variables collected in taskEnv below. Nothing per-task is rendered, so
+	// no credential is ever written to disk and nothing needs cleaning up
+	// when the run ends.
+	taskEnv := []string(nil)
+
+	// Agent-scoped MCP servers reach pi through the static nontica-mcp.js:
+	// the extension file is shared, and this run's server list rides along in
+	// NONTICA_MCP_SERVERS. Why an extension and not mcp.json: pi has no flag
+	// for an MCP config file — its only inputs are ~/.pi/agent/mcp.json and
+	// <cwd>/.pi/mcp.json (which needs project trust), so the choice was
+	// between dropping a file into the user's repository and relocating the
+	// daemon user's Pi dir (auth.json and credentials move with it). -e is the
+	// one channel that reaches the builtin MCP support without touching
+	// either; --no-extensions leaves -e paths loaded, and `-e builtin:mcp`
+	// re-enables just the builtin connector, which is off by default.
+	//
+	// The gate is explicit per agent: a server runs an arbitrary command on
+	// this runtime, so an enabled flag on the server side is not enough to
+	// make the daemon run it. Inheriting the daemon user's Pi MCP config is a
+	// separate, equally explicit gate (InheritPiMCP below).
 	mcpExtPath := ""
 	if task.AgentMCPEnabled && len(task.AgentMCPServers) > 0 {
-		mcpExtPath, err = writeMCPExtension(taskLog, task.AgentMCPServers)
+		mcpExtPath, err = ensureMCPExtensionPath(taskLog)
 		if err != nil {
-			taskLog.Error("write mcp extension failed", "error", err)
+			taskLog.Error("unpack mcp extension failed", "error", err)
 			d.reportTerminal(ctx, terminalReportKindFail, task.ID, d.interruptedFailure(
 				ctx, task.ID, taskLog,
-				"write mcp extension: "+err.Error(),
+				"unpack mcp extension: "+err.Error(),
 				"agent_error",
 				workDir,
 				"",
@@ -705,32 +723,40 @@ func (d *Daemon) handleTask(ctx context.Context, task protocol.ClaimedTask) {
 			))
 			return
 		}
-		defer removeMCPExtension(taskLog, mcpExtPath)
+		mcpJSON, mcpErr := mcpServersEnvJSON(task.AgentMCPServers)
+		if mcpErr != nil {
+			taskLog.Error("render mcp servers env failed", "error", mcpErr)
+			d.reportTerminal(ctx, terminalReportKindFail, task.ID, d.interruptedFailure(
+				ctx, task.ID, taskLog,
+				"render mcp servers env: "+mcpErr.Error(),
+				"agent_error",
+				workDir,
+				"",
+				"",
+			))
+			return
+		}
+		taskEnv = append(taskEnv, "NONTICA_MCP_SERVERS="+mcpJSON)
 	}
 
-	// Conversation turns and issue runs get the issue tools (create_issue /
-	// run_issue) through a generated extension that calls the human API with
-	// the daemon's human token. Without a token the tools cannot authenticate
-	// and are not injected at all; the brief then says so instead of letting
-	// the model call a tool that would 401.
+	// Conversation turns and issue runs get the issue tools (nontica_create_issue
+	// / nontica_run_issue / nontica_api) through the static
+	// nontica-issue-tools.js, which calls the human API with the daemon's
+	// human token read from its environment. Without a token the tools cannot
+	// authenticate and are not injected at all; the brief then says so instead
+	// of letting the model call a tool that would 401.
+	//
+	// The values are passed through as-is (the module strips a trailing slash
+	// off the server URL itself); env is per-process, so the token stays out
+	// of the shared extension file and out of the task's cwd.
 	issueToolPath := ""
 	if issueToolsEnabled {
-		issueToolPath, err = writeIssueToolExtension(taskLog, IssueToolConfig{
-			ServerURL:      d.cfg.ServerURL,
-			Token:          d.cfg.HumanToken,
-			WorkspaceID:    task.WorkspaceID,
-			ProjectID:      task.ProjectID,
-			ProjectRoot:    workDir,
-			ConversationID: task.ConversationID,
-			IssueID:        task.IssueID,
-			TaskID:         task.ID,
-			AgentID:        task.AgentID,
-		})
+		issueToolPath, err = ensureIssueToolExtensionPath(taskLog)
 		if err != nil {
-			taskLog.Error("write issue-tools extension failed", "error", err)
+			taskLog.Error("unpack issue-tools extension failed", "error", err)
 			d.reportTerminal(ctx, terminalReportKindFail, task.ID, d.interruptedFailure(
 				ctx, task.ID, taskLog,
-				"write issue-tools extension: "+err.Error(),
+				"unpack issue-tools extension: "+err.Error(),
 				"agent_error",
 				workDir,
 				"",
@@ -738,7 +764,17 @@ func (d *Daemon) handleTask(ctx context.Context, task protocol.ClaimedTask) {
 			))
 			return
 		}
-		defer removeIssueToolExtension(taskLog, issueToolPath)
+		taskEnv = append(taskEnv,
+			"NONTICA_SERVER_URL="+d.cfg.ServerURL,
+			"NONTICA_TOKEN="+d.cfg.HumanToken,
+			"NONTICA_WORKSPACE_ID="+task.WorkspaceID,
+			"NONTICA_PROJECT_ID="+task.ProjectID,
+			"NONTICA_PROJECT_ROOT="+workDir,
+			"NONTICA_CONVERSATION_ID="+task.ConversationID,
+			"NONTICA_ISSUE_ID="+task.IssueID,
+			"NONTICA_TASK_ID="+task.ID,
+			"NONTICA_AGENT_ID="+task.AgentID,
+		)
 	}
 
 	if err = d.client.StartTask(ctx, task.ID, task.RuntimeID, task.DispatchedAt); err != nil {
@@ -797,7 +833,7 @@ func (d *Daemon) handleTask(ctx context.Context, task protocol.ClaimedTask) {
 		}
 	}
 
-	session, err := d.executeTaskAttempt(runCtx, task, workDir, sessionPath, promptFiles, mcpExtPath, issueToolPath)
+	session, err := d.executeTaskAttempt(runCtx, task, workDir, sessionPath, promptFiles, mcpExtPath, issueToolPath, taskEnv)
 	if err != nil && degradePath != "" {
 		taskLog.Warn("issue session resume failed; degrading to a fresh session file",
 			"task_id", task.ID,
@@ -806,7 +842,7 @@ func (d *Daemon) handleTask(ctx context.Context, task protocol.ClaimedTask) {
 			"error", err,
 		)
 		sessionPath = degradePath
-		session, err = d.executeTaskAttempt(runCtx, task, workDir, sessionPath, promptFiles, mcpExtPath, issueToolPath)
+		session, err = d.executeTaskAttempt(runCtx, task, workDir, sessionPath, promptFiles, mcpExtPath, issueToolPath, taskEnv)
 	}
 	if err != nil {
 		taskLog.Error("agent execute failed", "error", err)
@@ -1169,6 +1205,7 @@ func (d *Daemon) executeTaskAttempt(
 	workDir, sessionPath string,
 	promptFiles []string,
 	mcpExtPath, issueToolPath string,
+	taskEnv []string,
 ) (*agent.Session, error) {
 	return d.backend.Execute(runCtx, task.Prompt, agent.ExecOptions{
 		Cwd:                 workDir,
@@ -1178,6 +1215,7 @@ func (d *Daemon) executeTaskAttempt(
 		Timeout:             d.cfg.AgentTimeout,
 		AppendSystemPrompts: promptFiles,
 		Skills:              task.AgentSkills,
+		Env:                 taskEnv,
 		MCPExtensionPath:    mcpExtPath,
 		ExtensionPaths:      extensionPaths(issueToolPath),
 		InheritPiMCP:        task.AgentMCPInheritPi,

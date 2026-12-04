@@ -330,14 +330,14 @@ type ClaimedTask struct {
 	// add to the auto-discovered user and repo skills; empty when the agent
 	// has none.
 	AgentSkills []string `json:"agent_skills,omitempty"`
-	// AgentMCPServers are rendered into a generated pi extension
-	// (writeMCPExtension) and connected only when AgentMCPEnabled is true.
+	// AgentMCPServers are serialized into the NONTICA_MCP_SERVERS env var of
+	// the static pi extension and connected only when AgentMCPEnabled is true.
 	AgentMCPServers []MCPServerConfig `json:"agent_mcp_servers,omitempty"`
 	AgentMCPEnabled bool              `json:"agent_mcp_enabled,omitempty"`
 	// AgentMCPInheritPi drops --no-mcp from the pi argv so pi loads the runtime
 	// user's ~/.pi/agent/mcp.json and the trusted task directory's .pi/mcp.json
 	// itself. Independent of AgentMCPEnabled / AgentMCPServers, which still go
-	// through the generated extension.
+	// through the extension's NONTICA_MCP_SERVERS.
 	AgentMCPInheritPi bool `json:"agent_mcp_inherit_pi,omitempty"`
 	// AgentExtensionsInheritPi drops --no-extensions from the pi argv so pi
 	// loads the runtime user's and the trusted task directory's extensions
