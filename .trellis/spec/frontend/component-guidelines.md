@@ -235,6 +235,32 @@ The daemon persists **one row per pi delta** (`internal/agent/pi.go` forwards ev
   land in it" must not wait for the frame). Delete goes through `useConfirm` with copy that names the cascade.
   It receives `onSwitch` from `App` (which calls `switchWorkspace(store, id)`) — the component never touches
   the socket itself.
+- **`FloatingMenu`** (`components/`, since 12-04-issue-composer-floating-mode-bar) is the reusable
+  upward-opening menu the kit lacks (used by the IssueDetail agent chip; do not add Radix
+  DropdownMenu for it). Controlled `open` / `onOpenChange`, selection stays with the caller
+  (`items[].selected` + `onSelect(value)`), `anchor` is the trigger element rendered as-is —
+  `aria-controls` and the focus ref are injected with `cloneElement`, and a `ref` already on the
+  anchor is **merged**, not replaced. It renders `role="menu"` + `menuitemradio` (`aria-checked`,
+  `IconCheck` slot kept with `invisible`), `absolute bottom-full mb-2` inside a `relative` root —
+  no portal, callers mount it in a fixed dock; the menu is at least the anchor's width through the
+  one sanctioned inline style (`--floating-menu-anchor-width`, set from
+  `getBoundingClientRect().width` on open). Dismiss rules, in this order of precedence:
+  **focus moving outside** (`document` `focusin`, WorkspaceSwitcher / Radix DismissableLayer
+  precedent — Tab away, or a dialog autofocus-ing into itself) closes **without** refocusing the
+  anchor; **Escape** is handled on the **document bubble phase** and only when
+  `!event.defaultPrevented`; outside `pointerdown` on `window` closes; any other close refocuses
+  the anchor. Why bubble, not capture: Radix `DismissableLayer` (kit `Dialog` / `Select` /
+  `Popover`) listens on the **document capture phase** and dismisses when the key is not yet
+  prevented, calling `preventDefault()` itself (`react-dismissable-layer` `handleKeyDown`). A
+  window-capture listener with `stopPropagation()` — the first draft — made a `useConfirm` dialog
+  opened while the menu was open impossible to close with Escape (the key never reached Radix), and
+  a window-capture listener with `preventDefault()` was just as bad (Radix saw `defaultPrevented`
+  and stood down). Listening on the bubble phase after Radix's capture is the only ordering in
+  which the upper layer wins and the menu simply stays out of the way; `IssueDetail.test.tsx` has
+  the wiring test (menu open → 打回 → Escape closes the dialog). Never `stopPropagation()` in a
+  document/window-level Escape handler. Known limits (deliberate): no autofocus of the first item,
+  no arrow-key navigation, `role="combobox"` + `role="menu"` is practical ARIA chosen for
+  continuity with the kit `Select` tests — swap for a kit menu widget when one exists.
 - **`OnboardingPage`** replaces the whole canvas while `workspacesLoaded && workspaces.length === 0`.
   One input, one button; on success `setCurrentWorkspace` + `getApi().setWorkspaceId` — `App`'s `[workspaceId]`
   effect (pure socket lifecycle, see below) dials the socket through `connectForWorkspace` once a status is
@@ -314,13 +340,30 @@ The daemon persists **one row per pi delta** (`internal/agent/pi.go` forwards ev
   list (`IconFileText` + `InlineCode` + `formatBytes`); expanding it pushes the timeline down,
   accepted. Left column = `CommentTimeline` (member / agent / system / status_change rows, see
   state-management § Issue comment timeline) inside the stick-to-bottom scroller (see §Message
-  stream for the deps rule) + composer (`createComment`, Enter to send) with its **own toolbar**
-  below (`data-testid="issue-composer-toolbar"`: kit `Select width="auto" aria-label="Agent"` for
-  the run agent — defaults to `issue.default_agent_id`, then the latest run's agent, never
-  inherit silently from the *previous* issue — a kit `Checkbox data-testid="issue-notify-only"
-  aria-label="仅记录"` inside a `<label>` for `notify:false`, and an `ml-auto` hint: `/note`
-  prefix → 「将以 /note 发送：只记录不触发 run」, checkbox → 「仅记录模式：发送后不触发 run」,
-  else 「Enter 发送 · Shift+Enter 换行」; `ChatComposer`'s `hint` prop is unused). The agent
+  stream for the deps rule) + composer (`createComment`, Enter to send). **Since
+  12-04-issue-composer-floating-mode-bar the send mode is a floating bar, not a toolbar under the
+  composer** (Multica `ComposerDock` + `InboxBar` shape): the scroller gets `pb-14` (56px, more than
+  the bar's 40px line + 12px offset) and a sibling `div data-testid="issue-composer-dock"
+  pointer-events-none absolute inset-x-0 bottom-3 z-20 flex min-h-10 items-center justify-center`
+  holds [width-capped wrapper `pointer-events-auto flex min-w-0 max-w-[calc(100%-7rem)]
+  justify-center` → `div role="toolbar" aria-label="发送模式" data-testid="issue-composer-toolbar"
+  animate-nontica-fade-up … shadow-lg motion-reduce:animate-none`] and, at the right edge
+  (`absolute right-3 top-1/2 -translate-y-1/2`, a positioning wrapper around the animated button so
+  the keyframes' `transform` does not fight `-translate-y-1/2`), the 回到底部 button — it moved
+  out of the scroller's own centre. The bar holds: the **Agent chip** (`button role="combobox"
+  aria-label="Agent" aria-haspopup="menu" aria-expanded data-testid="issue-agent-chip"`; inherit
+  state reads 「继承 issue · <name>」, `default_agent_id` → latest run's agent → 调度器选择, never
+  inherit silently from the *previous* issue; opens a `FloatingMenu` **upward** whose first item is
+  `NO_AGENT` 「继承 issue（…）」 with the description 「由 issue 的默认 agent / 调度器决定」, then one
+  `menuitemradio` per agent), the **仅记录 chip** (`button aria-pressed data-testid="issue-notify-only"`,
+  text 「仅记录」, toggle — not the kit `Checkbox` any more — for `notify:false`) and a two-state
+  hint (`data-testid="issue-note-hint"`, `min-w-0 truncate`): `/note` prefix → 「将以 /note 发送：只记录不触发 run」,
+  仅记录 → 「仅记录模式：发送后不触发 run」, **else nothing** — the 「Enter 发送 · Shift+Enter 换行」
+  hint is gone from both `IssueDetail` and `ConversationView`; `ChatComposer`'s `hint` prop is unused
+  everywhere (the kit omits the row when it is empty). Chips are `inline-flex h-6 shrink-0
+  whitespace-nowrap rounded-md border px-2 text-xs font-medium`; muted = transparent border +
+  `text-fg-muted` + `hover:bg-surface-hover` + `aria-expanded:bg-surface-hover`, active =
+  `border-accent/30 bg-accent-soft text-fg`. The agent
   `run_result` row in `CommentTimeline` is borderless left-aligned `max-w-[85%]` Markdown like
   ConversationView, not a card. Right column = a 「Runs」 sidebar of `RunBlock compact` rows with
   cancel (unchanged). `POST /api/issues/:id/runs` is gone from the client (`createIssueRun`
