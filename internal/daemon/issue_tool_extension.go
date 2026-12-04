@@ -135,15 +135,19 @@ async function callServer(path, init) {
 
 async function createIssue(input) {
 	// project_id is mandatory since workspaces/projects exist; the run's
-	// project is the only legal value, so the tool pins it server-side. The
-	// source trailer names where the issue was born: the conversation for a
-	// chat turn, this run's task for an issue run (runIssue strips whichever
-	// trailer it finds before reusing the description as a prompt).
+	// project is the only legal value, so the tool pins it server-side.
+	// default_agent_id inherits the agent of the conversation / run that
+	// filed the issue, so later runs on it land on the same agent instead of
+	// falling back to the project / workspace default. The source trailer
+	// names where the issue was born: the conversation for a chat turn, this
+	// run's task for an issue run (runIssue strips whichever trailer it
+	// finds before reusing the description as a prompt).
 	const sourceLine = conversationId !== ''
 		? '\n\n来源：对话 ' + conversationId
 		: '\n\n来源：run ' + currentTaskId;
 	const body = {
 		project_id: projectId,
+		default_agent_id: agentId,
 		title: String(input.title || '').trim(),
 		description: String(input.description || '') + sourceLine,
 	};
@@ -402,7 +406,7 @@ pi.registerTool({
 const issueToolCreateIssueSource = `pi.registerTool({
 	name: 'create_issue',
 	label: 'Create issue',
-	description: 'File a new issue in the current project (same workspace, same project). Use it when the user asks to track, file or remember something as an issue, or when you discover work that should be scheduled separately.',
+	description: 'File a new issue in the current project (same workspace, same project). Use it when the user asks to track, file or remember something as an issue, or when you discover work that should be scheduled separately. The new issue inherits the current agent as its default agent, so later runs on it start on the same agent.',
 	parameters: {
 		type: 'object',
 		properties: {

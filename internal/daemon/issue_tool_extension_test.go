@@ -105,6 +105,23 @@ func TestWriteIssueToolExtension(t *testing.T) {
 			t.Fatalf("extension missing %q:\n%s", want, src)
 		}
 	}
+	// create_issue inherits the issuing agent (12-04-create-issue-inherit-
+	// conversation-agent). Checked on the createIssue function alone: the
+	// same `default_agent_id: agentId` line also lives in createProject and
+	// would satisfy a whole-source Contains.
+	_, createIssueSrc, ok := strings.Cut(src, "async function createIssue(input) {")
+	if !ok {
+		t.Fatalf("extension lacks createIssue:\n%s", src)
+	}
+	createIssueSrc, _, ok = strings.Cut(createIssueSrc, "\nasync function ")
+	if !ok {
+		t.Fatalf("createIssue is not followed by another tool function:\n%s", src)
+	}
+	for _, want := range []string{`project_id: projectId,`, `default_agent_id: agentId,`} {
+		if !strings.Contains(createIssueSrc, want) {
+			t.Fatalf("createIssue body missing %q:\n%s", want, createIssueSrc)
+		}
+	}
 	if strings.Contains(src, "/#/") {
 		t.Fatalf("extension must not emit hash-route links:\n%s", src)
 	}

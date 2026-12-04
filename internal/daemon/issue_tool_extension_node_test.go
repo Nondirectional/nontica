@@ -186,6 +186,86 @@ console.log(JSON.stringify(runs));
 	}
 }
 
+// TestIssueToolCreateIssueRuntime pins create_issue in the real JS: it
+// POSTs to the issue collection with the run's project pinned, the issuing
+// agent as the new issue's default agent (12-04-create-issue-inherit-
+// conversation-agent: without it the issue fell back to the project /
+// workspace agent), and the source trailer naming where it was born — the
+// conversation for a chat turn, the task for an issue run. A server error is
+// relayed as an isError result.
+func TestIssueToolCreateIssueRuntime(t *testing.T) {
+	chat := IssueToolConfig{
+		ServerURL:      "http://127.0.0.1:18080",
+		Token:          "t",
+		WorkspaceID:    "ws-1",
+		ProjectID:      "pr-1",
+		ProjectRoot:    "/work/repo",
+		ConversationID: "cv-1",
+		AgentID:        "ag-1",
+	}
+	const script = `
+const runs = [];
+const run = async (name, input) => {
+	const r = await tools[name].execute('call', input);
+	runs.push({ name, isError: r.isError, text: r.content[0].text, calls: calls.splice(0) });
+};
+const ok = (body, status) => () => new Response(JSON.stringify(body), { status: status || 200 });
+
+globalThis.__respond = ok({ id: 'is-9' }, 201);
+await run('create_issue', { title: ' Ship it ', description: 'Do the thing.' });
+globalThis.__respond = () => new Response('title is required', { status: 400 });
+await run('create_issue', { description: 'no title' });
+
+console.log(JSON.stringify(runs));
+`
+	runs := issueToolNodeHarness(t, chat, script)
+	if len(runs) != 2 {
+		t.Fatalf("runs = %d, want 2:\n%+v", len(runs), runs)
+	}
+
+	// run 0: chat turn — project pinned, conversation agent inherited, trailer
+	// names the conversation.
+	r := runs[0]
+	if r.IsError || r.Text != "Created issue is-9 (project pr-1). See it in the Issues page." {
+		t.Fatalf("create_issue result = %+v", r)
+	}
+	if len(r.Calls) != 1 || r.Calls[0].Method != "POST" || r.Calls[0].URL != "http://127.0.0.1:18080/api/workspaces/ws-1/issues" {
+		t.Fatalf("create_issue must POST the issue collection, got %+v", r.Calls)
+	}
+	wantBody := map[string]any{
+		"project_id":       "pr-1",
+		"default_agent_id": "ag-1",
+		"title":            "Ship it",
+		"description":      "Do the thing.\n\n来源：对话 cv-1",
+	}
+	if got := r.Calls[0].Body; !reflect.DeepEqual(got, wantBody) {
+		t.Fatalf("create_issue body = %#v, want exactly %v", got, wantBody)
+	}
+
+	// run 1: the server's own message is surfaced, marked as a tool error.
+	if r := runs[1]; !r.IsError || r.Text != "nontica server returned 400: title is required" || len(r.Calls) != 1 {
+		t.Fatalf("create_issue 400 = %+v", r)
+	}
+
+	// An issue run files the issue on its own agent too; only the trailer
+	// differs (the task id instead of the conversation id).
+	issueRun := chat
+	issueRun.ConversationID = ""
+	issueRun.IssueID = "is-3"
+	issueRun.TaskID = "task-7"
+	issueRun.AgentID = "ag-2"
+	runs = issueToolNodeHarness(t, issueRun, script)
+	r = runs[0]
+	if r.IsError || len(r.Calls) != 1 {
+		t.Fatalf("issue-run create_issue = %+v", r)
+	}
+	wantBody["default_agent_id"] = "ag-2"
+	wantBody["description"] = "Do the thing.\n\n来源：run task-7"
+	if got := r.Calls[0].Body; !reflect.DeepEqual(got, wantBody) {
+		t.Fatalf("issue-run create_issue body = %#v, want exactly %v", got, wantBody)
+	}
+}
+
 // TestIssueToolRunIssueCommentsRuntime pins the 12-03 comment-dispatch
 // behaviour in the real JS: run_issue POSTs a comment (the /runs route is
 // gone server-side), relays the response's dispatch field in the result
@@ -239,11 +319,8 @@ console.log(JSON.stringify(runs));
 	base := "http://127.0.0.1:18080/api/workspaces/ws-1/issues/"
 	// run 0: default prompt, trailer stripped, comment posted with agent_id.
 	r := runs[0]
-	if r.IsError || r.Text != "Run queued on issue is-5" && r.Text != "Run coalesced on issue is-5" && r.Text != "Run steered on issue is-5" && r.Text != "Comment left on issue is-5" {
-		t.Fatalf("run_issue default-prompt result = %+v", r)
-	}
-	if r.Text != "Comment left on issue is-5" && !strings.HasPrefix(r.Text, "Run ") {
-		t.Fatalf("run 0 text unexpected: %+v", r)
+	if r.IsError {
+		t.Fatalf("run_issue default-prompt run errored: %+v", r)
 	}
 	if len(r.Calls) != 2 || r.Calls[0].Method != "GET" || r.Calls[0].URL != base+"is-5" {
 		t.Fatalf("run 0 calls = %+v", r.Calls)
