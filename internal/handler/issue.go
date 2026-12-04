@@ -28,6 +28,7 @@ var validIssueStatuses = map[string]bool{
 	service.IssueStatusInProgress: true,
 	service.IssueStatusInReview:   true,
 	service.IssueStatusDone:       true,
+	service.IssueStatusCancelled:  true,
 }
 
 type issueResponse struct {
@@ -308,7 +309,9 @@ func (h *Handler) GetIssue(w http.ResponseWriter, r *http.Request) {
 
 // UpdateIssue handles PATCH /api/workspaces/{workspace_id}/issues/{id}.
 // Status changes are restricted to the human transitions: in_review →
-// done|open and done → open. A body carrying cwd is rejected (derived field).
+// done|open|cancelled, done → open, in_progress → open|cancelled, open →
+// cancelled and cancelled → open (12-04); cancelling refuses (409) while the
+// issue has an active run. A body carrying cwd is rejected (derived field).
 func (h *Handler) UpdateIssue(w http.ResponseWriter, r *http.Request) {
 	ws, ok := h.requireWorkspaceValue(w, r)
 	if !ok {
@@ -374,6 +377,21 @@ func (h *Handler) UpdateIssue(w http.ResponseWriter, r *http.Request) {
 		if !service.CanTransitionIssue(current.Status, to) {
 			writeError(w, http.StatusConflict, fmt.Sprintf("cannot move issue from %s to %s", current.Status, to))
 			return
+		}
+		// cancelled refuses while any run is still active, whatever the
+		// issue's current status (12-04): the human cancels the runs first.
+		// Unconditional on purpose — one count query covers every
+		// "cancelled with an active run" combination.
+		if to == service.IssueStatusCancelled {
+			active, err := h.DB.CountActiveRuns(r.Context(), id)
+			if err != nil {
+				writeError(w, http.StatusInternalServerError, "failed to count active runs")
+				return
+			}
+			if active > 0 {
+				writeError(w, http.StatusConflict, "issue has active runs")
+				return
+			}
 		}
 		// in_progress → open re-queues the issue for human / auto-run work (a
 		// queued auto run that was cancelled leaves the issue in_progress;

@@ -571,3 +571,85 @@ func TestIssuePatchDefaultAgent(t *testing.T) {
 		t.Fatalf("PATCH default_agent_id \"\" must unset, got %v", row.DefaultAgentID)
 	}
 }
+
+// TestIssueCancelAndReopen pins the 12-04 cancelled terminal state: open /
+// in_progress / in_review may be cancelled by PATCH (409 while a run is still
+// active, done stays terminal), cancelled reopens to open, and the list
+// endpoint filters ?status=cancelled.
+func TestIssueCancelAndReopen(t *testing.T) {
+	pool := newTestPool(t)
+	notifier := &fakeNotifier{}
+	_, q, router := newUIHandler(t, pool, notifier)
+	env := seedEnv(t, q, 4, 4)
+	agentID := env.Agent.ID
+	ctx := context.Background()
+	daemonID := seededDaemonID(ctx, t, q, env.RuntimeID)
+
+	// open → cancelled succeeds, and cancelled → open reopens the issue.
+	issue := seedIssueFor(t, q, env, agentID, "cancel-open")
+	rec := requestJSON(t, router, http.MethodPatch, issuePath(env, issue.ID), `{"status":"cancelled"}`)
+	requireStatus(t, rec, http.StatusOK)
+	if got := issueStatus(t, q, issue.ID); got != service.IssueStatusCancelled {
+		t.Fatalf("PATCH cancelled from open → status %q", got)
+	}
+	rec = requestJSON(t, router, http.MethodPatch, issuePath(env, issue.ID), `{"status":"open"}`)
+	requireStatus(t, rec, http.StatusOK)
+	if got := issueStatus(t, q, issue.ID); got != service.IssueStatusOpen {
+		t.Fatalf("PATCH open from cancelled → status %q", got)
+	}
+
+	// in_progress with an active run: 409 (cancel the runs first).
+	busy := seedIssueFor(t, q, env, agentID, "cancel-busy")
+	postJSON(t, router, issueCommentPath(env, busy.ID), `{"body":"work"}`)
+	claimOne(t, router, daemonID, env.RuntimeID)
+	if got := issueStatus(t, q, busy.ID); got != service.IssueStatusInProgress {
+		t.Fatalf("claimed run must move issue in_progress, got %q", got)
+	}
+	rec = requestJSON(t, router, http.MethodPatch, issuePath(env, busy.ID), `{"status":"cancelled"}`)
+	requireStatus(t, rec, http.StatusConflict)
+	if body := rec.Body.String(); !strings.Contains(body, "issue has active runs") {
+		t.Fatalf("409 body = %q, want the active-runs refusal", body)
+	}
+
+	// in_review → cancelled succeeds.
+	review := seedIssueFor(t, q, env, agentID, "cancel-review")
+	runIssueTask(t, env, q, router, review.ID, env.RuntimeID, daemonID, "completed")
+	if got := issueStatus(t, q, review.ID); got != service.IssueStatusInReview {
+		t.Fatalf("completed run must leave issue in_review, got %q", got)
+	}
+	rec = requestJSON(t, router, http.MethodPatch, issuePath(env, review.ID), `{"status":"cancelled"}`)
+	requireStatus(t, rec, http.StatusOK)
+	if got := issueStatus(t, q, review.ID); got != service.IssueStatusCancelled {
+		t.Fatalf("PATCH cancelled from in_review → status %q", got)
+	}
+
+	// done → cancelled is rejected: done stays terminal.
+	doneIssue := seedIssueFor(t, q, env, agentID, "cancel-done")
+	runIssueTask(t, env, q, router, doneIssue.ID, env.RuntimeID, daemonID, "completed")
+	rec = requestJSON(t, router, http.MethodPatch, issuePath(env, doneIssue.ID), `{"status":"done"}`)
+	requireStatus(t, rec, http.StatusOK)
+	rec = requestJSON(t, router, http.MethodPatch, issuePath(env, doneIssue.ID), `{"status":"cancelled"}`)
+	requireStatus(t, rec, http.StatusConflict)
+
+	// The list endpoint filters ?status=cancelled (validIssueStatuses gate).
+	rec = getJSON(t, router, wsPath(env)+"/issues?status=cancelled")
+	requireStatus(t, rec, http.StatusOK)
+	var list struct {
+		Issues []issueResponse `json:"issues"`
+	}
+	if err := json.NewDecoder(rec.Body).Decode(&list); err != nil {
+		t.Fatalf("decode list: %v", err)
+	}
+	found := false
+	for _, i := range list.Issues {
+		if i.ID == uuidString(review.ID) {
+			found = true
+		}
+		if i.Status != service.IssueStatusCancelled {
+			t.Fatalf("cancelled filter returned status %q (%s)", i.Status, i.ID)
+		}
+	}
+	if !found {
+		t.Fatal("cancelled issue missing from ?status=cancelled list")
+	}
+}

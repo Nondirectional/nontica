@@ -12,8 +12,10 @@
 //
 // in_review → done, in_review → open, done → open and in_progress → open
 // (re-queue with no active run, since 12-02-idle-auto-run) are human
-// transitions (PATCH /api/issues/{id}); any other named transition is
-// rejected (409).
+// transitions (PATCH /api/issues/{id}); open|in_progress|in_review →
+// cancelled and cancelled → open (reopen, since 12-04) join them — the
+// cancel targets refuse 409 while the issue has an active run (the human
+// cancels the runs first). Any other named transition is rejected (409).
 //
 // Every system transition that lands also appends a status_change comment to
 // the issue timeline, in the same transaction as the status UPDATE.
@@ -33,19 +35,23 @@ import (
 	db "nontica/pkg/db/generated"
 )
 
-// Issue statuses, in lifecycle order.
+// Issue statuses, in lifecycle order; cancelled (12-04) is the
+// human-cancelled terminal outside the linear lifecycle.
 const (
 	IssueStatusOpen       = "open"
 	IssueStatusInProgress = "in_progress"
 	IssueStatusInReview   = "in_review"
 	IssueStatusDone       = "done"
+	IssueStatusCancelled  = "cancelled"
 )
 
 // humanIssueTransitions is the whitelist for PATCH status changes.
 var humanIssueTransitions = map[string]map[string]bool{
-	IssueStatusInReview:   {IssueStatusDone: true, IssueStatusOpen: true},
+	IssueStatusInReview:   {IssueStatusDone: true, IssueStatusOpen: true, IssueStatusCancelled: true},
 	IssueStatusDone:       {IssueStatusOpen: true},
-	IssueStatusInProgress: {IssueStatusOpen: true},
+	IssueStatusInProgress: {IssueStatusOpen: true, IssueStatusCancelled: true},
+	IssueStatusOpen:       {IssueStatusCancelled: true},
+	IssueStatusCancelled:  {IssueStatusOpen: true},
 }
 
 // ErrInvalidIssueTransition rejects a status change the human API may not make.

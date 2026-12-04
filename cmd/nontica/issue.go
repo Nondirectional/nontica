@@ -178,7 +178,7 @@ func newIssueListCmd() *cobra.Command {
 			return nil
 		},
 	}
-	cmd.Flags().StringVar(&status, "status", "", "filter by status (open|in_progress|in_review|done)")
+	cmd.Flags().StringVar(&status, "status", "", "filter by status (open|in_progress|in_review|done|cancelled)")
 	return cmd
 }
 
@@ -398,7 +398,7 @@ func newIssueCloseCmd() *cobra.Command {
 func newIssueReopenCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "reopen <id>",
-		Short: "Reopen an issue (in_progress|in_review|done → open)",
+		Short: "Reopen an issue (in_progress|in_review|done|cancelled → open)",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return patchIssueStatus(cmd, args[0], "open")

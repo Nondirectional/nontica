@@ -29,3 +29,32 @@ func TestCanTransitionIssue_InProgressToOpen(t *testing.T) {
 		}
 	}
 }
+
+// TestCanTransitionIssue_Cancelled pins the 12-04 state machine addition:
+// every non-done status may be cancelled by a human, done stays terminal, and
+// a cancelled issue reopens to open — nothing else leaves cancelled.
+func TestCanTransitionIssue_Cancelled(t *testing.T) {
+	allowed := []struct{ from, to string }{
+		{IssueStatusOpen, IssueStatusCancelled},
+		{IssueStatusInProgress, IssueStatusCancelled},
+		{IssueStatusInReview, IssueStatusCancelled},
+		{IssueStatusCancelled, IssueStatusOpen},
+	}
+	for _, tc := range allowed {
+		if !CanTransitionIssue(tc.from, tc.to) {
+			t.Fatalf("%s → %s must be an allowed human transition", tc.from, tc.to)
+		}
+	}
+	rejected := []struct{ from, to string }{
+		{IssueStatusDone, IssueStatusCancelled},
+		{IssueStatusCancelled, IssueStatusDone},
+		{IssueStatusCancelled, IssueStatusInReview},
+		{IssueStatusCancelled, IssueStatusInProgress},
+		{IssueStatusCancelled, IssueStatusCancelled},
+	}
+	for _, tc := range rejected {
+		if CanTransitionIssue(tc.from, tc.to) {
+			t.Fatalf("%s → %s must be rejected", tc.from, tc.to)
+		}
+	}
+}
