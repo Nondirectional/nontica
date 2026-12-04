@@ -87,8 +87,9 @@ export function mergeComments(existing: Comment[], incoming: Comment[]): Comment
 }
 
 /** Issue list order: still being worked on first (open / in_progress), then
- *  awaiting review, then closed; newest updated_at wins inside a group. */
-const ISSUE_RANK: Record<Issue['status'], number> = { open: 0, in_progress: 0, in_review: 1, done: 2 }
+ *  awaiting review, then closed; cancelled sinks last. Newest updated_at wins
+ *  inside a group. */
+const ISSUE_RANK: Record<Issue['status'], number> = { open: 0, in_progress: 0, in_review: 1, done: 2, cancelled: 3 }
 
 /** Deterministic issue ordering (pure + stable, like sortTasks). */
 export function sortIssues(issues: Issue[]): Issue[] {

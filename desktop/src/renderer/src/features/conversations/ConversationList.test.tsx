@@ -245,3 +245,41 @@ describe('ConversationList bulk selection (12-02-archive-bulk)', () => {
     await vi.waitFor(() => expect(toastWarning).toHaveBeenCalledWith('恢复 1 条，跳过 1 条'))
   })
 })
+
+describe('ConversationList row actions (12-04-row-hover-archive-cancel-button)', () => {
+  it('active rows offer 归档对话; clicking calls archiveConversation and toasts 已归档', async () => {
+    archiveConversation.mockResolvedValue(undefined)
+    seedActive([conversation('c1')])
+    renderList(false)
+    const row = screen.getByRole('button', { name: /对话 c1/ }).closest('li')!
+    fireEvent.click(within(row).getByTitle('归档对话'))
+    await vi.waitFor(() => expect(archiveConversation).toHaveBeenCalledWith('c1'))
+    await vi.waitFor(() => expect(toastSuccess).toHaveBeenCalledWith('已归档'))
+  })
+
+  it('已归档 rows offer 恢复对话; clicking calls restoreConversation and toasts 已恢复', async () => {
+    restoreConversation.mockResolvedValue({})
+    seedActive([])
+    listConversations.mockResolvedValue([conversation('c9', { archived: true, title: '归档对话' })])
+    renderList(false)
+    selectTab('已归档')
+    const row = (await screen.findByRole('button', { name: /归档对话/ })).closest('li')!
+    fireEvent.click(within(row).getByTitle('恢复对话'))
+    await vi.waitFor(() => expect(restoreConversation).toHaveBeenCalledWith('c9'))
+    await vi.waitFor(() => expect(toastSuccess).toHaveBeenCalledWith('已恢复'))
+  })
+
+  it('multi-select mode renders no row-level action buttons', () => {
+    seedActive([conversation('c1')])
+    renderList() // selecting = true
+    expect(screen.queryByTitle('归档对话')).toBeNull()
+  })
+
+  it('rows no longer render the relative-time stamp', () => {
+    seedActive([conversation('c1')])
+    renderList(false)
+    const row = screen.getByRole('button', { name: /对话 c1/ }).closest('li')!
+    // Covers every formatRelativeTime branch (刚刚 / N 分钟|小时|天前 / absolute date).
+    expect(row.textContent).not.toMatch(/分钟前|小时前|天前|刚刚|2026-11-30/)
+  })
+})

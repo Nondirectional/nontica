@@ -6,7 +6,7 @@
 import type { Issue, IssueStatus } from '../../../../shared/protocol'
 
 export interface IssueStatusView {
-  /** Chinese label, e.g. 待处理 / 进行中 / 待验收 / 已完成 */
+  /** Chinese label, e.g. 待处理 / 进行中 / 待验收 / 已完成 / 已取消 */
   label: string
   /** StatusDot state. */
   dot: 'on' | 'off' | 'unknown'
@@ -19,6 +19,7 @@ const STATUS_VIEW: Record<IssueStatus, IssueStatusView> = {
   in_progress: { label: '进行中', dot: 'on', badge: 'accent' },
   in_review: { label: '待验收', dot: 'unknown', badge: 'warning' },
   done: { label: '已完成', dot: 'off', badge: 'success' },
+  cancelled: { label: '已取消', dot: 'off', badge: 'danger' },
 }
 
 export function issueStatusView(status: Issue['status']): IssueStatusView {
@@ -26,7 +27,7 @@ export function issueStatusView(status: Issue['status']): IssueStatusView {
 }
 
 /** Tab filters for the issue list. */
-export type IssueFilter = 'open' | 'in_review' | 'all' | 'done'
+export type IssueFilter = 'open' | 'in_review' | 'all' | 'done' | 'cancelled'
 
 export function matchIssueFilter(issue: Pick<Issue, 'status'>, filter: IssueFilter): boolean {
   switch (filter) {
@@ -38,6 +39,8 @@ export function matchIssueFilter(issue: Pick<Issue, 'status'>, filter: IssueFilt
       return true
     case 'done':
       return issue.status === 'done'
+    case 'cancelled':
+      return issue.status === 'cancelled'
   }
 }
 
@@ -50,6 +53,7 @@ export const ISSUE_FILTER_OPTIONS: { value: IssueFilter; label: string }[] = [
   { value: 'in_review', label: '待验收' },
   { value: 'all', label: '全部' },
   { value: 'done', label: '已完成' },
+  { value: 'cancelled', label: '已取消' },
 ]
 
 export function filterIssues(issues: Issue[], filter: IssueFilter): Issue[] {
@@ -75,7 +79,10 @@ export interface IssueAction {
  *   in_progress → open (还回队列) — a failed run parks the issue here; the
  *                 server refuses while the issue still has an active run
  *   done        → open (重新打开)
+ *   cancelled   → open (重新打开)
  * Everything else is derived from runs and has no button.
+ * (open/in_progress/in_review → cancelled 取消 is offered on the list row,
+ * not here — see IssuesPage RowActionIcon.)
  */
 export function issueActions(status: Issue['status']): IssueAction[] {
   switch (status) {
@@ -104,6 +111,15 @@ export function issueActions(status: Issue['status']): IssueAction[] {
         },
       ]
     case 'done':
+      return [
+        {
+          label: '重新打开',
+          next: 'open',
+          description: 'issue 回到待处理；之前的 run 保留在时间线上',
+          variant: 'secondary',
+        },
+      ]
+    case 'cancelled':
       return [
         {
           label: '重新打开',

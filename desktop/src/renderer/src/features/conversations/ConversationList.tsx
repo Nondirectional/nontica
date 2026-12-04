@@ -1,9 +1,9 @@
 // Conversation list (chat view, left pane): every unarchived conversation of
-// the current workspace, most recently active first. Rows show the title,
-// the live status of the active turn (if any) and the relative time of the
-// last activity. Conversations are NOT part of ui:snapshot: ConversationsPage
-// loads them over REST once per workspace and then keeps them fresh through
-// ui:conversation pushes.
+// the current workspace, most recently active first. Rows show the title and
+// the live status of the active turn (if any); hovering a row reveals its
+// end-of-row action (归档 / 恢复). Conversations are NOT part of ui:snapshot:
+// ConversationsPage loads them over REST once per workspace and then keeps
+// them fresh through ui:conversation pushes.
 //
 // Multi-select (12-02-archive-bulk): 活跃 / 已归档 tabs; a header toggle in
 // ConversationsPage enters select mode and rows render a leading Checkbox
@@ -14,7 +14,21 @@
 // summary toast reports the skips.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Badge, Button, Checkbox, EmptyState, IconPlus, StatusDot, Tabs, TabsList, TabsTrigger, useToast } from '@non/ui'
+import {
+  Badge,
+  Button,
+  Checkbox,
+  EmptyState,
+  IconArrowUp,
+  IconInbox,
+  IconPlus,
+  IconButton,
+  StatusDot,
+  Tabs,
+  TabsList,
+  TabsTrigger,
+  useToast,
+} from '@non/ui'
 import type { Conversation } from '../../../../shared/protocol'
 import { ApiError, getApi } from '../../api/client'
 import {
@@ -26,7 +40,6 @@ import {
 } from '../../store/hooks'
 import { realtimeStore } from '../../store/realtime'
 import { BulkActionBar, useBulkSelection } from '../shared/bulk-selection'
-import { formatRelativeTime } from '../tasks/relative-time'
 import { taskStatusView } from '../tasks/task-status'
 
 type ConversationFilter = 'active' | 'archived'
@@ -195,7 +208,7 @@ export function ConversationList({ onNewConversation, selecting, onToggleSelecti
                 <li
                   key={conversation.id}
                   data-conversation-selected={selected || undefined}
-                  className={selecting ? 'flex items-center gap-2 py-1.5' : undefined}
+                  className={'group flex items-center ' + (selecting ? 'gap-2 py-1.5' : 'gap-1')}
                 >
                   {selecting ? (
                     <Checkbox
@@ -209,6 +222,7 @@ export function ConversationList({ onNewConversation, selecting, onToggleSelecti
                     selected={selected}
                     onSelect={(id) => realtimeStore.selectConversation(id)}
                   />
+                  {selecting ? null : <RowActionIcon filter={filter} conversation={conversation} />}
                 </li>
               )
             })}
@@ -234,7 +248,7 @@ function ConversationRow({
     <button
       type="button"
       data-task-selected={selected || undefined}
-      className="-my-1 flex w-full items-center gap-2 px-1 py-1 text-left"
+      className="-my-1 flex min-w-0 flex-1 items-center gap-2 px-1 py-1 text-left"
       onClick={() => onSelect(conversation.id)}
     >
       <Badge variant="neutral" dot>
@@ -249,9 +263,45 @@ function ConversationRow({
       <span className="min-w-0 flex-1 truncate text-sm text-fg" title={conversation.title}>
         {conversation.title === '' ? '新对话' : conversation.title}
       </span>
-      <span className="shrink-0 text-xs text-fg-muted tabular-nums" title={conversation.updated_at}>
-        {formatRelativeTime(conversation.updated_at)}
-      </span>
     </button>
+  )
+}
+
+/** End-of-row hover action (12-04-row-hover-archive-cancel-button): 归档 on
+ *  the 活跃 tab, 恢复 on 已归档; never rendered in multi-select mode (the
+ *  Checkbox would sit right next to it). No confirm dialog and no optimistic
+ *  write — archive leaves via the ui:conversation archived frame, restore
+ *  re-enters via notifyConversationUpserted + the archived tab's
+ *  snapshotRevision refetch (the same path the bulk loop uses). */
+function RowActionIcon({ filter, conversation }: { filter: ConversationFilter; conversation: Conversation }) {
+  const [busy, setBusy] = useState(false)
+  const toast = useToast()
+  const archiving = filter === 'active'
+  const act = (): void => {
+    if (busy) return
+    setBusy(true)
+    const call = archiving
+      ? getApi().archiveConversation(conversation.id)
+      : getApi().restoreConversation(conversation.id)
+    call
+      .then(() => toast.success(archiving ? '已归档' : '已恢复'))
+      .catch((err: unknown) => {
+        toast.error(
+          err instanceof ApiError ? err.message : err instanceof Error ? err.message : archiving ? '归档失败' : '恢复失败',
+        )
+      })
+      .finally(() => setBusy(false))
+  }
+  return (
+    <IconButton
+      size="sm"
+      title={archiving ? '归档对话' : '恢复对话'}
+      aria-label={archiving ? '归档对话' : '恢复对话'}
+      disabled={busy}
+      className="shrink-0 opacity-0 transition-opacity group-hover:opacity-100"
+      onClick={act}
+    >
+      {archiving ? <IconInbox size={14} /> : <IconArrowUp size={14} />}
+    </IconButton>
   )
 }

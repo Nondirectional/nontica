@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { ConfirmProvider, ToastProvider, TooltipProvider } from '@non/ui'
 import { IssuesPage, latestRunOf } from './IssuesPage'
+import { ApiError } from '../../api/client'
 import { realtimeStore } from '../../store/realtime'
 import type { Issue, Task } from '../../../../shared/protocol'
 
@@ -292,5 +293,92 @@ describe('IssuesPage', () => {
     })
     // Store never changed → icon still visible.
     expect(document.querySelector('.animate-nontica-spin-slow')).toBeTruthy()
+  })
+})
+
+describe('IssuesPage row actions (12-04-row-hover-archive-cancel-button)', () => {
+  it('non-terminal rows offer 取消 issue; clicking PATCHes status=cancelled with no optimistic write', async () => {
+    realtimeStore.applySnapshot({
+      workspace_id: WID,
+      tasks: [],
+      runtimes: [],
+      agents: [],
+      issues: [issue('i1', '修登录', 'in_progress', '2026-11-28T10:00:00Z')],
+    })
+    renderPage()
+    const list = screen.getByRole('list', { name: 'issue 列表' })
+    fireEvent.click(within(list).getByTitle('取消 issue'))
+    await waitFor(() => {
+      expect(api.updateIssue).toHaveBeenCalledWith('i1', { status: 'cancelled' })
+    })
+    expect(toast.success).toHaveBeenCalledWith('已取消 issue')
+    // No optimistic write: the row keeps 进行中 until the ui:issue frame lands.
+    expect(within(list).getByText('进行中')).toBeTruthy()
+  })
+
+  it('an ApiError (e.g. 409 active runs) toasts its message verbatim', async () => {
+    api.updateIssue.mockRejectedValue(new ApiError('issue has active runs', 409))
+    realtimeStore.applySnapshot({
+      workspace_id: WID,
+      tasks: [],
+      runtimes: [],
+      agents: [],
+      issues: [issue('i1', '修登录', 'open', '2026-11-28T10:00:00Z')],
+    })
+    renderPage()
+    const list = screen.getByRole('list', { name: 'issue 列表' })
+    fireEvent.click(within(list).getByTitle('取消 issue'))
+    await waitFor(() => {
+      expect(toast.error).toHaveBeenCalledWith('issue has active runs')
+    })
+  })
+
+  it('the 已取消 tab lists cancelled issues with a 重新打开 action', async () => {
+    realtimeStore.applySnapshot({
+      workspace_id: WID,
+      tasks: [],
+      runtimes: [],
+      agents: [],
+      issues: [issue('i1', '废弃的', 'cancelled', '2026-11-28T10:00:00Z')],
+    })
+    renderPage()
+    selectTab('已取消')
+    const list = screen.getByRole('list', { name: 'issue 列表' })
+    expect(within(list).getByText('已取消')).toBeTruthy()
+    fireEvent.click(within(list).getByTitle('重新打开'))
+    await waitFor(() => {
+      expect(api.updateIssue).toHaveBeenCalledWith('i1', { status: 'open' })
+    })
+    expect(toast.success).toHaveBeenCalledWith('已重新打开')
+  })
+
+  it('done rows render no row-level action button', () => {
+    realtimeStore.applySnapshot({
+      workspace_id: WID,
+      tasks: [],
+      runtimes: [],
+      agents: [],
+      issues: [issue('i1', '已完成的', 'done', '2026-11-28T08:00:00Z')],
+    })
+    renderPage()
+    selectTab('已完成')
+    const list = screen.getByRole('list', { name: 'issue 列表' })
+    expect(within(list).queryByTitle('取消 issue')).toBeNull()
+    expect(within(list).queryByTitle('重新打开')).toBeNull()
+  })
+
+  it('rows no longer render the relative-time stamp', () => {
+    realtimeStore.applySnapshot({
+      workspace_id: WID,
+      tasks: [],
+      runtimes: [],
+      agents: [],
+      issues: [issue('i1', '修登录', 'open', '2026-11-28T10:00:00Z')],
+    })
+    renderPage()
+    const row = screen.getByRole('list', { name: 'issue 列表' })
+      .querySelector('li')!
+    // Covers every formatRelativeTime branch (刚刚 / N 分钟|小时|天前 / absolute date).
+    expect(row.textContent).not.toMatch(/分钟前|小时前|天前|刚刚|2026-11-28/)
   })
 })

@@ -221,12 +221,13 @@ export interface Message {
 }
 
 /** An issue status as the server derives / accepts it (internal/service/issue.go). */
-export type IssueStatus = 'open' | 'in_progress' | 'in_review' | 'done'
+export type IssueStatus = 'open' | 'in_progress' | 'in_review' | 'done' | 'cancelled'
 
 /**
  * A human-written request; every task created under it is one run. Status is
- * derived on the server from run transitions — only in_review→done|open and
- * done→open may be set by a PATCH.
+ * derived on the server from run transitions — a PATCH may set
+ * open/in_progress/in_review→cancelled (人工取消), cancelled→open (重新打开),
+ * in_review→done|open and done→open.
  */
 export interface Issue {
   id: string

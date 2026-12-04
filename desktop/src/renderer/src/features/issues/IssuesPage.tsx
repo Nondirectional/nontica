@@ -1,8 +1,9 @@
 // Issues page (R5): master-detail like the task view, hosted in the shell's
 // SidebarPanel (resizable / foldable, pref key nontica.sidebar.issues).
-// Left: issue list with status filter tabs (open / in_review / all / done),
-// each row showing the derived status badge, title, latest-run status and
-// relative time. Right: IssueDetail. Issues live in the realtime store
+// Left: issue list with status filter tabs (open / in_review / all / done /
+// cancelled), each row showing the derived status badge, title and
+// latest-run status; hovering a row reveals its end-of-row action (取消 /
+// 重新打开). Right: IssueDetail. Issues live in the realtime store
 // (ui:snapshot + ui:issue); the latest-run status is read from the task map
 // by issue_id.
 
@@ -13,7 +14,9 @@ import {
   Badge,
   Button,
   EmptyState,
+  IconArrowUp,
   IconPlus,
+  IconX,
   IconButton,
   StatusDot,
   Tabs,
@@ -28,7 +31,6 @@ import type { Issue, Task } from '../../../../shared/protocol'
 import { ApiError, getApi } from '../../api/client'
 import { useIssueDetailClosed, useIssues, useSelectedIssueId, useTasks } from '../../store/hooks'
 import { realtimeStore, sortIssues } from '../../store/realtime'
-import { formatAbsoluteTime, formatRelativeTime } from '../tasks/relative-time'
 import { taskStatusView } from '../tasks/task-status'
 import { ISSUE_FILTER_OPTIONS, filterIssues, issueStatusView } from './issue-status'
 import type { IssueFilter } from './issue-status'
@@ -101,6 +103,43 @@ function ToggleRow({ issue, children }: { issue: Issue; children: ReactNode }) {
         </ContextMenu.Content>
       </ContextMenu.Portal>
     </ContextMenu.Root>
+  )
+}
+
+/** End-of-row hover action (12-04-row-hover-archive-cancel-button): 取消 for
+ *  non-terminal issues, 重新打开 for cancelled ones, nothing for done (its
+ *  transitions live in the detail header). No confirm dialog (the actions are
+ *  reversible) and no optimistic write — the server's ui:issue frame drives
+ *  the row. Debounce pattern mirrors ToggleRow.toggle. */
+function RowActionIcon({ issue }: { issue: Issue }) {
+  const [busy, setBusy] = useState(false)
+  const toast = useToast()
+  if (issue.status === 'done') return null
+  const cancelled = issue.status === 'cancelled'
+  const act = (): void => {
+    if (busy) return
+    setBusy(true)
+    getApi()
+      .updateIssue(issue.id, { status: cancelled ? 'open' : 'cancelled' })
+      .then(() => toast.success(cancelled ? '已重新打开' : '已取消 issue'))
+      .catch((err: unknown) => {
+        toast.error(
+          err instanceof ApiError ? err.message : err instanceof Error ? err.message : cancelled ? '重新打开失败' : '取消失败',
+        )
+      })
+      .finally(() => setBusy(false))
+  }
+  return (
+    <IconButton
+      size="sm"
+      title={cancelled ? '重新打开' : '取消 issue'}
+      aria-label={cancelled ? '重新打开' : '取消 issue'}
+      disabled={busy}
+      className="shrink-0 opacity-0 transition-opacity group-hover:opacity-100"
+      onClick={act}
+    >
+      {cancelled ? <IconArrowUp size={14} /> : <IconX size={14} />}
+    </IconButton>
   )
 }
 
@@ -192,13 +231,8 @@ function IssueList({ selectedIssueId, onSelect, onNewIssue }: IssueListProps) {
                       ) : (
                         <span className="shrink-0 text-xs text-fg-subtle">尚无 run</span>
                       )}
-                      <span
-                        className="shrink-0 text-xs text-fg-muted tabular-nums"
-                        title={formatAbsoluteTime(issue.updated_at)}
-                      >
-                        {formatRelativeTime(issue.updated_at)}
-                      </span>
                     </SelectCell>
+                    <RowActionIcon issue={issue} />
                     {issue.auto_run && <AutoRunIcon />}
                   </ToggleRow>
                 </li>
