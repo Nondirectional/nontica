@@ -8,7 +8,7 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-1.md`
-- **Total Sessions**: 29
+- **Total Sessions**: 30
 - **Last Active**: 2026-12-04
 <!-- @@@/auto:current-status -->
 
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-1.md` | ~1238 | Active |
+| `journal-1.md` | ~1281 | Active |
 <!-- @@@/auto:active-documents -->
 
 ---
@@ -29,6 +29,7 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 30 | 2026-12-04 | 修复生产容器时区校验失败：嵌入 time/tzdata（12-04-embed-tzdata-fix-auto-run-timezone） | `e1266b0`, `139dec3` | `main` |
 | 29 | 2026-12-04 | IssueDetail 对话优先布局（方案 B） | `b4befd6` | `main` |
 | 27 | 2026-12-02 | deploy-daemon + streaming status flash (12-02) | `a8c60e7`, `ca5054c`, `dd2437b`, `55c570e` | `main` |
 | 25 | 2026-12-02 | Drop the agent_start running status row from the transcript | `f24fe0e` | `main` |

@@ -1236,3 +1236,46 @@ Issue 从「需求单 + 手动起 run」变成「话题」：成员发言、agen
 
 - 「回到底部」按钮在 ConversationView 与 IssueDetail 重复，可抽成共享组件（PRD Out of Scope 列为后续清理）
 - RunBlock 内嵌 MessageStream 的嵌套滚动跟随问题另立任务
+
+
+## Session 30: 修复生产容器时区校验失败：嵌入 time/tzdata（12-04-embed-tzdata-fix-auto-run-timezone）
+<!-- trellis-session: v=2 fp=1969fe47a2afd802 -->
+
+**Date**: 2026-12-04
+**Task**: 修复生产容器时区校验失败：嵌入 time/tzdata（12-04-embed-tzdata-fix-auto-run-timezone）
+**Branch**: `main`
+
+### Summary
+
+生产镜像 alpine:3.22 无 tzdata、二进制 CGO_ENABLED=0 未嵌入时区库，桌面端「闲时推进设置」保存 Asia/Shanghai 报 auto_run_config: unknown timezone；三个 package main 匿名导入 time/tzdata，IsIdleAt 失败分支补 slog.Warn，新增回归测试并部署到 server + daemon。
+
+### Main Changes
+
+- cmd/server、cmd/migrate、cmd/nontica 各加 `_ "time/tzdata"`（每个二进制 +~0.4 MB），不改 Dockerfile / deploy.sh
+- internal/handler/autorun.go IsIdleAt：LoadLocation 失败时 slog.Warn(timezone, error) 后仍 return false（坏时区 = 永不闲时语义不变）
+- internal/handler/autorun_tzdata_test.go：ZONEINFO + GOROOT 指向不存在路径，validateAutoRunConfig(Asia/Shanghai) 必须成功；测试文件自身也匿名导入 tzdata（测试二进制不是 package main）
+- spec：deployment-guidelines.md 新增「镜像无 tzdata，每个 package main 必须嵌入」规则；README 闲时自动推进段补时区来源说明
+- 部署：make deploy（容器重建，服务器侧健康 200，/nontica-server 内含 Asia/Shanghai、容器仍无 /usr/share/zoneinfo）+ make deploy-daemon（daemon 重新注册，备份 nontica.bak-20261204-095952）
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `e1266b0` | fix(server): embed time/tzdata so idle auto-run accepts IANA zones in the alpine container |
+| `139dec3` | chore(task): archive 12-04-embed-tzdata-fix-auto-run-timezone |
+
+### Testing
+
+- [OK] [OK] gofmt / go build / go vet / golangci-lint v2.15.0 0 issues；go test ./internal/handler/ ./cmd/... 145 passed（DB 用例无 DATABASE_URL 按 skip）
+- [OK] [OK] 决定性红/绿矩阵：交叉编译的 handler 测试二进制在 bare alpine:3.22 中，无导入 FAIL（unknown time zone Asia/Shanghai，TestIsIdleAt 3 个 shanghai 用例 false≠true），有导入 PASS；reviewer 子代理用 go test -c -overlay 独立复现
+- [OK] [OK] reviewer（acp_delegate reviewer 代替 trellis-check）：PASS-with-nits，无阻塞项；nit：日志 key 用 error 与 autorun 链路一致；AC2 的红→绿仅在无 /usr/share/zoneinfo 的环境成立，dev 机上移除导入也会通过
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- AC6 待人工确认：桌面端重新保存一次闲时推进配置（Asia/Shanghai），应不再报错；服务器日志若再出现 auto-run: unparseable timezone 即说明有越界写入的坏时区
+- 坑：golang:1.26-alpine 镜像自带 /usr/local/go/lib/time/zoneinfo.zip，Go 会回退到 /lib/time/zoneinfo.zip，做 RED 对照必须用 bare alpine:3.22 或同时毒化 GOROOT
+- desktop/electron.vite.config.ts（strictPort: true）仍是任务外的本地改动，未纳入提交
