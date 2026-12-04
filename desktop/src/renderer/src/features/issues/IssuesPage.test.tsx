@@ -3,7 +3,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { ConfirmProvider, ToastProvider } from '@non/ui'
+import { ConfirmProvider, ToastProvider, TooltipProvider } from '@non/ui'
 import { IssuesPage, latestRunOf } from './IssuesPage'
 import { realtimeStore } from '../../store/realtime'
 import type { Issue, Task } from '../../../../shared/protocol'
@@ -82,11 +82,13 @@ function selectTab(name: string): void {
 
 function renderPage(): void {
   render(
-    <ToastProvider>
-      <ConfirmProvider>
-        <IssuesPage />
-      </ConfirmProvider>
-    </ToastProvider>,
+    <TooltipProvider>
+      <ToastProvider>
+        <ConfirmProvider>
+          <IssuesPage />
+        </ConfirmProvider>
+      </ToastProvider>
+    </TooltipProvider>,
   )
 }
 
@@ -210,7 +212,7 @@ describe('IssuesPage', () => {
     expect(screen.getByLabelText(/标题/)).toBeTruthy()
   })
 
-  it('row 自动推进 switch PATCHes {auto_run: true} and toasts; the ui:issue frame updates the store', async () => {
+  it('row auto_run=false: no spin icon; context menu opens 开启自动推进 and PATCHes', async () => {
     realtimeStore.applySnapshot({
       workspace_id: WID,
       tasks: [],
@@ -219,23 +221,38 @@ describe('IssuesPage', () => {
       issues: [issue('i1', '修登录', 'open', '2026-11-28T10:00:00Z', false)],
     })
     renderPage()
-    const toggle = screen.getByRole('switch', { name: '自动推进 修登录' })
-    expect(toggle.getAttribute('aria-checked')).toBe('false')
-    fireEvent.click(toggle)
+
+    // No spin icon when auto_run is false.
+    expect(document.querySelector('.animate-nontica-spin-slow')).toBeNull()
+
+    // Right-click the row trigger to open context menu. The ContextMenu.Trigger
+    // renders the <div> inside the <li>, so target it directly.
+    const list = screen.getByRole('list', { name: 'issue 列表' })
+    const trigger = within(list).getByText('修登录').closest('[data-state]')!
+    fireEvent.contextMenu(trigger)
+
+    // Menu should appear with the toggle option.
+    const menuItem = await screen.findByText('开启自动推进')
+    expect(menuItem).toBeTruthy()
+
+    // Click the menu item.
+    fireEvent.click(menuItem)
     await waitFor(() => {
       expect(api.updateIssue).toHaveBeenCalledWith('i1', { auto_run: true })
     })
     expect(toast.success).toHaveBeenCalledWith('已开启自动推进')
-    // No optimistic write: the switch stays off until the frame lands.
-    expect(screen.getByRole('switch', { name: '自动推进 修登录' }).getAttribute('aria-checked')).toBe('false')
-    // ui:issue frame arrives → store (and the switch) flip.
+
+    // No optimistic write: icon still absent until the frame lands.
+    expect(document.querySelector('.animate-nontica-spin-slow')).toBeNull()
+
+    // ui:issue frame arrives → store flips → icon appears.
     act(() => {
       realtimeStore.upsertIssue(issue('i1', '修登录', 'open', '2026-11-28T10:00:00Z', true))
     })
-    expect(screen.getByRole('switch', { name: '自动推进 修登录' }).getAttribute('aria-checked')).toBe('true')
+    expect(document.querySelector('.animate-nontica-spin-slow')).toBeTruthy()
   })
 
-  it('toggling off PATCHes {auto_run: false}; a failure toasts the error and keeps the state', async () => {
+  it('row auto_run=true: spin icon visible; context menu 关闭自动推进 PATCHes; failure toasts error', async () => {
     realtimeStore.applySnapshot({
       workspace_id: WID,
       tasks: [],
@@ -244,20 +261,36 @@ describe('IssuesPage', () => {
       issues: [issue('i1', '修登录', 'in_progress', '2026-11-28T10:00:00Z', true)],
     })
     renderPage()
-    const toggle = screen.getByRole('switch', { name: '自动推进 修登录' })
-    expect(toggle.getAttribute('aria-checked')).toBe('true')
-    fireEvent.click(toggle)
+
+    // Spin icon is visible when auto_run is true.
+    expect(document.querySelector('.animate-nontica-spin-slow')).toBeTruthy()
+
+    // Right-click the row trigger → context menu.
+    const list = screen.getByRole('list', { name: 'issue 列表' })
+    const trigger = within(list).getByText('修登录').closest('[data-state]')!
+    fireEvent.contextMenu(trigger)
+
+    const menuItem = await screen.findByText('关闭自动推进')
+    expect(menuItem).toBeTruthy()
+
+    fireEvent.click(menuItem)
     await waitFor(() => {
       expect(api.updateIssue).toHaveBeenCalledWith('i1', { auto_run: false })
     })
     expect(toast.success).toHaveBeenCalledWith('已关闭自动推进')
 
+    // Failure case: icon still there (no optimistic write), error toast fires.
     api.updateIssue.mockRejectedValue(new Error('server boom'))
-    fireEvent.click(screen.getByRole('switch', { name: '自动推进 修登录' }))
+    // Re-open context menu (previous one closed after select).
+    const listAgain = screen.getByRole('list', { name: 'issue 列表' })
+    const triggerAgain = within(listAgain).getByText('修登录').closest('[data-state]')!
+    fireEvent.contextMenu(triggerAgain)
+    const menuItemAgain = await screen.findByText('关闭自动推进')
+    fireEvent.click(menuItemAgain)
     await waitFor(() => {
       expect(toast.error).toHaveBeenCalledWith('server boom')
     })
-    // Store never changed → still checked.
-    expect(screen.getByRole('switch', { name: '自动推进 修登录' }).getAttribute('aria-checked')).toBe('true')
+    // Store never changed → icon still visible.
+    expect(document.querySelector('.animate-nontica-spin-slow')).toBeTruthy()
   })
 })

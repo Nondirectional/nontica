@@ -84,4 +84,11 @@ html.sidebar-resizing * {
       transform: translateY(0);
     }
   }
+
+  --animate-nontica-spin-slow: nontica-spin-slow 3s linear infinite;
+
+  @keyframes nontica-spin-slow {
+    from { transform: rotate(0deg); }
+    to { transform: rotate(360deg); }
+  }
 }

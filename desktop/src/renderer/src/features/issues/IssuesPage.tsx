@@ -8,6 +8,7 @@
 
 import { useMemo, useState } from 'react'
 import type { ReactNode } from 'react'
+import * as ContextMenu from '@radix-ui/react-context-menu'
 import {
   Badge,
   Button,
@@ -15,10 +16,10 @@ import {
   IconPlus,
   IconButton,
   StatusDot,
-  Switch,
   Tabs,
   TabsList,
   TabsTrigger,
+  Tooltip,
   useToast,
 } from '@non/ui'
 import { SidebarCollapsedBar, SidebarPanel } from '../../components/shell/SidebarPanel'
@@ -40,37 +41,66 @@ interface IssueListProps {
   onNewIssue: () => void
 }
 
-/** Row-level 自动推进 switch: PATCHes {auto_run} and lets the ui:issue frame
- *  update the store (no optimistic write). */
-export function AutoRunToggle({
-  issue,
-  onDone,
-  onFail,
-}: {
-  issue: Issue
-  onDone: (message: string) => void
-  onFail: (message: string) => void
-}) {
+/** Spinning circular-arrow icon shown when issue.auto_run is true. */
+function AutoRunIcon() {
+  return (
+    <Tooltip label="自动推进已开启">
+      <span className="inline-flex text-fg-muted">
+        <svg
+          width={14}
+          height={14}
+          viewBox="0 0 16 16"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth={1.4}
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          className="animate-nontica-spin-slow motion-reduce:animate-none"
+          aria-hidden
+        >
+          <path d="M2.5 8a5.5 5.5 0 0 1 9.4-3.9" />
+          <path d="M13.5 8a5.5 5.5 0 0 1-9.4 3.9" />
+          <path d="M12 1.5v3h-3" />
+          <path d="M4 14.5v-3h3" />
+        </svg>
+      </span>
+    </Tooltip>
+  )
+}
+
+/** Row-level context menu wrapper: right-click to toggle auto_run. */
+function ToggleRow({ issue, children }: { issue: Issue; children: ReactNode }) {
   const [toggling, setToggling] = useState(false)
+  const toast = useToast()
   const next = !(issue.auto_run ?? false)
   const toggle = (): void => {
     if (toggling) return
     setToggling(true)
     getApi()
       .updateIssue(issue.id, { auto_run: next })
-      .then(() => onDone(next ? '已开启自动推进' : '已关闭自动推进'))
+      .then(() => toast.success(next ? '已开启自动推进' : '已关闭自动推进'))
       .catch((err: unknown) => {
-        onFail(err instanceof ApiError ? err.message : err instanceof Error ? err.message : '切换失败')
+        toast.error(err instanceof ApiError ? err.message : err instanceof Error ? err.message : '切换失败')
       })
       .finally(() => setToggling(false))
   }
   return (
-    <Switch
-      checked={issue.auto_run ?? false}
-      disabled={toggling}
-      aria-label={`自动推进 ${issue.title}`}
-      onCheckedChange={toggle}
-    />
+    <ContextMenu.Root>
+      <ContextMenu.Trigger asChild>
+        <div className="group flex items-center gap-2">{children}</div>
+      </ContextMenu.Trigger>
+      <ContextMenu.Portal>
+        <ContextMenu.Content className="z-50 min-w-32 rounded-md border border-border bg-bg p-1 shadow-lg">
+          <ContextMenu.Item
+            className="cursor-pointer rounded-sm px-2 py-1.5 text-sm text-fg outline-none data-[highlighted]:bg-surface-hover"
+            disabled={toggling}
+            onSelect={toggle}
+          >
+            {issue.auto_run ? '关闭自动推进' : '开启自动推进'}
+          </ContextMenu.Item>
+        </ContextMenu.Content>
+      </ContextMenu.Portal>
+    </ContextMenu.Root>
   )
 }
 
@@ -114,7 +144,6 @@ function IssueList({ selectedIssueId, onSelect, onNewIssue }: IssueListProps) {
   const issues = useIssues()
   const tasks = useTasks()
   const visible = useMemo(() => filterIssues(issues, filter), [issues, filter])
-  const toast = useToast()
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -147,7 +176,7 @@ function IssueList({ selectedIssueId, onSelect, onNewIssue }: IssueListProps) {
               const runStatus = run !== undefined ? taskStatusView(run) : null
               return (
                 <li key={issue.id} data-issue-selected={issue.id === selectedIssueId || undefined}>
-                  <div className="group flex items-center gap-2">
+                  <ToggleRow issue={issue}>
                     <SelectCell issue={issue} selected={issue.id === selectedIssueId} onSelect={onSelect} className="min-w-0 flex-1">
                       <Badge variant={status.badge} dot>
                         {status.label}
@@ -170,8 +199,8 @@ function IssueList({ selectedIssueId, onSelect, onNewIssue }: IssueListProps) {
                         {formatRelativeTime(issue.updated_at)}
                       </span>
                     </SelectCell>
-                    <AutoRunToggle issue={issue} onDone={toast.success} onFail={toast.error} />
-                  </div>
+                    {issue.auto_run && <AutoRunIcon />}
+                  </ToggleRow>
                 </li>
               )
             })}
