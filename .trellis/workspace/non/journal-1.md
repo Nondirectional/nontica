@@ -1382,3 +1382,38 @@ non-ui-kit Button 基类补齐 inline-flex items-center justify-center gap-1.5 s
 - `IssueDetail.tsx:402` 传了 `labels={{ stop: '发送中' }}` 但从不传 `busy`，该 label 是死配置（0.7.1 起就有），可单独清理
 - `icons.tsx` 的 `IconArrowUp` / `IconStop` JSDoc 绑定了 ChatComposer，若日后别处复用建议改为通用描述
 - zhiyu `pnpm-workspace.yaml` 的 `allowBuilds` 仍是占位文本，`pnpm install` 以 `ERR_PNPM_IGNORED_BUILDS` 退出（既有问题，与 @non/ui 无关）
+
+## Session 34: Issue 发送模式改为时间线底部悬浮居中条
+<!-- trellis-session: v=2 fp=issue-composer-floating-mode-bar -->
+
+**Date**: 2026-12-04
+**Task**: Issue composer 悬浮模式条与快捷键提示清理
+**Branch**: `main`
+
+### Summary
+
+参照 Multica `ComposerDock` + `InboxBar`（researcher 读源码得出骨架与尺寸），把 issue 页 composer 下方的 kit `Select` + `Checkbox` 工具栏改成悬浮在时间线底部的居中模式条：时间线 `pb-14` 让位，`absolute inset-x-0 bottom-3` 的 dock 内放限宽 `role="toolbar"`（Agent chip / 仅记录 `aria-pressed` chip / 两态 hint），「回到底部」移到 dock 右端；对话页与 issue 页的「Enter 发送 · Shift+Enter 换行」提示删除。新增手写 `components/FloatingMenu`（kit 无 menu widget，不引 Radix DropdownMenu）。reviewer 抓到一个真 Blocker：原设计 Escape 在 `window` 捕获阶段 `stopPropagation()`，而 Radix `DismissableLayer` 在 `document` 捕获阶段监听 Escape——菜单开着时 Tab 到「打回」打开 confirm 对话框后 Escape 关不掉。进一步核实 Radix 源码（`handleKeyDown` 里 `!event.defaultPrevented` 才 dismiss）：改成捕获 + `preventDefault` 同样不行（Radix 看到 prevented 就让路）。最终方案：菜单 Escape 走 **document 冒泡**且尊重 `defaultPrevented`，加 `focusin` 离开关闭（不回焦，避免抢对话框焦点）；wiring 测试锁定。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `ae81462` | feat(desktop): issue 发送模式改为时间线底部悬浮居中条，删除 Enter 发送快捷键提示 |
+| `2a98284` | docs(spec): FloatingMenu 契约与 Escape 处理规则；issue 悬浮模式条；归档任务 12-04-issue-composer-floating-mode-bar |
+
+### Status
+
+[OK] **Completed** — AC1–AC11 全部勾选；`pnpm -C desktop test` 660 passed / 7 skipped，`tsc --noEmit` 0 errors，build 产物 CSS 含 `nontica-fade-up` keyframes 与全部工具类。手动冒烟（dev 启动看遮挡/动画）留给用户。
+
+### Notes
+
+- **Radix 分层规则**（已写入 spec §FloatingMenu）：document/window 级 Escape 处理永远不用 `stopPropagation()`；想和 Radix 弹层共存就监听 **冒泡**并检查 `defaultPrevented`，让 Radix 的捕获监听先处理。`role="combobox"` + `role="menu"` 是 practical ARIA，为与 kit `Select` 测试连续。
+- `cloneElement` 注入 ref 会**覆盖**调用方 ref，`FloatingMenu` 用回调 ref 合并（函数 ref 透传、React 19 cleanup 透传）。
+- `pb-14` 能覆盖 `py-4` 的 bottom：Tailwind v4 中 `padding-bottom` 排在 `padding-block` 之后。
+- `desktop/electron.vite.config.ts` 的 dev server `strictPort: 5173` 是用户本地预存改动，未纳入提交。
+
+### Next Steps
+
+- 手动冒烟：时间线贴底时末条评论不被 dock 遮挡；Agent 菜单向上弹；窄窗口下 chip 不被 hint 挤压（已加 `shrink-0 whitespace-nowrap`，未实测）。
+- FloatingMenu 已知限制：无首项自动聚焦、无方向键导航；kit 出 menu widget 后替换。
+- 「回到底部」按钮在 ConversationView 与 IssueDetail 重复，提取仍是 listed follow-up。
