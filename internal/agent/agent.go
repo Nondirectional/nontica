@@ -103,13 +103,21 @@ type ExecOptions struct {
 	ExtensionPaths []string
 	// ExtraArgs is appended verbatim to the argv (after daemon-owned flags).
 	ExtraArgs []string
+	// Env lists extra environment variables ("KEY=VALUE") for the pi child
+	// process. NONTICA_* entries may only arrive here: pi.go strips any
+	// NONTICA_* variables the daemon process itself carries (they would
+	// otherwise ride along via os.Environ()), so opts.Env is the single
+	// sanctioned source for the run's NONTICA_* contract.
+	Env []string
 	// Skills are extra skill paths handed to pi as --skill <path>, after the
 	// auto-discovered user and repo skills. Empty disables nothing.
 	Skills []string
-	// MCPExtensionPath, when set, drops --no-mcp and loads the generated
-	// extension at that path plus the builtin MCP support it needs. The file
-	// registers the agent's servers through pi.registerMcpServer; the daemon
-	// owns it and removes it after the run.
+	// MCPExtensionPath, when set, drops --no-mcp and loads the extension at
+	// that path plus the builtin MCP support it needs. The file registers
+	// the agent's servers through pi.registerMcpServer. The daemon passes a
+	// path unpacked from go:embed assets (see extension_assets.go); the
+	// file is long-lived and credential-free — per-run server config
+	// travels in Env as NONTICA_MCP_SERVERS instead.
 	MCPExtensionPath string
 	// InheritPiMCP, when true and MCPExtensionPath is empty, also drops
 	// --no-mcp: pi then connects whatever its builtin MCP extension finds in the

@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -488,5 +489,67 @@ func TestPiExecuteIntegration(t *testing.T) {
 	}
 	if !strings.Contains(strings.ToLower(text.String()), "pong") {
 		t.Fatalf("assistant text = %q, want a pong reply", text.String())
+	}
+}
+
+// TestFilteredEnv pins the NONTICA_* strip on the pi child environment
+// (task 12-04): the daemon's own config overrides must never reach pi.
+func TestFilteredEnv(t *testing.T) {
+	env := []string{
+		"PATH=/bin",
+		"NONTICA_HUMAN_TOKEN=daemon-secret",
+		"NONTICA_DAEMON_TOKEN=daemon-token",
+		"HOME=/Users/x",
+		"NONTICA_SERVER_URL=https://x",
+		"WEIRD_NO_EQ",
+	}
+	got := filteredEnv(env, "NONTICA_")
+	want := []string{"PATH=/bin", "HOME=/Users/x", "WEIRD_NO_EQ"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("filteredEnv = %q, want %q", got, want)
+	}
+}
+
+// TestPiExecuteEnvIsolation pins the env contract end to end against a fake
+// pi binary (task 12-04): every opts.Env entry reaches the child process,
+// while NONTICA_* variables exported on the daemon process itself do not —
+// opts.Env is the only sanctioned NONTICA_* source.
+func TestPiExecuteEnvIsolation(t *testing.T) {
+	dump := filepath.Join(t.TempDir(), "child-env")
+	script := filepath.Join(t.TempDir(), "fake-pi.sh")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\nprintenv > "+dump+"\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("NONTICA_HUMAN_TOKEN", "daemon-secret")
+	t.Setenv("NONTICA_SERVER_URL", "https://daemon.example")
+
+	opts := ExecOptions{
+		ExecutablePath: script,
+		Timeout:        10 * time.Second,
+		Env:            []string{"NONTICA_TOKEN={{SECRET_k77spn9f}}"},
+	}
+	// The fake binary exits without speaking RPC, so the run ends in a
+	// failure result; the assertion is about the environment the child
+	// actually received, so wait for the session to settle first.
+	sess, err := NewPiBackend().Execute(context.Background(), "hi", opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range sess.Messages {
+	}
+	<-sess.Result
+
+	dumped, err := os.ReadFile(dump)
+	if err != nil {
+		t.Fatalf("fake pi did not dump its env: %v", err)
+	}
+	childEnv := string(dumped)
+	if !strings.Contains(childEnv, "NONTICA_TOKEN={{SECRET_k77spn9f}}") {
+		t.Fatalf("opts.Env entry missing from child env:\n%s", childEnv)
+	}
+	for _, leaked := range []string{"NONTICA_HUMAN_TOKEN", "NONTICA_SERVER_URL", "daemon-secret"} {
+		if strings.Contains(childEnv, leaked) {
+			t.Fatalf("daemon-owned %q leaked into child env:\n%s", leaked, childEnv)
+		}
 	}
 }

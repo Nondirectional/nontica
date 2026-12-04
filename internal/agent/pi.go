@@ -124,11 +124,12 @@ func runContext(ctx context.Context, timeout time.Duration) (context.Context, co
 //	                    runs against.
 //	--no-mcp            don't connect user or project MCP servers (--approve
 //	                    does not override this either). Dropped when the agent
-//	                    carries MCP servers: -e builtin:mcp -e <generated> then
-//	                    connects exactly those and nothing from mcp.json, because
-//	                    --no-extensions still excludes every discovered extension.
-//	                    Also dropped when InheritPiMCP is set and no extension is
-//	                    generated: pi then loads the daemon user's
+//	                    carries MCP servers: -e builtin:mcp -e <unpacked
+//	                    static extension> then connects exactly those and
+//	                    nothing from mcp.json, because --no-extensions still
+//	                    excludes every discovered extension. Also dropped when
+//	                    InheritPiMCP is set and no nontica extension is
+//	                    injected: pi then loads the daemon user's
 //	                    ~/.pi/agent/mcp.json and the trusted task directory's
 //	                    .pi/mcp.json on its own. That inherit branch emits
 //	                    -e builtin:mcp as well, but only without
@@ -222,6 +223,23 @@ func userMessageFromStart(raw json.RawMessage) (Message, bool) {
 	return Message{Type: MessageUser, Content: piUserMessageText(msg.Content)}, true
 }
 
+// filteredEnv drops every entry whose key carries prefix. The pi child
+// must never inherit the daemon's own NONTICA_* config overrides
+// (NONTICA_HUMAN_TOKEN / NANTICA_DAEMON_TOKEN / NANTICA_SERVER_URL): opts.Env
+// is the single sanctioned NONTICA_* source, so a secret exported on the
+// daemon process cannot be read back by a model running `env` in a task
+// that never enabled the issue tools.
+func filteredEnv(env []string, prefix string) []string {
+	out := make([]string, 0, len(env))
+	for _, kv := range env {
+		if key, _, _ := strings.Cut(kv, "="); strings.HasPrefix(key, prefix) {
+			continue
+		}
+		out = append(out, kv)
+	}
+	return out
+}
+
 func (b *piBackend) Execute(ctx context.Context, prompt string, opts ExecOptions) (*Session, error) {
 	// Pi trims piped stdin before building its initial message. Reject an empty
 	// task here so whitespace-only input cannot turn into a successful process
@@ -273,7 +291,13 @@ func (b *piBackend) Execute(ctx context.Context, prompt string, opts ExecOptions
 	if opts.Cwd != "" {
 		cmd.Dir = opts.Cwd
 	}
-	cmd.Env = os.Environ()
+	// opts.Env carries the run's config (e.g. the NONTICA_* variables the
+	// static extensions read); the agent layer never invents names. The
+	// daemon's own NONTICA_* config overrides (NONTICA_HUMAN_TOKEN etc.) are
+	// stripped first: opts.Env is the only sanctioned NONTICA_* source for
+	// the child, so a secret set on the daemon process cannot leak into
+	// every pi run through os.Environ().
+	cmd.Env = append(filteredEnv(os.Environ(), "NONTICA_"), opts.Env...)
 	configureProcessGroup(cmd)
 
 	releaseOnError := func() {
