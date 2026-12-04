@@ -1324,3 +1324,25 @@ non-ui-kit Button 基类补齐 inline-flex items-center justify-center gap-1.5 s
 - WorkspaceSwitcher.tsx:139-160 有同样的 Input+Button 同行结构但未加 min-w-0 flex-1，可顺手补或另起任务
 - 仓库无 packageManager 字段，spec 写 pnpm 12 而本机为 pnpm 11.7.0；建议加 packageManager pin 统一 lockfile 格式
 - desktop/electron.vite.config.ts（dev server port 5173 / strictPort）仍是任务外的本地改动，未纳入提交
+
+
+## Session 32: create_issue 工具创建的 issue 继承对话 agent
+<!-- trellis-session: v=2 fp=8dadea722dc5acf7 -->
+
+**Date**: 2026-12-04
+**Task**: create_issue 工具创建的 issue 继承对话 agent
+**Branch**: `main`
+
+### Summary
+
+修复从对话 / issue run 中通过 create_issue 工具创建的 issue 总是落到工作区 agent 的问题：扩展生成的 createIssue 请求体补 default_agent_id: agentId（此前缺失 → 服务端存 NULL → 回退 project → Nino）。测试改为截取 createIssue 函数体单独断言，新增 node 级 TestIssueToolCreateIssueRuntime 真实执行扩展校验 POST URL / body 与来源尾注。spec quality-guidelines §Issue / project tools 补充该契约。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `58f8129` | fix(daemon): create_issue 工具创建的 issue 继承发起对话 / run 的 agent |
+
+### Status
+
+[OK] **Completed**
