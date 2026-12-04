@@ -8,8 +8,8 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-1.md`
-- **Total Sessions**: 27
-- **Last Active**: 2026-12-02
+- **Total Sessions**: 29
+- **Last Active**: 2026-12-04
 <!-- @@@/auto:current-status -->
 
 ---
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-1.md` | ~970 | Active |
+| `journal-1.md` | ~1238 | Active |
 <!-- @@@/auto:active-documents -->
 
 ---
@@ -29,6 +29,7 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 29 | 2026-12-04 | IssueDetail 对话优先布局（方案 B） | `b4befd6` | `main` |
 | 27 | 2026-12-02 | deploy-daemon + streaming status flash (12-02) | `a8c60e7`, `ca5054c`, `dd2437b`, `55c570e` | `main` |
 | 25 | 2026-12-02 | Drop the agent_start running status row from the transcript | `f24fe0e` | `main` |
 | 24 | 2026-12-01 | Prod conversation fixes: row-less failed turns, workspaces root for a remote runtime | `8a76688`, `0152815` | `main` |

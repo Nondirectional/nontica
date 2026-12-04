@@ -1194,3 +1194,45 @@ Issue 从「需求单 + 手动起 run」变成「话题」：成员发言、agen
 - 需人工走查（无显示环境，jsdom 只覆盖 DOM 存在性）：AC1 折叠侧栏后折叠条上的「新建对话」视觉位置；AC3 打开对话框默认选中第一个项目并能切回「工作区对话（不选项目）」
 - 已知但本任务不处理：`NewConversationDialog.tsx:37-41` 的 effect 在 `projectId !== ''` 时早退，对话框打开后才落地的项目不会重新设默认（reviewer N4，pre-existing）
 - `desktop/electron.vite.config.ts`（`strictPort: true`）仍是任务外的本地改动，未纳入提交
+
+
+## Session 29: IssueDetail 对话优先布局（方案 B）
+<!-- trellis-session: v=2 fp=00e2badbe7c13b74 -->
+
+**Date**: 2026-12-04
+**Task**: IssueDetail 对话优先布局（方案 B）
+**Branch**: `main`
+
+### Summary
+
+把 IssueDetail 从表单式布局改成对话优先：header 三行（状态+转移按钮 / 标题 / 元数据 chip + 可展开详情），时间线 useStickToBottom 贴底 + 回到底部，composer 独占一行 + 工具条（Agent Select / 仅记录 Checkbox / hint），agent run_result 去边框左对齐。Runs 侧栏与 RunBlock 不变。
+
+### Main Changes
+
+- IssueDetail.tsx：header 重写为 data-testid=issue-header 三行结构，转移按钮（issueActions）移到 header 第一行，删除本地 MetaRow 与 <dl> 元数据块、composer 上方动作条
+- IssueDetail.tsx：issue-meta chip 行（Agent / 项目 / cwd）+ kit Disclosure「详情」（默认收起，空描述显示「（无）」）；时间线 scroller 接 kit useStickToBottom（threshold 80，deps = comments.length / lastCommentId / runs.length / runs status 签名 / expandedRunId），stuck 镜像状态渲染「回到底部」兄弟按钮，submit() 开头 jumpToBottom()
+- IssueDetail.tsx：composer 区 shrink-0 border-t，ChatComposer 独占一行，下方 issue-composer-toolbar（Select width=auto + kit Checkbox 仅记录 + ml-auto hint 三态文案）；ChatComposer 不再传 hint
+- CommentTimeline.tsx：run_result 正文去掉 rounded-lg border px-3 py-2，改为 max-w-[85%] 左对齐无边框 Markdown
+- test/setup.ts：新增 Element.prototype.scrollTo 空函数 stub（jsdom 不实现，useStickToBottom 需要）
+- spec：component-guidelines.md（Message stream 外层 scroller deps 规则、测试 scrollTo stub 说明、IssueDetail 新布局描述）+ state-management.md（仅记录 → kit Checkbox）
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `b4befd6` | feat(desktop): make the issue detail chat-first — header transitions + meta chips, stick-to-bottom timeline, composer toolbar (12-04-issue-detail-chat-layout) |
+
+### Testing
+
+- [OK] 新增 IssueDetail.test.tsx describe「对话优先布局」9 个用例覆盖 AC1–AC8；CommentTimeline.test.tsx 补 AC9（正文容器 className 不含 border）
+- [OK] pnpm -C desktop exec tsc --noEmit → 0 errors；pnpm -C desktop test → 48 files / 643 passed / 7 skipped（supervisor integration 需 NONTICA_ACCEPT=1）；pnpm -C desktop build 成功
+- [OK] 未做 GUI 验证（headless 环境），需要时 pnpm -C desktop dev 打开一个 issue 目视确认 header 三行 / 描述默认收起 / 贴底 / 工具条
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- 「回到底部」按钮在 ConversationView 与 IssueDetail 重复，可抽成共享组件（PRD Out of Scope 列为后续清理）
+- RunBlock 内嵌 MessageStream 的嵌套滚动跟随问题另立任务
