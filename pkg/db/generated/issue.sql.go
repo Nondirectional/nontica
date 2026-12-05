@@ -241,22 +241,27 @@ const listIssues = `-- name: ListIssues :many
 SELECT id, title, description, status, default_agent_id, cwd, context_files, created_at, updated_at, project_id, workspace_id, auto_run, session_ref FROM issue
 WHERE workspace_id = $1
   AND ($2::text IS NULL OR status = $2::text)
+  AND ($3::uuid IS NULL OR project_id = $3::uuid)
 ORDER BY updated_at DESC
-LIMIT $4 OFFSET $3
+LIMIT $5 OFFSET $4
 `
 
 type ListIssuesParams struct {
 	WorkspaceID pgtype.UUID
 	Status      pgtype.Text
+	ProjectID   pgtype.UUID
 	Off         int32
 	Lim         int32
 }
 
-// Workspace-scoped since 008: callers must pass workspace_id.
+// Workspace-scoped since 008: callers must pass workspace_id. status and
+// project_id are optional filters (project_id since 12-04): NULL means no
+// filtering on that dimension.
 func (q *Queries) ListIssues(ctx context.Context, arg ListIssuesParams) ([]Issue, error) {
 	rows, err := q.db.Query(ctx, listIssues,
 		arg.WorkspaceID,
 		arg.Status,
+		arg.ProjectID,
 		arg.Off,
 		arg.Lim,
 	)

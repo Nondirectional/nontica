@@ -489,6 +489,90 @@ func TestIssueListAndTaskFilter(t *testing.T) {
 	}
 }
 
+func TestListIssuesProjectFilter(t *testing.T) {
+	pool := newTestPool(t)
+	notifier := &fakeNotifier{}
+	_, q, router := newUIHandler(t, pool, notifier)
+	env := seedEnv(t, q, 4, 4)
+	ctx := context.Background()
+
+	// A second project in the same workspace, same shape as seedEnv's.
+	stamp := time.Now().Format("150405.000000000")
+	projectB, err := q.CreateProject(ctx, db.CreateProjectParams{
+		WorkspaceID:  env.WS.ID,
+		Name:         "proj-b-" + stamp,
+		RootPath:     fmt.Sprintf("/tmp/nontica-test-%s-b", stamp),
+		Instruction:  "",
+		ContextFiles: []byte("[]"),
+	})
+	if err != nil {
+		t.Fatalf("create project B: %v", err)
+	}
+
+	// Project A (the seeded one) gets two issues; project B one.
+	a1 := seedIssueFor(t, q, env, env.Agent.ID, "proj-a-1")
+	a2 := seedIssueFor(t, q, env, env.Agent.ID, "proj-a-2")
+	issueB, err := q.CreateIssue(ctx, db.CreateIssueParams{
+		Title:          "proj-b-1",
+		Description:    "issue for proj-b-1",
+		Status:         service.IssueStatusOpen,
+		DefaultAgentID: env.Agent.ID,
+		Cwd:            projectB.RootPath,
+		ContextFiles:   []byte("[]"),
+		ProjectID:      projectB.ID,
+		WorkspaceID:    env.WS.ID,
+	})
+	if err != nil {
+		t.Fatalf("create issue B: %v", err)
+	}
+
+	listIssues := func(url string) []issueResponse {
+		t.Helper()
+		rec := getJSON(t, router, url)
+		requireStatus(t, rec, http.StatusOK)
+		var body struct {
+			Issues []issueResponse `json:"issues"`
+		}
+		if err := json.NewDecoder(rec.Body).Decode(&body); err != nil {
+			t.Fatalf("decode list: %v", err)
+		}
+		return body.Issues
+	}
+
+	// project_id=A narrows to A's issues only (set comparison: the route
+	// orders by updated_at DESC, not insertion order).
+	got := listIssues(wsPath(env) + "/issues?project_id=" + uuidString(env.Project.ID))
+	if len(got) != 2 ||
+		(got[0].ID != uuidString(a1.ID) || got[1].ID != uuidString(a2.ID)) &&
+			(got[0].ID != uuidString(a2.ID) || got[1].ID != uuidString(a1.ID)) {
+		t.Fatalf("project_id filter returned %v, want {%s %s}", got, uuidString(a1.ID), uuidString(a2.ID))
+	}
+
+	// Without the parameter, every issue lists (old behaviour).
+	if got := listIssues(wsPath(env) + "/issues"); len(got) != 3 {
+		t.Fatalf("unfiltered list returned %d issues, want 3", len(got))
+	}
+
+	// A non-UUID project_id is a 400.
+	rec := getJSON(t, router, wsPath(env)+"/issues?project_id=not-a-uuid")
+	requireStatus(t, rec, http.StatusBadRequest)
+	var errBody struct {
+		Error string `json:"error"`
+	}
+	if err := json.NewDecoder(rec.Body).Decode(&errBody); err != nil {
+		t.Fatalf("decode error: %v", err)
+	}
+	if errBody.Error != "project_id must be a UUID" {
+		t.Fatalf("error = %q, want %q", errBody.Error, "project_id must be a UUID")
+	}
+
+	// Combined filter: project_id + status.
+	got = listIssues(wsPath(env) + "/issues?project_id=" + uuidString(projectB.ID) + "&status=open")
+	if len(got) != 1 || got[0].ID != uuidString(issueB.ID) {
+		t.Fatalf("combined filter returned %v, want [%s]", got, uuidString(issueB.ID))
+	}
+}
+
 func TestSnapshotIncludesIssues(t *testing.T) {
 	pool := newTestPool(t)
 	notifier := &fakeNotifier{}

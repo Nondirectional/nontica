@@ -35,10 +35,13 @@ SELECT * FROM issue WHERE id = @id AND workspace_id = @workspace_id;
 SELECT * FROM issue WHERE id = @id AND workspace_id = @workspace_id FOR UPDATE;
 
 -- name: ListIssues :many
--- Workspace-scoped since 008: callers must pass workspace_id.
+-- Workspace-scoped since 008: callers must pass workspace_id. status and
+-- project_id are optional filters (project_id since 12-04): NULL means no
+-- filtering on that dimension.
 SELECT * FROM issue
 WHERE workspace_id = @workspace_id
   AND (sqlc.narg('status')::text IS NULL OR status = sqlc.narg('status')::text)
+  AND (sqlc.narg('project_id')::uuid IS NULL OR project_id = sqlc.narg('project_id')::uuid)
 ORDER BY updated_at DESC
 LIMIT @lim OFFSET @off;
 

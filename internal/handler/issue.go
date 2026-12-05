@@ -202,7 +202,7 @@ func (h *Handler) CreateIssue(w http.ResponseWriter, r *http.Request) {
 }
 
 // ListIssues handles GET /api/workspaces/{workspace_id}/issues, optionally
-// filtered by status.
+// filtered by status or project_id.
 func (h *Handler) ListIssues(w http.ResponseWriter, r *http.Request) {
 	ws, ok := h.requireWorkspaceValue(w, r)
 	if !ok {
@@ -215,6 +215,14 @@ func (h *Handler) ListIssues(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		params.Status = pgtype.Text{String: raw, Valid: true}
+	}
+	if raw := r.URL.Query().Get("project_id"); raw != "" {
+		id, err := parseUUID(raw)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "project_id must be a UUID")
+			return
+		}
+		params.ProjectID = id
 	}
 	if raw := r.URL.Query().Get("limit"); raw != "" {
 		limit, err := strconv.Atoi(raw)
