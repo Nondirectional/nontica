@@ -1451,3 +1451,48 @@ non-ui-kit Button 基类补齐 inline-flex items-center justify-center gap-1.5 s
 ### Status
 
 [OK] **Completed**
+
+
+## Session 36: nontica_api 扩展：agent / task / issue 管理 actions（4 → 11 action）
+<!-- trellis-session: v=2 fp=654c664cce9a9446 -->
+
+**Date**: 2026-12-05
+**Task**: nontica_api 扩展：agent / task / issue 管理 actions（4 → 11 action）
+**Branch**: `main`
+
+### Summary
+
+nontica_api 新增 create_agent / list_agents / update_agent / delete_agent / get_task / list_issues / update_issue（含 issue 级 auto_run），nontica_run_issue 回传 run id；server 的 issue 列表加 project_id 过滤。凭据、信任开关、skills、runtime_id 永不进模型面，显式传入直接报错。
+
+### Main Changes
+
+- internal/daemon/assets/nontica-issue-tools.js：+7 action；agentBodyFromInput 字段白名单（越界键 isError 且零请求）；renderTask / getTask（output 截 4000 字符并标注）；integerFromInput 与 isBooleanOrNull / isIntegerOrNull 类型守卫；run_issue 文案带 task_id 并引导用 get_task 轮询
+- server：pkg/db/queries/issue.sql 的 ListIssues 加 sqlc.narg project_id，internal/handler/issue.go 解析该参数（非法 400），sqlc 重新生成
+- internal/daemon/prompt_files.go 两段 brief 列全 11 个 action；README 工具说明同步
+- 测试：assets_issue_tools_node_test.go 新增 7 个 node harness 测试（run id、agent 4 action、issue 2 action、projectless 列表、get_task、必填项、类型守卫）；issue_test.go 加 TestListIssuesProjectFilter
+- spec：backend/quality-guidelines.md 的 Static extension assets 一节增补模型面契约（字段白名单、PATCH 空串清除、类型守卫、list_issues scope 文案、get_task 截断）；backend/index.md checklist 同步
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `387beb2` | feat(server): optional project_id filter on the issue list endpoint |
+| `6f41def` | feat(daemon): nontica_api agent / issue / run actions, run_issue reports the run id |
+| `e527168` | docs(daemon): brief and README for the eleven-action nontica_api |
+| `5466a03` | docs(spec): nontica_api model-face contracts |
+
+### Testing
+
+- [OK] go build ./... && go vet ./... && go test ./... -count=1 全绿（361 个测试，DB 测试连本机 5433 容器）
+- [OK] node harness：go test ./internal/daemon/ -run TestAssets 全过
+- [OK] 未做真实 daemon + pi 的端到端冒烟，目前只有 node harness 与 go 测试覆盖
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- 在真实 daemon 上冒烟：让模型实际调用 get_task、update_issue 的 auto_run、create_agent
+- reviewer 子代理两次在写报告阶段被 5 分钟静默看门狗杀掉；后续给 reviewer 的任务要求先把报告落盘再收尾
+- Trellis 脚本缺陷：task.py archive 对从未入库的任务目录自动提交失败（commit pathspec 带上未跟踪的源路径），本次用 d9990ae 手工补提交
