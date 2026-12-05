@@ -224,7 +224,12 @@ func TestConversationBriefMentionsProjectTools(t *testing.T) {
 		"tools":       conversationBriefTools,
 		"projectless": conversationBriefProjectlessTools,
 	} {
-		for _, want := range []string{"nontica_api", "list_projects", "update_project", "delete_project", "确认", "不可恢复"} {
+		for _, want := range []string{
+			"nontica_api", "list_projects", "update_project", "delete_project",
+			"create_agent", "list_agents", "update_agent", "delete_agent",
+			"list_issues", "update_issue", "get_task",
+			"确认", "不可恢复",
+		} {
 			if !strings.Contains(brief, want) {
 				t.Fatalf("%s brief lacks %q", name, want)
 			}
