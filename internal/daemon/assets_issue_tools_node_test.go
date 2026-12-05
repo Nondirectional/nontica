@@ -351,9 +351,10 @@ emit(runs);
 		t.Fatalf("delete_project 409 = %+v", r)
 	}
 	// The five refusals never reach the network.
+	const actions = `create_project, list_projects, update_project, delete_project, create_agent, list_agents, update_agent, delete_agent, list_issues, update_issue or get_task`
 	for i, want := range []struct{ text string }{
-		{`unknown action "archive_project": expected create_project, list_projects, update_project or delete_project`},
-		{`unknown action "": expected create_project, list_projects, update_project or delete_project`},
+		{`unknown action "archive_project": expected ` + actions},
+		{`unknown action "": expected ` + actions},
 		{"create_project requires: name (string), root_path (string)"},
 		{"update_project requires: project_id (string)"},
 		{"delete_project requires: project_id (string)"},
@@ -461,5 +462,533 @@ func TestAssetsMCPNodeRegistersServers(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			requireAssetsExtensionFailure(t, nonticaMCPJS, mcpAssetName, []string{env[0]}, env[1])
 		})
+	}
+}
+
+// The comment channel reports WHICH run the comment landed on: the server
+// answers with dispatch plus the touched run, and the wording follows — a new
+// run, a fold into a queued / running one, or the honest fallback when the
+// server said "queued" without naming a run.
+func TestAssetsIssueToolsNodeRunIssueReturnsRunID(t *testing.T) {
+	env := issueToolEnv(
+		"NONTICA_PROJECT_ID=pr-1",
+		"NONTICA_CONVERSATION_ID=cv-1",
+		"NONTICA_AGENT_ID=ag-1",
+	)
+	const script = `
+const runs = [];
+const run = async (input) => {
+	const r = await tools.nontica_run_issue.execute('call', input);
+	runs.push({ name: 'nontica_run_issue', isError: r.isError, text: r.content[0].text, calls: calls.splice(0) });
+};
+const ok = (body) => () => new Response(JSON.stringify(body), { status: 200 });
+const issue = (extra) => Object.assign({ id: 'is-5', title: 'Fix login', description: 'Steps.' }, extra);
+
+globalThis.__respond = ok(issue({ dispatch: 'queued', run: { id: 'run-1', status: 'queued' } }));
+await run({ issue_id: 'is-5' });
+
+globalThis.__respond = ok(issue({ dispatch: 'coalesced', run: { id: 'run-1', status: 'queued' } }));
+await run({ issue_id: 'is-5' });
+
+globalThis.__respond = ok(issue({ dispatch: 'steered', run: { id: 'run-1', status: 'running' } }));
+await run({ issue_id: 'is-5' });
+
+// A dispatch the server could not back with a run id keeps the old wording.
+globalThis.__respond = ok(issue({ dispatch: 'queued' }));
+await run({ issue_id: 'is-5' });
+
+globalThis.__respond = ok(issue({ dispatch: 'none' }));
+await run({ issue_id: 'is-5' });
+
+emit(runs);
+`
+	runs := loadAssetsExtension(t, nonticaIssueToolsJS, issueToolsAssetName, env, script).Runs
+	if len(runs) != 5 {
+		t.Fatalf("runs = %d, want 5:\n%+v", len(runs), runs)
+	}
+	wantTexts := []string{
+		"Started run run-1 on issue is-5. Poll it with nontica_api get_task.",
+		"Comment folded into the queued run run-1 on issue is-5.",
+		"Comment folded into the running run run-1 on issue is-5. Poll it with nontica_api get_task.",
+		"Run queued on issue is-5",
+		"Comment left on issue is-5",
+	}
+	for i, want := range wantTexts {
+		r := runs[i]
+		if r.IsError || r.Text != want {
+			t.Fatalf("run %d = %+v, want %q", i, r, want)
+		}
+		// Every case still reads the issue and then comments on it.
+		if len(r.Calls) != 2 || r.Calls[1].Method != "POST" ||
+			!strings.HasSuffix(r.Calls[1].URL, "/issues/is-5/comments") {
+			t.Fatalf("run %d calls = %+v", i, r.Calls)
+		}
+	}
+}
+
+// The agent surface is create / list / update / delete over
+// /api/workspaces/ws-1/agents, and it is a whitelist: runtime binding, skills
+// and the MCP / extension trust switches stay operator-only and are refused
+// before any request leaves.
+func TestAssetsIssueToolsNodeAgentActions(t *testing.T) {
+	env := issueToolEnv("NONTICA_PROJECT_ID=pr-1", "NONTICA_AGENT_ID=ag-current")
+	const script = `
+const runs = [];
+const run = async (input) => {
+	const r = await tools.nontica_api.execute('call', input);
+	runs.push({ name: 'nontica_api', isError: r.isError, text: r.content[0].text, calls: calls.splice(0) });
+};
+const ok = (body, status) => () => new Response(JSON.stringify(body), { status: status || 200 });
+
+globalThis.__respond = ok({ id: 'ag-1', name: 'reviewer' }, 201);
+await run({ action: 'create_agent', name: 'reviewer', model: 'm', thinking_level: 'high',
+	instruction: 'be brief', max_concurrent_tasks: 2, followup_suggestions: true });
+
+// The operator-only fields are refused with the field named, one per call.
+globalThis.__respond = () => { throw new Error('must not be called'); };
+for (const key of ['runtime_id', 'mcp', 'mcp_enabled', 'mcp_inherit_pi', 'extensions_inherit_pi', 'skills']) {
+	await run({ action: 'create_agent', name: 'x', [key]: 'x' });
+	await run({ action: 'update_agent', agent_id: 'a1', [key]: 'x' });
+}
+await run({ action: 'create_agent' });
+await run({ action: 'update_agent' });
+await run({ action: 'delete_agent' });
+
+// thinking_level is gated on the JS side: the server stores anything.
+globalThis.__respond = ok({ id: 'ag-1', name: 'reviewer' }, 201);
+await run({ action: 'create_agent', name: 'x', thinking_level: 'ultra' });
+
+globalThis.__respond = ok({ agents: [
+	{ id: 'a1', name: 'nino', system_key: 'nino', model: 'x', thinking_level: 'low', max_concurrent_tasks: 1 },
+	{ id: 'ag-current', name: 'worker', max_concurrent_tasks: 2 },
+] });
+await run({ action: 'list_agents' });
+globalThis.__respond = ok({ agents: [] });
+await run({ action: 'list_agents' });
+
+// model / instruction accept '' as a real clearing value; an update without
+// any field is refused before the network.
+globalThis.__respond = ok({ id: 'a1', name: 'nino' });
+await run({ action: 'update_agent', agent_id: 'a1', model: '', instruction: 'new' });
+globalThis.__respond = () => { throw new Error('must not be called'); };
+await run({ action: 'update_agent', agent_id: 'a1' });
+
+globalThis.__respond = () => new Response(null, { status: 204 });
+await run({ action: 'delete_agent', agent_id: 'a1' });
+
+emit(runs);
+`
+	runs := loadAssetsExtension(t, nonticaIssueToolsJS, issueToolsAssetName, env, script).Runs
+	if len(runs) != 22 {
+		t.Fatalf("runs = %d, want 22:\n%+v", len(runs), runs)
+	}
+
+	const agentsURL = "http://127.0.0.1:18080/api/workspaces/ws-1/agents"
+	// create_agent: the whitelist fields and nothing else.
+	r := runs[0]
+	if r.IsError || len(r.Calls) != 1 || r.Calls[0].Method != "POST" || r.Calls[0].URL != agentsURL {
+		t.Fatalf("create_agent = %+v", r)
+	}
+	wantBody := map[string]any{
+		"name":                 "reviewer",
+		"model":                "m",
+		"thinking_level":       "high",
+		"instruction":          "be brief",
+		"max_concurrent_tasks": float64(2),
+		"followup_suggestions": true,
+	}
+	if got := r.Calls[0].Body; !reflect.DeepEqual(got, wantBody) {
+		t.Fatalf("create_agent body = %#v, want exactly %v", got, wantBody)
+	}
+	if !strings.Contains(r.Text, "ag-1") || !strings.Contains(r.Text, "reviewer") {
+		t.Fatalf("create_agent text = %q, want the new id and name", r.Text)
+	}
+	// AC2: every operator-only field is an error naming it, with zero requests.
+	for i, key := range []string{"runtime_id", "mcp", "mcp_enabled", "mcp_inherit_pi", "extensions_inherit_pi", "skills"} {
+		for j, action := range []string{"create_agent", "update_agent"} {
+			r := runs[1+i*2+j]
+			want := action + ": " + key + " is not settable through this tool"
+			if !r.IsError || r.Text != want || len(r.Calls) != 0 {
+				t.Fatalf("%s with %s = %+v, want isError %q and no calls", action, key, r, want)
+			}
+		}
+	}
+	// Missing required field, per action, before the network.
+	for i, want := range []string{
+		"create_agent requires: name (string)",
+		"update_agent requires: agent_id (string)",
+		"delete_agent requires: agent_id (string)",
+	} {
+		r := runs[13+i]
+		if !r.IsError || r.Text != want || len(r.Calls) != 0 {
+			t.Fatalf("run %d = %+v, want isError %q and no calls", 13+i, r, want)
+		}
+	}
+	// thinking_level is gated against the product's enum.
+	if r := runs[16]; !r.IsError || !strings.Contains(r.Text, "thinking_level must be one of") || len(r.Calls) != 0 {
+		t.Fatalf("create_agent thinking_level = %+v", r)
+	}
+	// list_agents: workspace agents and the current one are marked; an unset
+	// model / thinking reads as (default) rather than an empty field.
+	r = runs[17]
+	if r.IsError || len(r.Calls) != 1 || r.Calls[0].Method != "GET" || r.Calls[0].URL != agentsURL {
+		t.Fatalf("list_agents = %+v", r)
+	}
+	lines := strings.Split(r.Text, "\n")
+	if len(lines) != 2 || !strings.Contains(lines[0], "(workspace agent)") {
+		t.Fatalf("list_agents lines = %#v", lines)
+	}
+	if !strings.Contains(lines[1], "(current)") || !strings.Contains(lines[1], "model=(default)") {
+		t.Fatalf("list_agents current line = %q", lines[1])
+	}
+	if want := "No agents in this workspace."; runs[18].IsError || runs[18].Text != want {
+		t.Fatalf("list_agents empty = %+v, want %q", runs[18], want)
+	}
+	// update_agent: only the fields sent reach the PATCH, and the text
+	// describes this call ("model cleared", not "model updated").
+	r = runs[19]
+	if r.IsError || len(r.Calls) != 1 || r.Calls[0].Method != "PATCH" || r.Calls[0].URL != agentsURL+"/a1" {
+		t.Fatalf("update_agent = %+v", r)
+	}
+	if got := r.Calls[0].Body; !reflect.DeepEqual(got, map[string]any{"model": "", "instruction": "new"}) {
+		t.Fatalf("update_agent body = %#v, want exactly the cleared model and new instruction", got)
+	}
+	if !strings.Contains(r.Text, "model cleared") || !strings.Contains(r.Text, "instruction updated") {
+		t.Fatalf("update_agent text = %q, want it to name the cleared model and updated instruction", r.Text)
+	}
+	if r := runs[20]; !r.IsError || !strings.Contains(r.Text, "nothing to update") || len(r.Calls) != 0 {
+		t.Fatalf("update_agent without a field = %+v", r)
+	}
+	// delete_agent: 204 has no body, so the success text comes from the request.
+	if r := runs[21]; r.IsError || r.Text != "Deleted agent a1." || len(r.Calls) != 1 ||
+		r.Calls[0].Method != "DELETE" || r.Calls[0].URL != agentsURL+"/a1" || r.Calls[0].Body != nil {
+		t.Fatalf("delete_agent = %+v", r)
+	}
+}
+
+// Wrongly typed numeric and boolean fields are refused before the network.
+// Coercing would be silent corruption in both directions: Boolean('false') is
+// true, and Number of an empty string or an empty array is 0.
+func TestAssetsIssueToolsNodeCoercionGuards(t *testing.T) {
+	env := issueToolEnv("NONTICA_PROJECT_ID=pr-1", "NONTICA_AGENT_ID=ag-1")
+	const script = `
+const runs = [];
+const run = async (input) => {
+	const r = await tools.nontica_api.execute('call', input);
+	runs.push({ isError: r.isError, text: r.content[0].text, calls: calls.splice(0) });
+};
+
+globalThis.__respond = () => { throw new Error('must not be called'); };
+await run({ action: 'create_agent', name: 'x', followup_suggestions: 'false' });
+await run({ action: 'update_agent', agent_id: 'a1', followup_suggestions: 0 });
+await run({ action: 'create_agent', name: 'x', max_concurrent_tasks: '' });
+await run({ action: 'create_agent', name: 'x', max_concurrent_tasks: 0 });
+await run({ action: 'update_agent', agent_id: 'a1', max_concurrent_tasks: true });
+await run({ action: 'list_issues', limit: 'abc' });
+await run({ action: 'list_issues', limit: '' });
+await run({ action: 'list_issues', offset: -1 });
+
+// A number or a numeric string is still an integer.
+globalThis.__respond = () => new Response(JSON.stringify({ issues: [] }), { status: 200 });
+await run({ action: 'list_issues', limit: '20', offset: 5 });
+
+emit(runs);
+`
+	runs := loadAssetsExtension(t, nonticaIssueToolsJS, issueToolsAssetName, env, script).Runs
+	want := []string{
+		"create_agent: followup_suggestions must be a boolean",
+		"update_agent: followup_suggestions must be a boolean",
+		"create_agent: max_concurrent_tasks must be an integer >= 1",
+		"create_agent: max_concurrent_tasks must be an integer >= 1",
+		"update_agent: max_concurrent_tasks must be an integer >= 1",
+		"list_issues: limit must be a positive integer",
+		"list_issues: limit must be a positive integer",
+		"list_issues: offset must be a non-negative integer",
+	}
+	if len(runs) != len(want)+1 {
+		t.Fatalf("runs = %d, want %d:\n%+v", len(runs), len(want)+1, runs)
+	}
+	for i, text := range want {
+		if r := runs[i]; !r.IsError || r.Text != text || len(r.Calls) != 0 {
+			t.Fatalf("run %d = %+v, want isError %q and no calls", i, r, text)
+		}
+	}
+	const wantURL = "http://127.0.0.1:18080/api/workspaces/ws-1/issues?project_id=pr-1&limit=20&offset=5"
+	if r := runs[len(want)]; r.IsError || len(r.Calls) != 1 || r.Calls[0].URL != wantURL {
+		t.Fatalf("list_issues paging = %+v, want GET %s", r, wantURL)
+	}
+}
+
+// The issue surface: list_issues defaults to the run's own project and takes
+// status, update_issue is an all-pointer PATCH over title / description /
+// status / default_agent_id / auto_run. cwd is derived from the project
+// server-side, so asking for it here is an error rather than a dropped field.
+func TestAssetsIssueToolsNodeIssueActions(t *testing.T) {
+	env := issueToolEnv("NONTICA_PROJECT_ID=pr-1", "NONTICA_AGENT_ID=ag-1")
+	const script = `
+const runs = [];
+const run = async (input) => {
+	const r = await tools.nontica_api.execute('call', input);
+	runs.push({ name: 'nontica_api', isError: r.isError, text: r.content[0].text, calls: calls.splice(0) });
+};
+const ok = (body, status) => () => new Response(JSON.stringify(body), { status: status || 200 });
+
+// The project default, an explicit other project, and a status filter.
+globalThis.__respond = ok({ issues: [] });
+await run({ action: 'list_issues' });
+await run({ action: 'list_issues', project_id: 'p-other' });
+await run({ action: 'list_issues', status: 'open' });
+
+globalThis.__respond = ok({ issues: [
+	{ id: 'is-1', status: 'open', title: 'Alpha', auto_run: true, project_id: 'pr-1' },
+	{ id: 'is-2', status: 'in_review', title: 'Beta', auto_run: false, project_id: 'pr-1' },
+] });
+await run({ action: 'list_issues' });
+
+// The empty wording names the scope it searched.
+globalThis.__respond = ok({ issues: [] });
+await run({ action: 'list_issues' });
+await run({ action: 'list_issues', project_id: 'pr-1' });
+await run({ action: 'list_issues', project_id: 'pr-1', status: 'open' });
+
+globalThis.__respond = ok({ id: 'i1', title: 'T' });
+await run({ action: 'update_issue', issue_id: 'i1', auto_run: true, status: 'in_review' });
+await run({ action: 'update_issue', issue_id: 'i1', description: '' });
+
+// cwd is derived, and an update without any field is refused — both before
+// the network.
+globalThis.__respond = () => { throw new Error('must not be called'); };
+await run({ action: 'update_issue', issue_id: 'i1', cwd: '/tmp' });
+await run({ action: 'update_issue' });
+
+// A rejected status move is the server's own message.
+globalThis.__respond = () => new Response('{"error":"cannot move issue from in_review to in_progress"}', { status: 409 });
+await run({ action: 'update_issue', issue_id: 'i1', status: 'in_progress' });
+
+emit(runs);
+`
+	runs := loadAssetsExtension(t, nonticaIssueToolsJS, issueToolsAssetName, env, script).Runs
+	if len(runs) != 12 {
+		t.Fatalf("runs = %d, want 12:\n%+v", len(runs), runs)
+	}
+	const issuesURL = "http://127.0.0.1:18080/api/workspaces/ws-1/issues"
+	// The run's project is the default; an explicit project_id wins; status
+	// rides along as a second parameter.
+	for i, want := range []string{"?project_id=pr-1", "?project_id=p-other", "?project_id=pr-1&status=open"} {
+		r := runs[i]
+		if r.IsError || len(r.Calls) != 1 || r.Calls[0].Method != "GET" || r.Calls[0].URL != issuesURL+want {
+			t.Fatalf("list_issues %s = %+v, want URL %s", want, r, issuesURL+want)
+		}
+	}
+	// Two issues, one line each: id — [status] title — auto_run=on|off.
+	r := runs[3]
+	want := "is-1 — [open] Alpha — auto_run=on\nis-2 — [in_review] Beta — auto_run=off"
+	if r.IsError || r.Text != want {
+		t.Fatalf("list_issues rows = %q, want %q", r.Text, want)
+	}
+	// The empty wording names the scope the query actually had, whether the
+	// project was passed or defaulted from the run.
+	if got := runs[4].Text; got != "No issues in this project." {
+		t.Fatalf("list_issues empty, project defaulted = %q", got)
+	}
+	if got := runs[6].Text; got != "No open issues in this project." {
+		t.Fatalf("list_issues empty, project defaulted + status = %q", got)
+	}
+	if got := runs[5].Text; got != "No issues in this project." {
+		t.Fatalf("list_issues empty with an explicit project = %q", got)
+	}
+	// update_issue: only the fields sent, and the text reports this call.
+	r = runs[7]
+	if r.IsError || len(r.Calls) != 1 || r.Calls[0].Method != "PATCH" || r.Calls[0].URL != issuesURL+"/i1" {
+		t.Fatalf("update_issue = %+v", r)
+	}
+	if got := r.Calls[0].Body; !reflect.DeepEqual(got, map[string]any{"auto_run": true, "status": "in_review"}) {
+		t.Fatalf("update_issue body = %#v, want exactly the two fields sent", got)
+	}
+	if !strings.Contains(r.Text, "auto_run=true") || !strings.Contains(r.Text, "status=in_review") {
+		t.Fatalf("update_issue text = %q", r.Text)
+	}
+	r = runs[8]
+	if r.IsError || !reflect.DeepEqual(r.Calls[0].Body, map[string]any{"description": ""}) ||
+		!strings.Contains(r.Text, "description cleared") {
+		t.Fatalf("update_issue clear description = %+v", r)
+	}
+	// cwd and the empty update never reach the network.
+	for i, want := range []string{
+		"update_issue: cwd is derived from the project and cannot be changed",
+		"update_issue requires: issue_id (string)",
+	} {
+		r := runs[9+i]
+		if !r.IsError || r.Text != want || len(r.Calls) != 0 {
+			t.Fatalf("run %d = %+v, want isError %q and no calls", 9+i, r, want)
+		}
+	}
+	// A 409 is relayed as the server's own message.
+	if r := runs[11]; !r.IsError || !strings.Contains(r.Text, "cannot move issue from in_review to in_progress") {
+		t.Fatalf("update_issue 409 = %+v", r)
+	}
+}
+
+// A project-less conversation has no project to default to, so list_issues
+// lists the whole workspace and says so when it finds nothing.
+func TestAssetsIssueToolsNodeListIssuesProjectless(t *testing.T) {
+	const script = `
+const runs = [];
+const run = async (input) => {
+	const r = await tools.nontica_api.execute('call', input);
+	runs.push({ name: 'nontica_api', isError: r.isError, text: r.content[0].text, calls: calls.splice(0) });
+};
+const ok = (body) => () => new Response(JSON.stringify(body), { status: 200 });
+
+globalThis.__respond = ok({ issues: [] });
+await run({ action: 'list_issues' });
+await run({ action: 'list_issues', status: 'open' });
+// Rows carry their project, since the caller has none to compare against.
+globalThis.__respond = ok({ issues: [
+	{ id: 'is-1', status: 'open', title: 'Alpha', auto_run: true, project_id: 'pr-1' },
+] });
+await run({ action: 'list_issues' });
+
+emit(runs);
+`
+	runs := loadAssetsExtension(t, nonticaIssueToolsJS, issueToolsAssetName, issueToolEnv(), script).Runs
+	if len(runs) != 3 {
+		t.Fatalf("runs = %d, want 3:\n%+v", len(runs), runs)
+	}
+	const issuesURL = "http://127.0.0.1:18080/api/workspaces/ws-1/issues"
+	if runs[0].IsError || runs[0].Text != "No issues in this workspace." ||
+		runs[0].Calls[0].URL != issuesURL {
+		t.Fatalf("projectless list_issues = %+v", runs[0])
+	}
+	if runs[1].IsError || runs[1].Text != "No open issues in this workspace." ||
+		runs[1].Calls[0].URL != issuesURL+"?status=open" {
+		t.Fatalf("projectless list_issues with status = %+v", runs[1])
+	}
+	if want := "is-1 — [open] Alpha — auto_run=on — project pr-1"; runs[2].Text != want {
+		t.Fatalf("projectless list_issues rows = %q, want %q", runs[2].Text, want)
+	}
+}
+
+// get_task is the poll half of nontica_run_issue: a running task says so and
+// nothing else, a terminal one carries its (truncated) output or its failure.
+func TestAssetsIssueToolsNodeGetTask(t *testing.T) {
+	const script = `
+const runs = [];
+const run = async (input) => {
+	const r = await tools.nontica_api.execute('call', input);
+	runs.push({ name: 'nontica_api', isError: r.isError, text: r.content[0].text, calls: calls.splice(0) });
+};
+const ok = (body) => () => new Response(JSON.stringify(body), { status: 200 });
+
+globalThis.__respond = ok({ id: 'run-1', status: 'running', source: 'human', agent_id: 'ag-1', issue_id: 'is-5' });
+await run({ action: 'get_task', task_id: 'run-1' });
+
+globalThis.__respond = ok({ id: 'run-2', status: 'completed', source: 'human', agent_id: 'ag-1', result: { output: 'done' } });
+await run({ action: 'get_task', task_id: 'run-2' });
+
+// Exactly 5000 chars: the head is 4000 and the rest is named.
+globalThis.__respond = ok({ id: 'run-3', status: 'completed', source: 'auto', agent_id: 'ag-1',
+	result: { output: 'x'.repeat(5000) } });
+await run({ action: 'get_task', task_id: 'run-3' });
+
+globalThis.__respond = ok({ id: 'run-4', status: 'failed', source: 'human', agent_id: 'ag-1',
+	failure_reason: 'agent_error', error: 'boom' });
+await run({ action: 'get_task', task_id: 'run-4' });
+
+globalThis.__respond = ok({ id: 'run-5', status: 'cancelled', source: 'human', agent_id: 'ag-1' });
+await run({ action: 'get_task', task_id: 'run-5' });
+
+globalThis.__respond = () => { throw new Error('must not be called'); };
+await run({ action: 'get_task' });
+
+emit(runs);
+`
+	runs := loadAssetsExtension(t, nonticaIssueToolsJS, issueToolsAssetName,
+		issueToolEnv("NONTICA_PROJECT_ID=pr-1", "NONTICA_AGENT_ID=ag-1"), script).Runs
+	if len(runs) != 6 {
+		t.Fatalf("runs = %d, want 6:\n%+v", len(runs), runs)
+	}
+	const tasksURL = "http://127.0.0.1:18080/api/workspaces/ws-1/tasks/"
+
+	// Running: no output section yet, and the model is told to poll again.
+	r := runs[0]
+	if r.IsError || len(r.Calls) != 1 || r.Calls[0].URL != tasksURL+"run-1" || r.Calls[0].Method != "GET" {
+		t.Fatalf("get_task running = %+v", r)
+	}
+	if !strings.HasPrefix(r.Text, "task run-1 — running") ||
+		!strings.Contains(r.Text, "Still running; poll again later with get_task.") ||
+		strings.Contains(r.Text, "output:") {
+		t.Fatalf("get_task running text = %q", r.Text)
+	}
+	// Completed: the output is relayed, and a short one carries no marker.
+	if r := runs[1]; r.IsError || !strings.Contains(r.Text, "output:\ndone") ||
+		strings.Contains(r.Text, "truncated") {
+		t.Fatalf("get_task completed = %+v", r)
+	}
+	// Truncation: 4000 of 5000 chars, with the pointer to the full report.
+	r = runs[2]
+	if r.IsError {
+		t.Fatalf("get_task long output errored: %+v", r)
+	}
+	idx := strings.Index(r.Text, "output:\n")
+	if idx == -1 {
+		t.Fatalf("get_task long output missing the output section: %q", r.Text)
+	}
+	section := r.Text[idx:]
+	shown := section[:strings.Index(section, "\n[output truncated")]
+	shown = strings.TrimPrefix(shown, "output:\n")
+	if len(shown) != 4000 {
+		t.Fatalf("get_task showed %d output chars, want exactly 4000", len(shown))
+	}
+	wantMarker := "[output truncated: 5000 chars total; the full report is in the task's run_result comment on the issue]"
+	if !strings.Contains(r.Text, wantMarker) {
+		t.Fatalf("get_task truncation marker missing:\n%q", r.Text)
+	}
+	// Failed: the reason and the error, on their own line.
+	if r := runs[3]; r.IsError || !strings.Contains(r.Text, "failed: agent_error — boom") {
+		t.Fatalf("get_task failed = %+v", r)
+	}
+	if r := runs[4]; r.IsError || !strings.Contains(r.Text, "cancelled") {
+		t.Fatalf("get_task cancelled = %+v", r)
+	}
+	if r := runs[5]; !r.IsError || r.Text != "get_task requires: task_id (string)" || len(r.Calls) != 0 {
+		t.Fatalf("get_task without an id = %+v", r)
+	}
+}
+
+// Every action's required field is checked before the network: a missing one
+// comes back as a tool error naming the expected fields, never as a request.
+// list_agents and list_issues take no required field, so they are not covered.
+func TestAssetsIssueToolsNodeAPIRequiresFields(t *testing.T) {
+	const script = `
+const runs = [];
+const run = async (input) => {
+	const r = await tools.nontica_api.execute('call', input);
+	runs.push({ name: 'nontica_api', isError: r.isError, text: r.content[0].text, calls: calls.splice(0) });
+};
+globalThis.__respond = () => { throw new Error('must not be called'); };
+await run({ action: 'create_agent' });
+await run({ action: 'update_agent' });
+await run({ action: 'delete_agent' });
+await run({ action: 'get_task' });
+await run({ action: 'update_issue' });
+emit(runs);
+`
+	runs := loadAssetsExtension(t, nonticaIssueToolsJS, issueToolsAssetName,
+		issueToolEnv("NONTICA_PROJECT_ID=pr-1"), script).Runs
+	if len(runs) != 5 {
+		t.Fatalf("runs = %d, want 5:\n%+v", len(runs), runs)
+	}
+	for i, want := range []string{
+		"create_agent requires: name (string)",
+		"update_agent requires: agent_id (string)",
+		"delete_agent requires: agent_id (string)",
+		"get_task requires: task_id (string)",
+		"update_issue requires: issue_id (string)",
+	} {
+		r := runs[i]
+		if !r.IsError || r.Text != want || len(r.Calls) != 0 {
+			t.Fatalf("run %d = %+v, want isError %q and no calls", i, r, want)
+		}
 	}
 }
