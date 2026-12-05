@@ -1,0 +1,4 @@
+{"file": ".trellis/spec/backend/index.md", "reason": "Pre-dev checklist（human API 路由 / workspace scoping 条目）+ Quality Check 门"}
+{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "§Static extension assets（env 契约、tool surface 三名约束、JS 惯例测试要求）、§Workspace scoping、§Agent instruction & task brief"}
+{"file": ".trellis/spec/backend/database-guidelines.md", "reason": "sqlc narg 可选过滤参数惯例、sqlc generate 后提交 generated"}
+{"file": ".trellis/tasks/12-04-nontica-api-agent-autorun-task-issue-actions/research/human-api-contracts.md", "reason": "全部端点请求/响应形状 + 23 条 JS 调用惯例（新增 action 逐条沿用）"}

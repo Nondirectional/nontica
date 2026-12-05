@@ -1,0 +1,4 @@
+{"file": ".trellis/spec/backend/index.md", "reason": "Quality Check 清单逐项对照"}
+{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "凭据治理与 tool surface 约束核对（R2/AC2）"}
+{"file": ".trellis/tasks/12-04-nontica-api-agent-autorun-task-issue-actions/research/human-api-contracts.md", "reason": "JS 实现与 HTTP 契约逐项对照"}
+{"file": ".trellis/spec/guides/cross-layer-thinking-guide.md", "reason": "server 查询参数 → handler → JS action 的跨层一致性"}
