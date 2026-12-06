@@ -1,0 +1,6 @@
+{"file": ".trellis/spec/frontend/index.md", "reason": "pre-dev checklist for desktop changes"}
+{"file": ".trellis/spec/frontend/directory-structure.md", "reason": "process boundary, IPC channel naming, preload whitelist order"}
+{"file": ".trellis/spec/frontend/component-guidelines.md", "reason": "shell layout skeleton, styling rules (tokens only), app-drag utilities"}
+{"file": ".trellis/spec/frontend/hook-guidelines.md", "reason": "async IPC hook (usePlatform) conventions"}
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "toolchain, .cjs gotcha, testing rules, headless GUI caveat"}
+{"file": ".trellis/spec/frontend/type-safety.md", "reason": "unknown at IPC boundary, no any"}
