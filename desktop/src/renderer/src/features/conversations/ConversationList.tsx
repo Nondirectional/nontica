@@ -9,9 +9,10 @@
 // ConversationsPage enters select mode and rows render a leading Checkbox
 // inside their <li>. Bulk archive / restore runs Promise.allSettled loops
 // against the REST API and never writes the store optimistically — rows
-// leave / re-enter via the per-row ui:conversation frames. There is no
-// per-row status gate on 活跃: the server 409s a busy conversation and the
-// summary toast reports the skips.
+// leave / re-enter via the per-row ui:conversation frames, and every such
+// frame bumps the conversations revision the 已归档 tab refetches on.
+// There is no per-row status gate on 活跃: the server 409s a busy
+// conversation and the summary toast reports the skips.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
@@ -34,6 +35,7 @@ import { ApiError, getApi } from '../../api/client'
 import {
   useActiveConversationTurn,
   useConversations,
+  useConversationsRevision,
   useCurrentWorkspaceId,
   useSelectedConversationId,
   useSnapshotRevision,
@@ -49,36 +51,66 @@ const CONVERSATION_FILTER_OPTIONS: { value: ConversationFilter; label: string }[
   { value: 'archived', label: '已归档' },
 ]
 
-/** 已归档 tab's data source: REST (listConversations archived=1). Refetched
- *  on workspace change + snapshot revisions (the page's active list follows
- *  the same cadence); the cancel guard covers unmount and switches. */
-function useArchivedConversations(workspaceId: string | null, snapshotRevision: number): {
+/** 已归档 tab's data source: REST (listConversations archived=1). Refetched on
+ *  mount, workspace change, snapshot revisions and every ui:conversation frame
+ *  (archive / restore / rename / turn end all bump the conversations revision,
+ *  so the tab is never stale). Rows are keyed to the workspace: switching
+ *  workspaces drops the previous workspace's rows at once and shows 正在加载…
+ *  again, while a refetch inside the same workspace keeps the current rows on
+ *  screen (a failed refetch toasts without clearing them). The cancel guard
+ *  covers unmount and superseded requests. */
+function useArchivedConversations(
+  workspaceId: string | null,
+  snapshotRevision: number,
+  conversationsRevision: number,
+): {
   rows: Conversation[]
   loading: boolean
 } {
   const toast = useToast()
-  const [rows, setRows] = useState<Conversation[] | null>(null)
+  // `loaded` is scoped to the workspace the rows belong to: `rows`/`loaded`
+  // keep their last value across a workspace switch so the request in flight
+  // for the new workspace never shows the old workspace's rows.
+  const [state, setState] = useState<{ workspaceId: string | null; rows: Conversation[]; loaded: boolean }>({
+    workspaceId,
+    rows: [],
+    loaded: false,
+  })
+  const current = state.workspaceId === workspaceId
   useEffect(() => {
     if (workspaceId === null) return
     let cancelled = false
-    setRows(null)
+    // Only the very first load (per workspace) shows 正在加载…; every later
+    // refetch (a ui:conversation frame, a snapshot) swaps the rows in silently
+    // so the list never flashes to a spinner or an empty state. The same holds
+    // for a failed refetch: whatever the user is looking at stays on screen and
+    // only the toast reports the error. A failed first load has nothing to
+    // keep and falls back to the empty state.
+    const isFirstLoad = !state.loaded || state.workspaceId !== workspaceId
     getApi()
       .listConversations(undefined, { archived: true, limit: 200 })
-      .then((loaded) => {
-        if (!cancelled) setRows(loaded)
+      .then((loadedRows) => {
+        if (cancelled) return
+        setState({ workspaceId, rows: loadedRows, loaded: true })
       })
       .catch((err: unknown) => {
         if (cancelled) return
-        setRows([])
+        setState((prev) => ({
+          workspaceId,
+          rows: isFirstLoad ? [] : prev.rows,
+          loaded: true,
+        }))
         toast.error(err instanceof ApiError ? err.message : err instanceof Error ? err.message : '加载已归档对话失败')
       })
     return () => {
       cancelled = true
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- toast identity is stable
-  }, [workspaceId, snapshotRevision])
-  return { rows: rows ?? [], loading: rows === null }
+  }, [workspaceId, snapshotRevision, conversationsRevision])
+  return { rows: current ? state.rows : EMPTY_ROWS, loading: !current || !state.loaded }
 }
+
+const EMPTY_ROWS: Conversation[] = []
 
 interface ConversationListProps {
   onNewConversation: () => void
@@ -92,9 +124,10 @@ export function ConversationList({ onNewConversation, selecting, onToggleSelecti
   const toast = useToast()
   const workspaceId = useCurrentWorkspaceId()
   const snapshotRevision = useSnapshotRevision()
+  const conversationsRevision = useConversationsRevision()
   const conversations = useConversations()
   const selectedId = useSelectedConversationId()
-  const archived = useArchivedConversations(workspaceId, snapshotRevision)
+  const archived = useArchivedConversations(workspaceId, snapshotRevision, conversationsRevision)
   const bulk = useBulkSelection<string>()
   const [busy, setBusy] = useState(false)
   // Radix fires onValueChange twice for one pointer activation (focus
@@ -270,9 +303,9 @@ function ConversationRow({
 /** End-of-row hover action (12-04-row-hover-archive-cancel-button): 归档 on
  *  the 活跃 tab, 恢复 on 已归档; never rendered in multi-select mode (the
  *  Checkbox would sit right next to it). No confirm dialog and no optimistic
- *  write — archive leaves via the ui:conversation archived frame, restore
- *  re-enters via notifyConversationUpserted + the archived tab's
- *  snapshotRevision refetch (the same path the bulk loop uses). */
+ *  write — archive and restore both land as a ui:conversation frame, which
+ *  bumps the conversations revision and makes the 已归档 tab refetch at once
+ *  (the same path the bulk loop uses). */
 function RowActionIcon({ filter, conversation }: { filter: ConversationFilter; conversation: Conversation }) {
   const [busy, setBusy] = useState(false)
   const toast = useToast()

@@ -21,6 +21,13 @@ export function useSnapshotRevision(): number {
   return useSyncExternalStore(realtimeStore.subscribe, realtimeStore.getSnapshotRevision)
 }
 
+/** Changes whenever a conversation row is upserted / removed / the list is
+ *  replaced — the refetch signal for REST-backed lists the snapshot does not
+ *  cover (e.g. the 已归档 tab). */
+export function useConversationsRevision(): number {
+  return useSyncExternalStore(realtimeStore.subscribe, realtimeStore.getConversationsRevision)
+}
+
 export function useMessages(taskId: string | null): Message[] {
   const get = (): Message[] => realtimeStore.getMessages(taskId)
   return useSyncExternalStore(realtimeStore.subscribe, get)

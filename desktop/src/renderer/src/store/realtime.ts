@@ -388,6 +388,11 @@ export class RealtimeStore {
    *  and every reconnect); pages with HTTP-loaded lists refetch on change. */
   getSnapshotRevision = (): number => this.revs.snapshot
 
+  /** Monotonic counter bumped on every ui:conversation frame and on
+   *  setConversations; REST-backed lists that the snapshot does not cover
+   *  (the 已归档 tab) refetch on change. */
+  getConversationsRevision = (): number => this.revs.conversations
+
   /** Monotonic counter bumped on every comment upsert / merge; the issue
    * detail panel uses it like getTasksRevision (unused for now — the
    * timeline reads through useIssueComments). */

@@ -964,4 +964,19 @@ describe('archive: store rules (12-02-archive-bulk)', () => {
     expect(store.getConversations().map((c) => c.id)).toEqual(['c2', 'c1'])
     expect(store.getConversation('c1')?.archived).toBe(true)
   })
+
+  // 12-06-archived-conversations-refresh: the conversations revision is the
+  // refetch signal for the REST-backed archived tab, so every path an archive /
+  // restore frame can take must bump it.
+  it('upsertConversation, removeConversationFromList and setConversations bump the conversations revision', () => {
+    const store = new RealtimeStore()
+    store.setCurrentWorkspace(WID_A)
+    const before = store.getConversationsRevision()
+    store.upsertConversation(conversation('c1'))
+    expect(store.getConversationsRevision()).toBe(before + 1)
+    store.removeConversationFromList('c1')
+    expect(store.getConversationsRevision()).toBe(before + 2)
+    store.setConversations([conversation('c2')])
+    expect(store.getConversationsRevision()).toBe(before + 3)
+  })
 })

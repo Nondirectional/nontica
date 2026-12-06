@@ -144,6 +144,76 @@ describe('ConversationList tabs (12-02-archive-bulk)', () => {
     selectTab('已归档')
     await vi.waitFor(() => expect(toastError).toHaveBeenCalledWith('boom'))
   })
+
+  // 12-06-archived-conversations-refresh: the archived tab is REST-backed and
+  // ui:conversation frames never bump the snapshot revision, so the refetch
+  // signal is the conversations revision (archive path).
+  it('归档帧到达后已归档 Tab 重拉', async () => {
+    seedActive([conversation('c1'), conversation('c9')])
+    listConversations.mockResolvedValueOnce([]) // mount: nothing archived yet
+    renderList(false)
+    await vi.waitFor(() => expect(listConversations).toHaveBeenCalledTimes(1))
+    listConversations.mockResolvedValueOnce([conversation('c9', { archived: true, title: '归档对话' })])
+    // The server's archive frame: the row leaves the active list.
+    realtimeStore.removeConversationFromList('c9')
+    selectTab('已归档')
+    expect(await screen.findByRole('button', { name: /归档对话/ })).toBeInTheDocument()
+    expect(listConversations).toHaveBeenCalledTimes(2)
+  })
+
+  // Same edge in reverse: restore upserts an unarchived row, the refetch comes
+  // back empty and the row must disappear from 已归档.
+  it('恢复帧到达后已归档 Tab 重拉', async () => {
+    seedActive([])
+    listConversations.mockResolvedValueOnce([conversation('c9', { archived: true, title: '归档对话' })])
+    renderList(false)
+    selectTab('已归档')
+    expect(await screen.findByRole('button', { name: /归档对话/ })).toBeInTheDocument()
+    listConversations.mockResolvedValueOnce([])
+    // The server's restore frame (archived:false).
+    realtimeStore.upsertConversation(conversation('c9'))
+    await vi.waitFor(() => expect(screen.queryByRole('button', { name: /归档对话/ })).toBeNull())
+  })
+
+  // R4: a refetch (here triggered by a frame) that is in flight or fails must
+  // not clear the rows the user is looking at.
+  it('重拉期间与重拉失败都保留旧行，失败只 toast', async () => {
+    seedActive([conversation('c1')])
+    listConversations.mockResolvedValueOnce([conversation('c9', { archived: true, title: '归档对话' })])
+    renderList(false)
+    selectTab('已归档')
+    expect(await screen.findByRole('button', { name: /归档对话/ })).toBeInTheDocument()
+    // In-flight refetch: the row stays, no spinner.
+    let resolveRefetch: (rows: Conversation[]) => void = () => {}
+    listConversations.mockImplementationOnce(() => new Promise<Conversation[]>((resolve) => { resolveRefetch = resolve }))
+    realtimeStore.removeConversationFromList('c1')
+    await vi.waitFor(() => expect(listConversations).toHaveBeenCalledTimes(2))
+    expect(screen.getByRole('button', { name: /归档对话/ })).toBeInTheDocument()
+    expect(screen.queryByText('正在加载…')).toBeNull()
+    resolveRefetch([conversation('c9', { archived: true, title: '归档对话' })])
+    // Failed refetch: still there, toast fired, no empty state.
+    listConversations.mockRejectedValueOnce(new ApiError('boom', 500))
+    realtimeStore.upsertConversation(conversation('c2'))
+    await vi.waitFor(() => expect(toastError).toHaveBeenCalledWith('boom'))
+    expect(screen.getByRole('button', { name: /归档对话/ })).toBeInTheDocument()
+    expect(screen.queryByText('没有已归档的对话')).toBeNull()
+  })
+
+  // Rows are keyed to the workspace: switching workspaces must not show the
+  // previous workspace's archived rows while the new request is in flight.
+  it('切换 workspace 后不残留上一个 workspace 的已归档行', async () => {
+    const OTHER_WID = '22222222-2222-4222-8222-222222222222'
+    seedActive([conversation('c1')])
+    listConversations.mockResolvedValueOnce([conversation('c9', { archived: true, title: '归档对话' })])
+    renderList(false)
+    selectTab('已归档')
+    expect(await screen.findByRole('button', { name: /归档对话/ })).toBeInTheDocument()
+    listConversations.mockImplementationOnce(() => new Promise<Conversation[]>(() => {}))
+    realtimeStore.setCurrentWorkspace(OTHER_WID)
+    expect(await screen.findByText('正在加载…')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /归档对话/ })).toBeNull()
+    expect(listConversations).toHaveBeenCalledTimes(2)
+  })
 })
 
 describe('ConversationList bulk selection (12-02-archive-bulk)', () => {
