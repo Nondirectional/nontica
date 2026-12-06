@@ -1,37 +1,41 @@
-// Window toolbar (design D3): 40px drag strip above the canvas. All status
-// readouts and global actions live here so the canvas can stay chrome-less.
-// Every interactive child is opt-ed out of the drag region.
+// Window toolbar + titlebar (design 12-05-integrated-titlebar): 40px drag
+// strip above the canvas that doubles as the window titlebar (system
+// titlebar hidden, WCO window buttons overlaid). All status readouts and
+// global actions live here so the canvas can stay chrome-less. Every
+// interactive child is opt-ed out of the drag region.
 
 import type { ReactNode } from 'react'
 import { Button, StatusDot, type StatusDotState } from '@non/ui'
-
-export function isMacPlatform(platform: string | undefined): boolean {
-  return typeof platform === 'string' && platform.toLowerCase().startsWith('mac')
-}
+import { toolbarActionsPaddingRight, toolbarStatusPaddingLeft } from './titlebar-safe-area'
 
 export function WindowToolbar({
-  platform,
   status,
   actions,
 }: {
-  /** `navigator.platform` — passed in so tests can pin it. */
-  platform: string | undefined
   /** Left-aligned status readouts (dots + labels + badges). */
   status: ReactNode
   /** Right-aligned actions. */
   actions?: ReactNode
 }) {
-  const paddingLeft = isMacPlatform(platform) ? 88 : 12
   return (
     <header
       role="toolbar"
       aria-label="窗口工具栏"
       data-testid="window-toolbar"
-      style={{ paddingLeft }}
+      style={{ paddingLeft: toolbarStatusPaddingLeft(), paddingRight: 0 }}
       className="app-drag flex h-10 w-full shrink-0 items-center gap-2"
     >
       <div className="app-no-drag flex min-w-0 items-center gap-3">{status}</div>
-      {actions ? <div className="app-no-drag ml-auto flex items-center gap-1 pr-2">{actions}</div> : null}
+      {actions ? (
+        // Padding (not margin): a margin would sit outside the drag region
+        // and create an undraggable dead zone between actions and buttons.
+        <div
+          className="app-no-drag ml-auto flex items-center gap-1"
+          style={{ paddingRight: toolbarActionsPaddingRight(), boxSizing: 'border-box' }}
+        >
+          {actions}
+        </div>
+      ) : null}
     </header>
   )
 }
@@ -70,4 +74,3 @@ export function ToolbarButton({
     </Button>
   )
 }
-

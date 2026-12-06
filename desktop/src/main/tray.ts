@@ -6,6 +6,8 @@
 import { app, BrowserWindow, Tray, Menu, nativeImage, dialog } from 'electron'
 import { join } from 'node:path'
 
+import { overlayOptions, titleBarOptions } from './window-options'
+
 /** 16x16 one-pixel-frame PNG, base64 — no external asset needed. */
 const TRAY_PNG_16 = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9cAAAAK0lEQVR4nGNgGAWjYBSMAvE/' +
@@ -55,6 +57,13 @@ export function createWindow(preloadPath: string, rendererUrl: string | null, re
     show: false,
     backgroundColor: '#00000000',
     title: 'nontica',
+    // The app menu must not occupy a row under the hidden system titlebar
+    // (R6): auto-hidden on linux/win32, Alt summons it.
+    autoHideMenuBar: true,
+    // Integrated titlebar (12-05): content extends into the titlebar area;
+    // WindowToolbar is the only top strip. Not `frame: false` — that would
+    // drop system shadows / animations / edge resizing.
+    ...titleBarOptions(process.platform),
     webPreferences: {
       preload: preloadPath,
       contextIsolation: true,
@@ -63,6 +72,11 @@ export function createWindow(preloadPath: string, rendererUrl: string | null, re
       spellcheck: false,
     },
   })
+
+  // First-frame overlay colors (PRD A7): mac keeps native traffic lights
+  // (titleBarOverlay carries only height there); the renderer's setTheme
+  // takes over on any theme change.
+  if (process.platform !== 'darwin') win.setTitleBarOverlay(overlayOptions('light'))
 
   win.once('ready-to-show', () => win?.show())
   if (rendererUrl) {

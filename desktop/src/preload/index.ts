@@ -4,7 +4,7 @@
 
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
 
-import type { SupervisorStatus, PublicDesktopConfig, DesktopConfigPatch, LogLine, ReadFileResult } from '../shared/types'
+import type { SupervisorStatus, PublicDesktopConfig, DesktopConfigPatch, LogLine, ReadFileResult, ResolvedTheme } from '../shared/types'
 
 export interface NonticaBridge {
   getStatus(): Promise<SupervisorStatus>
@@ -21,6 +21,12 @@ export interface NonticaBridge {
   getConfig(): Promise<PublicDesktopConfig>
   saveConfig(patch: DesktopConfigPatch): Promise<PublicDesktopConfig | null>
   readLog(tail?: number): Promise<LogLine[]>
+  /** Report the renderer's resolved theme so main can recolor the window
+   *  controls overlay (12-05-integrated-titlebar; no-op on mac). */
+  setTheme(theme: ResolvedTheme): Promise<void>
+  /** `process.platform` from the sandboxed preload — available from the
+   *  first frame (shell/renderer preload_utils SetProcessProperties). */
+  readonly platform: string
 }
 
 const bridge: NonticaBridge = {
@@ -49,6 +55,8 @@ const bridge: NonticaBridge = {
   getConfig: () => ipcRenderer.invoke('nontica:getConfig'),
   saveConfig: (patch: DesktopConfigPatch) => ipcRenderer.invoke('nontica:saveConfig', patch),
   readLog: (tail?: number) => ipcRenderer.invoke('nontica:readLog', tail),
+  setTheme: (theme: ResolvedTheme) => ipcRenderer.invoke('nontica:setTheme', theme),
+  platform: process.platform,
 }
 
 contextBridge.exposeInMainWorld('nontica', bridge)

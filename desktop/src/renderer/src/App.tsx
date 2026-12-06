@@ -9,6 +9,7 @@ import {
   IconChat,
   IconDept,
   IconUsers,
+  useTheme,
 } from '@non/ui'
 import { AppRail, type ShellView } from './components/shell/AppRail'
 import { MainCanvas } from './components/shell/MainCanvas'
@@ -85,7 +86,14 @@ export default function App() {
   // The selection effect dials synchronously inside its own setup, so it
   // never consults this flag (no teardown window can exist there).
   const closedRef = useRef(false)
-  const platform = typeof navigator !== 'undefined' ? navigator.platform : undefined
+  // Integrated titlebar (12-05): tell main the resolved theme so the window
+  // controls overlay follows it without a restart. The first-frame color is
+  // already set by main (PRD A7); this covers every later change, including
+  // 'system' resolving via prefers-color-scheme.
+  const { resolvedTheme } = useTheme()
+  useEffect(() => {
+    void window.nontica.setTheme(resolvedTheme)
+  }, [resolvedTheme])
 
   // Latest supervisor status for the effects below (refs, not closures, so a
   // callback created by one effect can read a status set by another).
@@ -334,7 +342,7 @@ export default function App() {
         onOpenSettings={() => setSettingsOpen(true)}
       />
       <div className="flex min-w-0 flex-1 flex-col">
-        <WindowToolbar platform={platform} status={
+        <WindowToolbar status={
           <>
             <WorkspaceSwitcher onSwitch={handleSwitchWorkspace} />
             <StatusReadout state={online ? 'on' : 'off'} label={online ? 'runtime 在线' : 'runtime 离线'} text={online ? '在线' : '离线'} />

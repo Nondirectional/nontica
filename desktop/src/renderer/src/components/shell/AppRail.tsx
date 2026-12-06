@@ -84,10 +84,13 @@ export function AppRail({
   )
 }
 
-/** 28px accent square with the app initial — the "workspace avatar" slot. */
+/** 28px accent square with the app initial — the "workspace avatar" slot.
+ *  The outer strip is a drag region (12-05 integrated titlebar): the whole
+ *  top 40px moves the window; the traffic lights / WCO buttons sit above it
+ *  and the system handles their hit-testing, so drag never conflicts. */
 function Brand() {
   return (
-    <div className="flex h-10 w-full items-center justify-center" title="nontica">
+    <div className="app-drag flex h-10 w-full items-center justify-center" title="nontica">
       <div
         aria-hidden
         className="flex size-7 items-center justify-center rounded-md bg-accent text-[13px] font-bold text-accent-fg"

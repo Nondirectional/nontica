@@ -5,6 +5,11 @@
 // window.nontica bridge, so these shapes are the IPC contract. Keep them in
 // sync with src/main/* — both sides import this file.
 
+/** Theme resolved by the renderer (@non/ui `useTheme().resolvedTheme`):
+ *  the user setting may be 'system', but the overlay only cares about the
+ *  two outcomes. Reported to main via `nontica:setTheme` (12-05). */
+export type ResolvedTheme = 'light' | 'dark'
+
 /** Connection mode of the desktop app (desktop.json "mode"). */
 export type DesktopMode = 'local' | 'remote'
 

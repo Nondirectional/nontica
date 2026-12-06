@@ -26,8 +26,11 @@ export function LogDrawer({ open, onClose }: { open: boolean; onClose: () => voi
 
   if (!open) return null
 
+  // top-10 bottom-0 (not inset-y-0): the drawer starts below the 40px
+  // titlebar strip so its close button clears the WCO window buttons
+  // (12-05-integrated-titlebar). Stays right-anchored.
   return (
-    <div className="fixed inset-y-0 right-0 z-40 flex w-[560px] max-w-full flex-col border-l border-border bg-bg shadow-lg">
+    <div className="fixed bottom-0 right-0 top-10 z-40 flex w-[560px] max-w-full flex-col border-l border-border bg-bg shadow-lg">
       <div className="flex items-center justify-between border-b border-border px-4 py-2.5">
         <h2 className="text-sm font-medium">运行日志（最近 200 行）</h2>
         <IconButton aria-label="关闭日志" onClick={onClose}><IconX /></IconButton>

@@ -10,6 +10,7 @@ import type { SupervisorStatus, PublicDesktopConfig, DesktopConfigPatch, LogLine
 import { MAX_CONTEXT_FILE_BYTES } from '../shared/types'
 import type { Supervisor } from './supervisor'
 import type { AppLog } from './log'
+import { isResolvedTheme, overlayOptions } from './window-options'
 
 /** Allowed origins for renderer-initiated IPC. */
 function senderAllowed(win: BrowserWindow | null): boolean {
@@ -101,6 +102,15 @@ export function registerIpc(
     if (!guard(getWindow())) return
     await quitApp()
   })
+
+  // Renderer's resolved theme → window-button overlay colors (12-05).
+  // mac has no system-drawn overlay colors; ignored there.
+  ipcMain.handle('nontica:setTheme', (_e, theme: unknown): void => {
+    if (!guard(getWindow())) return
+    if (!isResolvedTheme(theme)) return
+    const win = getWindow()
+    if (win && process.platform !== 'darwin') win.setTitleBarOverlay(overlayOptions(theme))
+  })
 }
 
 /** Names exposed on window.nontica by the preload script. */
@@ -115,4 +125,5 @@ export const IPC_CHANNELS = [
   'getConfig',
   'saveConfig',
   'readLog',
+  'setTheme',
 ] as const

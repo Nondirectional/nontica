@@ -38,6 +38,9 @@ const { bridge, connectSpies, redialSpies } = vi.hoisted(() => {
       }),
       statusListeners: new Set<(s: typeof status) => void>(),
       restart: vi.fn(async () => undefined),
+      // 12-05-integrated-titlebar: App reports its resolved theme on mount
+      // and on every change; the stub records the calls for assertions.
+      setTheme: vi.fn(async () => {}),
       // Unused by the list → detail path; present so other branches never throw.
       onLog: vi.fn(() => noop),
       getLogTail: vi.fn(async () => []),
@@ -210,6 +213,10 @@ describe('App shell (11-29-desktop-ui-layout)', () => {
     expect(screen.getByTestId('sidebar-panel')).not.toHaveAttribute('aria-hidden')
     expect(within(screen.getByTestId('sidebar-panel')).getByText('Issues')).toBeInTheDocument()
     expect(screen.getByText('选择一个 issue 查看详情')).toBeInTheDocument()
+    // Integrated titlebar (12-05): the resolved theme is reported to main so
+    // the WCO overlay follows it. jsdom matchMedia → 'light'.
+    expect(bridge.setTheme).toHaveBeenCalledTimes(1)
+    expect(bridge.setTheme).toHaveBeenCalledWith('light')
   })
 
   it('exposes the global entry points on the rail', () => {
