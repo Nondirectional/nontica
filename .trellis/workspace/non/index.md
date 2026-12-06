@@ -8,8 +8,8 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-1.md`
-- **Total Sessions**: 36
-- **Last Active**: 2026-12-05
+- **Total Sessions**: 37
+- **Last Active**: 2026-12-06
 <!-- @@@/auto:current-status -->
 
 ---
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-1.md` | ~1498 | Active |
+| `journal-1.md` | ~1539 | Active |
 <!-- @@@/auto:active-documents -->
 
 ---
@@ -29,6 +29,7 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 37 | 2026-12-06 | 桌面端一体化标题栏：titleBarStyle hidden + Window Controls Overlay | `c680e93`, `187d420` | `main` |
 | 36 | 2026-12-05 | nontica_api 扩展：agent / task / issue 管理 actions（4 → 11 action） | `387beb2`, `6f41def`, `e527168`, `5466a03` | `main` |
 | 35 | 2026-12-04 | issue 工具扩展静态化：go:embed 资产 + env 凭据通道 + 工具分层 | `0b5e435`, `5d38a6b`, `7d9fbf7` | `main` |
 | 32 | 2026-12-04 | create_issue 工具创建的 issue 继承对话 agent | `58f8129` | `main` |

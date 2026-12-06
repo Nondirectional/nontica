@@ -1496,3 +1496,44 @@ nontica_api 新增 create_agent / list_agents / update_agent / delete_agent / ge
 - 在真实 daemon 上冒烟：让模型实际调用 get_task、update_issue 的 auto_run、create_agent
 - reviewer 子代理两次在写报告阶段被 5 分钟静默看门狗杀掉；后续给 reviewer 的任务要求先把报告落盘再收尾
 - Trellis 脚本缺陷：task.py archive 对从未入库的任务目录自动提交失败（commit pathspec 带上未跟踪的源路径），本次用 d9990ae 手工补提交
+
+
+## Session 37: 桌面端一体化标题栏：titleBarStyle hidden + Window Controls Overlay
+<!-- trellis-session: v=2 fp=c5ed06802c5202a6 -->
+
+**Date**: 2026-12-06
+**Task**: 桌面端一体化标题栏：titleBarStyle hidden + Window Controls Overlay
+**Branch**: `main`
+
+### Summary
+
+把系统标题栏去掉，让 40px 的 WindowToolbar 兼任标题栏：BrowserWindow 用 titleBarStyle 'hidden' + titleBarOverlay（高 40）+ autoHideMenuBar，系统窗口按钮叠在工具栏右端；工具栏与日志抽屉用 env(titlebar-area-x/width) 给窗口按钮让位；渲染端主题经 nontica:setTheme 上报，主进程用 setTitleBarOverlay 同步按钮区配色。窗口选项与颜色映射抽成不依赖 electron 的纯函数并单测；规范与 README 已同步，任务已归档。
+
+### Main Changes
+
+- main/window-options.ts：titleBarOptions / overlayOptions / overlayColors / isResolvedTheme；tray.ts createWindow 加 autoHideMenuBar 并展开窗口选项，非 mac 构造后立即 setTitleBarOverlay
+- 新增 IPC nontica:setTheme（guard + 值校验，非 mac 才生效）；NonticaBridge 增 setTheme 与只读 platform（preload 的 process.platform），渲染端不再用 navigator.platform
+- components/shell/titlebar-safe-area.ts 集中 env(titlebar-area-*) 安全区公式，WindowToolbar 去掉 platform 分叉、留位全部用 padding；AppRail Brand 加 app-drag；LogDrawer 改为 top-10 起
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `c680e93` | feat(desktop): integrated title bar — titleBarStyle hidden + Window Controls Overlay |
+| `187d420` | docs(desktop): spec and README for the integrated title bar |
+
+### Testing
+
+- [OK] pnpm -C desktop exec tsc --noEmit：0 错误
+- [OK] pnpm -C desktop test：52 文件通过 / 1 跳过，684 用例通过 / 7 跳过（supervisor.integration 需 NONTICA_ACCEPT=1）
+- [OK] pnpm -C desktop build：成功产出 out/main/index.cjs 与 out/preload/index.cjs
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- 实机验证未做（本会话无显示环境）：需在有桌面的机器上 pnpm -C desktop dev 核对 AC1–AC4、AC6、AC8（拖拽移动窗口、最小化/最大化/关闭隐藏到托盘、亮暗主题切换后按钮区变色、动作区与日志抽屉不被按钮遮挡、Alt 唤出菜单栏）
+- mac 的 trafficLightPosition { x: 68, y: 13 } 是按 Electron 45.5.0 源码推导的，未经真机验证
+- desktop/electron.vite.config.ts 的 4 行改动（renderer 固定端口 5173）不属于本任务，仍未提交
