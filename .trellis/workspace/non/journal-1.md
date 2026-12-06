@@ -1537,3 +1537,25 @@ nontica_api 新增 create_agent / list_agents / update_agent / delete_agent / ge
 - 实机验证未做（本会话无显示环境）：需在有桌面的机器上 pnpm -C desktop dev 核对 AC1–AC4、AC6、AC8（拖拽移动窗口、最小化/最大化/关闭隐藏到托盘、亮暗主题切换后按钮区变色、动作区与日志抽屉不被按钮遮挡、Alt 唤出菜单栏）
 - mac 的 trafficLightPosition { x: 68, y: 13 } 是按 Electron 45.5.0 源码推导的，未经真机验证
 - desktop/electron.vite.config.ts 的 4 行改动（renderer 固定端口 5173）不属于本任务，仍未提交
+
+
+## Session 38: fix(desktop): 已归档对话 Tab 按 conversation 帧重拉
+<!-- trellis-session: v=2 fp=c8825f69dc514552 -->
+
+**Date**: 2026-12-06
+**Task**: fix(desktop): 已归档对话 Tab 按 conversation 帧重拉
+**Branch**: `main`
+
+### Summary
+
+用户归档若干对话后切「已归档」Tab 看到空态。远端实测 GET /conversations?archived=1 返回全部 9 条，数据未丢。根因：useArchivedConversations 的 effect 只依赖 snapshotRevision，而 ui:snapshot 仅在 WS 连接时发一次，归档/恢复帧只 bump conversations revision → 已归档列表停留在挂载时的结果。修复：realtime.ts 新增 getConversationsRevision、hooks.ts 新增 useConversationsRevision、useArchivedConversations deps 加 conversationsRevision，并把行按 workspace 归属（{workspaceId, rows, loaded}）：首次加载显示「正在加载…」、重拉原地替换、重拉失败保留旧行只 toast、切 workspace 不残留旧行（reviewer 指出的两个 Should fix）。+5 用例（归档帧出现 / 恢复帧消失 / 重拉中与失败保留旧行 / 切 workspace / store 三写路径 bump revision），tsc 0 errors，vitest 689 passed。spec：state-management §Archived rows 去掉从未实现的 reloadTick 描述并记录新语义；hook-guidelines 增加 revision hook 选型规则（跟随 ui:conversation 帧的列表必须用 conversationsRevision 而非 snapshotRevision）。遗留：AC6 手工验证（桌面端连远端归档/恢复一条）由用户进行。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `c909dbb` | fix(desktop): archived conversations tab refetches on conversation frames |
+
+### Status
+
+[OK] **Completed**
