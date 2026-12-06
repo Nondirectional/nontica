@@ -60,6 +60,26 @@ The daemon persists **one row per pi delta** (`internal/agent/pi.go` forwards ev
   scrollable body. Shell pieces live in `components/shell/`, are presentational (the parent owns
   `useSidebarState(storageKey)` so it can also render `SidebarCollapsedBar`), and never import
   the realtime store. The one allowed inline `style=` here is the sidebar's pixel width.
+- Integrated title bar (12-05-integrated-titlebar): the window is frameless (`titleBarStyle: 'hidden'` +
+  `titleBarOverlay`, options in `main/window-options.ts`) and the native window buttons overlay the
+  right end of the 40px `WindowToolbar` strip. The drag strip spans the full window width: the
+  toolbar `<header>` is `.app-drag`, and so is the `AppRail` `Brand` square (the rail itself is
+  not draggable below that strip). Every interactive child stays `.app-no-drag`. Never mount a
+  `onContextMenu` on a `.app-drag` element — Electron surfaces the system window menu there.
+- Window Controls Overlay safe area (12-05-integrated-titlebar): `components/shell/titlebar-safe-area.ts`
+  is the single source for the `env(titlebar-area-x|width)` formulas — the env origin is the
+  **window** left edge while the toolbar's own left edge is `RAIL_WIDTH` (56px) in, so the
+  formulas are `100vw`-relative, never container-`100%`. The toolbar uses them as `padding`
+  (never `margin`) via inline `style` (a genuinely dynamic value — allowed, like the sidebar width);
+  `LogDrawer` starts at `top-10` (below the strip) so its close button clears the window buttons.
+  When WCO is off (dev browser, plain
+  `titleBarStyle: 'default'`) the fallbacks collapse to the pre-12-05 spacing (left 12px / right
+  8px). The overlay colours are **not** CSS: the renderer reports `useTheme().resolvedTheme`
+  through `window.nontica.setTheme` and main calls `win.setTitleBarOverlay(overlayOptions(theme))`
+  (hex tokens live only in `main/window-options.ts`, locked to `@non/ui` `tokens.css` by a test).
+  macOS keeps the native traffic lights (`trafficLightPosition: { x: 68, y: 13 }`, clear of the
+  `Brand` square) on the **left**, so `titlebar-area-x` ≈ 134 there and the status block is
+  deliberately pushed right by the left formula — not a bug, do not "fix" it to 12px.
 - Sidebar preference (`{ width, collapsed }`) is device-level UI state → `localStorage` under
   `nontica.sidebar.<view>`; parse / clamp / drag-release logic is pure in `sidebar-prefs.ts`.
   Viewport ≤ 899px forces the fold (not persisted). `.app-drag` / `.app-no-drag` utilities

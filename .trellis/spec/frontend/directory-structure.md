@@ -12,11 +12,12 @@ desktop/
   src/
     shared/                    ---------- imported by BOTH main and renderer ----------
       protocol.ts              wire types mirroring Go DTOs (Task, Message, Runtime, Agent, UI frame types)
-      types.ts                 IPC-facing types: SupervisorState/Reason/Status, DesktopConfig, LogLine, …
+      types.ts                 IPC-facing types: SupervisorState/Reason/Status, DesktopConfig, LogLine, ResolvedTheme, …
       urls.ts                  tokenFromWsUrl / hostLabel — shared by main and renderer
     main/                      ---------- Node process (supervisor, tray, IPC) ----------
       index.ts                 app lifecycle, single-instance lock, createWindow
       tray.ts                  BrowserWindow (webPreferences), tray menu, hide-on-close
+      window-options.ts        PURE: titleBarOptions(platform) / overlayOptions(theme) — frameless + WCO colours
       supervisor.ts            process supervisor (state machine, spawn, health wait, stop order)
       supervisor-logic.ts      PURE functions: resolveBin, classifyHealthProbe, STATE_TRANSITIONS, backoffDelayMs, RingLog
       config.ts                ~/.nontica/desktop.json read/write (0600), renderDaemonYaml
@@ -52,7 +53,7 @@ webPreferences: { preload, contextIsolation: true, nodeIntegration: false, sandb
 
 - **main** owns processes and files; it never imports business logic and never imports renderer code.
 - **renderer** owns business state; it reaches main only through `window.nontica` and reaches the server only over HTTP/WS at the URL main hands it in `SupervisorStatus` (`httpUrl` / `wsUrl`). The server is normally loopback; a specific `bind_addr` (ZeroTier / LAN IP) makes that URL non-loopback — see §Server address below.
-- **preload** is the single bridge. `contextBridge.exposeInMainWorld('nontica', bridge)` where `bridge: NonticaBridge` is a typed whitelist (`getStatus`, `onStatus`, `restart`, `quit`, `selectDirectory`, `selectFiles`, `readFileBase64`, `pathForDroppedFile`, `getConfig`, `saveConfig`, `readLog`). To add a capability: extend `NonticaBridge` + `shared/types.ts`, add an `ipcMain.handle` in `ipc.ts`, then the preload method — in that order.
+- **preload** is the single bridge. `contextBridge.exposeInMainWorld('nontica', bridge)` where `bridge: NonticaBridge` is a typed whitelist (`getStatus`, `onStatus`, `restart`, `quit`, `selectDirectory`, `selectFiles`, `readFileBase64`, `pathForDroppedFile`, `getConfig`, `saveConfig`, `readLog`, `setTheme`, plus the read-only `platform` string). To add a capability: extend `NonticaBridge` + `shared/types.ts`, add an `ipcMain.handle` in `ipc.ts`, then the preload method — in that order.
 - CSP in `renderer/index.html` is **defined once** in `main/csp.ts` (`CSP_POLICY`; `csp.test.ts` asserts the meta equals it): `default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' ws://*:* http://*:* https://*:* wss://*:*`. `connect-src` is open **by scheme**, deliberately (11-26-desktop-remote-client): on Electron 45 the `file://` page does fire `onHeadersReceived`, but Chromium intersects a header policy with the meta policy, so a header can only narrow and the meta would still have to list every remote origin — unworkable for a client that dials whatever the user typed. Scripts stay `'self'`; the real boundary is the server's `HUMAN_TOKEN` (forced on non-loopback binds). Do not add `*` to any other directive. `remoteCspOrigins()` in `main/remote.ts` is the hook for a future narrowing header.
 
 ## IPC channel naming
@@ -69,6 +70,7 @@ webPreferences: { preload, contextIsolation: true, nodeIntegration: false, sandb
 | `nontica:selectFiles` | invoke | `defaultPath?` → `string[]`（取消 → `[]`） |
 | `nontica:readFileBase64` | invoke | `path` → `ReadFileResult{path,size,contentBase64}`；> 1 MiB / 非文件 / 不可读 → reject（文案原样透到渲染端） |
 | `nontica:restart` / `nontica:quit` | invoke | — |
+| `nontica:setTheme` | invoke | `'light' \| 'dark'` → `void`；非 mac 调 `win.setTitleBarOverlay(overlayOptions(theme))`，其他输入静默忽略（12-05-integrated-titlebar） |
 
 ## File locations (runtime)
 
