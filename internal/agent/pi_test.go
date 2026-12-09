@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -263,6 +264,121 @@ func TestPiAgentStartForwardsNoMessage(t *testing.T) {
 	if strings.Contains(branch, "trySend(msgCh") || strings.Contains(branch, "MessageStatus") {
 		t.Fatal("agent_start must not forward a transcript row; it rendered as a meaningless「执行过程 · 共 1 条 / running」block in every tool-less turn (12-02-drop-running-status-row)")
 	}
+}
+
+// TestPiThinkingDeltaBuffered 钉住 PiBackend.Execute 事件 switch 里 thinking 相关
+// 分支的接线（12-09-run-load-more-count）。switch 内联无法从单测喂事件，所以沿用
+// TestPiAgentStartForwardsNoMessage 的读源码 guard 模式：thinking 必须经
+// pi_thinking.go 按行缓冲后逐行转发，不得回到逐 delta 直发——否则几千个 delta
+// 就是几千行 task_message，而渲染层只把它们合成一个「执行过程」块，
+// 「加载更多」计数失真。
+//
+// 断言只看代码不看注释：分支里的中文注释本身就提到了 drainPiThinkingLines，
+// 若直接 strings.Contains 整段文本，注释会让「必须走缓冲」永真、让「改名直发」
+// （Content: chunk}）这种回归漏网。所以先剥掉 // 行注释再断言。
+func TestPiThinkingDeltaBuffered(t *testing.T) {
+	src, err := os.ReadFile("pi.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := string(src)
+
+	// thinking_delta：必须走 drainPiThinkingLines 按行缓冲，不得直发原始 delta。
+	// 分支文本按同一缩进的下一个 case 截断：内层 switch（message_update 的子
+	// case）缩进是 4 个 tab，外层（如 turn_start）是 3 个 tab。
+	deltaBranch := piSourceCaseBranch(t, source, "\n\t\t\t\tcase \"thinking_delta\":")
+	// 直发形态：构造 MessageThinking 时 Content 直接是某个标识符（d / delta /
+	// chunk …），而不是 range 变量 line。合法写法是 Content: line（for range 的
+	// 元素），所以这里反过来要求：出现 Content: 且后面不是 line 的就判为直发。
+	if direct := piDirectSend(deltaBranch); direct != "" {
+		t.Fatalf("thinking_delta forwards the raw delta directly (%q); buffer it through drainPiThinkingLines (12-09-run-load-more-count)", direct)
+	}
+	if !strings.Contains(deltaBranch, "drainPiThinkingLines(") {
+		t.Fatal("thinking_delta must route deltas through drainPiThinkingLines(…) (pi_thinking.go)")
+	}
+
+	// thinking_end：必须 flush 行缓冲，把没等到 \n 的最后一行补发。
+	endBranch := piSourceCaseBranch(t, source, "\n\t\t\t\tcase \"thinking_end\":")
+	if !strings.Contains(endBranch, "flushPiThinkingLines(") {
+		t.Fatal("thinking_end must flush the thinking buffer via flushPiThinkingLines(…)")
+	}
+	if direct := piDirectSend(endBranch); direct != "" {
+		t.Fatalf("thinking_end forwards content directly (%q); it must only flush the line buffer and must not read the event's authoritative content (D2)", direct)
+	}
+
+	// turn_start：flush 必须在 Reset 之前——先发上一轮残余再清缓冲，顺序反过来
+	// 会直接丢掉上一轮最后一行没换行的思考。
+	turnStart := piSourceCaseBranch(t, source, "\n\t\t\tcase \"turn_start\":")
+	flushIdx := strings.Index(turnStart, "flushPiThinkingLines(")
+	if flushIdx < 0 {
+		t.Fatal("turn_start must flush the thinking buffer before resetting it")
+	}
+	resetIdx := strings.Index(turnStart, "textBuffer.Reset()")
+	if resetIdx < 0 {
+		t.Fatal("turn_start lost textBuffer.Reset(); update this guard")
+	}
+	if flushIdx > resetIdx {
+		t.Fatal("turn_start must flush the thinking buffer BEFORE the resets; flushing after would drop the previous turn's unterminated thinking line")
+	}
+
+	// 流末兜底：flushPiTextBuffer 之后必须还有 thinking 的 flush，否则错误/
+	// 提前退出结束流时，缓冲里的最后一行思考会丢失。
+	textFlushIdx := strings.Index(source, "flushPiTextBuffer(&textBuffer)")
+	if textFlushIdx < 0 {
+		t.Fatal("flushPiTextBuffer(&textBuffer) not found in pi.go; update this guard")
+	}
+	if strings.Index(source[textFlushIdx:], "flushPiThinkingLines(&thinkingBuffer)") < 0 {
+		t.Fatal("end of stream must flush the thinking buffer after flushPiTextBuffer, or the last unterminated thinking line is lost")
+	}
+}
+
+// piContentIdentRE 匹配「Message{… Content: <标识符> …}」里的那个标识符。按行缓冲后的
+// 合法写法只有 `Content: line`（for range 的元素变量）；拿到标识符后由
+// piDirectSend 判定是不是直发。
+var piContentIdentRE = regexp.MustCompile(`Content:\s*([A-Za-z_]\w*)\s*[,})]`)
+
+// piDirectSend 返回分支源码里第一处「把非 line 标识符直接当 Content 发出去」的
+// 直发形态（`d` / `delta` / `chunk` …），没有则返回 ""。只有 drain / flush 的 range
+// 元素 `line` 才是经过行缓冲的合法来源。
+func piDirectSend(branch string) string {
+	for _, m := range piContentIdentRE.FindAllStringSubmatch(branch, -1) {
+		if ident := m[1]; ident != "line" {
+			return m[0]
+		}
+	}
+	return ""
+}
+
+// piLineCommentRE 匹配 Go 的 // 行注释（含行首缩进后的），用于把分支文本里的
+// 注释剥掉——guard 只看代码。
+var piLineCommentRE = regexp.MustCompile(`(?m)^\s*//.*$`)
+
+// piSourceCaseBranch 返回 label（形如 "\n<缩进>case ..."）引出的 switch 分支源码，
+// 剥掉 // 行注释，截到同一缩进深度的下一个 case 或 switch 的闭合括号为止
+// （内层 switch 的最后一个 case 后面没有同级 case，若不认闭合括号会一路切到
+// 文件末尾、把外层分支也包进来）。相邻 case 之间有空行，先折叠——与
+// TestPiAgentStartForwardsNoMessage 的做法一致。折叠只删空行、保持单调，所以
+// 分支内的下标比较（如 flush vs Reset 的顺序）不受影响。
+func piSourceCaseBranch(t *testing.T, src, label string) string {
+	t.Helper()
+	start := strings.Index(src, label)
+	if start < 0 {
+		t.Fatalf("case label %q not found in pi.go; update this guard if the switch moved", strings.TrimSpace(label))
+	}
+	body := src[start+1:] // 去掉前导换行，让缩进 tab 从头数
+	depth := strings.Count(label[:strings.Index(label, "case ")], "\t")
+	body = strings.ReplaceAll(body, "\n\n", "\n")
+	// 两个候选终点，都与 case 标签同缩进（gofmt 风格里 switch 体的闭合 "}" 与
+	// 它的 case 对齐）：同级下一个 case，或 switch 的闭合 "}"。内层 switch 的最后
+	// 一个 case（如 thinking_end）后面没有同级 case，若不认闭合括号会一路切到
+	// 文件末尾、把外层分支也包进来。取先出现者。
+	end := len(body)
+	for _, stop := range []string{"\n" + strings.Repeat("\t", depth) + "case ", "\n" + strings.Repeat("\t", depth) + "}"} {
+		if i := strings.Index(body[1:], stop); i >= 0 && i+1 < end {
+			end = i + 1
+		}
+	}
+	return piLineCommentRE.ReplaceAllString(body[:end], "")
 }
 
 func TestPiStreamEventParse(t *testing.T) {

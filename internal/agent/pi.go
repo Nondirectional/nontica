@@ -24,6 +24,11 @@ import (
 //
 // The MVP fixes RPC mode: task steering and abort need the bidirectional
 // protocol, and agent_settled gives an unambiguous terminal boundary.
+//
+// 采集粒度（12-09-run-load-more-count）：thinking_delta 经 pi_thinking.go 按行缓冲后
+// 逐行转发（一行一条 Message，行内容含结尾 \n；thinking_end / turn_start / 流末
+// flush 残余）；text 仍逐 delta 直发——text 是最终回复，打字机效果依赖逐 delta
+// 的粒度，不能缓冲。
 type piBackend struct{}
 
 const (
@@ -419,6 +424,9 @@ func (b *piBackend) Execute(ctx context.Context, prompt string, opts ExecOptions
 
 		scanner := newAgentStreamScanner(stdout)
 		var textBuffer strings.Builder
+		// thinking 的按行缓冲（pi_thinking.go）：攒满一整行（含结尾 \n）才发一条
+		// Message，把「每 delta 一行」的 DB 行数降一个数量级。
+		var thinkingBuffer strings.Builder
 
 		for scanner.Scan() {
 			line := strings.TrimSpace(scanner.Text())
@@ -480,6 +488,13 @@ func (b *piBackend) Execute(ctx context.Context, prompt string, opts ExecOptions
 				}
 
 			case "turn_start":
+				// 先 flush 上一轮未闭合的 thinking 行，再做重置：flush 会把残余作为
+				// Message 发出，若放在 Reset 之后，上一轮最后一行没等到 \n 的思考就
+				// 被直接清掉、不会出现在转录里。（text 的 Reset 直接丢弃残余是既有
+				// 行为——最终回复只保留最后一轮——保持不动。）
+				for _, line := range flushPiThinkingLines(&thinkingBuffer) {
+					trySend(msgCh, Message{Type: MessageThinking, Content: line})
+				}
 				// Retain only the final turn's text: the last assistant turn is
 				// the task's answer, earlier turns are intermediate work.
 				output.Reset()
@@ -496,8 +511,20 @@ func (b *piBackend) Execute(ctx context.Context, prompt string, opts ExecOptions
 						trySend(msgCh, Message{Type: MessageText, Content: d})
 					}
 				case "thinking_delta":
+					// 按行缓冲：drainPiThinkingLines 攒满一整行才返回并发送，残余留在
+					// thinkingBuffer 等下一个 delta（12-09，替代此前的逐 delta 直发）。
 					if d := evt.AssistantMessageEvent.Delta; d != "" {
-						trySend(msgCh, Message{Type: MessageThinking, Content: d})
+						for _, line := range drainPiThinkingLines(&thinkingBuffer, d) {
+							trySend(msgCh, Message{Type: MessageThinking, Content: line})
+						}
+					}
+				case "thinking_end":
+					// 一个思考块结束，把没等到 \n 的最后一行补发出去。pi 的 thinking_end
+					// 事件还带权威完整 content，但这里刻意不读它、也不给
+					// piAssistantMessageEvent 加字段：task_message 是 append-only，无法用
+					// 它覆盖已入库的行，只把它当 flush 信号（见 pi_thinking.go 文件头，D2）。
+					for _, line := range flushPiThinkingLines(&thinkingBuffer) {
+						trySend(msgCh, Message{Type: MessageThinking, Content: line})
 					}
 				}
 
@@ -621,6 +648,11 @@ func (b *piBackend) Execute(ctx context.Context, prompt string, opts ExecOptions
 		if d := flushPiTextBuffer(&textBuffer); d != "" {
 			output.WriteString(d)
 			trySend(msgCh, Message{Type: MessageText, Content: d})
+		}
+		// 流末兜底：pi 可能不发 thinking_end（agent_end / error 结束流），把仍留在
+		// 缓冲里的未闭合思考行补发，保证转录无损。
+		for _, line := range flushPiThinkingLines(&thinkingBuffer) {
+			trySend(msgCh, Message{Type: MessageThinking, Content: line})
 		}
 
 		// Do not reap the root before the cancellation owner releases its numeric
