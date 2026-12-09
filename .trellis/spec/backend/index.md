@@ -23,6 +23,7 @@
 
 - [ ] `go build ./... && go vet ./... && golangci-lint run ./...` → 0 issues
 - [ ] `DATABASE_URL=… go test -race -count=1 ./...` → all green (DB tests skip without the env)
+- [ ] **Green must mean the DB tests RAN.** `newTestPool` `t.Skip`s when `TEST_DATABASE_URL` / `DATABASE_URL` cannot connect and the package still reports `ok` — a wrong port or another project's Postgres on 5433 produces a fully green run with zero handler tests executed (12-08: the pre-task "baseline" was exactly that). Before trusting a green `./internal/handler/`, run one DB test with `-v` and confirm it is `--- PASS`, not `--- SKIP`, or `rg -c '^--- SKIP'` is 0. With `-p 1` the cross-package `TestClaimTasksForRuntimes_Concurrent` advisory-lock race does not fire; a single failure of that test under default parallelism is not a regression signal on its own
 - [ ] Daemon API changes keep terminal reports idempotent (200 on already-terminal rows)
 - [ ] Any new retry path checks `cancel_requested_at IS NULL`
 - [ ] New task/runtime/agent mutation broadcasts the matching `ui:*` frame **after** commit; sweeper paths go through `NotifyTasksChanged` / `NotifyRuntimesChanged`
