@@ -1559,3 +1559,25 @@ nontica_api 新增 create_agent / list_agents / update_agent / delete_agent / ge
 ### Status
 
 [OK] **Completed**
+
+
+## Session 39: 执行过程块化布局 + thinking 尾行摘要（12-09-activity-rollup-thinking-tail）
+<!-- trellis-session: v=2 fp=79a38d426965572d -->
+
+**Date**: 2026-12-09
+**Task**: 执行过程块化布局 + thinking 尾行摘要（12-09-activity-rollup-thinking-tail）
+**Branch**: `main`
+
+### Summary
+
+对话/issue transcript 的执行过程优化：thinking 折叠行改为显示最后一个非空行（thinkingSummary），流式时跟到最新一行；中间文本不再进执行过程列表，改为按时间顺序渲染为独立 Markdown 块。round-layout.ts 的 RoundSegment 改为有序块列表 blocks:(ActivityBlock|TextBlock)[]，Activity 联合移除 text，activities/result/resultRange 保留为派生字段；status 丢弃与 tool_group 分组改为按 activity 块做，丢弃后剪除空块；光标只落在最后一轮的 final 文本块，中间文本与最终回复同样式（D3）。MessageStream 抽出 AssistantBlock 按 blocks.map 渲染，ConversationView 直播轮 nodeKey 改以 blocks.length 计。纯渲染层，不改 store/协议/daemon/DB。tsc 0 错误，vitest 710 用例通过（+6）。reviewer 探针逐帧验证流式 key 稳定性。规范：重写 component-guidelines.md「Message stream」节。真机点验未做（无 display）：需在 Electron 里确认多段文本顺序、Markdown 渲染与光标位置。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `b07487b` | feat(desktop): 执行过程块化布局，thinking 摘要显示最新行 |
+
+### Status
+
+[OK] **Completed**

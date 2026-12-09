@@ -8,8 +8,8 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-1.md`
-- **Total Sessions**: 38
-- **Last Active**: 2026-12-06
+- **Total Sessions**: 39
+- **Last Active**: 2026-12-09
 <!-- @@@/auto:current-status -->
 
 ---
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-1.md` | ~1561 | Active |
+| `journal-1.md` | ~1583 | Active |
 <!-- @@@/auto:active-documents -->
 
 ---
@@ -29,6 +29,7 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 39 | 2026-12-09 | 执行过程块化布局 + thinking 尾行摘要（12-09-activity-rollup-thinking-tail） | `b07487b` | `main` |
 | 38 | 2026-12-06 | fix(desktop): 已归档对话 Tab 按 conversation 帧重拉 | `c909dbb` | `main` |
 | 37 | 2026-12-06 | 桌面端一体化标题栏：titleBarStyle hidden + Window Controls Overlay | `c680e93`, `187d420` | `main` |
 | 36 | 2026-12-05 | nontica_api 扩展：agent / task / issue 管理 actions（4 → 11 action） | `387beb2`, `6f41def`, `e527168`, `5466a03` | `main` |
