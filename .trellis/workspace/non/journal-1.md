@@ -1626,3 +1626,48 @@ nontica_api 新增 create_agent / list_agents / update_agent / delete_agent / ge
 ### Status
 
 [OK] **Completed**
+
+
+## Session 42: Agent 绑定到项目（工作区 Agent 除外）：收尾——五段提交 + 归档
+<!-- trellis-session: v=2 fp=4ed5b7e97bfc023a -->
+
+**Date**: 2026-12-10
+**Task**: Agent 绑定到项目（工作区 Agent 除外）：收尾——五段提交 + 归档
+**Branch**: `main`
+
+### Summary
+
+收尾 12-08-agent-project-binding：按依赖顺序拆成 5 个提交（db 迁移 017 + sqlc / handler API + 对话自动带出 + 删项目重播 / nontica_api + CLI / desktop / README + spec）。提交前重跑全量质量门：go build/vet/gofmt 空、go test ./... -p 1 全绿、handler -v 98 PASS / 0 SKIP（真库 5433 已到 017，避开 newTestPool 连不上即 Skip 的假绿陷阱）、golangci-lint 13 条 = HEAD 基线增量 0、tsc 0、vitest 736 通过、make sqlc 重跑无额外 diff。评审 PASS-with-nits，N1–N9 已处置，AC1–AC15 全勾。归档时 task.py 因 branch==base_branch==main 拒绝，按仓库惯例（近 5 个任务同样直接在 main 上完成）加 --skip-branch-validation；脚本自动提交失败（任务目录从未被 git 跟踪，git add 旧路径不匹配），文件已 staged，按同格式手动补 chore(task): archive 提交。desktop/electron.vite.config.ts（固定 5173 端口）仍是用户本地预存改动，第 6 次确认不属于本任务、未纳入提交。
+
+### Main Changes
+
+- feat(db) 8b9e051：迁移 017 agent.project_id（SET NULL）+ idx_agent_project；UpdateAgent 三态用 CASE + unset_project；ListAgentsByProject / GetProjectInWorkspace；sqlc 生成物同步
+- feat(api) 5149da0：POST/PATCH agents 的 project_id（四条 400 文案）；updateAgentParams 的 "" 分支不再中途 return（原会吞掉 {runtime_id:"",project_id:""} 的解绑）；CreateConversation 按 agent 带出项目、不一致 400 在事务内；DeleteProject 删前读、提交后重播 agent 再发 project_deleted
+- feat(tools) ac030cc：nontica_api create/update_agent 的 project_id、list_agents 标注项目、工作区简报不再写「当前项目」；CLI agent create/update --project、list PROJECT 列、conversation create 输出自动带出提示
+- feat(desktop) d805386：Agent 类型带 project_id；AgentDialog 所属项目 Select（NO_PROJECT 哨兵、diff-only PATCH、Nino 禁用）；AgentsPage 项目列；NewConversationDialog 自动带出 + manualProjectId 恢复用户手选
+- docs 31c340c：README API 表 / CLI / 工具说明；spec 四处（database: params builder 不得中途 return；quality: Agent ⇄ project binding 一节；index: 绿必须意味着 DB 测试真的跑了；frontend: 绑定的 UI 契约）
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `8b9e051` | feat(db): agent 绑定项目迁移 017 与 sqlc 查询 |
+| `5149da0` | feat(api): agent project_id 与对话创建按 agent 带出项目 |
+| `ac030cc` | feat(tools): nontica_api 与 CLI 支持 agent 的 project_id |
+| `d805386` | feat(desktop): Agent 所属项目与新建对话按 agent 带出项目 |
+| `31c340c` | docs: README 与 spec 记录 agent 项目绑定 |
+
+### Testing
+
+- [OK] go test ./... -count=1 -p 1 全绿；internal/handler -v 98 PASS / 0 SKIP（DATABASE_URL 指向 localhost:5433 真库）
+- [OK] golangci-lint 13 条与 HEAD 基线逐文件一致（增量 0）；tsc --noEmit 0；vitest 54 文件 736 passed / 7 skipped
+- [OK] make sqlc 重跑无额外 diff；真库 schema_migrations 到 017+，agent.project_id 列与 SET NULL FK 存在
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- desktop/electron.vite.config.ts 的 strictPort 5173 仍是任务外本地改动，留待用户自行决定
+- 12-09-agents-master-detail（planning）依赖本任务的 AgentDialog 项目 Select，规划时以其为基线
