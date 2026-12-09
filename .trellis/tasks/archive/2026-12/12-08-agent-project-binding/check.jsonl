@@ -1,0 +1,9 @@
+{"file": ".trellis/spec/backend/database-guidelines.md", "reason": "验证点：017 迁移 up/down 可往返且 down 先删索引再删列；UpdateAgent 的 project_id 三态是否真的写成 CASE + unset_project（'' 被 COALESCE 吞掉是历史 bug，检查测试是否断言列值而非仅 200）；生成物与 queries 一致（make sqlc 无 diff）"}
+{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "验证点：§Workspace scoping——所有新读路径用 …InWorkspace 查询、跨 workspace id 不泄露存在性；每个 mutation 的 ui:* 广播在 DB 成功之后（DeleteProject 的 agent 重播必须在 COMMIT 之后、且在 ui:project_deleted 之前）；§Static extension assets §Tests Required——nontica_api 改动要有 node harness 用例且 forbidden-key 白名单（runtime_id / skills / mcp）不回归；§Testing rules：无 Postgres 时 skip 而非 fail、-race"}
+{"file": ".trellis/spec/backend/error-handling.md", "reason": "验证点：新增 400/404/500 的文案与既有 runtime_id 路径形状一致，客户端 faults 不写成 500"}
+{"file": ".trellis/spec/frontend/component-guidelines.md", "reason": "验证点：AgentDialog 的 diff-only PATCH（未改动不发 project_id、'' 表示解绑）、Nino 字段禁用 + hint、Select 的 '' 哨兵映射；NewConversationDialog 自动带出后切回 Nino 必须恢复用户原选择；UI 文案简体中文"}
+{"file": ".trellis/spec/frontend/state-management.md", "reason": "验证点：无乐观写——Agents 页 / 对话列表的更新只来自 ui:agent / ui:conversation 帧；组件内没有把 store 的 agents / projects 复制进 useState 作为唯一真相（派生用 useMemo）"}
+{"file": ".trellis/spec/frontend/type-safety.md", "reason": "验证点：protocol.ts 与 Go agentResponse 的 json tag 对齐（project_id,omitempty ↔ project_id?: string | null）；无 any / 非空断言；import type"}
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "§Toolchain（pnpm -C desktop exec tsc --noEmit / test）与 §Testing rules / §Review-derived rules：vitest + jsdom、testing-library 查询方式（getByLabelText(/^名称/)）、真实 store 的组件测试写法"}
+{"file": ".trellis/spec/frontend/index.md", "reason": "§Quality Check gate：tsc --noEmit 0 errors、pnpm -C desktop test 全绿、跨层契约（Go json tag ↔ protocol.ts）同一提交更新"}
+{"file": ".trellis/spec/backend/index.md", "reason": "§Quality Check：go build / vet / lint / test ./... 全绿；README 的 API 表与实际行为一致"}
