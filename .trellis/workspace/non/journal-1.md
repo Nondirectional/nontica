@@ -1603,3 +1603,26 @@ nontica_api 新增 create_agent / list_agents / update_agent / delete_agent / ge
 ### Status
 
 [OK] **Completed**
+
+
+## Session 41: run 转录加载更多计数失真：thinking 按行缓冲 + 按轮切窗
+<!-- trellis-session: v=2 fp=145916011f061643 -->
+
+**Date**: 2026-12-10
+**Task**: run 转录加载更多计数失真：thinking 按行缓冲 + 按轮切窗
+**Branch**: `main`
+
+### Summary
+
+修复 RunBlock 转录「加载更多（前 N 条）」N 动辄数千：根因是 thinking_delta 逐 delta 落一行 task_message，而渲染层只合并成一两个执行过程块。A 层 internal/agent/pi_thinking.go 按行缓冲（每行含结尾 \n，8 KiB UTF-8 安全强制切发，thinking_end/turn_start/流末 flush，thinking_end.content 刻意不对账），pi.go 五处接线，text 路径零改动；B 层 round-window.ts 让 MessageStream 窗口从 500 行改为 50 轮、切在轮边界，文案改「加载更早的 N 轮」，兼容历史碎片。首次用 git worktree 隔离并行任务（主工作区有 12-08 的 43 个脏文件），两个 worker 并行实施，reviewer 变异测试发现源码 guard 被分支注释绕过——重写为剥注释 + piDirectSend + 同缩进闭合括号切分，三种变异实证全抓；补 piThinkingCut 非法 UTF-8 死循环防御。门禁：go test -race 189 通过、tsc 0、vitest 54 文件/721 通过。spec 三处同步（backend Message kinds + Thinking 粒度 code-spec；frontend E1 + Long histories）。AC11 真机清单待用户验证。坑：worktree 里 pnpm exec 因外链 node_modules 触发 deps 校验失败，改走 ./node_modules/.bin；@non/ui codeload tarball 与 lockfile sha512 不符，未动 integrity。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `e8be08f` | feat(agent): thinking 按行缓冲入库 |
+| `eaa153f` | fix(desktop): run 转录「加载更多」按轮计数 |
+
+### Status
+
+[OK] **Completed**

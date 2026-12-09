@@ -8,7 +8,7 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-1.md`
-- **Total Sessions**: 40
+- **Total Sessions**: 41
 - **Last Active**: 2026-12-10
 <!-- @@@/auto:current-status -->
 
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-1.md` | ~1605 | Active |
+| `journal-1.md` | ~1628 | Active |
 <!-- @@@/auto:active-documents -->
 
 ---
@@ -29,6 +29,7 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 41 | 2026-12-10 | run 转录加载更多计数失真：thinking 按行缓冲 + 按轮切窗 | `e8be08f`, `eaa153f` | `main` |
 | 40 | 2026-12-10 | 发布地基：git tag 版本注入 + 三端兼容闸门（12-09-release-version-foundation） | `5254221` | `main` |
 | 39 | 2026-12-09 | 执行过程块化布局 + thinking 尾行摘要（12-09-activity-rollup-thinking-tail） | `b07487b` | `main` |
 | 38 | 2026-12-06 | fix(desktop): 已归档对话 Tab 按 conversation 帧重拉 | `c909dbb` | `main` |
