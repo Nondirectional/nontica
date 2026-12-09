@@ -507,6 +507,9 @@ type agentView struct {
 	MCPInheritPi        bool             `json:"mcp_inherit_pi"`
 	ExtensionsInheritPi bool             `json:"extensions_inherit_pi"`
 	FollowupSuggestions bool             `json:"followup_suggestions"`
+	// ProjectID is the project the agent is bound to (12-08 agent 绑定项目)；
+	// nil = 工作区级 agent，不绑定任何项目。
+	ProjectID *string `json:"project_id"`
 }
 
 func truncate(s string, limit int) string {

@@ -111,6 +111,10 @@ type agentUpdateFlags struct {
 	extensionsInheritPiDisabled bool
 	followupSuggestions         bool
 	followupSuggestionsDisabled bool
+	// project 按原样保存在 body 里：--project "" 是真实的解绑值，非空值
+	// 由 RunE 在解析出项目 id 后覆盖（buildAgentUpdateBody 保持纯函数，
+	// 不做任何解析）。
+	project string
 }
 
 // buildAgentUpdateBody maps changed CLI flags onto the PATCH request body:
@@ -130,6 +134,12 @@ func buildAgentUpdateBody(flags *pflag.FlagSet, f agentUpdateFlags) (map[string]
 	}
 	if flags.Changed("runtime") {
 		body["runtime_id"] = f.runtimeID
+	}
+	// --project 的 "" 是真实值（解绑）：只要用户显式传了 flag 就进 body；
+	// 非 id 值由 RunE 解析后覆盖。不在这里解析 workspace / 项目，保持本函数
+	// 纯函数可测。
+	if flags.Changed("project") {
+		body["project_id"] = f.project
 	}
 	if flags.Changed("max-concurrent") {
 		body["max_concurrent_tasks"] = f.maxConcurrent
@@ -198,14 +208,26 @@ func newAgentUpdateCmd() *cobra.Command {
 		Short: "Update an agent configuration",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			client := newAPIClient(cmd)
+			// workspace 先解析：--project 是项目引用（id / 名称 / 路径），
+			// 要在正确的 workspace 里解析；两者本无数据依赖，但解析项目
+			// 需要 ws，所以提到 body 构造之前。
+			ws, err := resolveWorkspaceRef(cmd.Context(), client, workspaceRefFromCmd(cmd))
+			if err != nil {
+				return err
+			}
 			body, err := buildAgentUpdateBody(cmd.Flags(), flags)
 			if err != nil {
 				return err
 			}
-			client := newAPIClient(cmd)
-			ws, err := resolveWorkspaceRef(cmd.Context(), client, workspaceRefFromCmd(cmd))
-			if err != nil {
-				return err
+			// --project <id|name|root_path>：解析出项目 id 后覆盖 body 里的
+			// 原始引用；--project ""（解绑）不解析，保留空串。
+			if cmd.Flags().Changed("project") && flags.project != "" {
+				project, resolveErr := resolveProjectRef(cmd.Context(), client, ws, flags.project)
+				if resolveErr != nil {
+					return resolveErr
+				}
+				body["project_id"] = project.ID
 			}
 			var agent agentView
 			if err := client.patch(cmd.Context(), wsBase(ws.ID)+"/agents/"+args[0], body, &agent); err != nil {
@@ -219,6 +241,7 @@ func newAgentUpdateCmd() *cobra.Command {
 	cmd.Flags().StringVar(&flags.model, "model", "", "default model")
 	cmd.Flags().StringVar(&flags.thinking, "thinking", "", "default thinking level")
 	cmd.Flags().StringVar(&flags.runtimeID, "runtime", "", "pin to a runtime id (\"\" unbinds)")
+	cmd.Flags().StringVar(&flags.project, "project", "", "bind to a project id, name or root_path (\"\" unbinds)")
 	cmd.Flags().Int32Var(&flags.maxConcurrent, "max-concurrent", 0, "max concurrent tasks")
 	cmd.Flags().StringVar(&flags.instruction, "instruction", "", "agent instruction (\"\" clears it)")
 	cmd.Flags().StringVar(&flags.instructionFile, "instruction-file", "", "read the instruction from a file")
@@ -248,6 +271,7 @@ func newAgentCreateCmd() *cobra.Command {
 	var mcpInheritPi bool
 	var extensionsInheritPi bool
 	var followupSuggestions bool
+	var projectRef string
 
 	cmd := &cobra.Command{
 		Use:   "create <name>",
@@ -297,11 +321,25 @@ func newAgentCreateCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			// --project <id|name|root_path>：绑定到指定项目；不带 flag = 不绑定
+			// （键不进 body）。项目解析需要 workspace，放在它之后。
+			if projectRef != "" {
+				project, resolveErr := resolveProjectRef(cmd.Context(), client, ws, projectRef)
+				if resolveErr != nil {
+					return resolveErr
+				}
+				body["project_id"] = project.ID
+			}
 			var agent agentView
 			if err := client.post(cmd.Context(), wsBase(ws.ID)+"/agents", body, &agent); err != nil {
 				return err
 			}
-			fmt.Printf("agent %s created (%s)\n", agent.Name, agent.ID)
+			// 绑定结果以服务端返回为准（响应的 project_id 反映真实落库值）。
+			if agent.ProjectID != nil && *agent.ProjectID != "" {
+				fmt.Printf("agent %s created (%s) (project %s)\n", agent.Name, agent.ID, *agent.ProjectID)
+			} else {
+				fmt.Printf("agent %s created (%s)\n", agent.Name, agent.ID)
+			}
 			return nil
 		},
 	}
@@ -317,6 +355,7 @@ func newAgentCreateCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&mcpInheritPi, "mcp-inherit-pi", false, "let pi load the runtime user's ~/.pi/agent/mcp.json instead of --no-mcp (off by default)")
 	cmd.Flags().BoolVar(&extensionsInheritPi, "extensions-inherit-pi", false, "let pi load the runtime user's extensions/hooks instead of --no-extensions (off by default)")
 	cmd.Flags().BoolVar(&followupSuggestions, "followup-suggestions", false, "generate follow-up question suggestions after each completed chat turn (off by default)")
+	cmd.Flags().StringVar(&projectRef, "project", "", "bind to a project id, name or root_path (omit for a workspace-level agent)")
 	return cmd
 }
 
@@ -341,11 +380,28 @@ func newAgentListCmd() *cobra.Command {
 				fmt.Println("no agents")
 				return nil
 			}
-			fmt.Printf("%-36s %-16s %-5s %-8s %-8s %-12s %-4s %-3s %-4s %-8s %-8s %s\n", "ID", "NAME", "KEY", "MODEL", "THINK", "RUNTIME", "INSTR", "SK", "MCP", "EXT", "FOLLOWUP", "MAX")
+			// 项目名建一次 id → name Map：绑定项目的 agent 显示项目名，
+			// 请求失败不致命（该列退化为短 id）。
+			projectNames := map[string]string{}
+			if projects, err := listProjects(cmd.Context(), client, ws.ID); err == nil {
+				for _, p := range projects {
+					projectNames[p.ID] = p.Name
+				}
+			}
+			fmt.Printf("%-36s %-16s %-16s %-5s %-8s %-8s %-12s %-4s %-3s %-8s %-8s %-9s %s\n", "ID", "NAME", "PROJECT", "KEY", "MODEL", "THINK", "RUNTIME", "INSTR", "SK", "MCP", "EXT", "FOLLOWUP", "MAX")
 			for _, agent := range out.Agents {
 				// KEY is the identity of a server-owned agent; "-" for user agents.
-				fmt.Printf("%-36s %-16s %-5s %-8s %-8s %-12s %-4s %-3d %-8s %-4s %-4s %d\n",
-					agent.ID, agent.Name, valueOr(&agent.SystemKey, "-"), valueOr(agent.Model, "-"), valueOr(agent.ThinkingLevel, "-"),
+				// PROJECT：绑定项目的显示项目名（查不到时用短 id），未绑定 "-"。
+				project := "-"
+				if agent.ProjectID != nil && *agent.ProjectID != "" {
+					if name, ok := projectNames[*agent.ProjectID]; ok && name != "" {
+						project = name
+					} else {
+						project = shortID(agent.ProjectID)
+					}
+				}
+				fmt.Printf("%-36s %-16s %-16s %-5s %-8s %-8s %-12s %-4s %-3d %-8s %-4s %-4s %d\n",
+					agent.ID, agent.Name, project, valueOr(&agent.SystemKey, "-"), valueOr(agent.Model, "-"), valueOr(agent.ThinkingLevel, "-"),
 					shortID(agent.RuntimeID), instructionMark(agent.Instruction), len(agent.Skills), mcpMark(agent), extensionsMark(agent), followupMark(agent), agent.MaxConcurrentTasks)
 			}
 			return nil

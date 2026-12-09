@@ -236,6 +236,10 @@ function agentBodyFromInput(action, input) {
 	const body = {};
 	if (input.name !== undefined && input.name !== null) body.name = String(input.name);
 	if (input.model !== undefined && input.model !== null) body.model = String(input.model);
+	// project_id 的 '' 是真实值（update_agent 用来解绑），必须原样进 body——
+	// 不能像 name 那样经 `|| ''` 之类的空值过滤，否则解绑语义丢失。null /
+	// undefined = 没传，不进 body，服务端保持现值。
+	if (input.project_id !== undefined && input.project_id !== null) body.project_id = String(input.project_id);
 	if (input.thinking_level !== undefined && input.thinking_level !== null) body.thinking_level = String(input.thinking_level);
 	if (input.instruction !== undefined && input.instruction !== null) body.instruction = String(input.instruction);
 	if (input.max_concurrent_tasks !== undefined && input.max_concurrent_tasks !== null) body.max_concurrent_tasks = Number(input.max_concurrent_tasks);
@@ -258,11 +262,51 @@ async function createAgent(input) {
 		throw new Error('name is required');
 	}
 	const body = agentBodyFromInput('create_agent', input);
+	// 绑定哪个项目：显式 project_id 优先；缺省继承当前对话所在项目（工作区
+	// 对话的 projectId 是空串 = 不绑定）。存在性 / 归属校验在服务端，工具侧
+	// 不预检。放在 agentBodyFromInput 之后写入，保证覆盖显式传入的未 trim 值。
+	const requested = String(input.project_id || '').trim();
+	const bound = requested !== '' ? requested : projectId;
+	if (bound !== '') {
+		body.project_id = bound;
+	} else {
+		// create 的请求体是完整指定（不是 PATCH）：不绑定就删除键，让白名单
+		// helper 放进来的显式 '' 不出现在请求里（服务端两者语义相同，都是
+		// 不绑定，这里只是让请求自解释）。
+		delete body.project_id;
+	}
 	const agent = await callServer('/api/workspaces/' + workspaceId + '/agents', {
 		method: 'POST',
 		body: JSON.stringify(body),
 	});
-	return 'Created agent ' + agent.id + ' — ' + agent.name + '. Adjust it with update_agent.';
+	// 响应的 project_id 反映真实绑定结果（服务端裁决），按它措辞而不是按请求。
+	return 'Created agent ' + agent.id + ' — ' + agent.name +
+		(agent.project_id ? ' (project ' + agent.project_id + ')' : ' (workspace-level)') +
+		'. Adjust it with update_agent.';
+}
+
+// fetchProjectNames 拉一次项目列表建 id → name Map，给 list_agents 标注所属
+// 项目用。请求失败不致命：返回空 Map，调用处退化为显示 project id。结果
+// 缓存在模块级变量里，一次 pi 会话内最多多发一次请求。
+let projectNamesCache = null;
+async function fetchProjectNames() {
+	if (projectNamesCache) {
+		return projectNamesCache;
+	}
+	const names = new Map();
+	try {
+		const res = await callServer('/api/workspaces/' + workspaceId + '/projects', { method: 'GET' });
+		const projects = Array.isArray(res && res.projects) ? res.projects : [];
+		for (const p of projects) {
+			names.set(p.id, String(p.name || ''));
+		}
+		// 只缓存成功结果：一次失败的拉取不应让本次 run 之后的 list_agents 永远
+		// 只显示 id（下一次会重试）。
+		projectNamesCache = names;
+	} catch (err) {
+		// 项目列表拉不到就只显示 id；不让标注失败拖垮 list_agents。
+	}
+	return names;
 }
 
 async function listAgents() {
@@ -274,12 +318,15 @@ async function listAgents() {
 	if (agents.length === 0) {
 		return 'No agents in this workspace.';
 	}
+	// 绑定项目的 agent 在行尾标出项目名；列表拿不到时退化为 id。
+	const names = await fetchProjectNames();
 	return agents
 		.map(function (a) {
 			return a.id + ' — ' + String(a.name || '') +
 				' — model=' + (a.model || '(default)') +
 				' thinking=' + (a.thinking_level || '(default)') +
 				' max=' + a.max_concurrent_tasks +
+				(a.project_id ? ' — project ' + (names.get(a.project_id) || a.project_id) : '') +
 				(a.system_key ? ' (workspace agent)' : '') +
 				(a.id === agentId ? ' (current)' : '');
 		})
@@ -296,7 +343,7 @@ async function updateAgent(input) {
 	}
 	const body = agentBodyFromInput('update_agent', input);
 	if (Object.keys(body).length === 0) {
-		throw new Error('nothing to update: pass name, model, thinking_level, instruction, max_concurrent_tasks or followup_suggestions');
+		throw new Error('nothing to update: pass name, model, thinking_level, instruction, max_concurrent_tasks, followup_suggestions or project_id');
 	}
 	await callServer('/api/workspaces/' + workspaceId + '/agents/' + id, {
 		method: 'PATCH',
@@ -311,6 +358,7 @@ async function updateAgent(input) {
 	if (body.instruction !== undefined) text += body.instruction === '' ? '; instruction cleared' : '; instruction updated';
 	if (body.max_concurrent_tasks !== undefined) text += '; max_concurrent_tasks=' + body.max_concurrent_tasks;
 	if (body.followup_suggestions !== undefined) text += '; followup_suggestions=' + body.followup_suggestions;
+	if (body.project_id !== undefined) text += body.project_id === '' ? '; project unbound' : '; project ' + body.project_id;
 	return text + '.';
 }
 
@@ -525,6 +573,7 @@ function nonticaApiValidationError(action, input) {
 	case 'create_agent':
 		if (!hasText('name')) return 'create_agent requires: name (string)';
 		if (!isStringOrNull('model') || !isStringOrNull('thinking_level') || !isStringOrNull('instruction')) return 'create_agent: model, thinking_level and instruction must be strings';
+		if (!isStringOrNull('project_id')) return 'create_agent: project_id must be a string';
 		if (!isIntegerOrNull('max_concurrent_tasks', 1)) return 'create_agent: max_concurrent_tasks must be an integer >= 1';
 		if (!isBooleanOrNull('followup_suggestions')) return 'create_agent: followup_suggestions must be a boolean';
 		return '';
@@ -533,6 +582,7 @@ function nonticaApiValidationError(action, input) {
 	case 'update_agent':
 		if (!hasText('agent_id')) return 'update_agent requires: agent_id (string)';
 		if (!isStringOrNull('name') || !isStringOrNull('model') || !isStringOrNull('thinking_level') || !isStringOrNull('instruction')) return 'update_agent: name, model, thinking_level and instruction must be strings';
+		if (!isStringOrNull('project_id')) return 'update_agent: project_id must be a string';
 		if (!isIntegerOrNull('max_concurrent_tasks', 1)) return 'update_agent: max_concurrent_tasks must be an integer >= 1';
 		if (!isBooleanOrNull('followup_suggestions')) return 'update_agent: followup_suggestions must be a boolean';
 		return '';
@@ -561,7 +611,7 @@ pi.registerTool({
 	name: 'nontica_api',
 	label: 'Nontica API',
 	description:
-		'Run one nontica workspace management operation; action picks which. create_project (register a project — needs name (string) and root_path (string), optional instruction (string); the directory may not exist yet, and this conversation does NOT switch to the new project), list_projects (read-only — list every project in this workspace as "id — name — root_path", the current one marked; call it first to find ids), update_project (change a project — needs project_id (string), optional name / root_path / instruction (string); only the fields passed change, an empty instruction clears it), delete_project (permanently delete a project with EVERY task, issue, conversation and transcript under it — needs project_id (string); cannot be undone, confirm with the user first). create_agent (register a new agent in this workspace — needs name (string), optional model / thinking_level / instruction (string), max_concurrent_tasks (integer), followup_suggestions (boolean); the new agent is not bound to a runtime, so it may run on any online runtime; runtime binding, skills and MCP servers are NOT settable here), list_agents (read-only — list every agent as "id — name — model=… thinking=… max=…", the current one marked), update_agent (change an agent — needs agent_id (string), optional name / model / thinking_level / instruction / max_concurrent_tasks / followup_suggestions; only the fields passed change, an empty model / thinking_level / instruction clears it), delete_agent (permanently delete an agent — needs agent_id (string); the server refuses while it has active tasks or unarchived conversations; cannot be undone, confirm with the user first), list_issues (read-only — list issues, by default only those of the current project, optionally filtered by status (open / in_progress / in_review / done / cancelled); pass project_id to pick another project), update_issue (change an issue — needs issue_id (string), optional title / description / status / default_agent_id / auto_run (boolean); only the fields passed change; auto_run turns idle auto-run on or off for that issue; the server rejects status moves it does not allow), get_task (read-only — fetch one run by task_id, the id nontica_run_issue returns; terminal runs include their final output, long output is truncated).',
+		'Run one nontica workspace management operation; action picks which. create_project (register a project — needs name (string) and root_path (string), optional instruction (string); the directory may not exist yet, and this conversation does NOT switch to the new project), list_projects (read-only — list every project in this workspace as "id — name — root_path", the current one marked; call it first to find ids), update_project (change a project — needs project_id (string), optional name / root_path / instruction (string); only the fields passed change, an empty instruction clears it), delete_project (permanently delete a project with EVERY task, issue, conversation and transcript under it — needs project_id (string); cannot be undone, confirm with the user first). create_agent (register a new agent in this workspace — needs name (string), optional model / thinking_level / instruction (string), max_concurrent_tasks (integer), followup_suggestions (boolean), project_id (string) to bind it to a project (defaults to the current conversation\'s project; a workspace-level conversation leaves it unbound); the new agent is not bound to a runtime, so it may run on any online runtime; runtime binding, skills and MCP servers are NOT settable here), list_agents (read-only — list every agent as "id — name — model=… thinking=… max=…", bound agents annotated with "— project <name>", the current one marked), update_agent (change an agent — needs agent_id (string), optional name / model / thinking_level / instruction / max_concurrent_tasks / followup_suggestions / project_id; only the fields passed change, an empty model / thinking_level / instruction clears it and an empty project_id unbinds the agent from its project), delete_agent (permanently delete an agent — needs agent_id (string); the server refuses while it has active tasks or unarchived conversations; cannot be undone, confirm with the user first), list_issues (read-only — list issues, by default only those of the current project, optionally filtered by status (open / in_progress / in_review / done / cancelled); pass project_id to pick another project), update_issue (change an issue — needs issue_id (string), optional title / description / status / default_agent_id / auto_run (boolean); only the fields passed change; auto_run turns idle auto-run on or off for that issue; the server rejects status moves it does not allow), get_task (read-only — fetch one run by task_id, the id nontica_run_issue returns; terminal runs include their final output, long output is truncated).',
 	parameters: {
 		type: 'object',
 		properties: {
@@ -569,7 +619,7 @@ pi.registerTool({
 			name: { type: 'string', description: 'create_project / update_project: project name. create_agent / update_agent: agent name.' },
 			root_path: { type: 'string', description: 'create_project / update_project: absolute path of the project directory on this machine.' },
 			instruction: { type: 'string', description: 'create_project / update_project: project instruction appended after the agent instruction on every task; an empty string clears it on update. create_agent / update_agent: agent instruction; an empty string on update clears it.' },
-			project_id: { type: 'string', description: 'update_project / delete_project: project id (UUID) from a list_projects call. list_issues: only issues of this project (defaults to the current project).' },
+			project_id: { type: 'string', description: 'update_project / delete_project: project id (UUID) from a list_projects call. list_issues: only issues of this project (defaults to the current project). create_agent: bind the new agent to this project (defaults to the current conversation\'s project; a workspace-level conversation leaves it unbound). update_agent: rebind to this project id; an empty string unbinds.' },
 			agent_id: { type: 'string', description: 'update_agent / delete_agent: agent id (UUID) from a list_agents call.' },
 			task_id: { type: 'string', description: 'get_task: task id (UUID), e.g. the run id returned by nontica_run_issue.' },
 			issue_id: { type: 'string', description: 'update_issue: issue id (UUID) from a list_issues call.' },

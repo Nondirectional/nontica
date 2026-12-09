@@ -37,7 +37,14 @@ func (f *fakeConversationAPI) handler() http.Handler {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
 		case strings.HasSuffix(r.URL.Path, "/conversations") && r.Method == http.MethodPost:
-			_, _ = w.Write([]byte(`{"id":"c1","workspace_id":"ws1","project_id":"p1","agent_id":"a1","title":"","archived":false,"created_at":"2026-11-30T01:00:00Z","updated_at":"2026-11-30T01:00:00Z"}`))
+			// 服务端语义的简化模拟：响应的 project_id 回显请求里的；请求没给
+			// 时为 null（工作区对话）—— agent 自动带出由下方 auto-bound 用例
+			// 单独模拟。
+			if pid := f.bodies[len(f.bodies)-1]["project_id"]; pid != nil {
+				_, _ = w.Write([]byte(`{"id":"c1","workspace_id":"ws1","project_id":"` + pid.(string) + `","agent_id":"a1","title":"","archived":false,"created_at":"2026-11-30T01:00:00Z","updated_at":"2026-11-30T01:00:00Z"}`))
+			} else {
+				_, _ = w.Write([]byte(`{"id":"c1","workspace_id":"ws1","project_id":null,"agent_id":"a1","title":"","archived":false,"created_at":"2026-11-30T01:00:00Z","updated_at":"2026-11-30T01:00:00Z"}`))
+			}
 		case strings.HasSuffix(r.URL.Path, "/conversations"):
 			_, _ = w.Write([]byte(`{"conversations":[{"id":"c1","workspace_id":"ws1","project_id":"p1","agent_id":"a1","title":"计划","archived":false,"created_at":"2026-11-30T01:00:00Z","updated_at":"2026-11-30T02:00:00Z"}]}`))
 		case strings.HasSuffix(r.URL.Path, "/messages") && r.Method == http.MethodPost:
@@ -202,5 +209,45 @@ func TestConversationCreateTitleConflict(t *testing.T) {
 	}
 	if len(f.bodies) != 0 {
 		t.Fatalf("no request must be sent on a conflict, got %+v", f.bodies)
+	}
+}
+
+// TestConversationCreateAutoBoundReportsProject 钉住 12-08 的服务端推导：
+// CLI 不传 --project，但选中的 agent 绑定了项目 → 服务端自动带出，响应
+// project_id 非空，输出必须反映真实结果（不是“workspace level”）。
+func TestConversationCreateAutoBoundReportsProject(t *testing.T) {
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.URL.Path == "/api/workspaces":
+			_ = json.NewEncoder(w).Encode(map[string]any{"workspaces": []workspaceView{{ID: "ws1", Name: "solo"}}})
+		case r.URL.Path == "/api/workspaces/ws1/conversations" && r.Method == http.MethodPost:
+			// agent 绑定项目 p1，服务端自动带出。
+			_, _ = w.Write([]byte(`{"id":"c1","workspace_id":"ws1","project_id":"p1","agent_id":"a1","title":"","archived":false,"created_at":"2026-11-30T01:00:00Z","updated_at":"2026-11-30T01:00:00Z"}`))
+		case r.URL.Path == "/api/workspaces/ws1/agents":
+			_, _ = w.Write([]byte(`{"agents":[{"id":"a1","workspace_id":"ws1","name":"bound","project_id":"p1","max_concurrent_tasks":1}]}`))
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	srv := httptest.NewServer(handler)
+	t.Cleanup(srv.Close)
+	t.Setenv("NONTICA_SERVER_URL", srv.URL)
+	root := &cobra.Command{Use: "nontica", SilenceUsage: true, SilenceErrors: true}
+	root.PersistentFlags().String("server", defaultServerURL(), "nontica server URL")
+	root.PersistentFlags().String("token", "", "daemon bearer token")
+	root.PersistentFlags().String("workspace", "", "workspace id or name")
+	root.AddCommand(newConversationCmd())
+	root.SetOut(io.Discard)
+	root.SetErr(io.Discard)
+	root.SetArgs([]string{"conversation", "create", "--agent", "bound"})
+	restore := captureStdout(t)
+	err := root.ExecuteContext(t.Context())
+	out := restore()
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	if !strings.Contains(out, "project auto-bound from agent") {
+		t.Fatalf("out = %q, want the auto-bound notice", out)
 	}
 }

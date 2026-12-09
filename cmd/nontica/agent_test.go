@@ -32,6 +32,7 @@ func newUpdateFlagSetForTest(t *testing.T, args ...string) (*pflag.FlagSet, agen
 	fs.BoolVar(&flags.extensionsInheritPiDisabled, "extensions-inherit-pi-disabled", false, "")
 	fs.BoolVar(&flags.followupSuggestions, "followup-suggestions", false, "")
 	fs.BoolVar(&flags.followupSuggestionsDisabled, "followup-suggestions-disabled", false, "")
+	fs.StringVar(&flags.project, "project", "", "")
 	if err := fs.Parse(args); err != nil {
 		t.Fatalf("parse flags: %v", err)
 	}
@@ -285,6 +286,42 @@ func TestBuildAgentUpdateBodyNoFieldsChanged(t *testing.T) {
 	fs, flags := newUpdateFlagSetForTest(t)
 	if _, err := buildAgentUpdateBody(fs, flags); !errors.Is(err, errNoAgentUpdateFields) {
 		t.Fatalf("err = %v, want errNoAgentUpdateFields", err)
+	}
+}
+
+// --project 的三态（12-08）：显式 "" 是真实的解绑值（键进 body）；不传
+// flag 不改所属项目（键不进 body）；只传 --project 也算指定了字段，不会
+// 误报 errNoAgentUpdateFields。解析为项目 id 由 RunE 做，不在纯函数里。
+func TestBuildAgentUpdateBodyProjectExplicitEmpty(t *testing.T) {
+	fs, flags := newUpdateFlagSetForTest(t, "--project", "")
+	body, err := buildAgentUpdateBody(fs, flags)
+	if err != nil {
+		t.Fatalf("buildAgentUpdateBody: %v", err)
+	}
+	if len(body) != 1 || body["project_id"] != "" {
+		t.Fatalf("body = %v, want {project_id: \"\"}", body)
+	}
+}
+
+func TestBuildAgentUpdateBodyProjectUnchanged(t *testing.T) {
+	fs, flags := newUpdateFlagSetForTest(t, "--model", "m")
+	body, err := buildAgentUpdateBody(fs, flags)
+	if err != nil {
+		t.Fatalf("buildAgentUpdateBody: %v", err)
+	}
+	if _, has := body["project_id"]; has {
+		t.Fatalf("body must omit project_id without --project, got %v", body)
+	}
+}
+
+func TestBuildAgentUpdateBodyProjectOnlyIsAField(t *testing.T) {
+	fs, flags := newUpdateFlagSetForTest(t, "--project", "x")
+	body, err := buildAgentUpdateBody(fs, flags)
+	if err != nil {
+		t.Fatalf("buildAgentUpdateBody: %v", err)
+	}
+	if body["project_id"] != "x" {
+		t.Fatalf("body = %v, want project_id kept as the raw ref for RunE to resolve", body)
 	}
 }
 

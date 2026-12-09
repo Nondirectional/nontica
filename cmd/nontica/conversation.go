@@ -165,6 +165,11 @@ func newConversationCreateCmd() *cobra.Command {
 			}
 			if projectRef != "" {
 				fmt.Printf("conversation %s created in project %s (agent %s)\n", c.ID, projectName, c.AgentID)
+			} else if c.ProjectID != nil && *c.ProjectID != "" {
+				// CLI 没传 --project 但服务端返回了 project_id：agent 绑定了
+				// 项目，服务端自动带出（12-08 R3.2）。以服务端返回为准，
+				// 提示用户对话其实落在项目里，而不是工作区层。
+				fmt.Printf("conversation %s created (project auto-bound from agent) (agent %s)\n", c.ID, c.AgentID)
 			} else {
 				fmt.Printf("conversation %s created at workspace level (agent %s)\n", c.ID, c.AgentID)
 			}

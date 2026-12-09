@@ -596,6 +596,8 @@ emit(runs);
 		"instruction":          "be brief",
 		"max_concurrent_tasks": float64(2),
 		"followup_suggestions": true,
+		// 无显式 project_id 时缺省继承当前 run 的项目（12-08 agent 绑定项目）。
+		"project_id": "pr-1",
 	}
 	if got := r.Calls[0].Body; !reflect.DeepEqual(got, wantBody) {
 		t.Fatalf("create_agent body = %#v, want exactly %v", got, wantBody)
@@ -629,9 +631,12 @@ emit(runs);
 		t.Fatalf("create_agent thinking_level = %+v", r)
 	}
 	// list_agents: workspace agents and the current one are marked; an unset
-	// model / thinking reads as (default) rather than an empty field.
+	// model / thinking reads as (default) rather than an empty field. The rows
+	// carry no project, so the annotation pass adds one GET .../projects after
+	// the agents list (its answer has no projects key → names fall back to ids).
 	r = runs[17]
-	if r.IsError || len(r.Calls) != 1 || r.Calls[0].Method != "GET" || r.Calls[0].URL != agentsURL {
+	if r.IsError || len(r.Calls) != 2 || r.Calls[0].Method != "GET" || r.Calls[0].URL != agentsURL ||
+		r.Calls[1].Method != "GET" || r.Calls[1].URL != "http://127.0.0.1:18080/api/workspaces/ws-1/projects" {
 		t.Fatalf("list_agents = %+v", r)
 	}
 	lines := strings.Split(r.Text, "\n")
@@ -663,6 +668,134 @@ emit(runs);
 	if r := runs[21]; r.IsError || r.Text != "Deleted agent a1." || len(r.Calls) != 1 ||
 		r.Calls[0].Method != "DELETE" || r.Calls[0].URL != agentsURL+"/a1" || r.Calls[0].Body != nil {
 		t.Fatalf("delete_agent = %+v", r)
+	}
+}
+
+// The agent↔project binding surface (12-08-agent-project-binding): create
+// defaults to the run's project (a workspace run creates unbound), an
+// explicit project_id wins, update sends ” as a real unbind value,
+// list_agents names the bound project, and a wrongly typed project_id is
+// refused with zero fetches (forbidden coercion, same rule as the other
+// typed fields).
+func TestAssetsIssueToolsNodeAgentProjectBinding(t *testing.T) {
+	const script = `
+const runs = [];
+const run = async (input) => {
+	const r = await tools.nontica_api.execute('call', input);
+	runs.push({ name: 'nontica_api', isError: r.isError, text: r.content[0].text, calls: calls.splice(0) });
+};
+const ok = (body, status) => () => new Response(JSON.stringify(body), { status: status || 200 });
+
+// No explicit project_id: the body carries the run's own project.
+globalThis.__respond = ok({ id: 'ag-new', name: 't', project_id: 'pr-1' }, 201);
+await run({ action: 'create_agent', name: 't' });
+
+// An explicit project_id overrides the default (and is trimmed).
+globalThis.__respond = ok({ id: 'ag-x', name: 't', project_id: 'X' }, 201);
+await run({ action: 'create_agent', name: 't', project_id: ' X ' });
+
+// update_agent: '' is a real value that reaches the PATCH (unbind).
+globalThis.__respond = ok({ id: 'a1', name: 't' });
+await run({ action: 'update_agent', agent_id: 'a1', project_id: '' });
+
+// list_agents: one bound row (named via one extra /projects GET) and one
+// unbound row that must not mention a project at all.
+globalThis.__respond = (url) => url.endsWith('/agents')
+	? new Response(JSON.stringify({ agents: [
+		{ id: 'a1', name: 'bound', project_id: 'p1', max_concurrent_tasks: 1 },
+		{ id: 'a2', name: 'free', max_concurrent_tasks: 1 },
+	] }), { status: 200 })
+	: new Response(JSON.stringify({ projects: [{ id: 'p1', name: 'Alpha', root_path: '/w/a' }] }), { status: 200 });
+await run({ action: 'list_agents' });
+
+// A non-string project_id is refused before the network.
+globalThis.__respond = () => { throw new Error('must not be called'); };
+await run({ action: 'update_agent', agent_id: 'a1', project_id: 123 });
+
+emit(runs);
+`
+	runs := loadAssetsExtension(t, nonticaIssueToolsJS, issueToolsAssetName,
+		issueToolEnv("NONTICA_PROJECT_ID=pr-1", "NONTICA_AGENT_ID=ag-other"), script).Runs
+	if len(runs) != 5 {
+		t.Fatalf("runs = %d, want 5:\n%+v", len(runs), runs)
+	}
+	const agentsURL = "http://127.0.0.1:18080/api/workspaces/ws-1/agents"
+	// create_agent without project_id inherits the run's project.
+	r := runs[0]
+	if r.IsError || len(r.Calls) != 1 || r.Calls[0].Method != "POST" || r.Calls[0].URL != agentsURL {
+		t.Fatalf("create_agent = %+v", r)
+	}
+	if got := r.Calls[0].Body["project_id"]; got != "pr-1" {
+		t.Fatalf("create_agent project_id = %#v, want the run's pr-1", got)
+	}
+	if want := "Created agent ag-new — t (project pr-1). Adjust it with update_agent."; r.Text != want {
+		t.Fatalf("create_agent text = %q, want %q", r.Text, want)
+	}
+	// An explicit project_id wins over the default.
+	if got := runs[1].Calls[0].Body["project_id"]; got != "X" {
+		t.Fatalf("create_agent explicit project_id = %#v, want X", got)
+	}
+	// update_agent sends the explicit '' so the server unbinds.
+	r = runs[2]
+	if r.IsError || len(r.Calls) != 1 || r.Calls[0].Method != "PATCH" || r.Calls[0].URL != agentsURL+"/a1" {
+		t.Fatalf("update_agent = %+v", r)
+	}
+	if got := r.Calls[0].Body; !reflect.DeepEqual(got, map[string]any{"project_id": ""}) {
+		t.Fatalf("update_agent body = %#v, want exactly the empty project_id", got)
+	}
+	if !strings.Contains(r.Text, "; project unbound") {
+		t.Fatalf("update_agent text = %q, want the unbind wording", r.Text)
+	}
+	// list_agents: two calls (agents + projects); the bound row names the
+	// project, the unbound row must not mention one.
+	r = runs[3]
+	if r.IsError || len(r.Calls) != 2 || r.Calls[0].URL != agentsURL ||
+		r.Calls[1].URL != "http://127.0.0.1:18080/api/workspaces/ws-1/projects" {
+		t.Fatalf("list_agents calls = %+v", r.Calls)
+	}
+	lines := strings.Split(r.Text, "\n")
+	if len(lines) != 2 {
+		t.Fatalf("list_agents lines = %#v", lines)
+	}
+	if !strings.Contains(lines[0], "— project Alpha") {
+		t.Fatalf("bound line = %q, want the project name", lines[0])
+	}
+	if strings.Contains(lines[1], "project") {
+		t.Fatalf("unbound line must not mention a project: %q", lines[1])
+	}
+	// Forbidden coercion: a numeric project_id errors with zero fetches.
+	if r := runs[4]; !r.IsError || r.Text != "update_agent: project_id must be a string" || len(r.Calls) != 0 {
+		t.Fatalf("update_agent numeric project_id = %+v", r)
+	}
+
+	// A project-less (workspace-level) run creates the agent unbound: the body
+	// has no project_id key at all, and the wording says workspace-level. An
+	// explicit '' stays a no-bind too (omitted from the body).
+	const projectlessScript = `
+const runs = [];
+const run = async (input) => {
+	const r = await tools.nontica_api.execute('call', input);
+	runs.push({ isError: r.isError, text: r.content[0].text, calls: calls.splice(0) });
+};
+globalThis.__respond = () => new Response(JSON.stringify({ id: 'ag-w', name: 't' }), { status: 201 });
+await run({ action: 'create_agent', name: 't' });
+await run({ action: 'create_agent', name: 't', project_id: '' });
+emit(runs);
+`
+	pRuns := loadAssetsExtension(t, nonticaIssueToolsJS, issueToolsAssetName, issueToolEnv(), projectlessScript).Runs
+	if len(pRuns) != 2 {
+		t.Fatalf("projectless runs = %d, want 2:\n%+v", len(pRuns), pRuns)
+	}
+	for i, r := range pRuns {
+		if r.IsError || len(r.Calls) != 1 || r.Calls[0].Method != "POST" {
+			t.Fatalf("projectless create %d = %+v", i, r)
+		}
+		if _, has := r.Calls[0].Body["project_id"]; has {
+			t.Fatalf("projectless create %d body must omit project_id, got %+v", i, r.Calls[0].Body)
+		}
+	}
+	if want := "Created agent ag-w — t (workspace-level). Adjust it with update_agent."; pRuns[0].Text != want {
+		t.Fatalf("projectless create text = %q, want %q", pRuns[0].Text, want)
 	}
 }
 
