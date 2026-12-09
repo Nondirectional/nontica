@@ -15,20 +15,44 @@ import (
 	"net/url"
 	"os"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
 	"nontica/internal/protocol"
+	"nontica/internal/version"
 )
 
 const (
 	clientPlatform     = "nontica"
-	clientVersion      = "dev"
 	clientCapabilities = "rpc-v1"
 
 	defaultHTTPTimeout = 30 * time.Second
 	messageHTTPTimeout = 5 * time.Second
 )
+
+// ErrUpgradeRequired is the sentinel the server's version gate (426 Upgrade
+// Required, 12-09-release-version-foundation) maps to. Callers match it with
+// errors.Is / errors.As(*upgradeRequiredError) to wait for an upgrade instead
+// of retrying or exiting (R4): 426 is permanent — retrying the same request
+// cannot succeed — so postJSONRetry already returns it immediately.
+var ErrUpgradeRequired = errors.New("daemon upgrade required")
+
+// upgradeRequiredError carries what the server told us about the version
+// floor. Version is the server's minimum (X-Nontica-Min-Daemon-Version header;
+// "unknown" when the header is missing); Message is the server's error text
+// (or the raw body if it was not JSON); RetryAfter defaults to 60s.
+type upgradeRequiredError struct {
+	Version    string
+	Message    string
+	RetryAfter time.Duration
+}
+
+func (e *upgradeRequiredError) Error() string {
+	return "server requires daemon >= " + e.Version + ": " + e.Message
+}
+
+func (e *upgradeRequiredError) Unwrap() error { return ErrUpgradeRequired }
 
 // ErrStaleClaim means the task was reclaimed by another daemon after this one
 // claimed it. The daemon must drop the task instead of running it twice.
@@ -62,6 +86,13 @@ func (e *requestError) Unwrap() error { return e.Err }
 // an external change (bad request, forbidden, unauthorized, ...). 408 and 429
 // stay retryable.
 func IsPermanent(err error) bool {
+	// 426 走的是专用错误类型（doJSON 在通用分支之前返回），它同样不可重试：
+	// 版本闸门只有升级 daemon（外部变化）才会放开。没有这条，postJSONRetry
+	// 会把它当 retryable 做 3 次快速重试，违反 R4.3。
+	var up *upgradeRequiredError
+	if errors.As(err, &up) {
+		return true
+	}
 	var reqErr *requestError
 	if !errors.As(err, &reqErr) {
 		return false
@@ -315,6 +346,12 @@ func (c *Client) doJSON(ctx context.Context, method, path string, body, out any,
 	}
 	defer func() { _ = resp.Body.Close() }()
 
+	if resp.StatusCode == http.StatusUpgradeRequired {
+		// 版本闸门 426（R4.1）：先读 body 再构造专用错误。所有请求都汇于 doJSON，
+		// 所以 register / claim / heartbeat 的 426 都从这里出去。
+		data, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return newUpgradeRequiredError(resp, strings.TrimSpace(string(data)))
+	}
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
 		data, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		return &requestError{
@@ -340,9 +377,35 @@ func (c *Client) applyHeaders(req *http.Request) {
 		req.Header.Set("Authorization", "Bearer "+c.token)
 	}
 	req.Header.Set("X-Client-Platform", clientPlatform)
-	req.Header.Set("X-Client-Version", clientVersion)
+	// 真实构建版本（R2.1）：ldflags 注入 internal/version，dev 构建仍是 "dev"。
+	req.Header.Set("X-Client-Version", version.Version)
 	req.Header.Set("X-Client-OS", normalizeGOOS(runtime.GOOS))
 	req.Header.Set("X-Client-Capabilities", clientCapabilities)
+}
+
+// newUpgradeRequiredError builds the 426 error from the response: the floor
+// comes from the X-Nontica-Min-Daemon-Version header (the body is prose), the
+// message from the body's error field (falling back to the raw body), and the
+// retry delay from Retry-After seconds (defaulting to 60s).
+func newUpgradeRequiredError(resp *http.Response, body string) error {
+	up := &upgradeRequiredError{
+		Version:    resp.Header.Get("X-Nontica-Min-Daemon-Version"),
+		Message:    body,
+		RetryAfter: 60 * time.Second,
+	}
+	if up.Version == "" {
+		up.Version = "unknown"
+	}
+	var parsed struct {
+		Error string `json:"error"`
+	}
+	if err := json.Unmarshal([]byte(body), &parsed); err == nil && parsed.Error != "" {
+		up.Message = parsed.Error
+	}
+	if secs, err := strconv.Atoi(strings.TrimSpace(resp.Header.Get("Retry-After"))); err == nil && secs > 0 {
+		up.RetryAfter = time.Duration(secs) * time.Second
+	}
+	return up
 }
 
 func normalizeGOOS(goos string) string {

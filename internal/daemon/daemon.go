@@ -28,6 +28,7 @@ import (
 
 	"nontica/internal/agent"
 	"nontica/internal/protocol"
+	"nontica/internal/version"
 )
 
 const (
@@ -105,6 +106,15 @@ type Daemon struct {
 	// modelsCond wakes the probe loop early (re-registration); capacity 1 so
 	// notify is coalescing and never blocks.
 	modelsCond chan struct{}
+
+	// upgradeWaitLogged deduplicates the 426 Error log in pollLoop (R4.3):
+	// claim retries every PollInterval, the log must appear once per episode.
+	upgradeWaitLogged atomic.Bool
+	// upgradeNoteMu / upgradeNoteKey dedupe the soft "update available" Info
+	// across both heartbeat channels (R4.5): the key is self→latest, and a
+	// changed latest re-arms the log.
+	upgradeNoteMu  sync.Mutex
+	upgradeNoteKey string
 }
 
 // New wires a daemon. The config is normalized so callers can pass a partial
@@ -254,6 +264,8 @@ func (d *Daemon) registerRequest() protocol.DaemonRegisterRequest {
 		DaemonID:   d.daemonID,
 		DeviceName: d.cfg.DeviceName,
 		CLIVersion: d.piVersion,
+		// DaemonVersion 是 nontica 自身构建版本（R2.2），与 pi 的 cli_version 分开。
+		DaemonVersion: version.Version,
 		Runtimes: []protocol.DaemonRegisterRuntime{{
 			Provider:           "pi",
 			CLIVersion:         d.piVersion,
@@ -266,12 +278,31 @@ func (d *Daemon) registerWithRetry(ctx context.Context, version string) error {
 	if d.piVersion == "" {
 		d.piVersion = version
 	}
+	upgradeLogged := false
 	for {
 		resp, err := d.client.Register(ctx, d.registerRequest())
 		if err == nil {
 			d.setRuntimes(resp.Runtimes)
-			d.logger.Info("daemon registered", "daemon_id", d.daemonID, "runtimes", len(resp.Runtimes), "pi_version", version)
+			d.logger.Info("daemon registered", "daemon_id", d.daemonID, "runtimes", len(resp.Runtimes), "pi_version", version,
+				"daemon_version", versionString())
 			return nil
+		}
+		var up *upgradeRequiredError
+		if errors.As(err, &up) {
+			// 版本闸门 426（R4.2）：绝不返回错误 —— Run 退出会触发 systemd
+			// Restart=on-failure 拉起、再 426、再拉起的重启风暴。等待升级是唯一
+			// 正确行为：首条 Error 去重，之后按 server 指定的 Retry-After 睡眠。
+			if !upgradeLogged {
+				d.logger.Error("daemon version rejected by server; waiting for upgrade",
+					"daemon_version", versionString(), "minimum", up.Version, "retry_after", up.RetryAfter,
+					"hint", "upgrade with `make deploy-daemon`, or ask the server operator to lower NONTICA_MIN_DAEMON_VERSION")
+				upgradeLogged = true
+			}
+			// sleepErr 而非 err：govet shadow（外层 err 在后面的失败日志里还要用）。
+			if sleepErr := sleepWithContext(ctx, up.RetryAfter); sleepErr != nil {
+				return sleepErr
+			}
+			continue
 		}
 		d.logger.Error("register daemon failed; retrying", "error", err)
 		if err := sleepWithContext(ctx, d.cfg.PollInterval); err != nil {
@@ -279,6 +310,11 @@ func (d *Daemon) registerWithRetry(ctx context.Context, version string) error {
 		}
 	}
 }
+
+// versionString hides the shadowing-prone bare identifier: registerWithRetry's
+// parameter shadows the version package, so callers that need the BUILD version
+// go through this helper instead.
+func versionString() string { return version.String() }
 
 func (d *Daemon) setRuntimes(registered []protocol.RegisteredRuntime) {
 	d.mu.Lock()
@@ -537,6 +573,23 @@ func (d *Daemon) runBatchPoller(pollerCtx, taskCtx context.Context, sem chan int
 		claim, err := d.client.ClaimTasks(pollerCtx, runtimeIDs, len(slots))
 		if err != nil {
 			releaseSlots(slots)
+			var up *upgradeRequiredError
+			if errors.As(err, &up) {
+				// 闸门在运行中途拧紧（R4.3）：同样等待而非退出 —— pollLoop 返回
+				// 就是 daemon 主循环结束。心跳失败只 warn，claim 是唯一每 5s 刷
+				// 一条日志的路径，必须按 Retry-After 静默等待。首条 Error 用
+				// atomic.Bool 去重。
+				if !d.upgradeWaitLogged.Swap(true) {
+					d.logger.Error("daemon version rejected by server; waiting for upgrade",
+						"daemon_version", versionString(), "minimum", up.Version, "retry_after", up.RetryAfter,
+						"hint", "upgrade with `make deploy-daemon`, or ask the server operator to lower NONTICA_MIN_DAEMON_VERSION")
+				}
+				// waitErr 而非 err：govet shadow（外层 err 在下面的 warn 里还要用）。
+				if waitErr := sleepWithContextOrWakeup(pollerCtx, up.RetryAfter, wakeup); waitErr != nil {
+					return
+				}
+				continue
+			}
 			if pollerCtx.Err() == nil {
 				d.logger.Warn("claim tasks failed", "error", err)
 			}

@@ -25,6 +25,7 @@ import (
 	"nontica/internal/protocol"
 	"nontica/internal/service"
 	"nontica/internal/uiws"
+	"nontica/internal/version"
 	db "nontica/pkg/db/generated"
 )
 
@@ -65,16 +66,41 @@ func New(pool *pgxpool.Pool, cfg config.Config, notifier Notifier) *Handler {
 	}
 }
 
-// Health reports liveness and database reachability.
+// Health reports liveness, database reachability, and — since
+// 12-09-release-version-foundation (R5.1) — the server identity and the
+// client-compatibility versions the desktop reads for its upgrade banner.
+//
+// The identity key "service" lets the desktop's isNonticaHealth positively
+// identify this server (its old rule excluded foreign servers by the absence
+// of version/db keys, which breaks once health carries a version). The 503
+// branch stays {"error":"database unavailable"}: the desktop's existing
+// tests pin that shape, and design §10 keeps it minimal.
+type healthResponse struct {
+	Status              string `json:"status"`
+	Service             string `json:"service"` // always "nontica"
+	Version             string `json:"version"`
+	MinClientVersion    string `json:"min_client_version,omitempty"`
+	LatestClientVersion string `json:"latest_client_version,omitempty"`
+}
+
+// Health handles GET /api/health.
 func (h *Handler) Health(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 	defer cancel()
 
 	if err := h.Svc.Pool.Ping(ctx); err != nil {
+		// 不变式（design §5.3 / desktop supervisor-logic.test.ts）：503 体的形状
+		// 被 desktop 现有测试钉死，不许加键。
 		writeError(w, http.StatusServiceUnavailable, "database unavailable")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+	writeJSON(w, http.StatusOK, healthResponse{
+		Status:              "ok",
+		Service:             "nontica",
+		Version:             version.String(),
+		MinClientVersion:    h.Cfg.MinClientVersion,
+		LatestClientVersion: h.Cfg.LatestClientVersion,
+	})
 }
 
 func writeJSON(w http.ResponseWriter, status int, value any) {
@@ -302,11 +328,14 @@ func newAgentResponse(a db.Agent) agentResponse {
 }
 
 type runtimeResponse struct {
-	ID                 string  `json:"id"`
-	DaemonID           string  `json:"daemon_id"`
-	Provider           string  `json:"provider"`
-	DeviceName         *string `json:"device_name,omitempty"`
-	CliVersion         *string `json:"cli_version,omitempty"`
+	ID         string  `json:"id"`
+	DaemonID   string  `json:"daemon_id"`
+	Provider   string  `json:"provider"`
+	DeviceName *string `json:"device_name,omitempty"`
+	CliVersion *string `json:"cli_version,omitempty"`
+	// DaemonVersion 是 nontica daemon 自身构建版本（12-09）；cli_version 依然是
+	// pi 版本。NULL（旧 daemon / 未上报）时省略键。
+	DaemonVersion      *string `json:"daemon_version,omitempty"`
 	Status             string  `json:"status"`
 	LastSeenAt         *string `json:"last_seen_at,omitempty"`
 	MaxConcurrentTasks int32   `json:"max_concurrent_tasks"`
@@ -323,6 +352,7 @@ func newRuntimeResponse(rt db.AgentRuntime) runtimeResponse {
 		Provider:           rt.Provider,
 		DeviceName:         textPtr(rt.DeviceName),
 		CliVersion:         textPtr(rt.CliVersion),
+		DaemonVersion:      textPtr(rt.DaemonVersion),
 		Status:             rt.Status,
 		LastSeenAt:         timestampPtr(rt.LastSeenAt),
 		MaxConcurrentTasks: rt.MaxConcurrentTasks,

@@ -84,6 +84,23 @@ heal_go_path() {
   need go
 }
 
+# 版本注入（12-09-release-version-foundation）：与 Makefile 同规则 —— 只有 HEAD
+# 恰好在 git tag（x.y.z，无 v 前缀）上且工作区干净才产出 tag 名；无 tag、距 tag
+# 有 commit、工作区 dirty 三种情形统一为 dev。--dirty 命中时 git describe 退出码
+# 仍为 0（输出带 -dirty 后缀），所以必须用 case 过滤而不是靠退出码。
+compute_version() {
+  local v
+  v="$(git describe --tags --exact-match --dirty 2>/dev/null)" || v=""
+  case "$v" in ''|*-dirty) echo dev;; *) echo "$v";; esac
+}
+
+# 三处交叉编译（server / migrate / daemon）共用的 ldflags：tag 写入
+# nontica/internal/version.Version，短 commit 独立写入 .Commit（取不到时 unknown）。
+compute_ldflags() {
+  printf -- '-X nontica/internal/version.Version=%s -X nontica/internal/version.Commit=%s' \
+    "$(compute_version)" "$(git rev-parse --short HEAD 2>/dev/null || echo unknown)"
+}
+
 valid_host() { [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9.-]*$ ]] || die "域名格式异常：$1"; }
 
 # 从远端 .env 读 NONTICA_HOST（读不到就死给你看）
@@ -248,11 +265,12 @@ cmd_deploy() {
   ssh "$host" "test -f $REMOTE_DIR/.env" \
     || die "服务器上没有 $REMOTE_DIR/.env —— 先运行 make deploy-setup"
 
-  # 2. 交叉编译：CGO_ENABLED=0 静态 linux/amd64，服务器上零编译负载
+  # 2. 交叉编译：CGO_ENABLED=0 静态 linux/amd64，服务器上零编译负载；
+  #    ldflags 把 tag / commit 注入 internal/version（与 Makefile 同规则）
   info "交叉编译 → $DIST/"
   mkdir -p "$DIST"
-  CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o "$DIST/nontica-server" ./cmd/server
-  CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o "$DIST/nontica-migrate" ./cmd/migrate
+  CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags "$(compute_ldflags)" -o "$DIST/nontica-server" ./cmd/server
+  CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags "$(compute_ldflags)" -o "$DIST/nontica-migrate" ./cmd/migrate
 
   # 3. 覆盖前先备份远端旧二进制（ROLLBACK=previous 的回滚材料）
   info "备份远端旧二进制"
@@ -369,6 +387,16 @@ REMOTE_POLL
     fi
     if [ "$state" = active ] && [ -n "$line" ]; then
       ok "daemon 已注册：$line"
+      # 版本核对（12-09-release-version-foundation R7.4）：仅 tag 构建（非 dev）
+      # 核对注册日志里的 daemon_version= 字段（daemon 注册成功日志带出，P4）；
+      # dev 构建无从核对，跳过。不匹配只 warn 不 die：daemon 已注册可用，版本
+      # 不符属于推错二进制，由人决定是否 ROLLBACK=previous。
+      local want_version
+      want_version="$(compute_version)"
+      if [ "$want_version" != "dev" ] \
+        && ! printf '%s' "$line" | grep -q "daemon_version=${want_version}"; then
+        warn "daemon 已注册但注册日志未见 daemon_version=${want_version} —— 可能推错了二进制；需要时用 ROLLBACK=previous ./scripts/deploy.sh deploy-daemon 回退"
+      fi
       return 0
     fi
     sleep 2
@@ -436,10 +464,12 @@ cmd_deploy_daemon() {
   bin_dir="$DIST"
   bin="$DIST/nontica"
 
-  # 1. 交叉编译（与 server 二进制同一配方）
+  # 1. 交叉编译（与 server 二进制同一配方，另加 -s -w 裁剪符号表）。
+  #    编译前先报版本：操作者一眼看到这次推的是 dev 还是 tag（R7.4）。
   info "交叉编译 runtime daemon → $bin_dir/"
+  info "版本：$(compute_version)"
   mkdir -p "$bin_dir"
-  CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags='-s -w' -o "$bin" ./cmd/nontica
+  CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "-s -w $(compute_ldflags)" -o "$bin" ./cmd/nontica
 
   # 2. 本地 sha256（macOS 自带 shasum，不依赖 sha256sum）
   sha="$(shasum -a 256 "$bin" | awk '{print $1}')"

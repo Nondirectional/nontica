@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"nontica/internal/protocol"
+	"nontica/internal/version"
 )
 
 func TestClientProtocol(t *testing.T) {
@@ -36,6 +37,11 @@ func TestClientProtocol(t *testing.T) {
 		}
 		if got := r.Header.Get("X-Client-OS"); got == "" {
 			t.Error("X-Client-OS is empty")
+		}
+		// 版本头是构建时注入的 real version（R2.1），dev 构建下就是 "dev"；
+		// 非空即通过 —— 具体值由 upgrade_wait_test.go 用包级变量赋值钉死。
+		if got := r.Header.Get("X-Client-Version"); got != version.Version {
+			t.Errorf("X-Client-Version = %q, want %q", got, version.Version)
 		}
 
 		decode := func(dst any) {

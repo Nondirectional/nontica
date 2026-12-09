@@ -104,9 +104,38 @@ describe.runIf(RUN)('supervisor with real binaries', () => {
 
   const http = (path: string) => fetch(`http://127.0.0.1:${PORT}${path}`)
 
+  /**
+   * Runtimes are global but the list route is workspace-scoped since
+   * 11-29-workspace-project (`GET /api/workspaces/{id}/runtimes`; the old
+   * `/api/runtimes` is a 404 tombstone — this helper silently returned false
+   * for weeks until 12-09-release-version-foundation). Resolve the first
+   * workspace, creating one when the server is fresh.
+   */
+  async function runtimeListPath(): Promise<string | null> {
+    try {
+      const list = await http('/api/workspaces')
+      if (!list.ok) return null
+      let ws = ((await list.json()) as { id: string }[])[0]
+      if (!ws) {
+        const created = await fetch(`http://127.0.0.1:${PORT}/api/workspaces`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ name: 'accept' }),
+        })
+        if (!created.ok) return null
+        ws = (await created.json()) as { id: string }
+      }
+      return `/api/workspaces/${ws.id}/runtimes`
+    } catch {
+      return null
+    }
+  }
+
   async function thisDaemonOnline(daemonId: string): Promise<boolean> {
     try {
-      const r = await http('/api/runtimes')
+      const path = await runtimeListPath()
+      if (!path) return false
+      const r = await http(path)
       if (!r.ok) return false
       const body = (await r.json()) as { runtimes: { status: string; daemon_id?: string }[] }
       return body.runtimes.some((rt) => rt.status === 'online' && rt.daemon_id === daemonId)

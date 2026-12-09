@@ -2,11 +2,14 @@
 -- Derived from Multica (https://github.com/multica-ai/multica).
 
 -- name: UpsertAgentRuntime :one
-INSERT INTO agent_runtime (daemon_id, provider, device_name, cli_version, status, last_seen_at, max_concurrent_tasks)
-VALUES (@daemon_id, @provider, @device_name, @cli_version, 'online', now(), @max_concurrent_tasks)
+-- daemon_version 是 nontica daemon 构建版本（12-09-release-version-foundation）；
+-- 旧 daemon 不发该字段 → NULL，降级后同样回到 NULL（覆盖写入是有意行为）。
+INSERT INTO agent_runtime (daemon_id, provider, device_name, cli_version, daemon_version, status, last_seen_at, max_concurrent_tasks)
+VALUES (@daemon_id, @provider, @device_name, @cli_version, @daemon_version, 'online', now(), @max_concurrent_tasks)
 ON CONFLICT (daemon_id, provider) DO UPDATE
 SET device_name = EXCLUDED.device_name,
     cli_version = EXCLUDED.cli_version,
+    daemon_version = EXCLUDED.daemon_version,
     max_concurrent_tasks = EXCLUDED.max_concurrent_tasks,
     status = 'online',
     last_seen_at = now()

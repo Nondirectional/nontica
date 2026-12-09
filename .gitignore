@@ -89,6 +89,7 @@ node_modules/
 /desktop/dist/
 /desktop/release/
 /desktop/out/
+/desktop/package.json.bak
 
 # 注：.trellis/ 自己的运行时状态（.runtime/、.developer、任务内 *.tmp 等）
 # 由 .trellis/.gitignore 负责，不在此重复。

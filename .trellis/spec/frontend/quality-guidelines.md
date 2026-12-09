@@ -36,6 +36,7 @@ NONTICA_ACCEPT=1 pnpm -C desktop test supervisor.integration   # 7 tests: AC2 / 
 
 - It runs against the real dev database by default (`NONTICA_ACCEPT_DSN`), on port `NONTICA_ACCEPT_PORT` (default 18090), with an isolated `HOME` so `~/.nontica/desktop.json` is not touched. **Never run it against a HOME whose `desktop.json` you care about.**
 - Without `NONTICA_ACCEPT=1` it reports `skipped` — that is the expected state of a plain `pnpm test`.
+- **Known stale (12-09)**: since 11-29-workspace-project the runtime list lives at `GET /api/workspaces/{id}/runtimes`; `thisDaemonOnline` now resolves a workspace first, but the suite still has scaffolding races on macOS (`waitPortFree` sees the previous case's server before it exits → AC3/AC4/AC12 fail with `expected true to be false`; `afterAll` deletes the isolated HOME so the daemon log is gone). Treat a red run as "inspect by hand": start `desktop/bin/nontica-server` + `nontica daemon start --foreground --config` under a scratch `HOME` and read `~/.nontica/desktop.log` — the `daemon registered … daemon_version=<v>` line and the health body are the two facts that matter. Do not delete the suite; fix the port-free wait when next touched.
 
 ## Testing rules
 
@@ -48,8 +49,9 @@ NONTICA_ACCEPT=1 pnpm -C desktop test supervisor.integration   # 7 tests: AC2 / 
 ## Review findings that became rules
 
 1. A unit test drove the supervisor via source imports and passed while the real app crashed at module load — **always exercise the bundled output under real Electron once per milestone**.
+1a. **pnpm `post<script>` hooks do not run when the script fails** (pnpm 11 with `enablePrePostScripts: true`, verified 12-09): a "restore file X in postdist" plan silently leaves X rewritten on every failed dist. Put cleanup in an orchestrator (`scripts/dist.mjs` spawns the steps and restores in a tail block) and keep the post hook only as an idempotent second guard.
 2. shiki registered through the package root silently degraded to plain `<pre>` — subpath imports + a real-shiki test.
-3. Health check accepted any `{"status":"ok"}` with extra fields and reused a foreign nginx-fronted service as "nontica" — exact-shape match, `foreign` → `port-in-use`.
+3. Health check accepted any `{"status":"ok"}` with extra fields and reused a foreign nginx-fronted service as "nontica" — exact-shape match, `foreign` → `port-in-use`. **Since 12-09-release-version-foundation the rule is two-tier** (`supervisor-logic.ts isNonticaHealth`): a body carrying the `service` identity key is nontica iff `service === 'nontica'`; a body without it falls back to the original exact-shape rule, so the quant-web-shaped foreign service (`{"status":"ok","version":"0.1.0","db":{…}}` — no `service`, has `version`/`db`) is still rejected. Never widen the fallback (e.g. "ignore unknown keys") — the whole point of the identity key is to stop guessing. The server side of the contract: `GET /api/health` 200 = `{status, service:"nontica", version, min_client_version?, latest_client_version?}`, 503 = `{"error":"database unavailable"}` byte-for-byte (backend quality §版本与兼容闸门).
 4. Missing transition edges froze the supervisor in `migrating` forever — transitions are table-driven and exhaustively unit-tested.
 5. `pnpm install` from a fresh clone hung on GitHub — pin `@non/ui` by commit hash; cold install verified without proxy.
 

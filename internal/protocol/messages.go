@@ -188,15 +188,26 @@ type DaemonHeartbeatAckPayload struct {
 	ServerCapabilities []string `json:"server_capabilities,omitempty"`
 	CancelTaskIDs      []string `json:"cancel_task_ids,omitempty"`
 	RuntimeGone        bool     `json:"runtime_gone,omitempty"`
+	// LatestDaemonVersion is the newest daemon release the server knows about
+	// (NONTICA_LATEST_DAEMON_VERSION, 12-09-release-version-foundation). The
+	// daemon uses it to log an upgrade hint; omitted when unset so old daemons
+	// never see a new key.
+	LatestDaemonVersion string `json:"latest_daemon_version,omitempty"`
 }
 
 // DaemonRegisterRequest registers one daemon (a machine) and its provider
 // runtimes. One runtime row exists per (daemon_id, provider).
 type DaemonRegisterRequest struct {
-	DaemonID   string                  `json:"daemon_id"`
-	DeviceName string                  `json:"device_name"`
-	CLIVersion string                  `json:"cli_version"`
-	Runtimes   []DaemonRegisterRuntime `json:"runtimes"`
+	DaemonID   string `json:"daemon_id"`
+	DeviceName string `json:"device_name"`
+	// CLIVersion is the pi version (probed via `pi --version`), stored in
+	// agent_runtime.cli_version. It is NOT the nontica daemon version.
+	CLIVersion string `json:"cli_version"`
+	// DaemonVersion is the nontica daemon build version (internal/version),
+	// stored in agent_runtime.daemon_version for display. Old daemons omit it
+	// (omitempty) and the column stays NULL = unknown.
+	DaemonVersion string                  `json:"daemon_version,omitempty"`
+	Runtimes      []DaemonRegisterRuntime `json:"runtimes"`
 }
 
 // DaemonRegisterRuntime describes one provider runtime owned by a daemon.

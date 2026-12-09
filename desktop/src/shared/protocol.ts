@@ -129,6 +129,8 @@ export interface Runtime {
   provider: string
   device_name?: string | null
   cli_version?: string | null
+  /** nontica 自身版本；`cli_version` 是 pi 版本（R2.4，desktop 本任务不渲染） */
+  daemon_version?: string | null
   status: string
   last_seen_at?: string | null
   max_concurrent_tasks: number

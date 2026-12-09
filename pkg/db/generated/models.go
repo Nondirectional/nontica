@@ -40,6 +40,7 @@ type AgentRuntime struct {
 	MaxConcurrentTasks int32
 	CreatedAt          pgtype.Timestamptz
 	Models             []byte
+	DaemonVersion      pgtype.Text
 }
 
 type Conversation struct {

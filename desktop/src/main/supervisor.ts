@@ -16,12 +16,19 @@ import { access, constants, writeFile, mkdir } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import net from 'node:net'
 
-import type { SupervisorState, SupervisorReason, SupervisorStatus, DesktopMode } from '../shared/types'
+import type {
+  SupervisorState,
+  SupervisorReason,
+  SupervisorStatus,
+  DesktopMode,
+  RemoteHealth,
+} from '../shared/types'
 import {
   buildWsUrl,
   buildHttpUrl,
   connectableHost,
   classifyHealthProbe,
+  parseRemoteHealth,
   resolveBinDir,
   resolveBin,
   REQUIRED_BINARIES,
@@ -29,6 +36,7 @@ import {
   statusMessage,
   HEALTH_WAIT_BUDGET_MS,
   HEALTH_POLL_INTERVAL_MS,
+  REMOTE_HEALTH_TIMEOUT_MS,
   DAEMON_KILL_GRACE_MS,
   SERVER_KILL_GRACE_MS,
   MIGRATE_TIMEOUT_MS,
@@ -67,6 +75,8 @@ export class Supervisor {
   }
   private binDir = ''
   private serverOwned = false
+  /** Remote 模式拉到的 /api/health 摘要（design §7.3）；仅 remote 态可能有值。 */
+  private remoteHealth: RemoteHealth | null = null
   private procs: RunningProcs = { server: null, daemon: null }
   private starting = false
   private stopping = false
@@ -105,8 +115,15 @@ export class Supervisor {
     }
     if (remote) {
       // Remote client: URLs point at the configured target; bindAddr carries
-      // the display host so the header can show 远程：<host>.
-      return { ...base, bindAddr: hostLabel(remote.httpUrl), wsUrl: remote.wsUrl, httpUrl: remote.httpUrl }
+      // the display host so the header can show 远程：<host>。remoteHealth 为
+      // null / undefined（未拉到）时渲染进程不显示升级横幅。
+      return {
+        ...base,
+        bindAddr: hostLabel(remote.httpUrl),
+        wsUrl: remote.wsUrl,
+        httpUrl: remote.httpUrl,
+        remoteHealth: this.remoteHealth,
+      }
     }
     return {
       ...base,
@@ -195,7 +212,11 @@ export class Supervisor {
       }
       this.serverOwned = false
       this.hooks.log.app(`远程客户端模式：连接 ${cfg.remote_url}，不启动本地进程`)
+      // 先清空上一次的结果再拉（重进 remote 不得展示旧目标的横幅）；拉完后
+      // fetchRemoteHealth 会再 emit 一次把 remoteHealth 下发给渲染进程。
+      this.remoteHealth = null
       this.setState('remote')
+      void this.fetchRemoteHealth()
       return
     }
     if (!(await this.resolveBinaries(packaged, resourcesPath, appPath))) return
@@ -290,9 +311,12 @@ export class Supervisor {
       }
       // Already remote: nothing to bounce; re-emit so the renderer picks up
       // the current remote URLs and reconnects. Only this.cfg counts — a
-      // disk-side hand edit takes effect on the next app start.
+      // disk-side hand edit takes effect on the next app start. 重连同时重跑
+      // health 探测（横幅刷新）：先清空再拉，拉完由 fetchRemoteHealth 补发。
       this.hooks.log.app('远程模式重新连接')
+      this.remoteHealth = null
       this.emit()
+      void this.fetchRemoteHealth()
       return
     }
     // mode !== 'remote' is guaranteed by the early return above, so the old
@@ -509,6 +533,43 @@ export class Supervisor {
   }
 
   // --- health ----------------------------------------------------------------------
+
+  /**
+   * Remote mode: probe the target server's /api/health (design §7.3) and
+   * store the narrowed summary for statusObject(). Best-effort enhancement:
+   * every failure (network error, timeout, foreign / invalid body) ends with
+   * remoteHealth = null and **silently** — the connection state itself is
+   * already surfaced through the supervisor state + ws banner, and the
+   * upgrade banner must not turn a transient probe into an error state.
+   */
+  private fetchRemoteHealth(): void {
+    const remote = this.remoteUrls()
+    if (!remote) return
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), REMOTE_HEALTH_TIMEOUT_MS)
+    const headers: Record<string, string> = { accept: 'application/json' }
+    // 鉴权头仅在配置了 human_token 时携带（未配置时 server 也会放行 /api/health）。
+    if (this.cfg.human_token !== '') headers.Authorization = `Bearer ${this.cfg.human_token}`
+    void fetch(`${remote.httpUrl}/api/health`, { signal: controller.signal, headers })
+      .then(async (res) => {
+        if (!res.ok) return null
+        const body: unknown = await res.json().catch(() => null)
+        return parseRemoteHealth(body)
+      })
+      .then((health) => {
+        // 中途切回 local 的话丢弃结果：local 状态不带 remoteHealth，后续重进
+        // remote 时也会先清空。仍在 remote 才补发一次——renderer 先收到的
+        // remote 状态可能还没有 remoteHealth，这次让横幅按最终结果出现。
+        if (this.state !== 'remote') return
+        this.remoteHealth = health
+        this.emit()
+      })
+      .catch(() => {
+        // 静默：超时（AbortError）与网络失败都只是「拿不到提示信息」。
+        if (this.state === 'remote') this.remoteHealth = null
+      })
+      .finally(() => clearTimeout(timer))
+  }
 
   private waitHealth(port: number, host: string): Promise<boolean> {
     const deadline = Date.now() + HEALTH_WAIT_BUDGET_MS

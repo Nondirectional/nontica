@@ -84,6 +84,15 @@ services:
       # and daemon share a host. Single-runtime deployments; multi-runtime
       # needs daemon-side derivation (follow-up task).
       NONTICA_WORKSPACES_ROOT: ${NONTICA_WORKSPACES_ROOT:-}
+      # Compatibility gates (12-09-release-version-foundation). All four are
+      # optional and default to empty = gate closed. Non-empty values MUST be
+      # strict x.y.z (no "v" prefix) or the server refuses to start.
+      # Order of operations when tightening: upgrade daemons FIRST, then the
+      # server, then set the floor — old daemons retry forever on a 426.
+      NONTICA_MIN_DAEMON_VERSION: ${NONTICA_MIN_DAEMON_VERSION:-}
+      NONTICA_LATEST_DAEMON_VERSION: ${NONTICA_LATEST_DAEMON_VERSION:-}
+      NONTICA_MIN_CLIENT_VERSION: ${NONTICA_MIN_CLIENT_VERSION:-}
+      NONTICA_LATEST_CLIENT_VERSION: ${NONTICA_LATEST_CLIENT_VERSION:-}
     depends_on:
       postgres:
         condition: service_healthy

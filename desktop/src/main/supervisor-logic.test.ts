@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest'
 import {
   classifyHealthProbe,
   isNonticaHealth,
+  parseRemoteHealth,
   canTransition,
   STATE_TRANSITIONS,
   STATE_LABELS,
@@ -59,6 +60,18 @@ describe('classifyHealthProbe', () => {
     expect(isNonticaHealth({})).toBe(false)
     expect(isNonticaHealth(null)).toBe(false)
     expect(isNonticaHealth('x')).toBe(false)
+  })
+
+  // --- 身份法新增断言（12-09-release-version-foundation，design §7.2）-----
+
+  it('isNonticaHealth trusts the service identity key of new servers (AC13)', () => {
+    // 新 server 的 health 带 service 键：身份说了算，version/min 字段不再触发排除法。
+    expect(isNonticaHealth({ status: 'ok', service: 'nontica', version: '0.2.0', min_client_version: '0.1.0' })).toBe(true)
+  })
+
+  it('isNonticaHealth rejects a foreign service identity', () => {
+    // 伪造身份：service 不是 nontica → foreign（即使 status 是 ok）。
+    expect(isNonticaHealth({ status: 'ok', service: 'other' })).toBe(false)
   })
 })
 
@@ -269,5 +282,35 @@ describe('renderDaemonYaml', () => {
     const base = applyConfigDefaults({ daemon_token: 'dt', max_concurrent: 2, pi_executable: 'pi', human_token: '' })
     expect(renderDaemonYaml(base, 'http://127.0.0.1:1')).not.toContain('human_token')
     expect(renderDaemonYaml({ ...base, human_token: 'ht' }, 'http://127.0.0.1:1')).toContain('human_token: ht')
+  })
+})
+
+// --- parseRemoteHealth（12-09-release-version-foundation，design §7.3）----
+
+describe('parseRemoteHealth', () => {
+  it('keeps only the banner fields of a legal new-server health body', () => {
+    expect(parseRemoteHealth({ status: 'ok', service: 'nontica', version: '0.2.0', min_client_version: '0.1.0', latest_client_version: '0.3.0' })).toEqual({
+      version: '0.2.0',
+      min_client_version: '0.1.0',
+      latest_client_version: '0.3.0',
+    })
+    // min/latest 缺省时不得带键（omitempty 的 Go 侧发不出来）。
+    expect(parseRemoteHealth({ status: 'ok', service: 'nontica', version: 'dev' })).toEqual({ version: 'dev' })
+  })
+
+  it('rejects a foreign service identity', () => {
+    expect(parseRemoteHealth({ status: 'ok', service: 'other', version: '1.0.0' })).toBeNull()
+  })
+
+  it('rejects a missing or non-string version', () => {
+    expect(parseRemoteHealth({ status: 'ok', service: 'nontica' })).toBeNull()
+    expect(parseRemoteHealth({ status: 'ok', service: 'nontica', version: 5 })).toBeNull()
+    expect(parseRemoteHealth({ status: 'ok', service: 'nontica', version: '' })).toBeNull()
+  })
+
+  it('rejects non-object bodies and wrong-typed optional fields', () => {
+    expect(parseRemoteHealth(null)).toBeNull()
+    expect(parseRemoteHealth('hello')).toBeNull()
+    expect(parseRemoteHealth({ service: 'nontica', version: '0.2.0', min_client_version: 3 })).toEqual({ version: '0.2.0' })
   })
 })

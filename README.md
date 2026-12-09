@@ -67,6 +67,7 @@ mkdir -p ~/.nontica && cp /tmp/nontica.yaml ~/.nontica/config.yaml
 ./bin/nontica workspace create personal
 ./bin/nontica project create --name shop --root-path ~/proj/shop --default-agent reviewer --instruction-file AGENTS.md
 ./bin/nontica runtime list
+./bin/nontica --version                                           # nontica <x.y.z|dev> (commit <sha>)；nontica-server / nontica-migrate 同格式
 ./bin/nontica agent delete <id>                                  # 空闲 agent 才能删；工作区 agent（Nino）/ 有活跃任务 → 409 文案原样报错
 ./bin/nontica task create "在当前目录创建 hello.txt，然后只回复 DONE" --project shop
 ./bin/nontica task create "按 notes.md 的要求重构 parser" --project ~/proj/shop --context notes.md --context docs/style.md   # 附加上下文文件，agent 启动前落到 <root_path>/.nontica/context/
@@ -173,7 +174,11 @@ mkdir -p ~/.nontica && cp /tmp/nontica.yaml ~/.nontica/config.yaml
 
 `…/ws` 的鉴权同上，但浏览器 `WebSocket` 不能带 header，所以也接受 `?token=`（与 header 等价）。握手前校验 Origin：只放行回环地址、`file://`（打包后的桌面应用）与无 Origin 的非浏览器客户端。桌面应用的全部实时数据都来自这条通道，**不做 HTTP 轮询**。
 
-daemon API（`Authorization: Bearer <DAEMON_TOKEN>`）与 WS 协议见 `internal/protocol/messages.go`。
+daemon API（`Authorization: Bearer <DAEMON_TOKEN>`）与 WS 协议见 `internal/protocol/messages.go`。daemon 的每个请求都带 `X-Client-Version`（nontica 自身版本，`x.y.z` 或 `dev`）；server 配置了 `NONTICA_MIN_DAEMON_VERSION` 时低于它的版本在**所有** `/api/daemon/*` 路由上得到 **426 Upgrade Required**（`{"error":"daemon version <v> is too old; minimum is <min>"}` + `Retry-After: 60` + `X-Nontica-Min-Daemon-Version`），`dev` 与不上报版本的旧 daemon 永远放行。注册体多一个 `daemon_version` 字段落库（`GET .../runtimes` 的 `daemon_version`，CLI `runtime list` 的 `DAEMON` 列）；心跳 ack 多一个 `latest_daemon_version`（来自 `NONTICA_LATEST_DAEMON_VERSION`，为空则不出现）。
+
+| 方法/路径 | 说明 |
+|---|---|
+| `GET /api/health` | **无鉴权**、带 CORS。db 可达 → 200 `{"status":"ok","service":"nontica","version":"<v>","min_client_version":"…","latest_client_version":"…"}`（后两个来自 `NONTICA_MIN_CLIENT_VERSION` / `NONTICA_LATEST_CLIENT_VERSION`，未配置时**键不出现**；`service` 是身份键，desktop 本机托管模式靠它判定「端口上的是 nontica」而不是靠排除法）；db 不可达 → 503 `{"error":"database unavailable"}`。部署脚本与 desktop 远程模式都探这个端点
 
 ## 配置
 
@@ -189,6 +194,10 @@ server（环境变量）：
 | `RUNTIME_STALE_SECONDS` | `150` | 心跳超过该值判定 runtime 离线；运行中任务的僵尸回收也以此为「runtime 已失效」的阈值（与 `RUNNING_STALE_SECONDS` 取较大者） |
 | `RUNTIME_RECONNECT_GRACE_SECONDS` | `900` | runtime 离线超过该值才回收其在跑任务（`failed(runtime_offline)` + 重试）；网络抖动（ZeroTier / 广域网）场景保持默认即可 |
 | `RUNNING_STALE_SECONDS` | `150` | 运行中任务超过该值没有心跳视为僵尸并回收（daemon 真正挂掉时的回收时延） |
+| `NONTICA_MIN_DAEMON_VERSION` | – | **版本闸门**：低于此版本的 daemon 调 `/api/daemon/*` 一律 426；留空 = 不检查。非空必须是严格 `x.y.z`（否则拒绝启动）。`dev` 构建与不上报版本的旧 daemon 永远放行 |
+| `NONTICA_LATEST_DAEMON_VERSION` | – | 随心跳 ack 下发 `latest_daemon_version`；更旧的 daemon 打一条「有新版本」日志。留空 = 不下发 |
+| `NONTICA_MIN_CLIENT_VERSION` | – | 随 `GET /api/health` 下发 `min_client_version`；desktop 远程模式低于它时显示「桌面端过旧」横幅（只提示不拒绝）。留空 = 不下发 |
+| `NONTICA_LATEST_CLIENT_VERSION` | – | 同一通道的 `latest_client_version`，预留给桌面端自动更新 |
 
 daemon（`~/.nontica/config.yaml`，CLI 可用 `NONTICA_SERVER_URL` / `NONTICA_DAEMON_TOKEN` 覆盖）：
 
@@ -276,6 +285,27 @@ server / daemon 的 stdout+stderr 逐行追加到 `~/.nontica/desktop.log`，界
 - 连接设置页只管「连接」（模式 / 地址 / human token）；`database_url`、`bind_addr`、`port`、`max_concurrent`、`pi_executable` 仍需手编 `~/.nontica/desktop.json`。只支持一个远程地址，不做 profile 切换历史。
 - 界面 CSP 的 `connect-src` 按协议放行（`http(s)://*:*`、`ws(s)://*:*`），因为 Electron 的 `file://` 页面上 meta CSP 无法在运行期收窄（header 注入只能与之取交集）；脚本来源仍是 `'self'`，真正的边界是 server 的 `HUMAN_TOKEN`。
 - `bind_addr` 为非回环地址而 `human_token` 为空时，托管的 server 会按上文规则拒绝启动，界面显示「异常（server 退出）」，看日志可见 `set HUMAN_TOKEN` 提示。
+
+## 版本与兼容性
+
+**版本号的唯一来源是 git tag**，格式 `x.y.z`（不带 `v`）。三个 Go 二进制（`nontica` / `nontica-server` / `nontica-migrate`）与 desktop 的 Electron 壳都从同一个 tag 取值，编译 / 打包时注入（`make` 的 `VERSION` 变量、`desktop/scripts/set-version.mjs`）。规则很简单：**HEAD 恰好在 tag 上且工作区干净 → 那个 tag；其他一切 → `dev`**。`dev` 不是合法版本号，闸门把它当「未知」而非「过旧」，所以开发构建永远不会被拒绝，也不会触发「有新版本」提示。
+
+- `nontica --version` / `nontica-server --version` / `nontica-migrate --version` 输出 `nontica[-server|-migrate] <v> (commit <sha>)`，**不依赖** `DATABASE_URL`，容器与 runtime 上都能直接核对。
+- `git describe --dirty` 只看**已跟踪文件**的修改：在 tag 上但有新建未提交文件仍会被当成发布构建——打 tag 前 `git status` 必须全空。
+- desktop 打包（`pnpm -C desktop dist`）会先把版本写进 `package.json`（electron-builder 用它命名产物），打包结束无论成败都还原成占位 `0.1.0`；打包前机械核对内嵌的 `nontica-server --version` 与 `package.json` 一致，不等则拒打包。开发模式（`pnpm dev`）下横幅比较用的是构建期注入的 `dev`，不是运行时的 `app.getVersion()`（那个永远是 `0.1.0` 占位）。
+
+**三端怎么对齐**：server 是兼容性的裁决点，通过四个可选 env（见「配置」）表达「最低 / 最新」；daemon 通过每个请求的 `X-Client-Version` 头被检查，客户端（desktop 远程模式）通过 `GET /api/health` 看到最低版本要求。兼容矩阵：
+
+| 组合 | 行为 |
+|---|---|
+| 新 server + 旧 daemon（发 `dev`、无 `daemon_version`） | 放行 + 每 60s 一条 warn；runtime 列表 `DAEMON` 列为 `-`；ack 里多出的 `latest_daemon_version` 被旧 daemon 忽略 |
+| 旧 server + 新 daemon | 旧 server 忽略 `daemon_version` 字段；ack 无 `latest_daemon_version` → daemon 不提示 |
+| 新 server（min=`0.2.0`）+ 新 daemon `0.1.0` | **426**；daemon 打一条 Error 后每 60s 重试注册，**不退出**（否则 systemd `Restart=on-failure` 会拉起形成风暴）；server 每分钟一条 warn |
+| 新 server（min=`0.2.0`）+ `dev` daemon | 放行（开发构建连生产 server 是你应当知道的事，日志里有 warn） |
+| 新 desktop + 旧 server（本机托管，复用已有 server） | health 无 `service` 键 → 走旧判定 → `{"status":"ok"}` → 识别为 nontica |
+| **旧 desktop + 新 server（本机托管，同一台机器）** | 旧 desktop 的排除法判定看到 health 带了 `version` 键 → **误判为「端口被占用」**。这是本任务唯一已知回退，触发条件窄（先用 CLI `make run-server` 起了新 server，再开旧 desktop），换成新 AppImage 即解 |
+
+**上线顺序**（拧紧 `NONTICA_MIN_DAEMON_VERSION` 之前必须走完）：① 在发布 commit 上打 tag → ② **先** `make deploy-daemon` 升所有 runtime → ③ **再** `make deploy` 升 server → ④ 此时 min 仍为空，什么都不拦 → ⑤ 未来要弃用旧 daemon 时才在 `.env` 设 min 并 `make deploy`。
 
 ## 开发
 

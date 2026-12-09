@@ -38,6 +38,18 @@ export type SupervisorReason =
   | 'health-timeout'
   | null
 
+/**
+ * 远程 server 的 /api/health 摘要（12-09-release-version-foundation）：主进程
+ * 在 remote 模式拉取后随 SupervisorStatus 下发，渲染进程据此判断是否显示
+ * 「桌面端过旧」横幅。镜像 server 侧 healthResponse（design §5.3）；min/latest
+ * 仅在非空时存在（Go omitempty）。拉取失败 / 非法体时 supervisor 持有 null。
+ */
+export interface RemoteHealth {
+  version: string
+  min_client_version?: string
+  latest_client_version?: string
+}
+
 /** Everything the renderer needs to know about process hosting. */
 export interface SupervisorStatus {
   state: SupervisorState
@@ -56,6 +68,13 @@ export interface SupervisorStatus {
   serverOwned: boolean
   /** Human-readable Chinese message for the current state, may be ''. */
   message: string
+  /**
+   * Remote-mode only (design §7.3): the fetched /api/health summary of the
+   * configured target. null / undefined while the probe has not completed,
+   * failed, timed out, or the body was not a nontica health — the renderer
+   * treats all of those as "no banner". Always absent in local mode.
+   */
+  remoteHealth?: RemoteHealth | null
 }
 
 /** Sanitized desktop config: tokens are never sent in the clear. */

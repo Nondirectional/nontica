@@ -56,10 +56,13 @@ func (h *Handler) DaemonRegister(w http.ResponseWriter, r *http.Request) {
 		}
 
 		row, err := h.DB.UpsertAgentRuntime(r.Context(), db.UpsertAgentRuntimeParams{
-			DaemonID:           daemonID,
-			Provider:           provider,
-			DeviceName:         pgtype.Text{String: req.DeviceName, Valid: req.DeviceName != ""},
-			CliVersion:         pgtype.Text{String: cliVersion, Valid: cliVersion != ""},
+			DaemonID:   daemonID,
+			Provider:   provider,
+			DeviceName: pgtype.Text{String: req.DeviceName, Valid: req.DeviceName != ""},
+			CliVersion: pgtype.Text{String: cliVersion, Valid: cliVersion != ""},
+			// DaemonVersion 是 nontica 自身版本（12-09-release-version-foundation）。
+			// 旧 daemon 不发该字段 → Valid=false → NULL，与「未知」语义一致。
+			DaemonVersion:      pgtype.Text{String: req.DaemonVersion, Valid: req.DaemonVersion != ""},
 			MaxConcurrentTasks: maxConcurrent,
 		})
 		if err != nil {
@@ -152,6 +155,10 @@ func (h *Handler) DaemonHeartbeat(w http.ResponseWriter, r *http.Request) {
 		Status:             "ok",
 		ServerCapabilities: capabilities,
 		CancelTaskIDs:      cancelTaskIDs,
+		// 软提示（R3.3）：server 配置了 NONTICA_LATEST_DAEMON_VERSION 时随每次
+		// 心跳回给 daemon，由 daemon 去重打升级提示。gone 分支不填：runtime 已
+		// 删，提示升级无意义。
+		LatestDaemonVersion: h.Cfg.LatestDaemonVersion,
 	})
 }
 

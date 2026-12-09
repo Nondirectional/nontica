@@ -58,9 +58,10 @@ Multica is Apache-2.0 + additional conditions (Multica License). Internal use is
 | claim generation mismatch / cancel requested before start | 409 `task claim is stale` / `task cancel requested` | drop the task, release the slot (optionally cancel-ack) |
 | complete/fail/cancel-ack on an already-terminal task | **200** + current row | delete the outbox record (idempotent) |
 | 4xx other than 408/429 | permanent | outbox counts toward quarantine (3 rejections ≥ 10 min) |
+| **426** `daemon version <v> is too old` + `Retry-After` + `X-Nontica-Min-Daemon-Version` (since 12-09-release-version-foundation) | permanent, **but handled before the outbox**: `doJSON` returns `*upgradeRequiredError`, `IsPermanent` is true, `postJSONRetry` does **not** fast-retry | register / claim / WS-dial paths **wait `Retry-After` (default 60s) and retry, never return, never exit** — see §版本与兼容闸门 |
 | 5xx / network | transient | retry with backoff |
 
-Never make a 409 mean "permanent failure" for a terminal report; that was the cancel-ack wedge.
+Never make a 409 mean "permanent failure" for a terminal report; that was the cancel-ack wedge. Never make a 426 reach the outbox either: it is not a per-task verdict, it is the server refusing the daemon as a whole.
 
 ### Cancellation semantics
 
@@ -321,6 +322,22 @@ cmd.Env = append(filteredEnv(os.Environ(), "NONTICA_"), opts.Env...)
 - Key is `task_id` / `runtime_id` (not `task`). `slog` JSON to stderr plus `~/.nontica/daemon.log`.
 - Server logs every state transition at Info: `slog.Info("task transitioned", "task_id", …, "status", …)`.
 - WS disconnect and steer failures are **Warn**, not Debug: they explain most "nothing happened" reports.
+
+---
+
+## 版本与兼容闸门 (`internal/version`, since 12-09-release-version-foundation)
+
+**One version, one source.** `internal/version.Version` / `.Commit` are plain vars filled by `-ldflags -X` from the **git tag** (`x.y.z`, no `v`): the Makefile (`GOBUILD`, `VERSION ?=`) and `scripts/deploy.sh` (`compute_ldflags`) use the same rule — `git describe --tags --exact-match --dirty`, anything not exactly a clean tag → `dev`. Any new `go build` line **must** go through `GOBUILD` / `compute_ldflags`; a bare `go build` is a silent `dev` binary. Tests never inject, so `Version == "dev"` in every test that does not assign it (and a test that does assign must `t.Cleanup`-restore and must not `t.Parallel`).
+
+**`version.Parse` is stricter than semver on purpose**: exactly three digit runs, **no leading zeros**, no `v`, no `-pre`, no `+build`, no whitespace. Reason: `envVersion` accepts `NONTICA_MIN_DAEMON_VERSION` from `.env`, and a loose parser would let `v0.2.0` through as a valid floor — the floor then silently never matches anyone. Two different strings never parse to the same `V`, so `Compare` is total. The desktop mirrors the rule exactly in `desktop/src/shared/version.ts` (`VERSION_RE`); keep the two in lockstep — a divergence means a daemon the server accepts and a banner the desktop shows, or vice versa.
+
+**`dev` always passes.** The gate (`internal/middleware/daemon_version_gate.go`) and the daemon-side hint both treat unparsable / missing as *unknown, not old*: pass + rate-limited warn (one line per raw value per 60s — old daemons retry forever, an unthrottled log would flood). Do not add a "reject dev" switch without a real multi-tenant reason; D7 rejected it.
+
+**Middleware order is Auth → Gate.** `DaemonVersionGate` is mounted **after** `DaemonAuth` on `/api/daemon`: an unauthenticated probe gets 401 and learns nothing about whether a floor is configured. The gate reads only the `X-Client-Version` **header** (every daemon HTTP request and WS handshake carries it, `client.go applyHeaders` / `wakeup.go`); the `daemon_version` **column** (`agent_runtime`, migration 018) is display-only and is never consulted for the decision. The 426 carries `X-Nontica-Min-Daemon-Version` because the body is prose — the daemon parses the header.
+
+**A new daemon never exits on 426.** `registerWithRetry`, the `pollLoop` claim branch and the WS dial all wait `Retry-After` and retry with a once-per-`(self, minimum)` Error log. Returning would make `Run` exit and systemd `Restart=on-failure` respawn it into a 426 storm (§Daemon autostart). The heartbeat-ack hint (`latest_daemon_version`, `omitempty`) is likewise **log-only**: it is the hook the future self-update task will replace. Any new ack field must be `omitempty` so an old daemon's decoder stays unaffected.
+
+**`/api/health` carries an identity key, not extra fields.** `service: "nontica"` is what the desktop keys on (`supervisor-logic.ts isNonticaHealth`, two-tier: `service` present → compare it; absent → the old bare-`{"status":"ok"}` rule). The old exclusion rule ("any `version`/`db` key = foreign") is kept as the fallback for pre-12-09 servers; **never** add a key to the 503 body — `writeError(w, 503, "database unavailable")` is byte-for-byte what the desktop tests pin. Known, accepted regression: a **pre-12-09 desktop** probing a **12-09+ server** on the same machine sees `version` in the body and reports「端口被占用」instead of reusing — one AppImage swap fixes it, not worth a compatibility branch in shipped code.
 
 ---
 

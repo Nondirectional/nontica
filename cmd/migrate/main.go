@@ -26,10 +26,17 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"nontica/internal/version"
 	"nontica/pkg/db/migrations"
 )
 
 func main() {
+	// --version / -v 在 flag.Parse / 读 env 之前处理，与 nontica-server 同规
+	// （design §2.3）：版本核对不能依赖 DATABASE_URL。
+	if version.IsVersionFlag(os.Args[1:]) {
+		fmt.Println(version.Line("nontica-migrate"))
+		return
+	}
 	var (
 		dsn  = flag.String("dsn", "", "PostgreSQL DSN (defaults to $DATABASE_URL)")
 		down = flag.Bool("down", false, "roll back the most recently applied migration")

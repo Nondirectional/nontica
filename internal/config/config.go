@@ -6,6 +6,8 @@ import (
 	"net"
 	"os"
 	"strconv"
+
+	"nontica/internal/version"
 )
 
 // Config is the server configuration. Only DATABASE_URL is mandatory; the rest
@@ -24,6 +26,24 @@ type Config struct {
 	// generous (network blips must not fail live work), this one must be tight
 	// (a dead daemon's tasks should be collected promptly).
 	RunningStaleSeconds float64
+
+	// Compatibility gate versions (12-09-release-version-foundation, PRD R3.1).
+	// All four are optional: empty = gate closed. Non-empty values must parse
+	// strictly as x.y.z (validated here in Load, not in the middleware, so a
+	// typo fails startup instead of silently disabling the gate).
+	//
+	// MinDaemonVersion    — NONTICA_MIN_DAEMON_VERSION: /api/daemon requests
+	//                       with a lower X-Client-Version get 426 (dev/unknown
+	//                       always pass).
+	// LatestDaemonVersion — NONTICA_LATEST_DAEMON_VERSION: echoed in heartbeat
+	//                       acks so the daemon can log an upgrade hint.
+	// MinClientVersion    — NONTICA_MIN_CLIENT_VERSION: advertised in /api/health
+	//                       for the desktop to show an upgrade banner (soft).
+	// LatestClientVersion — NONTICA_LATEST_CLIENT_VERSION: same channel.
+	MinDaemonVersion    string
+	LatestDaemonVersion string
+	MinClientVersion    string
+	LatestClientVersion string
 }
 
 // Defaults mirrored from Multica's RuntimeClaimFreshnessSeconds and the
@@ -68,6 +88,20 @@ func Load() (Config, error) {
 	if cfg.RunningStaleSeconds, err = envFloat("RUNNING_STALE_SECONDS", defaultRunningStaleSeconds); err != nil {
 		return Config{}, err
 	}
+	// Compatibility gates (D8): empty = closed; non-empty must be x.y.z. The
+	// four fields default to "" from the struct literal, nothing to fill here.
+	if cfg.MinDaemonVersion, err = envVersion("NONTICA_MIN_DAEMON_VERSION"); err != nil {
+		return Config{}, err
+	}
+	if cfg.LatestDaemonVersion, err = envVersion("NONTICA_LATEST_DAEMON_VERSION"); err != nil {
+		return Config{}, err
+	}
+	if cfg.MinClientVersion, err = envVersion("NONTICA_MIN_CLIENT_VERSION"); err != nil {
+		return Config{}, err
+	}
+	if cfg.LatestClientVersion, err = envVersion("NONTICA_LATEST_CLIENT_VERSION"); err != nil {
+		return Config{}, err
+	}
 	return cfg, nil
 }
 
@@ -93,6 +127,21 @@ func envOr(key, fallback string) string {
 		return v
 	}
 	return fallback
+}
+
+// envVersion reads an optional x.y.z version env var. Empty = unset (gate
+// closed). A non-empty value must parse strictly (version.Parse): the check
+// lives in Load so a typo'd value fails startup instead of silently turning
+// the gate off (D8).
+func envVersion(key string) (string, error) {
+	raw := os.Getenv(key)
+	if raw == "" {
+		return "", nil
+	}
+	if _, ok := version.Parse(raw); !ok {
+		return "", fmt.Errorf("%s: %q is not x.y.z", key, raw)
+	}
+	return raw, nil
 }
 
 func envFloat(key string, fallback float64) (v float64, err error) {

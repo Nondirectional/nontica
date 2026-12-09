@@ -44,6 +44,21 @@ curl -fsS https://<你的域名>/api/health
 
 `make deploy` 幂等：二进制/配置有变化就更新（旧二进制先备份），无变化则远端不动；postgres 数据卷永久保留；migrate 对已应用的迁移自动 no-op；Caddyfile 无 diff 不 reload。日常发布 = 本地改完代码，跑一句 `make deploy`。
 
+## 版本与兼容闸门
+
+三个二进制的版本来自 **git tag**（`x.y.z`，不带 `v`），编译时注入：HEAD 恰好在 tag 上且工作区干净 → `0.2.0`；否则一律 `dev`。`make deploy` / `make deploy-daemon` 编译前会打印 `版本：<v>`，推的是 dev 还是发布版一眼可见；换入后用 `nontica-server --version`（容器内）/ `nontica --version`（runtime 上）核对，`make deploy-daemon` 的健康验证也会比对注册日志里的 `daemon_version=<v>`（不符只 warn，由人决定是否回滚）。
+
+`.env` 里四个可选闸门（留空 = 关闭，填了必须是严格 `x.y.z`，否则 server 拒绝启动）：
+
+| 变量 | 作用 |
+|---|---|
+| `NONTICA_MIN_DAEMON_VERSION` | 低于它的 daemon 调 `/api/daemon/*` 一律 **426**；`dev` 构建与不上报版本的旧 daemon 永远放行（只记 warn，每 60s 一条） |
+| `NONTICA_LATEST_DAEMON_VERSION` | 随心跳 ack 下发，更旧的 daemon 打一条「有新版本」日志（自动升级是后续任务） |
+| `NONTICA_MIN_CLIENT_VERSION` | 随 `GET /api/health` 下发，desktop 远程模式低于它时显示「桌面端过旧」横幅（只提示） |
+| `NONTICA_LATEST_CLIENT_VERSION` | 同一通道，预留给桌面端自动更新 |
+
+**拧紧顺序**：① 在发布 commit 上打 tag → ② 先 `make deploy-daemon` 升所有 runtime（新 daemon 发 `daemon_version`，旧 server 忽略该字段，无感） → ③ 再 `make deploy` 升 server（从这一刻起 runtime 列表有 `DAEMON` 列） → ④ 此时 min 仍为空，什么都不拦 → ⑤ 要弃用旧 daemon 时才在 `.env` 设 `NONTICA_MIN_DAEMON_VERSION` 并 `make deploy`。被 426 的新 daemon **不会退出**（systemd 会把它拉起来形成风暴），而是打一条 Error 后每 60s 重试注册，直到 server 放宽或自己被升级。
+
 ## 回滚（ROLLBACK=previous）
 
 ```bash

@@ -5,6 +5,11 @@ import { resolve } from 'node:path'
 
 export default defineConfig({
   main: {
+    // 构建期版本注入（12-09-release-version-foundation）：src/shared/version.ts
+    // 的 __VERSION__ 由它落地；pnpm dev 未设 NONTICA_VERSION 时为 'dev'。
+    define: {
+      __VERSION__: JSON.stringify(process.env.NONTICA_VERSION ?? 'dev'),
+    },
     build: {
       externalizeDeps: true,
       // Pin CJS: package.json has "type": "module" but the main process entry
@@ -19,6 +24,9 @@ export default defineConfig({
     },
   },
   preload: {
+    define: {
+      __VERSION__: JSON.stringify(process.env.NONTICA_VERSION ?? 'dev'),
+    },
     build: {
       externalizeDeps: true,
       rolldownOptions: {
@@ -32,6 +40,9 @@ export default defineConfig({
   },
   renderer: {
     root: 'src/renderer',
+    define: {
+      __VERSION__: JSON.stringify(process.env.NONTICA_VERSION ?? 'dev'),
+    },
     plugins: [react(), tailwindcss()],
     resolve: {
       alias: {

@@ -2,6 +2,7 @@
 // testable. The electron-coupled spawn logic lives in supervisor.ts.
 
 import type { SupervisorReason, SupervisorState } from '../shared/types'
+import type { RemoteHealth } from '../shared/types'
 
 /** Binary names the desktop app needs, all built by `make build-desktop`. */
 export const REQUIRED_BINARIES = ['nontica-server', 'nontica', 'nontica-migrate'] as const
@@ -77,24 +78,58 @@ export function classifyHealthProbe(status: number | null, body: unknown): Healt
 }
 
 /**
- * A health body is "shaped like nontica" iff it is exactly the M1 contract
- * (internal/handler/handler.go Health): HTTP 200 with `{"status":"ok"}` and
- * nothing else. nontica never emits a `version` or a `db` object.
+ * A health body is "shaped like nontica". Two-tier rule (design §7.2):
  *
- * The exclusion matters: this machine had a non-nontica service on :8080
+ * - New servers (12-09-release-version-foundation) answer with an identity
+ *   key: `{status:'ok', service:'nontica', version:…}` — trust `service`.
+ * - Anything without a `service` key is judged by the old M1 contract
+ *   (`{"status":"ok"}` and nothing else): nontica never emitted `version`
+ *   or `db` before the identity key existed.
+ *
+ * The fallback matters: this machine had a non-nontica service on :8080
  * answering 200 `{"status":"ok","version":"0.1.0","db":{"connected":true,
- * "user_version":6}}`. Design §4.3 originally keyed on `db.user_version`
- * because that response was mistaken for nontica's; keying on it would make
- * the app "reuse" a foreign server (and its daemon token never matches).
+ * "user_version":6}}`. It has no `service` key → old rule → `version` set →
+ * foreign. (Historically design §4.3 keyed on `db.user_version` because that
+ * response was mistaken for nontica's; keying on it would make the app
+ * "reuse" a foreign server and its daemon token never matches.)
  */
 export function isNonticaHealth(body: unknown): boolean {
   if (typeof body !== 'object' || body === null) return false
-  const rec = body as { status?: unknown; db?: unknown; version?: unknown }
-  return rec.status === 'ok' && rec.db === undefined && rec.version === undefined
+  const rec = body as { status?: unknown; service?: unknown; db?: unknown; version?: unknown }
+  if (rec.status !== 'ok') return false
+  if ('service' in rec) return rec.service === 'nontica' // 新 server：身份键说了算
+  return rec.db === undefined && rec.version === undefined // 旧 server：M1 排除法，原样保留
+}
+
+/**
+ * Narrow an /api/health response body into the fields the remote-mode
+ * upgrade banner needs (design §7.3). Legal iff: an object whose `service`
+ * is exactly 'nontica' (identity, same rule as isNonticaHealth) with a
+ * non-empty string `version`. The optional min/latest fields are carried
+ * only when they are non-empty strings — everything else (foreign service,
+ * missing version, non-object, wrong types) returns null and the supervisor
+ * silently drops the banner instead of showing garbage.
+ */
+export function parseRemoteHealth(body: unknown): RemoteHealth | null {
+  if (typeof body !== 'object' || body === null) return null
+  const rec = body as { service?: unknown; version?: unknown; min_client_version?: unknown; latest_client_version?: unknown }
+  if (rec.service !== 'nontica') return null
+  if (typeof rec.version !== 'string' || rec.version === '') return null
+  const health: RemoteHealth = { version: rec.version }
+  if (typeof rec.min_client_version === 'string' && rec.min_client_version !== '') {
+    health.min_client_version = rec.min_client_version
+  }
+  if (typeof rec.latest_client_version === 'string' && rec.latest_client_version !== '') {
+    health.latest_client_version = rec.latest_client_version
+  }
+  return health
 }
 
 export const HEALTH_WAIT_BUDGET_MS = 15_000
 export const HEALTH_POLL_INTERVAL_MS = 250
+
+/** Remote 模式 /api/health 探测超时（design §7.3）：5 秒拿不到就放弃横幅。 */
+export const REMOTE_HEALTH_TIMEOUT_MS = 5_000
 
 /** Kill grace periods (design §4.3): daemon 35s, server 10s, migrate 60s. */
 export const DAEMON_KILL_GRACE_MS = 35_000

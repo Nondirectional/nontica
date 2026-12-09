@@ -7,11 +7,13 @@ import (
 )
 
 type runtimeView struct {
-	ID                 string  `json:"id"`
-	DaemonID           string  `json:"daemon_id"`
-	Provider           string  `json:"provider"`
-	DeviceName         *string `json:"device_name"`
-	CliVersion         *string `json:"cli_version"`
+	ID         string  `json:"id"`
+	DaemonID   string  `json:"daemon_id"`
+	Provider   string  `json:"provider"`
+	DeviceName *string `json:"device_name"`
+	CliVersion *string `json:"cli_version"`
+	// DaemonVersion 是 nontica daemon 构建版本（12-09）；cli_version 是 pi 版本。
+	DaemonVersion      *string `json:"daemon_version"`
 	Status             string  `json:"status"`
 	LastSeenAt         *string `json:"last_seen_at"`
 	MaxConcurrentTasks int32   `json:"max_concurrent_tasks"`
@@ -42,12 +44,13 @@ func newRuntimeCmd() *cobra.Command {
 				fmt.Println("no runtimes")
 				return nil
 			}
-			fmt.Printf("%-36s %-12s %-16s %-8s %-8s %-10s %s\n",
-				"ID", "PROVIDER", "DEVICE", "STATUS", "MAX", "VERSION", "LAST SEEN")
+			fmt.Printf("%-36s %-12s %-16s %-8s %-8s %-10s %-10s %s\n",
+				"ID", "PROVIDER", "DEVICE", "STATUS", "MAX", "DAEMON", "VERSION", "LAST SEEN")
 			for _, runtime := range out.Runtimes {
-				fmt.Printf("%-36s %-12s %-16s %-8s %-8d %-10s %s\n",
+				fmt.Printf("%-36s %-12s %-16s %-8s %-8d %-10s %-10s %s\n",
 					runtime.ID, runtime.Provider, valueOr(runtime.DeviceName, "-"), runtime.Status,
-					runtime.MaxConcurrentTasks, valueOr(runtime.CliVersion, "-"),
+					runtime.MaxConcurrentTasks, valueOr(runtime.DaemonVersion, "-"),
+					valueOr(runtime.CliVersion, "-"),
 					valueOr(runtime.LastSeenAt, "-"))
 			}
 			return nil

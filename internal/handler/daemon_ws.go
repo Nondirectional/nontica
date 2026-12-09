@@ -114,6 +114,8 @@ func (h *Handler) handleWSHeartbeat(ctx context.Context, identity daemonws.Clien
 		Status:             "ok",
 		ServerCapabilities: []string{protocol.ServerCapabilityRPCV1},
 		CancelTaskIDs:      cancelTaskIDs,
+		// 与 HTTP 心跳 ack 同源（R3.3）：双通道行为一致。runtime_gone 分支不填。
+		LatestDaemonVersion: h.Cfg.LatestDaemonVersion,
 	}, nil
 }
 

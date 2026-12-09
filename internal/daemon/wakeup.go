@@ -26,6 +26,7 @@ import (
 	"github.com/gorilla/websocket"
 
 	"nontica/internal/protocol"
+	"nontica/internal/version"
 )
 
 const (
@@ -126,12 +127,40 @@ func (b *taskSignal) Trigger(taskID string) {
 func (d *Daemon) taskWakeupLoop(ctx context.Context, taskWakeups chan<- taskWakeup) {
 	backoff := time.Second
 	unavailableLogged := false
+	upgradeLogged := false
 
 	for {
 		runtimeIDs := d.runtimeIDs()
 		connectedFor, err := d.runTaskWakeupConnection(ctx, runtimeIDs, taskWakeups)
 		if ctx.Err() != nil {
 			return
+		}
+
+		var up *upgradeRequiredError
+		if errors.As(err, &up) {
+			// 版本闸门拦了握手（R4.4）：打一次 Error 后沿用现有指数退避重拨 ——
+			// 不 return：返回会结束 wakeup goroutine，虽然 HTTP 轮询仍在，但保持
+			// 重拨可以在 server 放宽 min 后立刻恢复唤醒通道。等待期间 HTTP 轮询
+			// 也会被 426 → pollLoop 升级等待，不会出现「静默无日志」。
+			if !upgradeLogged {
+				d.logger.Error("daemon version rejected by server; wakeup channel waiting for upgrade",
+					"daemon_version", versionString(), "minimum", up.Version, "retry_after", up.RetryAfter,
+					"hint", "upgrade with `make deploy-daemon`, or ask the server operator to lower NONTICA_MIN_DAEMON_VERSION")
+				upgradeLogged = true
+			}
+			wait := up.RetryAfter
+			if wait < backoff {
+				wait = backoff
+			}
+			// sleepErr 而非 err：govet shadow（err 此时还持着 dial 结果）。
+			if sleepErr := sleepWithContext(ctx, jitterDuration(wait)); sleepErr != nil {
+				return
+			}
+			continue
+		}
+		if err == nil {
+			// 一旦成功连上，下次 426 重新允许打一条（闸门中途拧紧的新场景）。
+			upgradeLogged = false
 		}
 
 		if errors.Is(err, errWakeupUnsupported) {
@@ -192,7 +221,7 @@ func (d *Daemon) runTaskWakeupConnection(ctx context.Context, runtimeIDs []strin
 		headers.Set("Authorization", "Bearer "+token)
 	}
 	headers.Set("X-Client-Platform", clientPlatform)
-	headers.Set("X-Client-Version", clientVersion)
+	headers.Set("X-Client-Version", version.Version)
 	headers.Set("X-Client-OS", normalizeGOOS(runtime.GOOS))
 	headers.Set("X-Client-Capabilities", clientCapabilities)
 
@@ -202,6 +231,12 @@ func (d *Daemon) runTaskWakeupConnection(ctx context.Context, runtimeIDs []strin
 	}
 	conn, resp, err := dialer.DialContext(ctx, wsURL, headers)
 	if err != nil {
+		if resp != nil && resp.StatusCode == http.StatusUpgradeRequired {
+			// 版本闸门拦了 WS 握手（R4.4 / design §6.4）：gorilla 对非 101 返回
+			// err 但 resp 非 nil，可读状态码与响应头。转成与 HTTP 路径同一个
+			// *upgradeRequiredError，让 taskWakeupLoop 走升级等待退避。
+			return 0, newUpgradeRequiredError(resp, "websocket handshake rejected").(*upgradeRequiredError)
+		}
 		if resp != nil && (resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusNotImplemented) {
 			return 0, fmt.Errorf("%w: HTTP %d", errWakeupUnsupported, resp.StatusCode)
 		}
@@ -341,6 +376,36 @@ func (d *Daemon) handleHeartbeatAck(ack protocol.DaemonHeartbeatAckPayload) {
 	for _, taskID := range ack.CancelTaskIDs {
 		d.cancelSignal.Trigger(taskID)
 	}
+	// 软提示（R4.5）：server 在 ack 里带 latest_daemon_version 时，与自身版本
+	// 比较后打一次「有新版本」Info；双通道都会到这，去重在 noteUpgradeAvailable
+	// 内统一处理。
+	d.noteUpgradeAvailable(ack.LatestDaemonVersion)
+}
+
+// noteUpgradeAvailable logs "daemon update available" once per (self, latest)
+// pair: repeated acks stay silent, a changed latest re-arms the log. dev
+// builds and unparsable values never log (D7 / R4.5) — there is nothing to
+// upgrade a dev build "to" in a meaningful sense.
+func (d *Daemon) noteUpgradeAvailable(latest string) {
+	if latest == "" {
+		return
+	}
+	self, ok := version.Parse(version.Version)
+	if !ok {
+		return // dev build or unpacked version: no comparison possible
+	}
+	lv, ok := version.Parse(latest)
+	if !ok || version.Compare(self, lv) >= 0 {
+		return // server's value is garbage, or we are already up to date
+	}
+	key := version.Version + "→" + latest
+	d.upgradeNoteMu.Lock()
+	defer d.upgradeNoteMu.Unlock()
+	if d.upgradeNoteKey == key {
+		return
+	}
+	d.upgradeNoteKey = key
+	d.logger.Info("daemon update available", "current", version.Version, "latest", latest)
 }
 
 func (d *Daemon) runWSHeartbeatSender(ctx context.Context, runtimeIDs []string, writeJSON func(any) error) {

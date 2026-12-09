@@ -130,3 +130,62 @@ func TestLoad_RequiresDatabaseURL(t *testing.T) {
 		t.Fatalf("Load() error = %v, want DATABASE_URL is required", err)
 	}
 }
+
+// TestLoad_VersionEnv（12-09-release-version-foundation，AC5）：四个兼容闸门
+// env 各自的合法值落到对应字段；非法值（0.2 / abc）让 Load 返回错误且文案含
+// env 名——错字要在启动时暴露，而不是静默关掉闸门（D8）。
+func TestLoad_VersionEnv(t *testing.T) {
+	keys := []string{
+		"NONTICA_MIN_DAEMON_VERSION",
+		"NONTICA_LATEST_DAEMON_VERSION",
+		"NONTICA_MIN_CLIENT_VERSION",
+		"NONTICA_LATEST_CLIENT_VERSION",
+	}
+
+	t.Run("unset leaves gates closed", func(t *testing.T) {
+		clearEnv(t)
+		t.Setenv("DATABASE_URL", "postgres://u:p@localhost/db")
+		cfg, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg.MinDaemonVersion != "" || cfg.LatestDaemonVersion != "" ||
+			cfg.MinClientVersion != "" || cfg.LatestClientVersion != "" {
+			t.Fatalf("all four gate fields = %q/%q/%q/%q, want empty",
+				cfg.MinDaemonVersion, cfg.LatestDaemonVersion, cfg.MinClientVersion, cfg.LatestClientVersion)
+		}
+	})
+
+	for _, key := range keys {
+		t.Run("valid "+key, func(t *testing.T) {
+			clearEnv(t)
+			t.Setenv("DATABASE_URL", "postgres://u:p@localhost/db")
+			t.Setenv(key, "0.2.0")
+			cfg, err := Load()
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := map[string]string{
+				"NONTICA_MIN_DAEMON_VERSION":    cfg.MinDaemonVersion,
+				"NONTICA_LATEST_DAEMON_VERSION": cfg.LatestDaemonVersion,
+				"NONTICA_MIN_CLIENT_VERSION":    cfg.MinClientVersion,
+				"NONTICA_LATEST_CLIENT_VERSION": cfg.LatestClientVersion,
+			}[key]
+			if got != "0.2.0" {
+				t.Fatalf("%s loaded as %q, want %q", key, got, "0.2.0")
+			}
+		})
+
+		for _, bad := range []string{"0.2", "abc"} {
+			t.Run("invalid "+key+"="+bad, func(t *testing.T) {
+				clearEnv(t)
+				t.Setenv("DATABASE_URL", "postgres://u:p@localhost/db")
+				t.Setenv(key, bad)
+				_, err := Load()
+				if err == nil || !strings.Contains(err.Error(), key) {
+					t.Fatalf("Load() error = %v, want error naming %s", err, key)
+				}
+			})
+		}
+	}
+}

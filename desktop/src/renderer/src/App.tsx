@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import {
   Badge,
@@ -39,6 +39,7 @@ import {
 } from './realtime/ws'
 import { getApi } from './api/client'
 import { hostLabel, wsUrlFor } from '../../shared/urls'
+import { APP_VERSION, clientUpgradeNotice } from '../../shared/version'
 import { connectionIssue } from './features/connection/connection-issue'
 import { ConnectionSettings } from './features/connection/ConnectionSettings'
 import { AgentsPage } from './features/agents/AgentsPage'
@@ -308,6 +309,18 @@ export default function App() {
   // reconnect.
 
   const isRemote = status?.mode === 'remote'
+
+  // 「桌面端过旧」横幅文案（design §7.4）：仅远程模式且主进程已拉到 server 的
+  // health 摘要时判定。dev 构建 / 无 min 要求 / 版本达标时都是 null，不渲染。
+  // 判定用构建期注入的 APP_VERSION（shared/version），不用 Electron 运行时
+  // 版本 —— 开发态它永远是 0.1.0 占位（PRD R5.3）。
+  const upgradeNotice = useMemo(
+    () =>
+      status?.mode === 'remote' && status.remoteHealth
+        ? clientUpgradeNotice(APP_VERSION, status.remoteHealth.min_client_version ?? '')
+        : null,
+    [status],
+  )
   // Switching to remote hides the log drawer (no local processes); make sure
   // it does not pop back open when the user returns to local hosting.
   useEffect(() => {
@@ -372,6 +385,17 @@ export default function App() {
             )}
           </>
         } />
+
+        {upgradeNotice && (
+          // role="status"（非 alert）：提示不阻塞任何操作，读屏不应打断；
+          // 颜色 token 对齐 Badge/Banner warning 已有的 bg-warning-soft/text-warning。
+          <div
+            role="status"
+            className="mx-2 mt-2 shrink-0 rounded-md bg-warning-soft px-3 py-1 text-xs text-warning"
+          >
+            {upgradeNotice}
+          </div>
+        )}
 
         {issue && (
           <div className="mx-2 mt-2 shrink-0">

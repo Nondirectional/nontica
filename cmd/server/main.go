@@ -4,6 +4,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
@@ -25,9 +26,16 @@ import (
 	"nontica/internal/handler"
 	appmw "nontica/internal/middleware"
 	"nontica/internal/uiws"
+	"nontica/internal/version"
 )
 
 func main() {
+	// --version / -v 在读 env、连库之前处理：容器镜像的构建核对
+	//（desktop check-bin-version.mjs）不能依赖 DATABASE_URL（AC4）。
+	if version.IsVersionFlag(os.Args[1:]) {
+		fmt.Println(version.Line("nontica-server"))
+		return
+	}
 	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stderr, nil)))
 	if err := run(); err != nil {
 		slog.Error("server exited", "err", err)
@@ -40,6 +48,15 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	// 启动日志带上版本与四个闸门值（12-09-release-version-foundation R3.4）：
+	// 空串原样打不省略——排障时「四个都是空」要一眼可见。
+	slog.Info("nontica server starting",
+		"version", version.String(),
+		"commit", version.Commit,
+		"min_daemon_version", cfg.MinDaemonVersion,
+		"latest_daemon_version", cfg.LatestDaemonVersion,
+		"min_client_version", cfg.MinClientVersion,
+		"latest_client_version", cfg.LatestClientVersion)
 	if cfg.DaemonToken == "" {
 		slog.Warn("DAEMON_TOKEN is empty: every /api/daemon request will be rejected")
 	}
@@ -234,6 +251,9 @@ func router(h *handler.Handler, cfg config.Config) http.Handler {
 	// carries best-effort wake-ups.
 	r.Route("/api/daemon", func(r chi.Router) {
 		r.Use(appmw.DaemonAuth(cfg.DaemonToken))
+		// 闸门必须在 DaemonAuth 之后（R3.2）：未鉴权请求先 401，不泄露闸门配置；
+		// min 为空时闸门直通，行为与从前完全一致。
+		r.Use(appmw.DaemonVersionGate(cfg.MinDaemonVersion, slog.Default()))
 
 		r.Get("/ws", h.DaemonWebSocket)
 		r.Post("/register", h.DaemonRegister)
