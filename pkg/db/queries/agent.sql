@@ -1,6 +1,8 @@
 -- name: CreateAgent :one
-INSERT INTO agent (workspace_id, name, provider, model, thinking_level, runtime_id, max_concurrent_tasks, instruction, skills, mcp, mcp_enabled, mcp_inherit_pi, extensions_inherit_pi, followup_suggestions, system_key)
-VALUES (@workspace_id, @name, @provider, @model, @thinking_level, @runtime_id, @max_concurrent_tasks, @instruction, @skills::jsonb, @mcp::jsonb, @mcp_enabled, @mcp_inherit_pi, @extensions_inherit_pi, @followup_suggestions, @system_key)
+-- project_id is the agent's optional project binding (12-08-agent-project-binding):
+-- NULL = workspace-level (the workspace agent / Nino is always NULL).
+INSERT INTO agent (workspace_id, project_id, name, provider, model, thinking_level, runtime_id, max_concurrent_tasks, instruction, skills, mcp, mcp_enabled, mcp_inherit_pi, extensions_inherit_pi, followup_suggestions, system_key)
+VALUES (@workspace_id, @project_id, @name, @provider, @model, @thinking_level, @runtime_id, @max_concurrent_tasks, @instruction, @skills::jsonb, @mcp::jsonb, @mcp_enabled, @mcp_inherit_pi, @extensions_inherit_pi, @followup_suggestions, @system_key)
 RETURNING *;
 
 -- name: GetAgent :one
@@ -33,6 +35,11 @@ SET name = COALESCE(sqlc.narg('name'), name),
     model = CASE WHEN sqlc.arg('clear_model')::boolean THEN NULL ELSE COALESCE(sqlc.narg('model'), model) END,
     thinking_level = CASE WHEN sqlc.arg('clear_thinking_level')::boolean THEN NULL ELSE COALESCE(sqlc.narg('thinking_level'), thinking_level) END,
     runtime_id = CASE WHEN sqlc.arg('unset_runtime')::boolean THEN NULL ELSE COALESCE(sqlc.narg('runtime_id'), runtime_id) END,
+    -- project_id follows the same three-state rule as runtime_id: absent key
+    -- keeps the binding, '' raises unset_project (unbind), a real id rebinds.
+    -- A plain COALESCE would swallow the '' → NULL unbind (the historical
+    -- runtime_id bug), so the flag is required.
+    project_id = CASE WHEN sqlc.arg('unset_project')::boolean THEN NULL ELSE COALESCE(sqlc.narg('project_id'), project_id) END,
     max_concurrent_tasks = COALESCE(sqlc.narg('max_concurrent_tasks'), max_concurrent_tasks),
     instruction = CASE WHEN sqlc.arg('clear_instruction')::boolean THEN NULL ELSE COALESCE(sqlc.narg('instruction'), instruction) END,
     -- JSONB lists are replaced whole: set_skills / set_mcp are true only when
@@ -53,6 +60,12 @@ RETURNING *;
 -- agent that still has non-terminal tasks — see CountActiveTasksByAgent.
 DELETE FROM agent
 WHERE id = @id;
+
+-- name: ListAgentsByProject :many
+-- Agents bound to one project. DeleteProject reads them BEFORE the delete
+-- (the FK ON DELETE SET NULL empties project_id during it) and re-broadcasts
+-- each agent AFTER the commit, so UI stores drop the stale project name.
+SELECT * FROM agent WHERE project_id = @project_id;
 
 -- name: CountActiveTasksByAgent :one
 -- Non-terminal tasks that would be orphaned (never claimed, never failed) if

@@ -27,6 +27,7 @@ type Agent struct {
 	WorkspaceID         pgtype.UUID
 	ExtensionsInheritPi bool
 	FollowupSuggestions bool
+	ProjectID           pgtype.UUID
 }
 
 type AgentRuntime struct {

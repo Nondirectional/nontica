@@ -28,13 +28,14 @@ func (q *Queries) CountActiveTasksByAgent(ctx context.Context, agentID pgtype.UU
 }
 
 const createAgent = `-- name: CreateAgent :one
-INSERT INTO agent (workspace_id, name, provider, model, thinking_level, runtime_id, max_concurrent_tasks, instruction, skills, mcp, mcp_enabled, mcp_inherit_pi, extensions_inherit_pi, followup_suggestions, system_key)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10::jsonb, $11, $12, $13, $14, $15)
-RETURNING id, name, provider, model, thinking_level, runtime_id, max_concurrent_tasks, created_at, updated_at, instruction, skills, mcp, mcp_enabled, mcp_inherit_pi, system_key, workspace_id, extensions_inherit_pi, followup_suggestions
+INSERT INTO agent (workspace_id, project_id, name, provider, model, thinking_level, runtime_id, max_concurrent_tasks, instruction, skills, mcp, mcp_enabled, mcp_inherit_pi, extensions_inherit_pi, followup_suggestions, system_key)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, $11::jsonb, $12, $13, $14, $15, $16)
+RETURNING id, name, provider, model, thinking_level, runtime_id, max_concurrent_tasks, created_at, updated_at, instruction, skills, mcp, mcp_enabled, mcp_inherit_pi, system_key, workspace_id, extensions_inherit_pi, followup_suggestions, project_id
 `
 
 type CreateAgentParams struct {
 	WorkspaceID         pgtype.UUID
+	ProjectID           pgtype.UUID
 	Name                string
 	Provider            string
 	Model               pgtype.Text
@@ -51,9 +52,12 @@ type CreateAgentParams struct {
 	SystemKey           pgtype.Text
 }
 
+// project_id is the agent's optional project binding (12-08-agent-project-binding):
+// NULL = workspace-level (the workspace agent / Nino is always NULL).
 func (q *Queries) CreateAgent(ctx context.Context, arg CreateAgentParams) (Agent, error) {
 	row := q.db.QueryRow(ctx, createAgent,
 		arg.WorkspaceID,
+		arg.ProjectID,
 		arg.Name,
 		arg.Provider,
 		arg.Model,
@@ -89,6 +93,7 @@ func (q *Queries) CreateAgent(ctx context.Context, arg CreateAgentParams) (Agent
 		&i.WorkspaceID,
 		&i.ExtensionsInheritPi,
 		&i.FollowupSuggestions,
+		&i.ProjectID,
 	)
 	return i, err
 }
@@ -107,7 +112,7 @@ func (q *Queries) DeleteAgent(ctx context.Context, id pgtype.UUID) error {
 }
 
 const getAgent = `-- name: GetAgent :one
-SELECT id, name, provider, model, thinking_level, runtime_id, max_concurrent_tasks, created_at, updated_at, instruction, skills, mcp, mcp_enabled, mcp_inherit_pi, system_key, workspace_id, extensions_inherit_pi, followup_suggestions FROM agent WHERE id = $1
+SELECT id, name, provider, model, thinking_level, runtime_id, max_concurrent_tasks, created_at, updated_at, instruction, skills, mcp, mcp_enabled, mcp_inherit_pi, system_key, workspace_id, extensions_inherit_pi, followup_suggestions, project_id FROM agent WHERE id = $1
 `
 
 func (q *Queries) GetAgent(ctx context.Context, id pgtype.UUID) (Agent, error) {
@@ -132,12 +137,13 @@ func (q *Queries) GetAgent(ctx context.Context, id pgtype.UUID) (Agent, error) {
 		&i.WorkspaceID,
 		&i.ExtensionsInheritPi,
 		&i.FollowupSuggestions,
+		&i.ProjectID,
 	)
 	return i, err
 }
 
 const getAgentBySystemKey = `-- name: GetAgentBySystemKey :one
-SELECT id, name, provider, model, thinking_level, runtime_id, max_concurrent_tasks, created_at, updated_at, instruction, skills, mcp, mcp_enabled, mcp_inherit_pi, system_key, workspace_id, extensions_inherit_pi, followup_suggestions FROM agent WHERE workspace_id = $1 AND system_key = $2
+SELECT id, name, provider, model, thinking_level, runtime_id, max_concurrent_tasks, created_at, updated_at, instruction, skills, mcp, mcp_enabled, mcp_inherit_pi, system_key, workspace_id, extensions_inherit_pi, followup_suggestions, project_id FROM agent WHERE workspace_id = $1 AND system_key = $2
 `
 
 type GetAgentBySystemKeyParams struct {
@@ -171,12 +177,13 @@ func (q *Queries) GetAgentBySystemKey(ctx context.Context, arg GetAgentBySystemK
 		&i.WorkspaceID,
 		&i.ExtensionsInheritPi,
 		&i.FollowupSuggestions,
+		&i.ProjectID,
 	)
 	return i, err
 }
 
 const getAgentInWorkspace = `-- name: GetAgentInWorkspace :one
-SELECT id, name, provider, model, thinking_level, runtime_id, max_concurrent_tasks, created_at, updated_at, instruction, skills, mcp, mcp_enabled, mcp_inherit_pi, system_key, workspace_id, extensions_inherit_pi, followup_suggestions FROM agent WHERE id = $1 AND workspace_id = $2
+SELECT id, name, provider, model, thinking_level, runtime_id, max_concurrent_tasks, created_at, updated_at, instruction, skills, mcp, mcp_enabled, mcp_inherit_pi, system_key, workspace_id, extensions_inherit_pi, followup_suggestions, project_id FROM agent WHERE id = $1 AND workspace_id = $2
 `
 
 type GetAgentInWorkspaceParams struct {
@@ -208,12 +215,13 @@ func (q *Queries) GetAgentInWorkspace(ctx context.Context, arg GetAgentInWorkspa
 		&i.WorkspaceID,
 		&i.ExtensionsInheritPi,
 		&i.FollowupSuggestions,
+		&i.ProjectID,
 	)
 	return i, err
 }
 
 const listAgents = `-- name: ListAgents :many
-SELECT id, name, provider, model, thinking_level, runtime_id, max_concurrent_tasks, created_at, updated_at, instruction, skills, mcp, mcp_enabled, mcp_inherit_pi, system_key, workspace_id, extensions_inherit_pi, followup_suggestions FROM agent WHERE workspace_id = $1
+SELECT id, name, provider, model, thinking_level, runtime_id, max_concurrent_tasks, created_at, updated_at, instruction, skills, mcp, mcp_enabled, mcp_inherit_pi, system_key, workspace_id, extensions_inherit_pi, followup_suggestions, project_id FROM agent WHERE workspace_id = $1
 ORDER BY (system_key IS NULL), created_at DESC
 `
 
@@ -248,6 +256,54 @@ func (q *Queries) ListAgents(ctx context.Context, workspaceID pgtype.UUID) ([]Ag
 			&i.WorkspaceID,
 			&i.ExtensionsInheritPi,
 			&i.FollowupSuggestions,
+			&i.ProjectID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listAgentsByProject = `-- name: ListAgentsByProject :many
+SELECT id, name, provider, model, thinking_level, runtime_id, max_concurrent_tasks, created_at, updated_at, instruction, skills, mcp, mcp_enabled, mcp_inherit_pi, system_key, workspace_id, extensions_inherit_pi, followup_suggestions, project_id FROM agent WHERE project_id = $1
+`
+
+// Agents bound to one project. DeleteProject reads them BEFORE the delete
+// (the FK ON DELETE SET NULL empties project_id during it) and re-broadcasts
+// each agent AFTER the commit, so UI stores drop the stale project name.
+func (q *Queries) ListAgentsByProject(ctx context.Context, projectID pgtype.UUID) ([]Agent, error) {
+	rows, err := q.db.Query(ctx, listAgentsByProject, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Agent{}
+	for rows.Next() {
+		var i Agent
+		if err := rows.Scan(
+			&i.ID,
+			&i.Name,
+			&i.Provider,
+			&i.Model,
+			&i.ThinkingLevel,
+			&i.RuntimeID,
+			&i.MaxConcurrentTasks,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.Instruction,
+			&i.Skills,
+			&i.Mcp,
+			&i.McpEnabled,
+			&i.McpInheritPi,
+			&i.SystemKey,
+			&i.WorkspaceID,
+			&i.ExtensionsInheritPi,
+			&i.FollowupSuggestions,
+			&i.ProjectID,
 		); err != nil {
 			return nil, err
 		}
@@ -267,19 +323,24 @@ SET name = COALESCE($1, name),
     model = CASE WHEN $2::boolean THEN NULL ELSE COALESCE($3, model) END,
     thinking_level = CASE WHEN $4::boolean THEN NULL ELSE COALESCE($5, thinking_level) END,
     runtime_id = CASE WHEN $6::boolean THEN NULL ELSE COALESCE($7, runtime_id) END,
-    max_concurrent_tasks = COALESCE($8, max_concurrent_tasks),
-    instruction = CASE WHEN $9::boolean THEN NULL ELSE COALESCE($10, instruction) END,
+    -- project_id follows the same three-state rule as runtime_id: absent key
+    -- keeps the binding, '' raises unset_project (unbind), a real id rebinds.
+    -- A plain COALESCE would swallow the '' → NULL unbind (the historical
+    -- runtime_id bug), so the flag is required.
+    project_id = CASE WHEN $8::boolean THEN NULL ELSE COALESCE($9, project_id) END,
+    max_concurrent_tasks = COALESCE($10, max_concurrent_tasks),
+    instruction = CASE WHEN $11::boolean THEN NULL ELSE COALESCE($12, instruction) END,
     -- JSONB lists are replaced whole: set_skills / set_mcp are true only when
     -- the key was present in the PATCH body (an empty array is a real value).
-    skills = CASE WHEN $11::boolean THEN $12::jsonb ELSE skills END,
-    mcp = CASE WHEN $13::boolean THEN $14::jsonb ELSE mcp END,
-    mcp_enabled = COALESCE($15, mcp_enabled),
-    mcp_inherit_pi = COALESCE($16, mcp_inherit_pi),
-    extensions_inherit_pi = COALESCE($17, extensions_inherit_pi),
-    followup_suggestions = COALESCE($18, followup_suggestions),
+    skills = CASE WHEN $13::boolean THEN $14::jsonb ELSE skills END,
+    mcp = CASE WHEN $15::boolean THEN $16::jsonb ELSE mcp END,
+    mcp_enabled = COALESCE($17, mcp_enabled),
+    mcp_inherit_pi = COALESCE($18, mcp_inherit_pi),
+    extensions_inherit_pi = COALESCE($19, extensions_inherit_pi),
+    followup_suggestions = COALESCE($20, followup_suggestions),
     updated_at = now()
-WHERE id = $19
-RETURNING id, name, provider, model, thinking_level, runtime_id, max_concurrent_tasks, created_at, updated_at, instruction, skills, mcp, mcp_enabled, mcp_inherit_pi, system_key, workspace_id, extensions_inherit_pi, followup_suggestions
+WHERE id = $21
+RETURNING id, name, provider, model, thinking_level, runtime_id, max_concurrent_tasks, created_at, updated_at, instruction, skills, mcp, mcp_enabled, mcp_inherit_pi, system_key, workspace_id, extensions_inherit_pi, followup_suggestions, project_id
 `
 
 type UpdateAgentParams struct {
@@ -290,6 +351,8 @@ type UpdateAgentParams struct {
 	ThinkingLevel       pgtype.Text
 	UnsetRuntime        bool
 	RuntimeID           pgtype.UUID
+	UnsetProject        bool
+	ProjectID           pgtype.UUID
 	MaxConcurrentTasks  pgtype.Int4
 	ClearInstruction    bool
 	Instruction         pgtype.Text
@@ -313,6 +376,8 @@ func (q *Queries) UpdateAgent(ctx context.Context, arg UpdateAgentParams) (Agent
 		arg.ThinkingLevel,
 		arg.UnsetRuntime,
 		arg.RuntimeID,
+		arg.UnsetProject,
+		arg.ProjectID,
 		arg.MaxConcurrentTasks,
 		arg.ClearInstruction,
 		arg.Instruction,
@@ -346,6 +411,7 @@ func (q *Queries) UpdateAgent(ctx context.Context, arg UpdateAgentParams) (Agent
 		&i.WorkspaceID,
 		&i.ExtensionsInheritPi,
 		&i.FollowupSuggestions,
+		&i.ProjectID,
 	)
 	return i, err
 }

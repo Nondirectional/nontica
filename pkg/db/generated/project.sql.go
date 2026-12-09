@@ -171,6 +171,35 @@ func (q *Queries) GetProjectForUpdate(ctx context.Context, id pgtype.UUID) (Proj
 	return i, err
 }
 
+const getProjectInWorkspace = `-- name: GetProjectInWorkspace :one
+SELECT id, workspace_id, name, root_path, default_agent_id, instruction, context_files, created_at, updated_at FROM project WHERE id = $1 AND workspace_id = $2
+`
+
+type GetProjectInWorkspaceParams struct {
+	ID          pgtype.UUID
+	WorkspaceID pgtype.UUID
+}
+
+// Workspace-scoped fetch for agent.project_id validation: a UUID that
+// exists under another workspace is indistinguishable from a missing one
+// (400, no existence leak) — same shape as GetAgentInWorkspace.
+func (q *Queries) GetProjectInWorkspace(ctx context.Context, arg GetProjectInWorkspaceParams) (Project, error) {
+	row := q.db.QueryRow(ctx, getProjectInWorkspace, arg.ID, arg.WorkspaceID)
+	var i Project
+	err := row.Scan(
+		&i.ID,
+		&i.WorkspaceID,
+		&i.Name,
+		&i.RootPath,
+		&i.DefaultAgentID,
+		&i.Instruction,
+		&i.ContextFiles,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const listProjects = `-- name: ListProjects :many
 
 SELECT id, workspace_id, name, root_path, default_agent_id, instruction, context_files, created_at, updated_at FROM project

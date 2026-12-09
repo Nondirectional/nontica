@@ -9,6 +9,12 @@ ORDER BY created_at DESC;
 -- name: GetProject :one
 SELECT * FROM project WHERE id = @id;
 
+-- name: GetProjectInWorkspace :one
+-- Workspace-scoped fetch for agent.project_id validation: a UUID that
+-- exists under another workspace is indistinguishable from a missing one
+-- (400, no existence leak) — same shape as GetAgentInWorkspace.
+SELECT * FROM project WHERE id = @id AND workspace_id = @workspace_id;
+
 -- name: ListProjectsByIDs :many
 -- Batch fetch for the daemon claim path (buildClaimedTasks): one query for
 -- every distinct project among the claimed tasks, instead of one per task.
