@@ -8,6 +8,7 @@ import { AppDialog, Button, FormField, Input, Select, SelectItem, Textarea, useT
 import { ApiError, getApi } from '../../api/client'
 import type { CreateAgentInput, UpdateAgentInput } from '../../api/client'
 import type { Agent, MCPServerConfig, Runtime } from '../../../../shared/protocol'
+import { useCurrentProjects } from '../../store/hooks'
 import {
   INHERIT_MODEL,
   fromModelValue,
@@ -34,6 +35,12 @@ import {
 /** Matches pi --thinking levels; '' means "inherit the runtime default". */
 export const AGENT_THINKING_LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh'] as const
 
+/** 哨兵值：kit Select 在 Radix 路径上会吞掉 ''（永远不会回调空串），所以
+ * 「不绑定」选项必须用非空哨兵表达，在边界上映射回表单里的 ''。与
+ * features/agent-select.ts 的 NO_AGENT 同一模式（值相同无妨——属于不同的
+ * Select，互不相干）。 */
+export const NO_PROJECT = '__none__'
+
 interface AgentDialogProps {
   open: boolean
   onOpenChange: (open: boolean) => void
@@ -44,6 +51,9 @@ interface AgentDialogProps {
 
 export interface FormState {
   name: string
+  /** 所属项目；'' = 不绑定（工作区级可用）。Select 里由 NO_PROJECT 哨兵
+   * 表达，边界上映射回 ''。 */
+  projectId: string
   instruction: string
   model: string
   thinking: string
@@ -61,6 +71,7 @@ export interface FormState {
 export function emptyForm(): FormState {
   return {
     name: '',
+    projectId: '',
     instruction: '',
     model: '',
     thinking: '',
@@ -79,6 +90,7 @@ function formFromAgent(agent: Agent | null): FormState {
   if (agent === null) return emptyForm()
   return {
     name: agent.name,
+    projectId: agent.project_id ?? '',
     instruction: agent.instruction ?? '',
     model: agent.model ?? '',
     thinking: agent.thinking_level ?? '',
@@ -102,6 +114,9 @@ export function diffAgentForm(initial: FormState, current: FormState): UpdateAge
   if (current.model !== initial.model) patch.model = current.model
   if (current.thinking !== initial.thinking) patch.thinking_level = current.thinking
   if (current.runtimeId !== initial.runtimeId) patch.runtime_id = current.runtimeId
+  // project_id 走同一套 pointer 语义：'' = 解绑（服务端 UnsetProject），
+  // 非空 = 改绑，键不出现 = 不改。未改动时绝不能发送空串，否则会误解绑。
+  if (current.projectId !== initial.projectId) patch.project_id = current.projectId
   if (current.maxConcurrent !== initial.maxConcurrent) {
     patch.max_concurrent_tasks = Number.parseInt(current.maxConcurrent, 10)
   }
@@ -146,6 +161,7 @@ export function parseMaxConcurrent(raw: string): number | null {
 
 export function AgentDialog({ open, onOpenChange, agent, runtimes }: AgentDialogProps) {
   const toast = useToast()
+  const projects = useCurrentProjects()
   const [initial, setInitial] = useState<FormState>(() => formFromAgent(agent))
   const [form, setForm] = useState<FormState>(initial)
   const [submitting, setSubmitting] = useState(false)
@@ -217,6 +233,7 @@ export function AgentDialog({ open, onOpenChange, agent, runtimes }: AgentDialog
             mcp_inherit_pi: form.mcpInheritPi,
             extensions_inherit_pi: form.extensionsInheritPi,
             followup_suggestions: form.followupSuggestions,
+            project_id: form.projectId,
           } satisfies CreateAgentInput)
         : api.updateAgent(agent.id, patch ?? {})
     request
@@ -233,6 +250,8 @@ export function AgentDialog({ open, onOpenChange, agent, runtimes }: AgentDialog
   const editing = agent !== null
   // The workspace agent's identity is the server-side system_key; its name
   // is presentation only and locked (the server would 400 a rename anyway).
+  // 绑定关系同理：工作区 agent 永不绑定项目，字段直接禁用。
+  const isWorkspaceAgent = !!agent?.system_key
 
   return (
     <AppDialog
@@ -265,6 +284,31 @@ export function AgentDialog({ open, onOpenChange, agent, runtimes }: AgentDialog
             placeholder="例如 reviewer"
             disabled={!!agent?.system_key}
           />
+        </FormField>
+
+        <FormField
+          label="所属项目"
+          htmlFor="agent-project"
+          hint={
+            isWorkspaceAgent
+              ? '工作区 agent 不绑定项目'
+              : '不绑定（整个工作区可用）则新建对话时不会自动带出项目'
+          }
+        >
+          <Select
+            id="agent-project"
+            aria-label="所属项目"
+            value={form.projectId === '' ? NO_PROJECT : form.projectId}
+            onValueChange={(v) => set('projectId', v === NO_PROJECT ? '' : v)}
+            disabled={isWorkspaceAgent}
+          >
+            <SelectItem value={NO_PROJECT}>不绑定（整个工作区可用）</SelectItem>
+            {projects.map((p) => (
+              <SelectItem key={p.id} value={p.id}>
+                {p.name}
+              </SelectItem>
+            ))}
+          </Select>
         </FormField>
 
         <FormField

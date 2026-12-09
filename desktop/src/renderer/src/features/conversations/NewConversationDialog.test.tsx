@@ -69,7 +69,7 @@ function project(id: string, name: string): Project {
   }
 }
 
-function agent(id: string, name: string): Agent {
+function agent(id: string, name: string, over: Partial<Agent> = {}): Agent {
   return {
     id,
     workspace_id: WID,
@@ -84,10 +84,12 @@ function agent(id: string, name: string): Agent {
     extensions_inherit_pi: false,
     created_at: '2026-11-30T00:00:00Z',
     updated_at: '2026-11-30T00:00:00Z',
+    ...over,
   }
 }
 
 const PROJECT = 'new-conversation-project'
+const AGENT = 'new-conversation-agent'
 
 function projectSelect(): { value: string; onValueChange: (v: string) => void } {
   const props = select.selects.get(PROJECT)
@@ -95,9 +97,20 @@ function projectSelect(): { value: string; onValueChange: (v: string) => void } 
   return props
 }
 
+function agentSelect(): { value: string; onValueChange: (v: string) => void } {
+  const props = select.selects.get(AGENT)
+  if (props === undefined) throw new Error('agent select not rendered')
+  return props
+}
+
 async function pick(value: string): Promise<void> {
   await waitFor(() => projectSelect())
   projectSelect().onValueChange(value)
+}
+
+async function pickAgent(value: string): Promise<void> {
+  await waitFor(() => agentSelect())
+  agentSelect().onValueChange(value)
 }
 
 describe('NewConversationDialog', () => {
@@ -175,5 +188,77 @@ describe('NewConversationDialog', () => {
     await waitFor(() => expect(projectSelect().value).toBe('__workspace_level__'))
     fireEvent.click(screen.getByRole('button', { name: '创建' }))
     await waitFor(() => expect(toast.error).toHaveBeenCalledWith('project not found'))
+  })
+
+  it('carries the bound agent project into the project select and hint', async () => {
+    realtimeStore.upsertWorkspace(workspace())
+    realtimeStore.upsertProject(project('p1', 'shop'))
+    realtimeStore.upsertProject(project('p2', 'blog'))
+    realtimeStore.upsertAgent(agent('a-1', 'coder', { project_id: 'p2' }))
+    realtimeStore.upsertAgent(agent('a-nino', 'Nino', { system_key: 'nino' }))
+    render(<NewConversationDialog open onOpenChange={() => {}} />)
+    await waitFor(() => expect(projectSelect().value).toBe('p1'))
+    // 选项文案带项目名（agentLabel）：用户在下拉里就知道选它会落在哪。这里的
+    // Select 是 stub（不渲染 children），文案渲染由真实 kit 覆盖（见 AgentDialog
+    // 与 repro 验证）；本用例断言值链路 + hint。
+    await pickAgent('a-1')
+    await waitFor(() => expect(projectSelect().value).toBe('p2'))
+    expect(screen.getByText('已由 agent「coder」带出；对话将在该项目下进行')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: '创建' }))
+    await waitFor(() => expect(api.createConversation).toHaveBeenCalledTimes(1))
+    expect(api.createConversation).toHaveBeenCalledWith({ project_id: 'p2', agent_id: 'a-1', title: '' })
+  })
+
+  it('switching back to an unbound agent restores the default first project', async () => {
+    realtimeStore.upsertWorkspace(workspace())
+    realtimeStore.upsertProject(project('p1', 'shop'))
+    realtimeStore.upsertProject(project('p2', 'blog'))
+    realtimeStore.upsertAgent(agent('a-1', 'coder', { project_id: 'p2' }))
+    realtimeStore.upsertAgent(agent('a-nino', 'Nino', { system_key: 'nino' }))
+    render(<NewConversationDialog open onOpenChange={() => {}} />)
+    await waitFor(() => expect(projectSelect().value).toBe('p1'))
+    await pickAgent('a-1')
+    await waitFor(() => expect(projectSelect().value).toBe('p2'))
+    // 切回 Nino（未绑定）：项目回到原缺省（首个项目），不停在 agent 带出的项目。
+    await pickAgent('__none__')
+    await waitFor(() => expect(projectSelect().value).toBe('p1'))
+    expect(screen.queryByText(/已由 agent/)).toBeNull()
+  })
+
+  it('switching back to an unbound agent restores the manually picked project', async () => {
+    realtimeStore.upsertWorkspace(workspace())
+    realtimeStore.upsertProject(project('p1', 'shop'))
+    realtimeStore.upsertProject(project('p2', 'blog'))
+    realtimeStore.upsertProject(project('p3', 'billing'))
+    realtimeStore.upsertAgent(agent('a-1', 'coder', { project_id: 'p2' }))
+    realtimeStore.upsertAgent(agent('a-nino', 'Nino', { system_key: 'nino' }))
+    render(<NewConversationDialog open onOpenChange={() => {}} />)
+    await waitFor(() => expect(projectSelect().value).toBe('p1'))
+    // 手选 billing（≠ 缺省 shop、≠ agent 绑定的 blog），再选绑定 agent →
+    // 带出 blog，再切回 Nino → 回到 billing。三个值互不相同，这条用例才能
+    // 区分「恢复手选值」与「停在 agent 带出值 / 回到缺省」。
+    await pick('p3')
+    await pickAgent('a-1')
+    await waitFor(() => expect(projectSelect().value).toBe('p2'))
+    await pickAgent('__none__')
+    await waitFor(() => expect(projectSelect().value).toBe('p3'))
+  })
+
+  it('a workspace-level conversation that picks a bound agent moves to the agent project', async () => {
+    realtimeStore.upsertWorkspace(workspace())
+    realtimeStore.upsertProject(project('p1', 'shop'))
+    realtimeStore.upsertAgent(agent('a-1', 'coder', { project_id: 'p1' }))
+    realtimeStore.upsertAgent(agent('a-nino', 'Nino', { system_key: 'nino' }))
+    render(<NewConversationDialog open onOpenChange={() => {}} />)
+    // 有项目时缺省是首个项目，先切到工作区对话。
+    await waitFor(() => expect(projectSelect().value).toBe('p1'))
+    await pick('__workspace_level__')
+    await waitFor(() => expect(screen.getByText(/工作区对话不属于任何项目/)).toBeTruthy())
+    await pickAgent('a-1')
+    // 工作区对话下选了绑定 agent → 项目变为该 agent 的项目。
+    await waitFor(() => expect(projectSelect().value).toBe('p1'))
+    fireEvent.click(screen.getByRole('button', { name: '创建' }))
+    await waitFor(() => expect(api.createConversation).toHaveBeenCalledTimes(1))
+    expect(api.createConversation).toHaveBeenCalledWith({ project_id: 'p1', agent_id: 'a-1', title: '' })
   })
 })

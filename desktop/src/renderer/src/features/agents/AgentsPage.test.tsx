@@ -7,7 +7,7 @@ import { ToastProvider, ConfirmProvider, TooltipProvider } from '@non/ui'
 import { AgentsPage } from './AgentsPage'
 import { ApiError } from '../../api/client'
 import { realtimeStore } from '../../store/realtime'
-import type { Agent, Runtime } from '../../../../shared/protocol'
+import type { Agent, Project, Runtime } from '../../../../shared/protocol'
 
 const { deleteAgentMock, toastError, confirmMock } = vi.hoisted(() => ({
   deleteAgentMock: vi.fn(),
@@ -61,14 +61,29 @@ function agent(over: Partial<Agent> = {}): Agent {
   }
 }
 
-const rt: Runtime = {
-  id: 'rt-1',
-  daemon_id: 'd-1',
-  provider: 'pi',
-  device_name: 'macbook',
-  status: 'online',
-  max_concurrent_tasks: 2,
-  created_at: '2026-11-28T00:00:00Z',
+function rt(): Runtime {
+  return {
+    id: 'rt-1',
+    daemon_id: 'd-1',
+    provider: 'pi',
+    device_name: 'macbook',
+    status: 'online',
+    max_concurrent_tasks: 2,
+    created_at: '2026-11-28T00:00:00Z',
+  }
+}
+
+function project(id: string, name: string): Project {
+  return {
+    id,
+    workspace_id: WID,
+    name,
+    root_path: `/work/${id}`,
+    default_agent_id: null,
+    instruction: '',
+    created_at: '2026-11-28T00:00:00Z',
+    updated_at: '2026-11-28T00:00:00Z',
+  }
 }
 
 function renderPage() {
@@ -112,11 +127,44 @@ describe('AgentsPage', () => {
     expect(screen.queryByText('工作区')).toBeNull()
   })
 
+  it('shows the bound project name in the 项目 column, and — when unbound', () => {
+    realtimeStore.applySnapshot({
+      workspace_id: WID,
+      tasks: [],
+      runtimes: [],
+      projects: [project('p-1', 'shop')],
+      agents: [
+        agent({ id: 'a-1', project_id: 'p-1' }),
+        agent({ id: 'a-2', name: 'free' }),
+        agent({ id: 'a-nino', name: 'Nino', system_key: 'nino' }),
+      ],
+    })
+    renderPage()
+    expect(within(screen.getByRole('row', { name: /reviewer/ })).getByText('shop')).toBeTruthy()
+    // 未绑定的普通 agent 与 Nino 都显示 —（— 不加徽章：工作区徽章专指 Nino）。
+    expect(within(screen.getByRole('row', { name: /free/ })).getByText('—')).toBeTruthy()
+    expect(within(screen.getByRole('row', { name: /Nino/ })).getByText('—')).toBeTruthy()
+  })
+
+  it('falls back to — when the bound project is no longer in the store (deleted)', () => {
+    // 删项目后 ui:agent 重播应已清掉绑定；重播未到的窗口期里项目名查不到，
+    // 显示 — 是可接受的退化。
+    realtimeStore.applySnapshot({
+      workspace_id: WID,
+      tasks: [],
+      runtimes: [],
+      projects: [],
+      agents: [agent({ id: 'a-1', project_id: 'p-gone' })],
+    })
+    renderPage()
+    expect(within(screen.getByRole('row', { name: /reviewer/ })).getByText('—')).toBeTruthy()
+  })
+
   it('marks the workspace agent with a badge and shows the bound runtime device name', () => {
     realtimeStore.applySnapshot({
       workspace_id: WID,
       tasks: [],
-      runtimes: [rt],
+      runtimes: [rt()],
       agents: [
         agent({ id: 'a-nino', name: 'Nino', system_key: 'nino', runtime_id: 'rt-1', model: 'm', thinking_level: 'high', max_concurrent_tasks: 3 }),
       ],
@@ -180,7 +228,7 @@ describe('AgentsPage', () => {
     realtimeStore.applySnapshot({
       workspace_id: WID,
       tasks: [],
-      runtimes: [{ ...rt, status: 'offline' }],
+      runtimes: [{ ...rt(), status: 'offline' }],
       agents: [agent({ id: 'a-1', runtime_id: 'rt-1' })],
     })
     renderPage()

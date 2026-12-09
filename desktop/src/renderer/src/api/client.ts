@@ -114,6 +114,8 @@ export interface CreateAgentInput {
   model?: string
   thinking_level?: string
   runtime_id?: string
+  /** Optional project binding; "" / absent = not bound (workspace-level). */
+  project_id?: string
   max_concurrent_tasks?: number
   instruction?: string
   skills?: string[]
@@ -126,12 +128,16 @@ export interface CreateAgentInput {
 
 /** All optional: PATCH sends only what changed. Empty string clears a text
  * field or unbinds the runtime; omit the key to leave it unchanged. `skills`
- * and `mcp` replace the whole list when present; `[]` clears them. */
+ * and `mcp` replace the whole list when present; `[]` clears them.
+ * `project_id: ''` unbinds the agent from its project (same pointer
+ * semantics); a non-empty value rebinds it. */
 export interface UpdateAgentInput {
   name?: string
   model?: string
   thinking_level?: string
   runtime_id?: string
+  /** '' = 解绑（回到工作区级）；键不出现 = 不改；非空 = 改绑。 */
+  project_id?: string
   max_concurrent_tasks?: number
   instruction?: string
   skills?: string[]

@@ -21,8 +21,8 @@ import {
   useToast,
 } from '@non/ui'
 import { ApiError, getApi } from '../../api/client'
-import { useAgents, useRuntimes } from '../../store/hooks'
-import type { Agent } from '../../../../shared/protocol'
+import { useAgents, useCurrentProjects, useRuntimes } from '../../store/hooks'
+import type { Agent, Project } from '../../../../shared/protocol'
 import { formatRelativeTime } from '../tasks/relative-time'
 import { PanelHeader } from '../../components/shell/PanelHeader'
 import { AgentDialog } from './AgentDialog'
@@ -31,12 +31,20 @@ import { runtimeLabel } from './model-options'
 export function AgentsPage() {
   const agents = useAgents()
   const runtimes = useRuntimes()
+  const projects = useCurrentProjects()
   const toast = useToast()
   const { confirm } = useConfirm()
   const [dialogOpen, setDialogOpen] = useState(false)
   const [editing, setEditing] = useState<Agent | null>(null)
 
   const runtimeById = useMemo(() => new Map(runtimes.map((rt) => [rt.id, rt])), [runtimes])
+  // 项目名查表：agent.project_id 只存 id，表格显示项目名；已删除的项目
+  // （理论上 ui:agent 重播会先清掉绑定）退化显示 —。
+  const projectById = useMemo(() => {
+    const map = new Map<string, Project>()
+    for (const p of projects) map.set(p.id, p)
+    return map
+  }, [projects])
   // Workspace agents (server-owned, system_key set) always come first; the
   // rest stay alphabetical. Mirrors the server's ORDER BY, but the list is
   // sorted locally because the store keeps insertion order.
@@ -103,6 +111,7 @@ export function AgentsPage() {
             <TableHeader>
               <TableRow>
                 <TableHead>名称</TableHead>
+                <TableHead>项目</TableHead>
                 <TableHead>模型</TableHead>
                 <TableHead>Thinking</TableHead>
                 <TableHead>Runtime</TableHead>
@@ -135,6 +144,11 @@ export function AgentsPage() {
                         {agent.extensions_inherit_pi && <Badge variant="success">继承 Pi 扩展</Badge>}
                         {agent.followup_suggestions && <Badge variant="success">后续提问建议</Badge>}
                       </span>
+                    </TableCell>
+                    <TableCell className="text-fg-muted">
+                      {/* 未绑定显示 —（普通的工作区级 agent），不加徽章：
+                          「工作区」徽章专指服务端拥有的 Nino。 */}
+                      {agent.project_id ? (projectById.get(agent.project_id)?.name ?? '—') : '—'}
                     </TableCell>
                     <TableCell className="text-fg-muted">{agent.model ?? '继承 runtime'}</TableCell>
                     <TableCell className="text-fg-muted">{agent.thinking_level ?? '继承 runtime'}</TableCell>

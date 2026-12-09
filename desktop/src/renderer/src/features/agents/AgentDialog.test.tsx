@@ -4,9 +4,10 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, fireEvent, cleanup, waitFor } from '@testing-library/react'
 import { ToastProvider, ConfirmProvider } from '@non/ui'
-import { AgentDialog, diffAgentForm, emptyForm, parseMaxConcurrent, type FormState } from './AgentDialog'
+import { AgentDialog, NO_PROJECT, diffAgentForm, emptyForm, parseMaxConcurrent, type FormState } from './AgentDialog'
 import { INHERIT_MODEL } from './model-options'
-import type { Agent, Runtime, RuntimeModel } from '../../../../shared/protocol'
+import type { Agent, Project, Runtime, RuntimeModel } from '../../../../shared/protocol'
+import { realtimeStore } from '../../store/realtime'
 
 const { createAgentMock, updateAgentMock, toastError } = vi.hoisted(() => ({
   createAgentMock: vi.fn(),
@@ -98,6 +99,21 @@ const loaded: Agent = {
   updated_at: '2026-11-28T00:00:00Z',
 }
 
+const WID = '11111111-1111-4111-8111-111111111111'
+
+function project(id: string, name: string): Project {
+  return {
+    id,
+    workspace_id: WID,
+    name,
+    root_path: `/work/${id}`,
+    default_agent_id: null,
+    instruction: '',
+    created_at: '2026-11-28T00:00:00Z',
+    updated_at: '2026-11-28T00:00:00Z',
+  }
+}
+
 function renderDialog(agent: Agent | null, runtimes: Runtime[] = [runtimeOnline, runtimeOffline]) {
   const onOpenChange = vi.fn()
   render(
@@ -133,9 +149,14 @@ beforeEach(() => {
   toastError.mockReset()
   createAgentMock.mockResolvedValue({ id: 'ag-new' })
   updateAgentMock.mockResolvedValue(loaded)
+  realtimeStore.reset()
+  realtimeStore.setCurrentWorkspace(WID)
 })
 
-afterEach(() => cleanup())
+afterEach(() => {
+  cleanup()
+  realtimeStore.reset()
+})
 
 describe('AgentDialog form helpers', () => {
   it('parseMaxConcurrent accepts positive integers only', () => {
@@ -151,6 +172,7 @@ describe('AgentDialog form helpers', () => {
     const initial: FormState = {
       ...emptyForm(),
       name: 'reviewer',
+      projectId: 'p-1',
       instruction: 'review carefully',
       model: 'openai/gpt-5',
       thinking: 'high',
@@ -160,6 +182,9 @@ describe('AgentDialog form helpers', () => {
     expect(diffAgentForm(initial, initial)).toEqual({})
     expect(diffAgentForm(initial, { ...initial, model: '' })).toEqual({ model: '' })
     expect(diffAgentForm(initial, { ...initial, runtimeId: '' })).toEqual({ runtime_id: '' })
+    // 改绑 / 解绑都在 patch 里按 pointer 语义呈现：非空 = 改绑，'' = 解绑。
+    expect(diffAgentForm(initial, { ...initial, projectId: 'p-2' })).toEqual({ project_id: 'p-2' })
+    expect(diffAgentForm(initial, { ...initial, projectId: '' })).toEqual({ project_id: '' })
     // A whitespace-only name edit trims back to the same value: not a change.
     expect(diffAgentForm(initial, { ...initial, maxConcurrent: '2', name: ' reviewer ' })).toEqual({
       max_concurrent_tasks: 2,
@@ -201,6 +226,8 @@ describe('AgentDialog create', () => {
       mcp_inherit_pi: false,
       extensions_inherit_pi: false,
       followup_suggestions: false,
+      // 未选择项目 → 不绑定，create 请求体带空串（服务端存 NULL）。
+      project_id: '',
     })
     await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false))
   })
@@ -341,6 +368,17 @@ describe('AgentDialog create', () => {
     expect(screen.getByRole('button', { name: '创建' })).toBeDisabled()
     expect(screen.getByText('服务器 fs：stdio 服务器需要 command')).toBeTruthy()
   })
+
+  it('create: picking a project sends project_id with the project id', async () => {
+    realtimeStore.upsertProject(project('p-1', 'shop'))
+    renderDialog(null)
+    fireEvent.change(screen.getByLabelText(/^名称/), { target: { value: 'bot' } })
+    fireEvent.click(screen.getByRole('combobox', { name: '所属项目' }))
+    fireEvent.click(await screen.findByRole('option', { name: 'shop' }))
+    fireEvent.click(screen.getByRole('button', { name: '创建' }))
+    await waitFor(() => expect(createAgentMock).toHaveBeenCalledTimes(1))
+    expect(createAgentMock).toHaveBeenCalledWith(expect.objectContaining({ project_id: 'p-1' }))
+  })
 })
 
 describe('AgentDialog edit (capabilities)', () => {
@@ -377,6 +415,63 @@ describe('AgentDialog edit (capabilities)', () => {
     await waitFor(() =>
       expect(updateAgentMock).toHaveBeenCalledWith('ag-1', { mcp: [], mcp_enabled: false }),
     )
+  })
+})
+
+describe('AgentDialog edit (project binding)', () => {
+  it('edit: rebinding to another project sends project_id with the new id', async () => {
+    realtimeStore.upsertProject(project('p-1', 'shop'))
+    realtimeStore.upsertProject(project('p-2', 'blog'))
+    renderDialog({ ...loaded, project_id: 'p-1' })
+    expect(screen.getByRole('combobox', { name: '所属项目' })).toHaveTextContent('shop')
+    fireEvent.click(screen.getByRole('combobox', { name: '所属项目' }))
+    fireEvent.click(await screen.findByRole('option', { name: 'blog' }))
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    await waitFor(() => expect(updateAgentMock).toHaveBeenCalledWith('ag-1', { project_id: 'p-2' }))
+  })
+
+  it('edit: unbinding via 不绑定 sends project_id: ""', async () => {
+    realtimeStore.upsertProject(project('p-1', 'shop'))
+    renderDialog({ ...loaded, project_id: 'p-1' })
+    fireEvent.click(screen.getByRole('combobox', { name: '所属项目' }))
+    fireEvent.click(await screen.findByRole('option', { name: '不绑定（整个工作区可用）' }))
+    expect(screen.getByRole('combobox', { name: '所属项目' })).toHaveTextContent('不绑定（整个工作区可用）')
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    // '' 是真实的解绑语义：patch 必须带上空串，而不是省略键。
+    await waitFor(() => expect(updateAgentMock).toHaveBeenCalledWith('ag-1', { project_id: '' }))
+  })
+
+  it('edit: an untouched project select is not in the PATCH body', async () => {
+    realtimeStore.upsertProject(project('p-1', 'shop'))
+    renderDialog({ ...loaded, project_id: 'p-1' })
+    fireEvent.change(screen.getByLabelText(/^名称/), { target: { value: 'renamed' } })
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    // 只改名称：patch 不含 project_id 键（否则会误解绑）。
+    await waitFor(() => expect(updateAgentMock).toHaveBeenCalledWith('ag-1', { name: 'renamed' }))
+    expect(updateAgentMock.mock.calls[0][1]).not.toHaveProperty('project_id')
+  })
+
+  it('disables the project select for a workspace agent with the hint', () => {
+    realtimeStore.upsertProject(project('p-1', 'shop'))
+    const nino: Agent = { ...loaded, id: 'ag-nino', name: 'Nino', system_key: 'nino' }
+    renderDialog(nino)
+    expect(screen.getByRole('combobox', { name: '所属项目' })).toBeDisabled()
+    expect(screen.getByText('工作区 agent 不绑定项目')).toBeTruthy()
+  })
+
+  it('keeps the select enabled for a normal agent and defaults to 不绑定', () => {
+    renderDialog(loaded)
+    expect(screen.getByRole('combobox', { name: '所属项目' })).toBeEnabled()
+    expect(screen.getByRole('combobox', { name: '所属项目' })).toHaveTextContent('不绑定（整个工作区可用）')
+  })
+
+  it('the sentinel NO_PROJECT is never a real project id', () => {
+    // The select value for an unbound agent maps to the sentinel; onValueChange
+    // maps it back to ''. A project whose id equals the sentinel would break
+    // the round trip — the constant is a fixed string so this can never happen
+    // with server-issued UUIDs, but the test pins the shape.
+    expect(NO_PROJECT).toBe('__none__')
+    expect(NO_PROJECT).not.toBe('')
   })
 })
 

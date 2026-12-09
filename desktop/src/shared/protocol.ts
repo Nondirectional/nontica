@@ -67,6 +67,10 @@ export interface Agent {
   thinking_level?: string | null
   instruction?: string
   runtime_id?: string | null
+  /** 所属项目：agent 记住自己属于哪个项目，新建对话选它时项目自动带出。
+   * 未绑定（工作区级）时服务端 omitempty 省略该键；工作区 agent
+   * （system_key 非空）永不绑定——API 层拒绝给它们设置非空 project_id。 */
+  project_id?: string | null
   max_concurrent_tasks: number
   /** Extra `--skill` paths handed to pi (absolute on the runtime). `[]` = none;
    * the agent still gets pi's auto-discovered user and repo skills. */

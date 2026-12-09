@@ -226,6 +226,35 @@ describe('HumanApi', () => {
     expect(agents[0].name).toBe('coder')
   })
 
+  it('createAgent posts the body verbatim, including an optional project_id', async () => {
+    const fetchMock = okFetch({ id: 'a-1', workspace_id: WID, name: 'coder', provider: 'pi', max_concurrent_tasks: 1, skills: [], mcp: [], mcp_enabled: false, mcp_inherit_pi: false, extensions_inherit_pi: false, created_at: 'x', updated_at: 'y' })
+    vi.stubGlobal('fetch', fetchMock)
+    const api = new HumanApi(() => 'http://127.0.0.1:8080', async () => null, WID)
+    await api.createAgent({ name: 'coder', project_id: 'p-1', max_concurrent_tasks: 1 })
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit]
+    expect(url).toBe(`http://127.0.0.1:8080/api/workspaces/${WID}/agents`)
+    expect(init.method).toBe('POST')
+    // createAgent 直传 input（JSON.stringify）:project_id 原样透传。
+    const body = JSON.parse(String(init.body)) as Record<string, unknown>
+    expect(body.project_id).toBe('p-1')
+    expect(body.name).toBe('coder')
+  })
+
+  it('updateAgent passes the diff through, project_id: "" unbinds on the wire', async () => {
+    const fetchMock = okFetch({ id: 'a-1', workspace_id: WID, name: 'coder', provider: 'pi', max_concurrent_tasks: 1, skills: [], mcp: [], mcp_enabled: false, mcp_inherit_pi: false, extensions_inherit_pi: false, created_at: 'x', updated_at: 'y' })
+    vi.stubGlobal('fetch', fetchMock)
+    const api = new HumanApi(() => 'http://127.0.0.1:8080', async () => null, WID)
+    // Diff-only PATCH: 键不出现 = 不改；'' = 解绑。客户端原样透传。
+    await api.updateAgent('a-1', { project_id: '' })
+    const [, patchInit] = fetchMock.mock.calls[0] as [string, RequestInit]
+    expect(patchInit.method).toBe('PATCH')
+    expect(JSON.parse(String(patchInit.body))).toEqual({ project_id: '' })
+    await api.updateAgent('a-1', { name: 'renamed' })
+    const body2 = JSON.parse(String((fetchMock.mock.calls[1] as [string, RequestInit])[1].body)) as Record<string, unknown>
+    expect(body2).toEqual({ name: 'renamed' })
+    expect(body2).not.toHaveProperty('project_id')
+  })
+
   it('raises ApiError with the server message on failure', async () => {
     vi.stubGlobal('fetch', okFetch({ error: 'root_path must be an absolute path' }, 400))
     const api = new HumanApi(() => 'http://127.0.0.1:8080', async () => null, WID)

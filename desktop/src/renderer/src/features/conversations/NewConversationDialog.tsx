@@ -12,6 +12,7 @@ import { ApiError, getApi } from '../../api/client'
 import { useAgents, useCurrentProjects } from '../../store/hooks'
 import { realtimeStore } from '../../store/realtime'
 import { NO_AGENT, agentIdFromSelect, agentIdToSelect } from '../agent-select'
+import type { Agent } from '../../../../shared/protocol'
 /** Sentinel for the "no project" option: `@non/ui` Select swallows '' (same
  * reason as NO_AGENT / NO_PROJECT), so the workspace-level choice needs a
  * non-empty value that maps back to project_id null on submit. */
@@ -28,6 +29,10 @@ export function NewConversationDialog({ open, onOpenChange }: NewConversationDia
   const projects = useCurrentProjects()
   const [title, setTitle] = useState('')
   const [projectId, setProjectId] = useState('')
+  // 用户手动选过的项目（'' = 还没手选过）。选了绑定项目的 agent 后项目会被
+  // 自动带出，切回未绑定 agent 时项目字段要回到用户原来的选择，而不是停在
+  // agent 带出的项目（AC12）——manualProjectId 保留那份「用户意图」。
+  const [manualProjectId, setManualProjectId] = useState('')
   const [agentId, setAgentId] = useState('')
   const [submitting, setSubmitting] = useState(false)
 
@@ -60,6 +65,9 @@ export function NewConversationDialog({ open, onOpenChange }: NewConversationDia
         toast.success('对话已创建')
         setTitle('')
         setAgentId('')
+        // 手选记忆属于上一次表单；不重置会让下次「选绑定 agent → 切回」恢复到
+        // 上一次会话的手选值，而不是本次的缺省。
+        setManualProjectId('')
         onOpenChange(false)
         realtimeStore.selectConversation(conversation.id)
       })
@@ -71,6 +79,31 @@ export function NewConversationDialog({ open, onOpenChange }: NewConversationDia
 
   const project = projects.find((p) => p.id === projectId) ?? null
   const workspaceLevel = projectId === WORKSPACE_LEVEL
+  // 当前选中 agent 是否绑定了项目（选「不指定」时为 null）。绑定时项目字段
+  // 的值就是它带出来的，hint 提示用户对话将落在该项目下。
+  const selectedAgent = agentId === '' ? null : (agents.find((a) => a.id === agentId) ?? null)
+  const agentCarriedProject = selectedAgent?.project_id ?? null
+  const projectFromAgent = agentCarriedProject !== null && projectId === agentCarriedProject
+  // agent 选项文案：绑定了项目的 agent 显示「名称 · 项目名」，让用户在下拉里
+  // 就知道选它会落在哪个项目。项目名查不到（已删除 / 未加载）时退化用 id。
+  const agentLabel = (agent: Agent): string => {
+    if (!agent.project_id) return agent.name
+    const projectName = projects.find((p) => p.id === agent.project_id)?.name ?? agent.project_id
+    return `${agent.name} · ${projectName}`
+  }
+
+  /** 用户切换 Agent：绑定了项目的 agent 把项目带出；未绑定 / Nino 则回到
+   * 用户手选的项目或原缺省（首个项目，否则工作区对话）。 */
+  const handleAgentChange = (v: string): void => {
+    const id = agentIdFromSelect(v)
+    setAgentId(id)
+    const picked = agents.find((a) => a.id === id)
+    if (picked?.project_id) {
+      setProjectId(picked.project_id)
+      return
+    }
+    setProjectId(manualProjectId !== '' ? manualProjectId : projects[0]?.id ?? WORKSPACE_LEVEL)
+  }
 
   return (
     <AppDialog
@@ -98,16 +131,23 @@ export function NewConversationDialog({ open, onOpenChange }: NewConversationDia
           hint={
             workspaceLevel
               ? '工作区对话不属于任何项目，在 workspace 默认目录下进行；可以在这里让 Agent 帮你建第一个项目'
-              : project
-                ? `对话在 ${project.root_path} 下进行`
-                : '选择项目，或选「工作区对话」'
+              : projectFromAgent && selectedAgent
+                ? `已由 agent「${selectedAgent.name}」带出；对话将在该项目下进行`
+                : project
+                  ? `对话在 ${project.root_path} 下进行`
+                  : '选择项目，或选「工作区对话」'
           }
         >
           <Select
             id="new-conversation-project"
             aria-label="项目"
             value={projectId === '' ? WORKSPACE_LEVEL : projectId}
-            onValueChange={(v) => setProjectId(v === WORKSPACE_LEVEL ? WORKSPACE_LEVEL : v)}
+            onValueChange={(v) => {
+              const next = v === WORKSPACE_LEVEL ? WORKSPACE_LEVEL : v
+              setProjectId(next)
+              // 记住手选结果，agent 带出的项目被切走后能恢复到它。
+              setManualProjectId(next)
+            }}
             placeholder="选择项目"
           >
             <SelectItem value={WORKSPACE_LEVEL}>工作区对话（不选项目）</SelectItem>
@@ -123,13 +163,13 @@ export function NewConversationDialog({ open, onOpenChange }: NewConversationDia
             id="new-conversation-agent"
             aria-label="Agent"
             value={agentIdToSelect(agentId)}
-            onValueChange={(v) => setAgentId(agentIdFromSelect(v))}
+            onValueChange={handleAgentChange}
             placeholder="不指定"
           >
             <SelectItem value={NO_AGENT}>不指定</SelectItem>
             {agents.map((agent) => (
               <SelectItem key={agent.id} value={agent.id}>
-                {agent.name}
+                {agentLabel(agent)}
               </SelectItem>
             ))}
           </Select>
