@@ -1,0 +1,6 @@
+{"file": ".trellis/tasks/12-09-release-version-foundation/prd.md", "reason": "AC1–AC20 逐条核对；Confirms facts F3（desktop isNonticaHealth 耦合）与 F4（daemon 4xx 无限重试）是评审时最容易被忽视的两个约束"}
+{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "Quality Check 清单：golangci-lint 0 issues、DB 测试须确认 PASS 而非 SKIP、cmd/nontica 的 GOOS=darwin/windows vet、新 daemon API 保持终态上报幂等"}
+{"file": ".trellis/spec/backend/deployment-guidelines.md", "reason": "评审 deploy.sh 改动：bash -n + shellcheck + UTF-8 $var 扫描 + docker compose config；确认没有在升级路径里调用 autostart enable"}
+{"file": ".trellis/spec/backend/database-guidelines.md", "reason": "确认 018 迁移 up/down 成对、generated 已提交且与 schema 一致、make migrate-down 可逆"}
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "确认 pnpm typecheck + test 全绿、现有 supervisor-logic 6 组断言未被改动（只增不删）"}
+{"file": ".trellis/tasks/12-09-release-version-foundation/design.md", "reason": "§8 兼容矩阵逐行验证（尤其「新 server + dev daemon 放行」「旧 server + 新 daemon 不提示」）；§9 回滚：018 为可空列无需 down、四个 env 对旧 server 无害"}

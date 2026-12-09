@@ -1,0 +1,9 @@
+{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "Toolchain gate（go build/vet/golangci-lint/test 命令）、§Daemon autostart contract（Restart=on-failure 是 daemon 遇 426 不得退出的依据）、§Listener exposure 的「可选 env + Load 校验」模式"}
+{"file": ".trellis/spec/backend/deployment-guidelines.md", "reason": "deploy.sh 规则（UTF-8 $var（ 陷阱、info/ok/warn/die、shellcheck gate）、deploy-daemon 换入流程与 wait_daemon_registered 健康定义、新 server env 的四处同步契约（config.go + compose + .env.example + README）"}
+{"file": ".trellis/spec/backend/database-guidelines.md", "reason": "迁移命名 NNN_short_name.up/down 成对、sqlc schema 读全部 *.sql、make sqlc 后必须提交 pkg/db/generated"}
+{"file": ".trellis/spec/backend/directory-structure.md", "reason": "依赖方向（internal/config 可依赖叶子包 internal/version）、cmd/* 入口约定、_<os>.go 文件对 GOOS=darwin/windows vet 的要求"}
+{"file": ".trellis/spec/frontend/type-safety.md", "reason": "desktop 侧新增 SupervisorStatus.remoteHealth / Runtime.daemon_version 字段与 __VERSION__ 全局声明的 TS 约定"}
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "pnpm typecheck + vitest 质量门、纯逻辑抽到可单测模块（supervisor-logic.ts / version.ts）的项目惯例"}
+{"file": ".trellis/spec/guides/cross-layer-thinking-guide.md", "reason": "本任务横跨 Go 构建注入 → 协议 → DB → server 中间件 → daemon 状态机 → Electron 主/渲染进程，按此指南逐层核对数据流不断裂"}
+{"file": ".trellis/tasks/12-09-release-version-foundation/design.md", "reason": "本任务技术设计：version 包 API、Makefile/deploy.sh 注入写法、426 中间件决策表、daemon 等待逻辑、desktop 身份法判定与打包脚本、兼容矩阵"}
+{"file": ".trellis/tasks/12-09-release-version-foundation/implement.md", "reason": "P0–P7 有序清单、每阶段验证命令、风险文件与回滚点"}

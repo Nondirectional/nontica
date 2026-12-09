@@ -1,0 +1,28 @@
+{
+  "id": "release-version-foundation",
+  "name": "release-version-foundation",
+  "title": "发布地基：版本号注入与三端兼容闸门",
+  "description": "为 server / daemon / desktop 三端建立统一版本号（ldflags 注入、--version、/api/health 带版本），daemon 上报真实 nontica 版本，server 以 min_daemon_version / min_client_version 作为兼容闸门，为后续桌面端自动更新与 daemon 自更新打地基",
+  "status": "completed",
+  "dev_type": null,
+  "scope": null,
+  "package": null,
+  "priority": "P2",
+  "creator": "non",
+  "assignee": "non",
+  "createdAt": "2026-12-09",
+  "completedAt": "2026-12-10",
+  "branch": "main",
+  "base_branch": "main",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [],
+  "parent": null,
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {
+    "notes": "P0–P7 全部完成；AC1–20 除 AC15 的 electron-builder 阶段（macOS 不可跑，项目只支持 Linux 打包）外全部验证通过；as-built 记录见 implement.md 末尾。待用户确认后 commit。"
+  }
+}
