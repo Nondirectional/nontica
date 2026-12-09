@@ -1,0 +1,5 @@
+{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "验收：thinking 按行缓冲规则（D1）、text 路径不变、go test -race、源码 guard 测试存在且有效；spec §Message kinds 已按 R4.1 修订"}
+{"file": ".trellis/spec/frontend/component-guidelines.md", "reason": "验收：:37 Long histories 已改为 50 rounds / 加载更早的 N 轮 / roundStarts；:30 E1 补了采集粒度说明；round-layout 归并规则未被破坏（thinking 直连无损）"}
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "质量门命令与测试规则；AC9 的 tsc / vitest / go test 必须真实跑过；真机 AC11 不得声称已验证"}
+{"file": ".trellis/spec/frontend/type-safety.md", "reason": "round-window.ts 不得引入 any；Message 类型未改；判别联合与 ES2022 lib 约束（无 findLast）"}
+{"file": ".trellis/tasks/12-09-run-load-more-count/research/spec-excerpts.md", "reason": "修订前的原文基线：check 时对照确认 R4.1–R4.3 三处都已改、且相邻规则（ActivityRollup 窗口、E1 渲染层归并）未被误改"}

@@ -8,8 +8,9 @@
 // only loses the cursor. Error rows render below ALL blocks, never inside
 // the window. While the task is running the LAST round's non-empty result
 // (its final text block) shows a blinking cursor. Auto-scroll with
-// bottom-detection pause and a 500-row local window with 加载更多 preserved
-// (11-30-activity-rollup-result-split, 12-09 blocks).
+// bottom-detection pause and a 50-round local window cut on round boundaries
+// preserved (11-30-activity-rollup-result-split, 12-09 blocks,
+// 12-09-run-load-more-count).
 
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Button, IconAlertTriangle } from '@non/ui'
@@ -19,9 +20,8 @@ import { Markdown } from './Markdown'
 import { ActivityRollup } from './ActivityRollup'
 import { layoutRounds } from './round-layout'
 import type { RoundSegment, TurnRange } from './round-layout'
+import { visibleRoundSlice, roundStarts, WINDOW_STEP_ROUNDS } from './round-window'
 import { formatAbsoluteTime } from './relative-time'
-
-const WINDOW_STEP = 500
 
 interface MessageStreamProps {
   taskId: string
@@ -181,19 +181,27 @@ const BOTTOM_THRESHOLD_PX = 80
 
 export function MessageStream({ taskId, streaming, running }: MessageStreamProps) {
   const messages = useMessages(taskId)
-  const [visibleCount, setVisibleCount] = useState(WINDOW_STEP)
+  // Window capacity in ROUNDS, not rows (12-09-run-load-more-count): thinking
+  // deltas used to land one row each, so a row-count window made the「加载
+  // 更早」count a meaningless thousands-scale number. Counting rounds (问→答
+  // units) keeps N honest; see round-window.ts for why rounds, not blocks.
+  const [visibleRounds, setVisibleRounds] = useState(WINDOW_STEP_ROUNDS)
   const [autoScroll, setAutoScroll] = useState(true)
   const scrollRef = useRef<HTMLDivElement | null>(null)
 
-  const visible = useMemo(() => {
-    const start = Math.max(0, messages.length - visibleCount)
-    return messages.slice(start)
-  }, [messages, visibleCount])
+  // The newest `visibleRounds` rounds, cut on a round boundary so a
+  //「问→答」unit is never split in half.
+  const visible = useMemo(() => visibleRoundSlice(messages, visibleRounds), [messages, visibleRounds])
 
-  // Keep the window generous enough when a huge backlog exists but a new
-  // stream is selected (reset per task).
+  // Hidden count in ROUNDS: derived from bucket counts (not `totalRounds -
+  // visibleRounds`) so streaming appends grow it naturally — new rounds
+  // enter at the tail while the oldest fall out of the capacity (window
+  // capacity semantics, see round-window.ts).
+  const hiddenRounds = useMemo(() => roundStarts(messages).length - roundStarts(visible).length, [messages, visible])
+
+  // Reset the window capacity when another task's stream is selected.
   useEffect(() => {
-    setVisibleCount(WINDOW_STEP)
+    setVisibleRounds(WINDOW_STEP_ROUNDS)
     setAutoScroll(true)
   }, [taskId])
 
@@ -222,14 +230,12 @@ export function MessageStream({ taskId, streaming, running }: MessageStreamProps
     setAutoScroll(true)
   }
 
-  const hiddenCount = messages.length - visible.length
-
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
-      {hiddenCount > 0 ? (
+      {hiddenRounds > 0 ? (
         <div className="flex justify-center pb-2">
-          <Button variant="ghost" size="sm" onClick={() => setVisibleCount((c) => c + WINDOW_STEP)}>
-            加载更多（前 {hiddenCount} 条）
+          <Button variant="ghost" size="sm" onClick={() => setVisibleRounds((c) => c + WINDOW_STEP_ROUNDS)}>
+            加载更早的 {hiddenRounds} 轮
           </Button>
         </div>
       ) : null}

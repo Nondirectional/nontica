@@ -8,7 +8,8 @@
 // errors render below all blocks in danger style, user messages render as
 // right-aligned bubbles, and the streaming cursor appears only on the last
 // round's final (non-empty) text block. react-markdown renders for real
-// (jsdom-safe).
+// (jsdom-safe). The scroll window cuts on round boundaries and counts hidden
+// ROUNDS, not rows (12-09-run-load-more-count).
 
 import { describe, expect, it, vi, beforeEach } from 'vitest'
 import { render, screen, fireEvent, cleanup } from '@testing-library/react'
@@ -391,23 +392,54 @@ describe('MessageStream transcript rendering', () => {
     expect(screen.getByText('暂无消息')).toBeInTheDocument()
   })
 
-  it('shows 加载更多 when the backlog exceeds the window', () => {
-    const messages: Message[] = [msg({ type: 'user', content: 'q' })]
-    for (let i = 0; i < 501; i++) {
+  it('shows 加载更早的 1 轮 when more than 50 rounds exist', () => {
+    // 51 rounds of [user, thinking]: the window keeps the newest 50, so the
+    // button counts hidden ROUNDS (1), not the 2 hidden raw rows.
+    const messages: Message[] = []
+    for (let i = 0; i < 51; i++) {
+      messages.push(msg({ type: 'user', content: `第 ${i} 问` }))
       messages.push(msg({ type: 'thinking', content: `行 ${i}\n` }))
     }
     pushMessages('t-render', messages)
     const { container } = render(<MessageStream taskId="t-render" />)
-    const more = screen.getByRole('button', { name: /加载更多/ })
-    expect(more.textContent).toContain('前 2 条')
+    const more = screen.getByRole('button', { name: /加载更早的 1 轮/ })
     fireEvent.click(more)
-    // All 501 thinking rows merge into ONE activity whose content carries
-    // every row — the scroll window gate (加载更多) and the merge are both
-    // proven by the full content being present after the click.
-    const activity = container.querySelector('[data-activity="thinking"]')
-    expect(activity).not.toBeNull()
-    expect(activity?.textContent).toContain('行 0')
-    expect(activity?.textContent).toContain('行 500')
+    // Capacity now covers all 51 rounds: the button disappears, round 1's
+    // user bubble is back in the DOM, and every round keeps its own bubble.
+    expect(screen.queryByRole('button', { name: /加载更早/ })).toBeNull()
+    expect(container.querySelectorAll('[data-testid="user-bubble"]')).toHaveLength(51)
+    expect(container.textContent).toContain('第 0 问')
+  })
+
+  it('a 600-row round does not inflate the count (AC7)', () => {
+    // Legacy fragmented data: one round holding 600 thinking rows (one per
+    // pi delta) is still ONE round — 2 rounds total ≤ 50, so NO load-more
+    // button despite 603 rows. The row count no longer inflates the count.
+    const messages: Message[] = [msg({ type: 'user', content: '第一问' })]
+    for (let i = 0; i < 600; i++) {
+      messages.push(msg({ type: 'thinking', content: '碎片\n' }))
+    }
+    messages.push(msg({ type: 'user', content: '第二问' }))
+    messages.push(msg({ type: 'text', content: '答' }))
+    pushMessages('t-render', messages)
+    const { container } = render(<MessageStream taskId="t-render" />)
+    expect(screen.queryByRole('button', { name: /加载更早/ })).toBeNull()
+    expect(container.querySelectorAll('[data-testid="user-bubble"]')).toHaveLength(2)
+  })
+
+  it('the window never splits a round (AC8)', () => {
+    // 60 rounds with capacity 50: rounds 1..10 fall out WHOLE (the cut sits
+    // on a round boundary, never mid-round), so the topmost visible bubble
+    // is round 11's user and the button offers the 10 hidden rounds.
+    const messages: Message[] = []
+    for (let i = 0; i < 60; i++) {
+      messages.push(msg({ type: 'user', content: `第 ${i} 问` }))
+      messages.push(msg({ type: 'thinking', content: `过程 ${i}\n` }))
+    }
+    pushMessages('t-render', messages)
+    const { container } = render(<MessageStream taskId="t-render" />)
+    expect(screen.getByRole('button', { name: /加载更早的 10 轮/ })).toBeInTheDocument()
+    expect(container.querySelector('[data-testid="user-bubble"]')?.textContent).toBe('第 10 问')
   })
 })
 
