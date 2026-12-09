@@ -1,0 +1,3 @@
+{"file": ".trellis/spec/frontend/component-guidelines.md", "reason": "Message stream 节：round-layout / ActivityRollup / TaskTranscriptView 既有契约、data-activity 选择器、Disclosure 用法——本任务要改写这一节，实现必须与相邻规则（status fallback、tool_group 分组、光标条件）一致"}
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "测试规则（colocate、@testing-library + jsdom、kit 组件不 mock）与质量门命令（tsc 0 错误、vitest 全绿）"}
+{"file": ".trellis/spec/frontend/type-safety.md", "reason": "Activity / RoundBlock 判别联合改动需保持可辨识联合、exhaustive default、无 any"}

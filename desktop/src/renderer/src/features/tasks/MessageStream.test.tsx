@@ -1,11 +1,14 @@
-// MessageStream component tests: round layout rendering (11-30-activity-
-// rollup-result-split). Intermediate text lands in the activity list (NOT in
-// .markdown-body), the final reply after the last tool renders as ONE
-// markdown body, the activity window collapses to the newest 15 with
-// 展开全部 / 收起, tool rows expand to INPUT/OUTPUT, errors render below the
-// result in danger style, user messages render as right-aligned bubbles, and
-// the streaming cursor appears only on the last round's non-empty result.
-// react-markdown renders for real (jsdom-safe).
+// MessageStream component tests: block layout rendering (11-30-activity-
+// rollup-result-split, 12-09 blocks). Intermediate text renders as its OWN
+// markdown body BETWEEN the process stretches (NOT in the activity list),
+// the final reply after the last tool is the round's last markdown body,
+// the activity window collapses to the newest 15 with 展开全部 / 收起,
+// collapsed thinking rows summarize their LAST non-empty line (streaming
+// deltas keep following the newest line), tool rows expand to INPUT/OUTPUT,
+// errors render below all blocks in danger style, user messages render as
+// right-aligned bubbles, and the streaming cursor appears only on the last
+// round's final (non-empty) text block. react-markdown renders for real
+// (jsdom-safe).
 
 import { describe, expect, it, vi, beforeEach } from 'vitest'
 import { render, screen, fireEvent, cleanup } from '@testing-library/react'
@@ -82,7 +85,7 @@ describe('MessageStream transcript rendering', () => {
     expect(body?.textContent).toContain('的后半段，继续。')
   })
 
-  it('puts intermediate text in the activity list, not in a markdown body', () => {
+  it('renders intermediate text as its own markdown block between the process segments', () => {
     pushMessages('t-render', [
       msg({ type: 'user', content: '找一下配置' }),
       msg({ type: 'text', content: '我先看看' }),
@@ -91,16 +94,47 @@ describe('MessageStream transcript rendering', () => {
       msg({ type: 'text', content: '找到了' }),
     ])
     const { container } = render(<MessageStream taskId="t-render" />)
-    // The reply is the ONLY markdown body; the intermediate narration stays
-    // in the activity list.
-    expect(container.querySelectorAll('.markdown-body')).toHaveLength(1)
-    expect(container.querySelector('.markdown-body')?.textContent).toContain('找到了')
+    // AC4: text stretches are markdown bodies in time order, the process
+    // stretch sits between them, and NO text row remains in the list.
+    const bodies = container.querySelectorAll('.markdown-body')
+    expect(bodies).toHaveLength(2)
+    expect(bodies[0].textContent).toContain('我先看看')
+    expect(bodies[1].textContent).toContain('找到了')
+    expect(container.querySelectorAll('[data-activity-list]')).toHaveLength(1)
     const list = container.querySelector('[data-activity-list]')
+    expect(list?.querySelectorAll('[data-activity="tool"]')).toHaveLength(1)
+    expect(list?.querySelector('[data-activity="text"]')).toBeNull()
+    expect(container.querySelectorAll('[data-turn="assistant"]')).toHaveLength(2)
+    // DOM order: first body → list → second body (time order).
     expect(list).not.toBeNull()
-    expect(list?.textContent).toContain('我先看看')
-    expect(list?.querySelectorAll('[data-activity]')).toHaveLength(2)
-    expect(list?.querySelector('[data-activity="text"]')).not.toBeNull()
-    expect(list?.querySelector('[data-activity="tool"]')).not.toBeNull()
+    expect(bodies[0].compareDocumentPosition(list as Node) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0)
+    expect((list as Element).compareDocumentPosition(bodies[1]) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0)
+
+    // Full five-block sequence: [text A, tool c1, text B, text C, tool c2,
+    // text D] → body(A) → list(c1) → body(B+C) → list(c2) → body(D).
+    // Consecutive text deltas merge into one block (B and C share a body).
+    pushMessages('t-render5', [
+      msg({ type: 'user', content: 'q' }),
+      msg({ type: 'text', content: 'A' }),
+      msg({ type: 'tool_use', tool: 'read', call_id: 'c1', input: { path: '/a' } }),
+      msg({ type: 'tool_result', tool: 'read', call_id: 'c1', output: 'x' }),
+      msg({ type: 'text', content: 'B' }),
+      msg({ type: 'text', content: 'C' }),
+      msg({ type: 'tool_use', tool: 'read', call_id: 'c2', input: { path: '/b' } }),
+      msg({ type: 'tool_result', tool: 'read', call_id: 'c2', output: 'y' }),
+      msg({ type: 'text', content: 'D' }),
+    ])
+    cleanup()
+    const five = render(<MessageStream taskId="t-render5" />).container
+    const fiveBodies = [...five.querySelectorAll('.markdown-body')]
+    const fiveLists = [...five.querySelectorAll('[data-activity-list]')]
+    expect(fiveBodies).toHaveLength(3)
+    expect(fiveLists).toHaveLength(2)
+    expect(fiveBodies.map((b) => b.textContent)).toEqual(['A', 'BC', 'D'])
+    expect(fiveBodies[0].compareDocumentPosition(fiveLists[0]) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0)
+    expect(fiveLists[0].compareDocumentPosition(fiveBodies[1]) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0)
+    expect(fiveBodies[1].compareDocumentPosition(fiveLists[1]) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0)
+    expect(fiveLists[1].compareDocumentPosition(fiveBodies[2]) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0)
   })
 
   it('renders thinking rows as activities with the brain icon kind', () => {
@@ -152,35 +186,89 @@ describe('MessageStream transcript rendering', () => {
 
   it('collapses the activity list to the newest 15 rows with 展开全部 / 收起', () => {
     const messages: Message[] = [msg({ type: 'user', content: 'q' })]
-    // Alternating thinking / text rows, not status: status is a fallback
-    // dropped once the round owns the tool row below
-    // (12-02-drop-running-status-row), and same-kind neighbours merge into one
-    // activity, so only the alternation keeps one row per step (26 rows).
+    // Alternating thinking / single-half tool rows with DIFFERENT tool names:
+    // text is no longer an activity (12-09: it renders as its own markdown
+    // block), same-kind neighbours merge into one activity, and consecutive
+    // same-tool calls would collapse into a tool_group — so the alternation
+    // plus distinct names is what keeps one row per step (26 rows).
     for (let i = 1; i <= ACTIVITY_WINDOW + 10; i++) {
-      messages.push(msg({ type: i % 2 === 0 ? 'thinking' : 'text', content: `步骤 ${i}` }))
+      messages.push(
+        i % 2 === 0
+          ? msg({ type: 'thinking', content: `步骤 ${i}` })
+          : msg({ type: 'tool_use', tool: `tool-${i}`, call_id: `cc${i}`, input: { path: '/a' } }),
+      )
     }
     messages.push(msg({ type: 'tool_use', tool: 'read', call_id: 'c1', input: { path: '/a' } }))
     pushMessages('t-render', messages)
     const { container } = render(<MessageStream taskId="t-render" />)
 
     const rows = () => container.querySelectorAll('[data-activity]:not([data-activity="error"])')
-    // Collapsed: newest 15 (rows 12..25 + the tool row), the older rows
-    // are hidden. Row textContent doubles (summary + expanded body stay
+    // Collapsed: newest 15 (i = 11..25 + the read row), the older rows are
+    // hidden. Row textContent doubles (summary + expanded body stay
     // mounted), so compare the trimmed single line via each row's summary
-    // span instead.
+    // span instead. i = 11 is a tool row, so the newest HIDDEN thinking row
+    // is 步骤 10 — that is the one the window must not show.
     const summaries = () => [...rows()].map((r) => r.querySelector('span.truncate')?.textContent ?? '')
     expect(rows()).toHaveLength(ACTIVITY_WINDOW)
     expect(container.querySelector('[data-activity-list]')?.textContent).toContain(`共 ${ACTIVITY_WINDOW + 10 + 1} 条`)
-    expect(summaries()).not.toContain('步骤 11')
+    expect(summaries()).not.toContain('步骤 10')
     expect(summaries()).toContain('步骤 12')
 
     fireEvent.click(screen.getByRole('button', { name: '展开全部' }))
     expect(rows()).toHaveLength(ACTIVITY_WINDOW + 11)
-    expect(summaries()).toContain('步骤 1')
+    // Oldest rows: i=1 is a tool row (odd i), i=2 the first thinking row.
+    expect(summaries()).toContain('tool-1 /a')
     expect(summaries()).toContain('步骤 2')
 
     fireEvent.click(screen.getByRole('button', { name: '收起' }))
     expect(rows()).toHaveLength(ACTIVITY_WINDOW)
+  })
+
+  // AC1: a collapsed thinking row summarizes its LAST non-empty line, so a
+  // streaming think keeps showing where it currently is (12-09 D1). The
+  // expansion check targets the expanded-state div's own textContent: jsdom
+  // keeps closed-<details> content in the DOM, so container.textContent
+  // would contain the full text either way.
+  it('summarizes a thinking row with its last non-empty line and expands to the full text', () => {
+    pushMessages('t-render', [
+      msg({ type: 'user', content: 'q' }),
+      msg({ type: 'thinking', content: '第一行\n第二行\n\n  第三行  ' }),
+    ])
+    const { container, rerender } = render(<MessageStream taskId="t-render" />)
+    const summarySpan = () =>
+      container.querySelector('[data-activity="thinking"]')?.querySelector('span.truncate')?.textContent ?? ''
+    expect(summarySpan()).toBe('第三行')
+
+    // A streaming delta appends ONE new row (appendMessages merges by seq,
+    // like ui:messages) — the same thinking activity continues and the
+    // summary follows to the newest line.
+    pushMessages('t-render', [msg({ type: 'thinking', content: '\n第四行' })])
+    rerender(<MessageStream taskId="t-render" />)
+    expect(summarySpan()).toBe('第四行')
+
+    // Expanded: the whitespace-pre-wrap body carries the FULL merged text
+    // (deltas concatenated — pi deltas are raw slices of one text). Target
+    // the expanded body div itself (inside the kit's content wrapper — jsdom
+    // keeps closed-<details> content in the DOM, so container.textContent
+    // could not tell open from closed).
+    const row = container.querySelector('[data-activity="thinking"]')
+    expect(row?.querySelector('details')?.hasAttribute('open')).toBe(false)
+    fireEvent.click(row?.querySelector('summary') as HTMLElement)
+    expect(row?.querySelector('details')?.hasAttribute('open')).toBe(true)
+    expect(row?.querySelector('details div.whitespace-pre-wrap')?.textContent).toBe('第一行\n第二行\n\n  第三行  \n第四行')
+
+    // A long single line degrades to the first 60 chars (truncate → …).
+    pushMessages('t-long', [
+      msg({ type: 'user', content: 'q' }),
+      msg({ type: 'thinking', content: 'x'.repeat(80) }),
+    ])
+    cleanup()
+    const long = render(<MessageStream taskId="t-long" />)
+    const longSpan = long.container
+      .querySelector('[data-activity="thinking"]')
+      ?.querySelector('span.truncate')?.textContent
+    expect(longSpan).toHaveLength(61)
+    expect(longSpan?.endsWith('…')).toBe(true)
   })
 
   it('renders error rows below the result in danger style, outside the window', () => {
@@ -261,6 +349,40 @@ describe('MessageStream transcript rendering', () => {
     ])
     rerender(<MessageStream taskId="t-render2" />)
     expect(container.querySelectorAll('.streaming-cursor')).toHaveLength(0)
+  })
+
+  // AC5 (12-09 D5): the cursor follows the round's FINAL text block only —
+  // intermediate text blocks render without one, and a round ending on a
+  // tool (empty result) has none at all.
+  it('shows the streaming cursor only on the final text block, never on intermediate ones', () => {
+    pushMessages('t-render', [
+      msg({ type: 'user', content: 'q' }),
+      msg({ type: 'text', content: '中间' }),
+      msg({ type: 'tool_use', tool: 'read', call_id: 'c1', input: { path: '/a' } }),
+      msg({ type: 'tool_result', tool: 'read', call_id: 'c1', output: 'ok' }),
+      msg({ type: 'text', content: '最终' }),
+    ])
+    const { container } = render(<MessageStream taskId="t-render" streaming />)
+    const bodies = container.querySelectorAll('.markdown-body')
+    expect(bodies).toHaveLength(2)
+    expect(container.querySelectorAll('.streaming-cursor')).toHaveLength(1)
+    expect(bodies[0].textContent).toContain('中间')
+    expect(bodies[0].querySelector('.streaming-cursor')).toBeNull()
+    expect(bodies[1].textContent).toContain('最终')
+    expect(bodies[1].querySelector('.streaming-cursor')).not.toBeNull()
+
+    // An intermediate text block followed by a trailing tool: the text block
+    // is demoted (final=false, result empty) → no cursor even while streaming.
+    pushMessages('t-demoted', [
+      msg({ type: 'user', content: 'q' }),
+      msg({ type: 'text', content: '将被降级' }),
+      msg({ type: 'tool_use', tool: 'read', call_id: 'c1', input: { path: '/a' } }),
+    ])
+    cleanup()
+    const demoted = render(<MessageStream taskId="t-demoted" streaming />).container
+    expect(demoted.querySelectorAll('.markdown-body')).toHaveLength(1)
+    expect(demoted.querySelector('.markdown-body')?.textContent).toContain('将被降级')
+    expect(demoted.querySelectorAll('.streaming-cursor')).toHaveLength(0)
   })
 
   it('shows 暂无消息 when the task has no messages', () => {

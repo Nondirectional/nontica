@@ -1,19 +1,25 @@
-// Activity rollup (the「执行过程」list): one round's agent process — thinking,
-// tool calls, intermediate text, status rows — collapsed to the newest
+// Activity rollup (the「执行过程」list): ONE activity block's agent process —
+// thinking, tool calls, status rows — collapsed to the newest
 // ACTIVITY_WINDOW rows with a count header and 展开全部 / 收起
 // (11-30-activity-rollup-result-split, R2). Each row is a per-kind icon +
-// one-line summary and expands (Disclosure) to its full content: thinking /
-// text → pre-wrap full text, tool → INPUT/OUTPUT detail (JsonView / output
+// one-line summary and expands (Disclosure) to its full content: thinking →
+// pre-wrap full text, tool → INPUT/OUTPUT detail (JsonView / output
 // pre / 已截断 / 无结果 / 无调用 badges, migrated from the old ToolRow).
-// Consecutive same-tool calls arrive pre-grouped by layoutRounds as ONE
-// `tool_group` row (12-02-group-consecutive-tool-calls):「bash ×3  ls -la ·
+// Intermediate agent prose is no longer a row here — layoutRounds models it
+// as a TextBlock in `RoundSegment.blocks`, rendered as Markdown beside this
+// list. Collapsed thinking rows summarize with `thinkingSummary`: the LAST
+// non-empty line, truncated to 60 chars, so a streaming think keeps showing
+// where it currently is (12-09, R1); status rows keep the old
+// whitespace-collapsed single-line rule via `summarizeForList`. Consecutive
+// same-tool calls arrive pre-grouped by layoutRounds as ONE `tool_group` row
+// (12-02-group-consecutive-tool-calls):「bash ×3  ls -la ·
 // rg foo · cat bar.ts」, expanding to the member `ActivityRow`s (each keeps
 // its own Disclosure + INPUT/OUTPUT). A group with a member still waiting for
 // its result starts expanded (D5). Errors never enter this list (they render
 // below the result, outside the window — AC4).
 
 import { memo, useState } from 'react'
-import { Badge, Button, Disclosure, IconBrain, IconChat, IconInfo, IconPipeline, JsonView } from '@non/ui'
+import { Badge, Button, Disclosure, IconBrain, IconInfo, IconPipeline, JsonView } from '@non/ui'
 import type { Message } from '../../../../shared/protocol'
 import { truncate } from './pair-tool-calls'
 import type { Activity, ToolActivity } from './round-layout'
@@ -25,17 +31,33 @@ interface ActivityRollupProps {
   activities: Activity[]
 }
 
-/** One-line summary for a collapsed row: whitespace-collapsed + 60 chars. */
+/** One-line summary for a collapsed STATUS row: whitespace-collapsed + 60 chars. */
 export function summarizeForList(content: string): string {
   const oneLine = content.replace(/\s+/g, ' ').trim()
   return truncate(oneLine, 60)
+}
+
+/**
+ * One-line summary for a collapsed THINKING row: the LAST non-empty line,
+ * truncated to 60 chars. Streaming appends a new line per thought step, so
+// the collapsed row keeps following the latest thought instead of freezing
+// on the first line (12-09 R1 / D1). A single-line (no \n) long content
+// degrades to its first 60 chars — same as the old rule. All-whitespace →
+// ''.
+ */
+export function thinkingSummary(content: string): string {
+  const lines = content.split('\n')
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i].trim()
+    if (line !== '') return truncate(line, 60)
+  }
+  return ''
 }
 
 const ICONS = {
   thinking: IconBrain,
   tool: IconPipeline,
   tool_group: IconPipeline,
-  text: IconChat,
   status: IconInfo,
 } as const
 
@@ -85,9 +107,10 @@ const ActivityRow = memo(function ActivityRow({ activity }: ActivityRowProps) {
       summary = activity.summary
       break
     case 'status':
-    case 'thinking':
-    case 'text':
       summary = summarizeForList(activity.content)
+      break
+    case 'thinking':
+      summary = thinkingSummary(activity.content)
       break
     default: {
       const _exhaustive: never = activity
@@ -109,7 +132,7 @@ const ActivityRow = memo(function ActivityRow({ activity }: ActivityRowProps) {
           </span>
         }
       >
-        {activity.kind === 'thinking' || activity.kind === 'text' ? (
+        {activity.kind === 'thinking' ? (
           <div className="whitespace-pre-wrap text-xs leading-relaxed text-fg-muted">{activity.content}</div>
         ) : activity.kind === 'status' ? (
           <div className="whitespace-pre-wrap text-xs leading-relaxed text-fg-muted">{activity.content}</div>

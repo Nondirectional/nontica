@@ -1,12 +1,18 @@
-// layoutRounds unit tests: user splitting, same-kind merging, tool
-// hard-separation (text before → activity, text after → result), pure-text
-// rounds, error extraction, status handling, prompt-only fallback, order-free
-// tool pairing and range tracking (design §7 table). Pure functions — no
-// rendering.
+// layoutRounds unit tests: user splitting, block-model merging (text chunks
+// → TextBlocks, thinking/tool stretches → ActivityBlocks, alternating in
+// `round.blocks`), the result anchor (text after the LAST tool is the final
+// TextBlock), pure-text rounds, error extraction, status handling per
+// activity block, prompt-only fallback, order-free tool pairing and range
+// tracking (design §7 table). Pure functions — no rendering.
+//
+// Assertion conventions:
+//   - `acts(round)` reads the DERIVED `round.activities` (flattened after
+//     the status drop and per-block grouping) — values match the old model.
+//   - text-related assertions read `round.blocks` (kind / final / content).
 
 import { beforeEach, describe, expect, it } from 'vitest'
 import { layoutRounds, promptOnlySegment } from './round-layout'
-import type { RoundSegment } from './round-layout'
+import type { RoundSegment, TextBlock } from './round-layout'
 import type { Message } from '../../../../shared/protocol'
 
 let seqCounter = 0
@@ -34,6 +40,16 @@ function msg(partial: Partial<Message> & { type: string }): Message {
 
 function acts(round: RoundSegment): string[] {
   return round.activities.map((a) => a.kind)
+}
+
+/** Kinds of the ordered block list, e.g. ['text', 'activity', 'text']. */
+function blockKinds(round: RoundSegment): string[] {
+  return round.blocks.map((b) => b.kind)
+}
+
+/** The round's text blocks in order. */
+function textBlocks(round: RoundSegment): TextBlock[] {
+  return round.blocks.filter((b): b is TextBlock => b.kind === 'text')
 }
 
 describe('layoutRounds', () => {
@@ -65,9 +81,11 @@ describe('layoutRounds', () => {
     if (rounds[0].activities[0].kind === 'thinking') {
       expect(rounds[0].activities[0].content).toBe('想A想B')
     }
+    // One process stretch, no text block.
+    expect(blockKinds(rounds[0])).toEqual(['activity'])
   })
 
-  it('puts all text of a toolless round in the result, activities empty', () => {
+  it('puts all text of a toolless round in one final text block, activities empty', () => {
     const rounds = layoutRounds([
       msg({ type: 'user', content: 'q' }),
       msg({ type: 'text', content: 'aa' }),
@@ -76,25 +94,32 @@ describe('layoutRounds', () => {
     expect(rounds).toHaveLength(1)
     expect(rounds[0].activities).toHaveLength(0)
     expect(rounds[0].result).toBe('aabb')
+    // Pure-text round: a single final block, nothing else.
+    expect(blockKinds(rounds[0])).toEqual(['text'])
+    expect(textBlocks(rounds[0])[0].final).toBe(true)
   })
 
-  it('keeps thinking and text as separate activities (per-kind icons, no cross-merge)', () => {
-    // Text after the last (here: only) tool is the result; the alternating
-    // thinking/text BEFORE the tool stay two independent activities — text
-    // breaks a thinking merge and vice versa, they never merge into one.
+  it('treats thinking as a text-block boundary (process/text stretches alternate)', () => {
+    // [thinking t1, text a, thinking t2, tool] → the thinking chunks sit in
+    // DIFFERENT activity blocks (text between them), and the text is one
+    // intermediate (non-final) block. No cross-kind merge anywhere.
     const rounds = layoutRounds([
       msg({ type: 'user', content: 'q' }),
       msg({ type: 'thinking', content: 't1' }),
       msg({ type: 'text', content: 'a' }),
       msg({ type: 'thinking', content: 't2' }),
       msg({ type: 'tool_use', tool: 'read', call_id: 'c1', input: { path: '/a' } }),
-      msg({ type: 'text', content: 'b' }),
     ])
-    expect(acts(rounds[0])).toEqual(['thinking', 'text', 'thinking', 'tool'])
-    expect(rounds[0].result).toBe('b')
+    expect(blockKinds(rounds[0])).toEqual(['activity', 'text', 'activity'])
+    expect(acts(rounds[0])).toEqual(['thinking', 'thinking', 'tool'])
+    const texts = textBlocks(rounds[0])
+    expect(texts).toHaveLength(1)
+    expect(texts[0].content).toBe('a')
+    expect(texts[0].final).toBe(false)
+    expect(rounds[0].result).toBe('')
   })
 
-  it('hard-separates at a tool: text before → activity, text after → result', () => {
+  it('hard-separates at a tool: text before → intermediate block, text after → final block', () => {
     const rounds = layoutRounds([
       msg({ type: 'text', content: '我先看看' }),
       msg({ type: 'tool_use', tool: 'read', call_id: 'c1', input: { path: '/a' } }),
@@ -102,19 +127,20 @@ describe('layoutRounds', () => {
       msg({ type: 'text', content: '找到了' }),
       msg({ type: 'text', content: '，确认' }),
     ])
-    expect(acts(rounds[0])).toEqual(['text', 'tool'])
-    if (rounds[0].activities[0].kind === 'text') {
-      expect(rounds[0].activities[0].content).toBe('我先看看')
-    }
-    if (rounds[0].activities[1].kind === 'tool') {
-      expect(rounds[0].activities[1].use?.call_id).toBe('c1')
-      expect(rounds[0].activities[1].result?.output).toBe('data')
-      expect(rounds[0].activities[1].summary).toContain('read')
+    // text → activity → text, alternating; only the last text is final.
+    expect(blockKinds(rounds[0])).toEqual(['text', 'activity', 'text'])
+    expect(textBlocks(rounds[0])[0].final).toBe(false)
+    expect(textBlocks(rounds[0])[0].content).toBe('我先看看')
+    expect(textBlocks(rounds[0])[1].final).toBe(true)
+    if (rounds[0].activities[0].kind === 'tool') {
+      expect(rounds[0].activities[0].use?.call_id).toBe('c1')
+      expect(rounds[0].activities[0].result?.output).toBe('data')
+      expect(rounds[0].activities[0].summary).toContain('read')
     }
     expect(rounds[0].result).toBe('找到了，确认')
   })
 
-  it('concatenates all text after the LAST tool into one result', () => {
+  it('blocks the full text-tool-text-tool-text timeline (AC2)', () => {
     const rounds = layoutRounds([
       msg({ type: 'text', content: '开场' }),
       msg({ type: 'tool_use', tool: 'bash', call_id: 'c1', input: { command: 'ls' } }),
@@ -125,7 +151,11 @@ describe('layoutRounds', () => {
       msg({ type: 'text', content: '最终' }),
       msg({ type: 'text', content: '结论' }),
     ])
-    expect(acts(rounds[0])).toEqual(['text', 'tool', 'text', 'tool'])
+    expect(blockKinds(rounds[0])).toEqual(['text', 'activity', 'text', 'activity', 'text'])
+    expect(acts(rounds[0])).toEqual(['tool', 'tool'])
+    const texts = textBlocks(rounds[0])
+    expect(texts.map((t) => t.content)).toEqual(['开场', '中间', '最终结论'])
+    expect(texts.map((t) => t.final)).toEqual([false, false, true])
     expect(rounds[0].result).toBe('最终结论')
   })
 
@@ -141,24 +171,29 @@ describe('layoutRounds', () => {
     expect(rounds[0].errors.map((e) => e.content)).toEqual(['第一次失败', '第二次失败'])
   })
 
-  it('does not let an error interrupt a text merge', () => {
+  it('does not let an error interrupt a text merge (AC3)', () => {
     const rounds = layoutRounds([
       msg({ type: 'text', content: '前半' }),
       msg({ type: 'error', content: '流级错误' }),
       msg({ type: 'text', content: '后半' }),
     ])
-    // No tool → both halves belong to the result, still concatenated.
+    // No tool → both halves are final and belong to ONE text block.
+    expect(blockKinds(rounds[0])).toEqual(['text'])
+    expect(textBlocks(rounds[0])[0].content).toBe('前半后半')
     expect(rounds[0].result).toBe('前半后半')
     expect(rounds[0].errors).toHaveLength(1)
   })
 
   it('drops a status row next to a reply (status is an empty-round fallback)', () => {
     // 11-30 treated status as an ordinary activity; 12-02 made it a fallback
-    // for an empty round. The reply text is this tool-less round's result, so
-    // the status row — the round's only activity — is dropped.
+    // for an empty round. The reply text is this tool-less round's final
+    // text block, so the status row — the round's only activity — is dropped.
     const rounds = layoutRounds([msg({ type: 'status', content: '已开始执行' }), msg({ type: 'text', content: 'ok' })])
     expect(acts(rounds[0])).toEqual([])
     expect(rounds[0].result).toBe('ok')
+    // The status-only stretch is pruned once its rows are dropped: only the
+    // text block remains.
+    expect(blockKinds(rounds[0])).toEqual(['text'])
   })
 
   it('returns empty for empty input', () => {
@@ -201,14 +236,59 @@ describe('layoutRounds', () => {
   })
 })
 
+// AC3 merge boundaries: consecutive text chunks merge into one TextBlock;
+// status / error never break the merge; a thinking chunk does.
+describe('layoutRounds text-block merge boundaries', () => {
+  it('does not let a status row interrupt a text merge (AC3)', () => {
+    // No tool → the text is final; the status row between the halves is a
+    // stream event that neither splits the text block nor survives the
+    // round (the round owns a non-empty text block).
+    const rounds = layoutRounds([
+      msg({ type: 'text', content: 'a' }),
+      msg({ type: 'status', content: 'running' }),
+      msg({ type: 'text', content: 'b' }),
+    ])
+    expect(blockKinds(rounds[0])).toEqual(['text'])
+    expect(textBlocks(rounds[0])).toHaveLength(1)
+    expect(textBlocks(rounds[0])[0].content).toBe('ab')
+    expect(textBlocks(rounds[0])[0].final).toBe(true)
+    expect(rounds[0].result).toBe('ab')
+    expect(rounds[0].activities).toHaveLength(0)
+  })
+
+  it('opens a NEW text block when the final-ness flips at the anchor (AC3, pin)', () => {
+    // [text, tool, text]: the first chunk is intermediate, the second final
+    // — one block per text STRETCH, never one across the anchor flip.
+    const rounds = layoutRounds([
+      msg({ type: 'text', content: '前' }),
+      msg({ type: 'tool_use', tool: 'read', call_id: 'c1', input: { path: '/a' } }),
+      msg({ type: 'text', content: '后' }),
+    ])
+    expect(blockKinds(rounds[0])).toEqual(['text', 'activity', 'text'])
+    expect(textBlocks(rounds[0]).map((t) => [t.content, t.final])).toEqual([
+      ['前', false],
+      ['后', true],
+    ])
+  })
+
+  it('keeps an empty text chunk merging into its block without separators (pin)', () => {
+    // An empty delta extends the open block; result stays the direct
+    // concatenation (pi deltas are raw slices of the original text).
+    const rounds = layoutRounds([msg({ type: 'text', content: 'a' }), msg({ type: 'text', content: '' }), msg({ type: 'text', content: 'b' })])
+    expect(blockKinds(rounds[0])).toEqual(['text'])
+    expect(rounds[0].result).toBe('ab')
+  })
+})
+
 // Status rows are a fallback for an empty round, not a peer of thinking /
 // tool / text (12-02-drop-running-status-row): kept only while the round has
-// no other activity AND no result, dropped otherwise.
+// no other activity AND no non-empty text block, dropped otherwise — per
+// activity block now.
 describe('layoutRounds status fallback', () => {
   it('drops a legacy "running" status row once the round has real content', () => {
     // The screenshot's shape: a tool-less reply whose only activity is the
-    // legacy row. The text is the round's result (D4), so the drop must be
-    // keyed on result too, not only on activities.
+    // legacy row. The text is the round's final text block (D4), so the drop
+    // must be keyed on the text blocks too, not only on activities.
     const rounds = layoutRounds([msg({ type: 'user', content: 'q' }), msg({ type: 'status', content: 'running' }), msg({ type: 'text', content: 'hi' })])
     expect(acts(rounds[0])).toEqual([])
     expect(rounds[0].result).toBe('hi')
@@ -228,12 +308,26 @@ describe('layoutRounds status fallback', () => {
     const rounds = layoutRounds([msg({ type: 'status', content: 'a' }), msg({ type: 'status', content: 'b' })])
     expect(acts(rounds[0])).toEqual(['status', 'status'])
     expect(rounds[0].result).toBe('')
+    expect(blockKinds(rounds[0])).toEqual(['activity'])
+  })
+
+  it('drops the status stretch of a round whose only other content is text', () => {
+    // Same rule as the legacy drop, now phrased per block: the status-only
+    // activity block empties out, the text block is what remains.
+    const rounds = layoutRounds([
+      msg({ type: 'status', content: 's1' }),
+      msg({ type: 'text', content: '正文' }),
+      msg({ type: 'status', content: 's2' }),
+    ])
+    expect(acts(rounds[0])).toEqual([])
+    expect(rounds[0].result).toBe('正文')
   })
 })
 
 // 12-02-group-consecutive-tool-calls: a run of ≥2 CONSECUTIVE tool
 // activities with the same tool name collapses into one tool_group; text /
 // thinking / status separate runs, a single call stays a plain tool row.
+// Grouping runs per ACTIVITY BLOCK — never across a TextBlock.
 describe('layoutRounds tool grouping', () => {
   function use(tool: string | null, callId: string, input: Record<string, string>): Message {
     return msg({ type: 'tool_use', tool, call_id: callId, input })
@@ -263,9 +357,16 @@ describe('layoutRounds tool grouping', () => {
     expect(acts(rounds[0])).toEqual(['tool', 'tool', 'tool'])
   })
 
-  it('does not merge across intermediate text (AC1)', () => {
+  it('does not group across a text block: the prose is itself the separator (AC3)', () => {
+    // [bash a, text x, bash b]: the two calls sit in DIFFERENT activity
+    // blocks, so grouping never sees them as a run — two plain tool rows.
     const rounds = layoutRounds([use('bash', 'c1', { command: 'a' }), msg({ type: 'text', content: '中间说明' }), use('bash', 'c2', { command: 'b' })])
-    expect(acts(rounds[0])).toEqual(['tool', 'text', 'tool'])
+    expect(blockKinds(rounds[0])).toEqual(['activity', 'text', 'activity'])
+    expect(acts(rounds[0])).toEqual(['tool', 'tool'])
+    expect(groupsOf(rounds[0])).toEqual([])
+    // Control: without the text between them the same calls DO group.
+    const adjacent = layoutRounds([use('bash', 'c1', { command: 'a' }), use('bash', 'c2', { command: 'b' })])
+    expect(acts(adjacent[0])).toEqual(['tool_group'])
   })
 
   it('keeps a single call as a plain tool row — no ×1 (AC1, D2a)', () => {
@@ -301,10 +402,11 @@ describe('layoutRounds tool grouping', () => {
     expect(acts(rounds[0])).toEqual(['status', 'status'])
   })
 
-  it('leaves the result anchor untouched: [bash a, bash b, text 回复] → group + result (AC3)', () => {
+  it('leaves the result anchor untouched: [bash a, bash b, text 回复] → group + final block (AC3)', () => {
     const rounds = layoutRounds([use('bash', 'c1', { command: 'a' }), use('bash', 'c2', { command: 'b' }), msg({ type: 'text', content: '回复' })])
     expect(acts(rounds[0])).toEqual(['tool_group'])
     expect(rounds[0].activities).toHaveLength(1)
+    expect(blockKinds(rounds[0])).toEqual(['activity', 'text'])
     expect(rounds[0].result).toBe('回复')
     expect(rounds[0].resultRange?.firstSeq).toBe(3)
   })
@@ -435,6 +537,7 @@ describe('promptOnlySegment', () => {
     const rounds = promptOnlySegment('第三题')
     expect(rounds).toHaveLength(1)
     expect(rounds[0].user?.content).toBe('第三题')
+    expect(rounds[0].blocks).toEqual([])
     expect(rounds[0].activities).toHaveLength(0)
     expect(rounds[0].result).toBe('')
     expect(rounds[0].errors).toHaveLength(0)

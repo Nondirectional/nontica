@@ -207,10 +207,11 @@ export function ConversationView({ conversation }: ConversationViewProps) {
             status: active?.status ?? 'running',
             createdAt: active?.created_at ?? '',
             // Structure identity of the live turn: rounds + last round's
-            // activity count + result non-emptiness. It changes on every
-            // structure boundary (new round / new activity / result start),
-            // which is exactly when the stick-to-bottom should re-fire.
-            nodeKey: `${rounds.length}:${last.activities.length}:${last.result !== '' ? 1 : 0}`,
+            // block count + result non-emptiness. It changes on every
+            // structure boundary (new round / new block: a process or text
+            // stretch), which is exactly when the stick-to-bottom should
+            // re-fire.
+            nodeKey: `${rounds.length}:${last.blocks.length}:${last.result !== '' ? 1 : 0}`,
             messages: liveMessages,
             synthesized,
             streaming: liveMessages.length > 0 && liveRounds.length > 0 && last.result !== '' && active?.status === 'running',

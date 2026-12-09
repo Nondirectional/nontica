@@ -1,11 +1,15 @@
 // Message stream: chat-like transcript. One task's messages are laid out by
-// layoutRounds into rounds (user prompt → agent process → result), rendered
-// through TaskTranscriptView: user bubbles, the ActivityRollup (执行过程,
-// newest-15 window), the result as ONE markdown body, error rows below the
-// result (never inside the window). While the task is running the LAST
-// round's non-empty result shows a blinking cursor. Auto-scroll with
+// layoutRounds into rounds, each an ORDERED BLOCK LIST (`RoundSegment.blocks`)
+// rendered in time order: process stretches (the ActivityRollup 执行过程,
+// newest-15 window) and text stretches alternate, and the FINAL text stretch
+// is the round's reply. Intermediate text and the final reply share the same
+// AssistantBlock container — both Markdown, no visual distinction (D3) — so
+// a `final: false` stretch demoted by a later tool keeps its DOM node and
+// only loses the cursor. Error rows render below ALL blocks, never inside
+// the window. While the task is running the LAST round's non-empty result
+// (its final text block) shows a blinking cursor. Auto-scroll with
 // bottom-detection pause and a 500-row local window with 加载更多 preserved
-// (11-30-activity-rollup-result-split).
+// (11-30-activity-rollup-result-split, 12-09 blocks).
 
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Button, IconAlertTriangle } from '@non/ui'
@@ -94,20 +98,48 @@ interface RoundSegmentViewProps {
   streaming: boolean
 }
 
-/** One round: user bubble → activity rollup → result markdown → error rows. */
+/**
+ * One text stretch (an assistant prose block). Intermediate narration and the
+ * final reply share this exact container — same message-item shell, hover seq
+ * stamp and Markdown rendering (D3: no visual distinction); `streaming` (and
+ * thus the cursor) only reaches the round's `final` block.
+ */
+function AssistantBlock({ content, range, streaming }: { content: string; range: TurnRange; streaming: boolean }) {
+  return (
+    <div className="message-item group py-1.5" data-turn="assistant">
+      <div className="mb-0.5 text-[10px] text-fg-subtle opacity-0 transition-opacity group-hover:opacity-100">
+        {hoverStamp(range)}
+      </div>
+      <Markdown content={content} streaming={streaming} />
+    </div>
+  )
+}
+
+/**
+ * One round: user bubble → blocks in time order (process stretch →
+ * ActivityRollup, text stretch → AssistantBlock) → error rows below
+ * everything. React keys stay stable across layoutRounds rebuilds (which
+ * recreate every object per messages change): an activity block keys on its
+ * first activity's id, a text block on `range.firstSeq` — the only way the
+ * user's manually expanded rollup rows survive the stream, and a text block
+ * demoted by a new tool keeps its DOM node (same key, just `final` flipping).
+ */
 const RoundSegmentView = memo(function RoundSegmentView({ segment, streaming }: RoundSegmentViewProps) {
   return (
     <div data-round className="flex flex-col gap-1">
       {segment.user !== null ? <UserBubble content={segment.user.content} range={segment.user.range} /> : null}
-      <ActivityRollup activities={segment.activities} />
-      {segment.result !== '' ? (
-        <div className="message-item group py-1.5" data-turn="assistant">
-          <div className="mb-0.5 text-[10px] text-fg-subtle opacity-0 transition-opacity group-hover:opacity-100">
-            {segment.resultRange !== null ? hoverStamp(segment.resultRange) : ''}
-          </div>
-          <Markdown content={segment.result} streaming={streaming} />
-        </div>
-      ) : null}
+      {segment.blocks.map((block, index) =>
+        block.kind === 'activity' ? (
+          <ActivityRollup key={`a-${block.activities[0]?.id ?? index}`} activities={block.activities} />
+        ) : (
+          <AssistantBlock
+            key={`t-${block.range.firstSeq}`}
+            content={block.content}
+            range={block.range}
+            streaming={streaming && block.final}
+          />
+        ),
+      )}
       {segment.errors.map((error) => (
         <ErrorLine key={error.id} content={error.content} range={error.range} />
       ))}
