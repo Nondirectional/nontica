@@ -1581,3 +1581,25 @@ nontica_api 新增 create_agent / list_agents / update_agent / delete_agent / ge
 ### Status
 
 [OK] **Completed**
+
+
+## Session 40: 发布地基：git tag 版本注入 + 三端兼容闸门（12-09-release-version-foundation）
+<!-- trellis-session: v=2 fp=7291120a9cd36079 -->
+
+**Date**: 2026-12-10
+**Task**: 发布地基：git tag 版本注入 + 三端兼容闸门（12-09-release-version-foundation）
+**Branch**: `main`
+
+### Summary
+
+从「三端怎么发布、用户怎么更新」的讨论收敛出第一步：统一版本号 + server 兼容闸门。D1–D9 决策：版本唯一来源是 git tag（x.y.z 无 v），--exact-match --dirty 不命中一律 dev；daemon 版本走 X-Client-Version 头（闸门唯一数据源）+ daemon_version 落库（展示）；server 四个可选 env（MIN/LATEST_DAEMON/CLIENT_VERSION，非空严格 x.y.z 否则启动失败）；低于 min 的 daemon 全部 /api/daemon/* 得 426 + Retry-After + X-Nontica-Min-Daemon-Version，dev 与旧 daemon 永远放行（60s 日志限流）；daemon 遇 426 在 register/poll/WS-dial 三处等待不退出（避免 systemd 拉起风暴）；心跳 ack 带 latest_daemon_version 全链路打通（软提示）；/api/health 加 service:nontica 身份键，desktop isNonticaHealth 改身份法并保留旧 server 回退；desktop 用构建期 __VERSION__ 替代 app.getVersion()，远程模式拉 health 显示「桌面端过旧」横幅；打包 set-version → check-bin-version 机械核对内嵌 server 版本 → 成败都还原。实现：Go 侧与 desktop 侧两个 worker 并行；worker 纠正了 design 两处错误假设（pnpm 失败不跑 postdist → dist.mjs 编排器兜底；IsPermanent 对专用错误类型返回 false 会导致 postJSONRetry 快速重试）。Go worker 第一次在 AC3 tag 流程上被看门狗终止（工作区本身脏，--dirty 必然命中），换干净 worktree 用 git add -A 快照后 6 场景全过。顺手修了 supervisor.integration.test.ts 自 11-29 起打 404 路由的 thisDaemonOnline。AC1–20 除 AC15 的 electron-builder 阶段（项目只支持 Linux 打包，macOS 不可跑）外全部验证；HEAD 干净 checkout 独立复验通过。与 12-08-agent-project-binding 在 7 个文件交叉，用 patch 级拆分只提交本任务 hunk（暂存区 0 处 12-08 标识、独立构建测试通过）。已知回退：旧 desktop 探新 server 报「端口被占用」（排除法看到 version 键），同机触发、换 AppImage 即解。注意：git describe --dirty 不检查未跟踪文件，打 tag 前 git status 必须全空。仓库尚无 tag，首次发版需手动打。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `5254221` | feat: 发布地基——git tag 版本注入 + 三端兼容闸门 |
+
+### Status
+
+[OK] **Completed**
