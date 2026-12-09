@@ -284,3 +284,67 @@ func TestProjectContextFileValidation(t *testing.T) {
 		t.Fatalf("body = %s", body)
 	}
 }
+
+// TestDeleteProjectRebindsAgents pins the ui:agent re-broadcast (12-08,
+// AC4): deleting a project keeps the agents bound to it (the FK's
+// ON DELETE SET NULL) with the COLUMN nulled, and the handler re-pushes
+// each unbound agent (ProjectID omitted in the frame) BEFORE
+// ui:project_deleted — the only order that leaves UI stores correct.
+func TestDeleteProjectRebindsAgents(t *testing.T) {
+	pool := newTestPool(t)
+	notifier := &fakeNotifier{}
+	_, q, router := newUIHandler(t, pool, notifier)
+	env := seedEnv(t, q, 4, 4)
+	ctx := context.Background()
+	agentsPath := wsPrefix(env) + "/agents"
+
+	// Two agents bound to the project, created through the API so their
+	// create frames land in the fakeNotifier as well.
+	var boundIDs []string
+	for _, name := range []string{"rebind-a", "rebind-b"} {
+		rec := postJSON(t, router, agentsPath,
+			fmt.Sprintf(`{"name":%q,"project_id":%q}`, name, uuidString(env.Project.ID)))
+		requireStatus(t, rec, http.StatusCreated)
+		created := decodeBody[agentResponse](t, rec)
+		if created.ProjectID == nil {
+			t.Fatalf("%s created without project_id", name)
+		}
+		boundIDs = append(boundIDs, created.ID)
+	}
+	agentsBefore := len(notifier.agents)
+
+	// DELETE the project → 204.
+	rec := requestJSON(t, router, http.MethodDelete, wsPrefix(env)+"/projects/"+uuidString(env.Project.ID), "")
+	requireStatus(t, rec, http.StatusNoContent)
+
+	// The rows survive with a NULL project_id column.
+	for _, id := range boundIDs {
+		row, err := q.GetAgent(ctx, parseUUIDMust(t, id))
+		if err != nil {
+			t.Fatalf("agent %s missing after project delete: %v", id, err)
+		}
+		if row.ProjectID.Valid {
+			t.Fatalf("agent %s column project_id = %v, want NULL", id, row.ProjectID)
+		}
+	}
+
+	// Exactly one ui:agent frame per bound agent was pushed by the delete,
+	// each with ProjectID omitted, each BEFORE the ui:project_deleted frame.
+	if got := len(notifier.agents); got != agentsBefore+2 {
+		t.Fatalf("agent frames after delete = %d, want %d", got, agentsBefore+2)
+	}
+	frames := notifier.agents[agentsBefore:]
+	for i, frame := range frames {
+		if frame.ID != boundIDs[i] || frame.ProjectID != nil {
+			t.Fatalf("re-broadcast frame %d = id %s project %v", i, frame.ID, frame.ProjectID)
+		}
+	}
+	if len(notifier.agentSeqs) < 2 || len(notifier.deletedProjectSeqs) < 1 {
+		t.Fatal("frame sequence numbers missing")
+	}
+	lastAgentSeq := notifier.agentSeqs[len(notifier.agentSeqs)-1]
+	projectDeletedSeq := notifier.deletedProjectSeqs[len(notifier.deletedProjectSeqs)-1]
+	if lastAgentSeq > projectDeletedSeq {
+		t.Fatalf("ui:agent (seq %d) must precede ui:project_deleted (seq %d)", lastAgentSeq, projectDeletedSeq)
+	}
+}

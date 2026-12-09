@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"nontica/internal/config"
+	"nontica/internal/protocol"
 	db "nontica/pkg/db/generated"
 )
 
@@ -1148,4 +1149,130 @@ func TestConversationRestoreAndList(t *testing.T) {
 		t.Fatalf("default list → %+v, want active only", list.Conversations)
 	}
 	_ = q
+}
+
+// TestCreateConversationAgentProject pins the conversation-side project
+// derivation (12-08-agent-project-binding, AC5–AC9): a bound agent brings
+// its project into a project-less request, an explicit matching project is
+// accepted, a conflicting one is 400 without leaving a row, and the derived
+// conversation's turns run in the project root like any project conversation.
+func TestCreateConversationAgentProject(t *testing.T) {
+	pool := newTestPool(t)
+	notifier := &fakeNotifier{}
+	_, q, router := newUIHandler(t, pool, notifier)
+	env := seedEnv(t, q, 4, 4)
+	ctx := context.Background()
+	agentsPath := wsPrefix(env) + "/agents"
+
+	// A second project of the same workspace to conflict with.
+	second, err := q.CreateProject(ctx, db.CreateProjectParams{
+		WorkspaceID:  env.WS.ID,
+		Name:         "proj-conflict-" + uuidString(env.WS.ID)[:8],
+		RootPath:     env.Project.RootPath + "-conflict",
+		Instruction:  "",
+		ContextFiles: []byte("[]"),
+	})
+	if err != nil {
+		t.Fatalf("create second project: %v", err)
+	}
+
+	// Create the agent bound to env's project through the API.
+	rec := postJSON(t, router, agentsPath,
+		fmt.Sprintf(`{"name":"conv-bound-agent","project_id":%q}`, uuidString(env.Project.ID)))
+	requireStatus(t, rec, http.StatusCreated)
+	bound := decodeBody[agentResponse](t, rec)
+	agentID := bound.ID
+
+	// AC5: {agent_id} alone derives the project.
+	rec = postJSON(t, router, wsPrefix(env)+"/conversations",
+		fmt.Sprintf(`{"agent_id":%q}`, agentID))
+	requireStatus(t, rec, http.StatusCreated)
+	conv := decodeBody[conversationResponse](t, rec)
+	if conv.ProjectID == nil || *conv.ProjectID != uuidString(env.Project.ID) || conv.AgentID != agentID {
+		t.Fatalf("derived conv = project %v agent %s", conv.ProjectID, conv.AgentID)
+	}
+
+	// AC6: explicit and matching → accepted, same project.
+	rec = postJSON(t, router, wsPrefix(env)+"/conversations",
+		fmt.Sprintf(`{"agent_id":%q,"project_id":%q}`, agentID, uuidString(env.Project.ID)))
+	requireStatus(t, rec, http.StatusCreated)
+	conv = decodeBody[conversationResponse](t, rec)
+	if conv.ProjectID == nil || *conv.ProjectID != uuidString(env.Project.ID) || conv.AgentID != agentID {
+		t.Fatalf("explicit-matching conv = project %v agent %s", conv.ProjectID, conv.AgentID)
+	}
+
+	// AC7: explicit conflict → 400, no conversation row left behind.
+	before, err := q.ListConversations(ctx, db.ListConversationsParams{
+		WorkspaceID: env.WS.ID,
+		Lim:         conversationListMax,
+	})
+	if err != nil {
+		t.Fatalf("list conversations: %v", err)
+	}
+	rec = postJSON(t, router, wsPrefix(env)+"/conversations",
+		fmt.Sprintf(`{"agent_id":%q,"project_id":%q}`, agentID, uuidString(second.ID)))
+	requireStatus(t, rec, http.StatusBadRequest)
+	if body := rec.Body.String(); !strings.Contains(body, "agent belongs to another project") {
+		t.Fatalf("body = %s", body)
+	}
+	after, err := q.ListConversations(ctx, db.ListConversationsParams{
+		WorkspaceID: env.WS.ID,
+		Lim:         conversationListMax,
+	})
+	if err != nil {
+		t.Fatalf("list conversations: %v", err)
+	}
+	if len(after) != len(before) {
+		t.Fatalf("rejected create left %d → %d rows", len(before), len(after))
+	}
+
+	// Derivation only follows an EXPLICIT agent: {project_id} without
+	// agent_id in a project-less request would be contradictory anyway, and
+	// an unbound agent + explicit project keeps the plain path (AC8 covered
+	// by the regression suite). Here: an unbound agent without project_id
+	// stays workspace-level.
+	rec = postJSON(t, router, agentsPath, `{"name":"conv-unbound-agent"}`)
+	requireStatus(t, rec, http.StatusCreated)
+	unbound := decodeBody[agentResponse](t, rec)
+	rec = postJSON(t, router, wsPrefix(env)+"/conversations",
+		fmt.Sprintf(`{"agent_id":%q}`, unbound.ID))
+	requireStatus(t, rec, http.StatusCreated)
+	conv = decodeBody[conversationResponse](t, rec)
+	if conv.ProjectID != nil {
+		t.Fatalf("unbound agent derived project %v, want null", conv.ProjectID)
+	}
+
+	// AC9: the derived conversation's turn is a task with the project's
+	// root_path as cwd and the project's id — claim it like a runtime would.
+	daemonID := seededDaemonID(ctx, t, q, env.RuntimeID)
+	rec = postJSON(t, router, wsPrefix(env)+"/conversations", fmt.Sprintf(`{"agent_id":%q,"title":"derived"}`, agentID))
+	requireStatus(t, rec, http.StatusCreated)
+	derived := decodeBody[conversationResponse](t, rec)
+	rec = postJSON(t, router, wsPrefix(env)+"/conversations/"+derived.ID+"/messages", `{"prompt":"你好"}`)
+	requireStatus(t, rec, http.StatusCreated)
+	turn := decodeBody[taskResponse](t, rec)
+	claimed := claimOne(t, router, daemonID, env.RuntimeID)
+	var claimedTask *protocol.ClaimedTask
+	for i := range claimed.Tasks {
+		if claimed.Tasks[i].ID == turn.ID {
+			claimedTask = &claimed.Tasks[i]
+		}
+	}
+	if claimedTask == nil {
+		t.Fatalf("turn %s was not claimed", turn.ID)
+	}
+	if claimedTask.Cwd != env.Project.RootPath {
+		t.Fatalf("cwd = %q, want %q", claimedTask.Cwd, env.Project.RootPath)
+	}
+	if claimedTask.ProjectID != uuidString(env.Project.ID) {
+		t.Fatalf("project_id = %q, want %q", claimedTask.ProjectID, uuidString(env.Project.ID))
+	}
+	// And the column agrees.
+	row, err := q.GetTask(ctx, parseUUIDMust(t, turn.ID))
+	if err != nil {
+		t.Fatalf("get task: %v", err)
+	}
+	if !row.ProjectID.Valid || uuidString(row.ProjectID) != uuidString(env.Project.ID) || row.Cwd != env.Project.RootPath {
+		t.Fatalf("row = project %v cwd %q", row.ProjectID, row.Cwd)
+	}
 }

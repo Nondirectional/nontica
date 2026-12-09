@@ -244,11 +244,15 @@ type agentResponse struct {
 	Name        string `json:"name"`
 	// SystemKey is the identity of a server-owned agent (currently only the
 	// workspace agent 'nino'); omitted for ordinary user agents.
-	SystemKey          string  `json:"system_key,omitempty"`
-	Provider           string  `json:"provider"`
-	Model              *string `json:"model,omitempty"`
-	ThinkingLevel      *string `json:"thinking_level,omitempty"`
-	RuntimeID          *string `json:"runtime_id,omitempty"`
+	SystemKey     string  `json:"system_key,omitempty"`
+	Provider      string  `json:"provider"`
+	Model         *string `json:"model,omitempty"`
+	ThinkingLevel *string `json:"thinking_level,omitempty"`
+	RuntimeID     *string `json:"runtime_id,omitempty"`
+	// ProjectID is the agent's optional project binding (12-08); omitted
+	// when unbound — same shape as runtime_id, so workspace-level agents
+	// and old clients see no key.
+	ProjectID          *string `json:"project_id,omitempty"`
 	MaxConcurrentTasks int32   `json:"max_concurrent_tasks"`
 	Instruction        *string `json:"instruction,omitempty"`
 	// Skills are extra --skill paths for pi; [] when the agent has none.
@@ -314,6 +318,7 @@ func newAgentResponse(a db.Agent) agentResponse {
 		Model:               textPtr(a.Model),
 		ThinkingLevel:       textPtr(a.ThinkingLevel),
 		RuntimeID:           uuidPtr(a.RuntimeID),
+		ProjectID:           uuidPtr(a.ProjectID),
 		MaxConcurrentTasks:  a.MaxConcurrentTasks,
 		Instruction:         instructionPtr(a.Instruction),
 		Skills:              decodeAgentSkills(a.Skills),

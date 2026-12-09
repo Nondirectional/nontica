@@ -318,6 +318,15 @@ func (h *Handler) DeleteProject(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to delete project")
 		return
 	}
+	// Read the bound agents BEFORE the delete: the FK ON DELETE SET NULL
+	// empties project_id during the DELETE, so afterwards they are
+	// unfindable. The re-broadcast after commit is what makes the DB-side
+	// silent NULL visible to UI stores (12-08, design §3.5).
+	bound, err := q.ListAgentsByProject(r.Context(), id)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to delete project")
+		return
+	}
 	active, err := q.CountActiveTasksByProject(r.Context(), id)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to count active tasks")
@@ -334,6 +343,15 @@ func (h *Handler) DeleteProject(w http.ResponseWriter, r *http.Request) {
 	if err := tx.Commit(r.Context()); err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to delete project")
 		return
+	}
+	// Re-broadcast the freshly unbound agents (ProjectID zeroed in the
+	// frame — pushing the pre-delete view would write the stale binding
+	// back into UI stores) BEFORE ui:project_deleted: the store updates the
+	// agent rows while the project name still resolves, then the project
+	// disappears — the final state is correct in one order only.
+	for _, a := range bound {
+		a.ProjectID = pgtype.UUID{}
+		h.Notifier.NotifyAgentUpserted(uuidString(ws.ID), newAgentResponse(a))
 	}
 	h.Notifier.NotifyProjectDeleted(uuidString(id), uuidString(ws.ID))
 	w.WriteHeader(http.StatusNoContent)

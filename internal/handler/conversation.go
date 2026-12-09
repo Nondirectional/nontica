@@ -65,7 +65,9 @@ func newConversationResponse(c db.Conversation) conversationResponse {
 type createConversationRequest struct {
 	// ProjectID empty (absent, null or "") creates a project-less
 	// conversation: the agent resolution skips the project default level and
-	// every turn runs in the workspace directory.
+	// every turn runs in the workspace directory. Since 12-08 the empty
+	// spelling also means "derive from the agent": an agent bound to a
+	// project brings its project into the conversation (R3.2).
 	ProjectID string `json:"project_id"`
 	AgentID   string `json:"agent_id"`
 	Title     string `json:"title"`
@@ -91,9 +93,9 @@ type conversationTaskMessages struct {
 	// starts, so there is no user row either). Without them such a turn was
 	// invisible in the conversation and a failed send looked like「发一条消息」
 	// again (12-01).
-	Prompt         string            `json:"prompt"`
-	FailureReason string            `json:"failure_reason,omitempty"`
-	Error          string            `json:"error,omitempty"`
+	Prompt        string `json:"prompt"`
+	FailureReason string `json:"failure_reason,omitempty"`
+	Error         string `json:"error,omitempty"`
 	// FollowupSuggestions is the list stored for a completed turn (NULL = never
 	// generated, omitted; [] = generated-empty, also omitted by omitempty).
 	FollowupSuggestions []protocol.FollowupSuggestion `json:"followup_suggestions,omitempty"`
@@ -206,6 +208,39 @@ func (h *Handler) CreateConversation(w http.ResponseWriter, r *http.Request) {
 	agent, ok := h.resolveAgentForTask(ctx, w, ws.ID, req.AgentID, project)
 	if !ok {
 		return
+	}
+	// The agent is fixed; the project can now follow from it (R3.2): a bound
+	// agent brings its project into the conversation when the request did not
+	// name one, and an explicit project that differs from the binding is
+	// rejected (R3.3 / D4) — a conversation whose agent and cwd disagree
+	// would surprise both sides. Placement matters: after resolveAgentForTask
+	// (it decides whether there is a binding to derive from; Nino is never
+	// bound, so derivation only follows an explicit bound agent), before
+	// CreateConversation (the 400 paths below leave no row behind).
+	if agent.ProjectID.Valid {
+		switch {
+		case !projectID.Valid:
+			// Auto-derive: the same FOR SHARE lock and the same 404 as the
+			// explicit path above, including the workspace check (the bind
+			// was validated, but direct DB edits could bypass that). Only
+			// the lock matters here — it keeps the row alive until the
+			// insert commits; projectID carries the derived project into
+			// the create, and the agent resolution is already done, so the
+			// row itself has no further reader.
+			row, shareErr := q.GetProjectForShare(ctx, agent.ProjectID)
+			if errors.Is(shareErr, pgx.ErrNoRows) || (shareErr == nil && row.WorkspaceID != ws.ID) {
+				writeError(w, http.StatusNotFound, "project not found")
+				return
+			}
+			if shareErr != nil {
+				writeError(w, http.StatusInternalServerError, "failed to load project")
+				return
+			}
+			projectID = agent.ProjectID
+		case projectID.Bytes != agent.ProjectID.Bytes:
+			writeError(w, http.StatusBadRequest, "agent belongs to another project")
+			return
+		}
 	}
 	conv, err := q.CreateConversation(ctx, db.CreateConversationParams{
 		WorkspaceID: ws.ID,

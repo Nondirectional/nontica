@@ -1,11 +1,15 @@
 package handler
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"reflect"
+	"strings"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"nontica/internal/protocol"
@@ -340,5 +344,180 @@ func TestAgentFollowupSuggestionsAPI(t *testing.T) {
 	}
 	if updated.Name != "followup-renamed" {
 		t.Fatalf("name = %q, want followup-renamed", updated.Name)
+	}
+}
+
+// TestAgentProjectBinding pins the agent.project_id API contract end to end
+// (12-08-agent-project-binding, AC2 / AC3): create with a binding echoes and
+// stores it, foreign / unknown / malformed ids are rejected without an
+// existence leak, PATCH rebinds / unbinds / leaves alone by the three-state
+// rule — the unbind assertion reads the COLUMN, not just the 200 (the
+// COALESCE chain once silently swallowed `""`; a status-only test would
+// have passed that bug, see database-guidelines §Partial update).
+func TestAgentProjectBinding(t *testing.T) {
+	pool := newTestPool(t)
+	notifier := &fakeNotifier{}
+	_, q, router := newUIHandler(t, pool, notifier)
+	env := seedEnv(t, q, 4, 4)
+	ctx := context.Background()
+	agentsPath := wsPrefix(env) + "/agents"
+
+	// A second project in the same workspace (root_path must differ — 008's
+	// UNIQUE (workspace_id, root_path)).
+	second, err := q.CreateProject(ctx, db.CreateProjectParams{
+		WorkspaceID:  env.WS.ID,
+		Name:         "proj-second-" + uuidString(env.WS.ID)[:8],
+		RootPath:     env.Project.RootPath + "-second",
+		Instruction:  "",
+		ContextFiles: []byte("[]"),
+	})
+	if err != nil {
+		t.Fatalf("create second project: %v", err)
+	}
+
+	// Create with a binding: 201, the response echoes project_id and the
+	// COLUMN carries it.
+	rec := postJSON(t, router, agentsPath,
+		fmt.Sprintf(`{"name":"bound-agent","project_id":%q}`, uuidString(env.Project.ID)))
+	requireStatus(t, rec, http.StatusCreated)
+	created := decodeBody[agentResponse](t, rec)
+	if created.ProjectID == nil || *created.ProjectID != uuidString(env.Project.ID) {
+		t.Fatalf("created project_id = %v, want %s", created.ProjectID, uuidString(env.Project.ID))
+	}
+	row, err := q.GetAgent(ctx, parseUUIDMust(t, created.ID))
+	if err != nil {
+		t.Fatalf("get agent: %v", err)
+	}
+	if !row.ProjectID.Valid || uuidString(row.ProjectID) != uuidString(env.Project.ID) {
+		t.Fatalf("column project_id = %v, want %s", row.ProjectID, uuidString(env.Project.ID))
+	}
+
+	// Create with an unknown UUID → 400 project not found.
+	rec = postJSON(t, router, agentsPath, `{"name":"x","project_id":"`+uuid.NewString()+`"}`)
+	requireStatus(t, rec, http.StatusBadRequest)
+	if body := rec.Body.String(); !strings.Contains(body, "project not found") {
+		t.Fatalf("body = %s", body)
+	}
+	// Create with another workspace's project → the same 400 (no leak).
+	other := seedEnv(t, q, 4, 4)
+	rec = postJSON(t, router, agentsPath,
+		fmt.Sprintf(`{"name":"y","project_id":%q}`, uuidString(other.Project.ID)))
+	requireStatus(t, rec, http.StatusBadRequest)
+	if body := rec.Body.String(); !strings.Contains(body, "project not found") {
+		t.Fatalf("body = %s", body)
+	}
+	// Malformed → 400.
+	rec = postJSON(t, router, agentsPath, `{"name":"z","project_id":"not-a-uuid"}`)
+	requireStatus(t, rec, http.StatusBadRequest)
+	if body := rec.Body.String(); !strings.Contains(body, "project_id must be a UUID") {
+		t.Fatalf("body = %s", body)
+	}
+
+	// PATCH rebind to the second project: 200 and the COLUMN moves.
+	path := agentsPath + "/" + created.ID
+	rec = requestJSON(t, router, http.MethodPatch, path,
+		fmt.Sprintf(`{"project_id":%q}`, uuidString(second.ID)))
+	requireStatus(t, rec, http.StatusOK)
+	updated := decodeBody[agentResponse](t, rec)
+	if updated.ProjectID == nil || *updated.ProjectID != uuidString(second.ID) {
+		t.Fatalf("rebind project_id = %v, want %s", updated.ProjectID, uuidString(second.ID))
+	}
+	row, err = q.GetAgent(ctx, parseUUIDMust(t, created.ID))
+	if err != nil {
+		t.Fatalf("get agent: %v", err)
+	}
+	if !row.ProjectID.Valid || uuidString(row.ProjectID) != uuidString(second.ID) {
+		t.Fatalf("column after rebind = %v, want %s", row.ProjectID, uuidString(second.ID))
+	}
+
+	// PATCH {"project_id":""} unbinds: the COLUMN is NULL afterwards — the
+	// exact assertion the COALESCE bug defeated.
+	rec = requestJSON(t, router, http.MethodPatch, path, `{"project_id":""}`)
+	requireStatus(t, rec, http.StatusOK)
+	if updated = decodeBody[agentResponse](t, rec); updated.ProjectID != nil {
+		t.Fatalf("unbind project_id = %v, want omitted", updated.ProjectID)
+	}
+	row, err = q.GetAgent(ctx, parseUUIDMust(t, created.ID))
+	if err != nil {
+		t.Fatalf("get agent: %v", err)
+	}
+	if row.ProjectID.Valid {
+		t.Fatalf("column after unbind = %v, want NULL (the COALESCE must not swallow \"\")", row.ProjectID)
+	}
+
+	// PATCH {} (key absent) leaves the column alone.
+	rec = requestJSON(t, router, http.MethodPatch, path, `{"name":"bound-agent-renamed"}`)
+	requireStatus(t, rec, http.StatusOK)
+	row, err = q.GetAgent(ctx, parseUUIDMust(t, created.ID))
+	if err != nil {
+		t.Fatalf("get agent: %v", err)
+	}
+	if row.ProjectID.Valid {
+		t.Fatalf("absent key changed the column to %v, want still NULL", row.ProjectID)
+	}
+	if row.Name != "bound-agent-renamed" {
+		t.Fatalf("name = %q, want bound-agent-renamed", row.Name)
+	}
+
+	// A PATCH that clears several keys at once must clear ALL of them. The
+	// params builder used to `return` from the runtime_id "" branch, which
+	// silently dropped a project_id "" sent in the same body (the early
+	// return was harmless until project_id became the last branch). Bind the
+	// agent to the seeded runtime first so the unbind is observable.
+	rec = requestJSON(t, router, http.MethodPatch, path,
+		fmt.Sprintf(`{"project_id":%q,"runtime_id":%q}`, uuidString(env.Project.ID), uuidString(env.RuntimeID)))
+	requireStatus(t, rec, http.StatusOK)
+	rec = requestJSON(t, router, http.MethodPatch, path, `{"runtime_id":"","project_id":""}`)
+	requireStatus(t, rec, http.StatusOK)
+	row, err = q.GetAgent(ctx, parseUUIDMust(t, created.ID))
+	if err != nil {
+		t.Fatalf("get agent: %v", err)
+	}
+	if row.ProjectID.Valid || row.RuntimeID.Valid {
+		t.Fatalf("combined unbind: project_id=%v runtime_id=%v, want both NULL", row.ProjectID, row.RuntimeID)
+	}
+
+	// JSON null on project_id decodes to a nil pointer = "key absent" =
+	// unchanged. Rebind, send null, and assert the column survived; "" is the
+	// only spelling that unbinds (PRD R2.2 / design §3.2 as built).
+	rec = requestJSON(t, router, http.MethodPatch, path,
+		fmt.Sprintf(`{"project_id":%q}`, uuidString(second.ID)))
+	requireStatus(t, rec, http.StatusOK)
+	rec = requestJSON(t, router, http.MethodPatch, path, `{"project_id":null,"name":"bound-agent-null"}`)
+	requireStatus(t, rec, http.StatusOK)
+	row, err = q.GetAgent(ctx, parseUUIDMust(t, created.ID))
+	if err != nil {
+		t.Fatalf("get agent: %v", err)
+	}
+	if !row.ProjectID.Valid || uuidString(row.ProjectID) != uuidString(second.ID) {
+		t.Fatalf("null project_id unbound the column to %v, want still %s", row.ProjectID, uuidString(second.ID))
+	}
+	if row.Name != "bound-agent-null" {
+		t.Fatalf("null project_id dropped the sibling name change: %q", row.Name)
+	}
+
+	// PATCH a non-empty project_id on the workspace agent → 400, and its
+	// column stays NULL. Nino is lazily created, so bootstrap it first.
+	rec = postJSON(t, router, agentsPath+"/nino", "")
+	requireStatus(t, rec, http.StatusCreated)
+	nino, err := q.GetAgentBySystemKey(ctx, db.GetAgentBySystemKeyParams{
+		WorkspaceID: env.WS.ID,
+		SystemKey:   pgtype.Text{String: NinoSystemKey, Valid: true},
+	})
+	if err != nil {
+		t.Fatalf("nino: %v", err)
+	}
+	rec = requestJSON(t, router, http.MethodPatch, agentsPath+"/"+uuidString(nino.ID),
+		fmt.Sprintf(`{"project_id":%q}`, uuidString(env.Project.ID)))
+	requireStatus(t, rec, http.StatusBadRequest)
+	if body := rec.Body.String(); !strings.Contains(body, "the workspace agent cannot be bound to a project") {
+		t.Fatalf("body = %s", body)
+	}
+	nino, err = q.GetAgent(ctx, nino.ID)
+	if err != nil {
+		t.Fatalf("get nino: %v", err)
+	}
+	if nino.ProjectID.Valid {
+		t.Fatalf("nino column = %v, want NULL", nino.ProjectID)
 	}
 }

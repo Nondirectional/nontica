@@ -48,6 +48,8 @@ func (h *Handler) ensureNino(ctx context.Context, workspaceID pgtype.UUID) (db.A
 		Provider:           "pi",
 		MaxConcurrentTasks: 1,
 		Instruction:        pgtype.Text{String: NinoInstruction, Valid: true},
+		// ProjectID stays the zero pgtype.UUID (NULL): the workspace agent
+		// is never bound to a project (12-08, PRD R1.3).
 	})
 	if err != nil {
 		// Two clients bootstrapping at once: the partial unique index made

@@ -47,6 +47,10 @@ type createAgentRequest struct {
 	// suggestions after each completed chat turn. Off by default: every
 	// completed conversation turn then costs one extra model call.
 	FollowupSuggestions bool `json:"followup_suggestions"`
+	// ProjectID is the agent's optional project binding (12-08): empty
+	// (absent, null or "") creates a workspace-level agent; a non-empty
+	// value must be a project of this workspace (400 otherwise, no leak).
+	ProjectID string `json:"project_id"`
 }
 
 // CreateAgent creates a reusable agent configuration. The agent joins the
@@ -120,6 +124,12 @@ func (h *Handler) CreateAgent(w http.ResponseWriter, r *http.Request) {
 		}
 		params.RuntimeID = runtimeID
 	}
+	if req.ProjectID != "" {
+		params.ProjectID, ok = h.projectIDInWorkspace(w, r, ws.ID, req.ProjectID)
+		if !ok {
+			return
+		}
+	}
 
 	agent, err := h.DB.CreateAgent(r.Context(), params)
 	if err != nil {
@@ -153,6 +163,10 @@ type updateAgentRequest struct {
 	ExtensionsInheritPi *bool `json:"extensions_inherit_pi"`
 	// FollowupSuggestions flips the switch when present.
 	FollowupSuggestions *bool `json:"followup_suggestions"`
+	// ProjectID follows the three-state rule: nil (key absent) leaves the
+	// binding alone, "" unbinds (UnsetProject), a non-empty value rebinds
+	// and is existence-checked by the caller.
+	ProjectID *string `json:"project_id"`
 }
 
 // updateAgentParams turns a PATCH body into sqlc params. A nil request field
@@ -216,17 +230,33 @@ func updateAgentParams(req updateAgentRequest) (db.UpdateAgentParams, error) {
 		params.FollowupSuggestions = pgtype.Bool{Bool: *req.FollowupSuggestions, Valid: true}
 	}
 	// runtime_id is resolved by the caller: the empty string unbinds, a real
-	// id must be checked against the DB first.
+	// id must be checked against the DB first. Neither branch returns early:
+	// the flags below it must still be collected from the same body.
 	if req.RuntimeID != nil {
 		if *req.RuntimeID == "" {
 			params.UnsetRuntime = true
-			return params, nil
+		} else {
+			runtimeID, err := parseUUID(*req.RuntimeID)
+			if err != nil {
+				return db.UpdateAgentParams{}, errors.New("runtime_id must be a UUID")
+			}
+			params.RuntimeID = runtimeID
 		}
-		runtimeID, err := parseUUID(*req.RuntimeID)
-		if err != nil {
-			return db.UpdateAgentParams{}, errors.New("runtime_id must be a UUID")
+	}
+	// project_id mirrors runtime_id: "" unbinds (the COALESCE chain in the
+	// query cannot express NULL without the flag), a real id is existence-
+	// checked by the caller before the update. JSON null decodes to a nil
+	// pointer and therefore means "key absent" (unchanged), not "unbind".
+	if req.ProjectID != nil {
+		if *req.ProjectID == "" {
+			params.UnsetProject = true
+		} else {
+			projectID, err := parseUUID(*req.ProjectID)
+			if err != nil {
+				return db.UpdateAgentParams{}, errors.New("project_id must be a UUID")
+			}
+			params.ProjectID = projectID
 		}
-		params.RuntimeID = runtimeID
 	}
 	return params, nil
 }
@@ -278,6 +308,35 @@ func (h *Handler) loadAgentInWorkspace(w http.ResponseWriter, r *http.Request, w
 	return agent, true
 }
 
+// projectIDInWorkspace validates a project_id offered for an agent binding
+// (12-08): "" means "no binding" (invalid UUID, valid = true); a malformed
+// UUID is 400; a UUID that is missing or lives in another workspace is 400
+// "project not found" — like runtime_id, no existence leak (design §3.1).
+// The handler writes the response itself when ok is false.
+func (h *Handler) projectIDInWorkspace(w http.ResponseWriter, r *http.Request, workspaceID pgtype.UUID, raw string) (pgtype.UUID, bool) {
+	if raw == "" {
+		return pgtype.UUID{}, true
+	}
+	id, err := parseUUID(raw)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "project_id must be a UUID")
+		return pgtype.UUID{}, false
+	}
+	_, err = h.DB.GetProjectInWorkspace(r.Context(), db.GetProjectInWorkspaceParams{
+		ID:          id,
+		WorkspaceID: workspaceID,
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		writeError(w, http.StatusBadRequest, "project not found")
+		return pgtype.UUID{}, false
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to load project")
+		return pgtype.UUID{}, false
+	}
+	return id, true
+}
+
 // UpdateAgent partially updates an agent configuration. Only fields present
 // in the JSON body change; an absent field keeps its current value.
 func (h *Handler) UpdateAgent(w http.ResponseWriter, r *http.Request) {
@@ -313,6 +372,21 @@ func (h *Handler) UpdateAgent(w http.ResponseWriter, r *http.Request) {
 	if params.Name.Valid && current.SystemKey.Valid && params.Name.String != current.Name {
 		writeError(w, http.StatusBadRequest, "the workspace agent cannot be renamed")
 		return
+	}
+	// The workspace agent never carries a project binding (PRD R1.3): its
+	// identity is the workspace, not a project directory. Unbinding it ("")
+	// is allowed and idempotent — it is already unbound — so a CLI
+	// `--project ""` does not fail on Nino.
+	if current.SystemKey.Valid && params.ProjectID.Valid {
+		writeError(w, http.StatusBadRequest, "the workspace agent cannot be bound to a project")
+		return
+	}
+	// A rebind must point at a project of this workspace (existence checked,
+	// no leak); "" / absent never reach the DB lookup.
+	if params.ProjectID.Valid {
+		if _, ok := h.projectIDInWorkspace(w, r, ws.ID, uuidString(params.ProjectID)); !ok {
+			return
+		}
 	}
 
 	// The runtime the agent will end up on after this patch: the explicitly

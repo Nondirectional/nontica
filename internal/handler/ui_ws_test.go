@@ -33,7 +33,11 @@ import (
 // handlers pushed. Entity frames are keyed by the workspace they were routed
 // to (since 11-29-workspace-project).
 type fakeNotifier struct {
-	mu             sync.Mutex
+	mu sync.Mutex
+	// seq is a monotonic frame counter recorded next to agent / project
+	// frames so a test can assert the cross-type ORDER (agent re-broadcasts
+	// must precede ui:project_deleted, 12-08) — the typed slices alone lose it.
+	seq            int
 	tasks          []taskResponse
 	taskWorkspaces []string
 	messageCalls   []struct {
@@ -43,6 +47,7 @@ type fakeNotifier struct {
 	runtimes               []runtimeResponse
 	agents                 []agentResponse
 	agentWorkspaces        []string
+	agentSeqs              []int
 	deletedAgents          []string
 	deletedAgentWorkspaces []string
 	issues                 []issueResponse
@@ -52,6 +57,7 @@ type fakeNotifier struct {
 	deletedWorkspaces      []string
 	projects               []projectResponse
 	deletedProjects        []string
+	deletedProjectSeqs     []int
 	conversations          []conversationResponse
 	followupCalls          []followupCall
 	comments               []commentCall
@@ -102,7 +108,9 @@ func (f *fakeNotifier) NotifyRuntimeUpserted(rt runtimeResponse) {
 func (f *fakeNotifier) NotifyAgentUpserted(workspaceID string, a agentResponse) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.seq++
 	f.agentWorkspaces = append(f.agentWorkspaces, workspaceID)
+	f.agentSeqs = append(f.agentSeqs, f.seq)
 	f.agents = append(f.agents, a)
 }
 func (f *fakeNotifier) NotifyAgentDeleted(workspaceID, id string) {
@@ -145,6 +153,8 @@ func (f *fakeNotifier) NotifyProjectUpserted(p projectResponse) {
 func (f *fakeNotifier) NotifyProjectDeleted(id, workspaceID string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.seq++
+	f.deletedProjectSeqs = append(f.deletedProjectSeqs, f.seq)
 	f.deletedProjects = append(f.deletedProjects, id)
 }
 func (f *fakeNotifier) NotifyConversationUpserted(_ string, c conversationResponse) {
