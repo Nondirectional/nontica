@@ -43,6 +43,10 @@ export default defineConfig({
     define: {
       __VERSION__: JSON.stringify(process.env.NONTICA_VERSION ?? 'dev'),
     },
+    server: {
+      port: 5173,
+      strictPort: true,
+    },
     plugins: [react(), tailwindcss()],
     resolve: {
       alias: {
