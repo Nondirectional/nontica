@@ -1671,3 +1671,26 @@ nontica_api 新增 create_agent / list_agents / update_agent / delete_agent / ge
 
 - desktop/electron.vite.config.ts 的 strictPort 5173 仍是任务外本地改动，留待用户自行决定
 - 12-09-agents-master-detail（planning）依赖本任务的 AgentDialog 项目 Select，规划时以其为基线
+
+
+## Session 43: Agents 页 master-detail：左侧列表 + 右侧内嵌编辑表单
+<!-- trellis-session: v=2 fp=d4a5ce1e279c3913 -->
+
+**Date**: 2026-12-10
+**Task**: Agents 页 master-detail：左侧列表 + 右侧内嵌编辑表单
+**Branch**: `main`
+
+### Summary
+
+把 Agents 页从单列 DataTable + 弹窗改成与 Issues / 对话一致的 master-detail：左侧 SidebarPanel 两行式 agent 列表（名称 + 工作区徽章 / 项目·模型 + runtime 状态点），右侧是内嵌可编辑表单。AgentDialog 删除，表单逻辑迁到 AgentForm.tsx + agent-form.ts；store 加 selectedAgentId（独立 revision key agentSelection）；页面派生有效选中、创建成功先 upsertAgent(response) 再 selectAgent。评审两轮修掉两个真 bug：保存在途时切到新建会丢输入（alive ref 丢弃卸载后的结果）、页面级 deleting flag 会禁掉别的行的删除按钮（下沉为表单局部 state）。spec 五个文件同步（Settings form 节重写、新增 Agents master-detail 节）。tsc 0 错，vitest 757 passed（基线 736）。未做：手动 UI 过一遍（无显示环境）。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `6eb08d3` | feat(desktop): Agents 页改为左侧列表 + 右侧内嵌编辑表单 |
+| `93c607e` | docs(spec): 记录 Agents master-detail 与内嵌设置表单约定 |
+
+### Status
+
+[OK] **Completed**
