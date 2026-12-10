@@ -58,6 +58,15 @@ NONTICA_ACCEPT=1 pnpm -C desktop test supervisor.integration   # 7 tests: AC2 / 
   from the static import). Each fresh `@non/ui` copy also registers one never-removed `matchMedia` change
   listener on the setup stub — harmless for a 3-case file, do not scale that pattern to dozens of cases.
   Reference: `GeneralPanel.stored-theme.test.tsx`.
+  (c) **The module cache makes a test file order-dependent unless the `beforeEach` moves the store, not the DOM.**
+  Clearing `localStorage[...]` and removing the `<html>` class / attribute leaves the cached store on its current
+  value, so a case that clicks the *currently stored* option is a no-op (Radix does not fire `onValueChange` for
+  an already-checked item) and the assertion reads whatever `beforeEach` just cleared. Such a case passes only in
+  the default order (12-10 review caught one in「主题色」; the older「主题」cases in `GeneralPanel.test.tsx` have the
+  same latent flaw). Rule: in a file that shares a module-level store, `beforeEach` must **set** the store to a
+  known non-default, non-target value (`act(() => setAccentColor('red'))` / `act(() => setTheme('dark'))`), and
+  every case must click something that is not currently checked. Verify with
+  `vitest run <file> --sequence.shuffle --sequence.seed=<n>` for a few seeds before keeping a new case.
 
 ## Review findings that became rules
 

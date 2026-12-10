@@ -9,7 +9,7 @@
 - `electron.vite.config.ts` renderer: `optimizeDeps.exclude: ['@non/ui']` paired with `include: [radix packages the kit uses, react-remove-scroll]`. Exclude without include → two copies of Radix DismissableLayer → dialogs' Select/Popover become unclickable.
 - **Every package the kit imports at module top level must be a direct dependency of `desktop/` and listed in `optimizeDeps.include` + `resolve.dedupe`** (currently `react-markdown`, `remark-gfm`, `rehype-highlight`, and `dedupe: ['react', 'react-dom']`). The kit is `exclude`d, so its barrel (`src/index.ts`) is source-transformed at request time and **every top-level `import` in every re-exported module runs**, even for components the app never uses (the app imports only from the `'@non/ui'` barrel). Since kit 0.6.0 that barrel pulls `rehype-highlight → lowlight → highlight.js/lib/core`, which is **CJS**; Vite only performs CJS interop during pre-bundling, so an un-prebundled chain reaches the browser as `module.exports = …` and dies with `SyntaxError: The requested module '…/highlight.js/lib/core.js' does not provide an export named 'default'` — a blank window with the error only in the terminal, not in DevTools. Why `include` alone was not enough: pnpm's strict layout means a package that is only a transitive dep of the kit is **not resolvable from the project root**, so Vite logs `Failed to resolve dependency: rehype-highlight, present in client 'optimizeDeps.include'` and silently skips it (the same line for `@radix-ui/*` / `react-remove-scroll` is pre-existing noise — those still work because request-time resolution uses the kit's realpath under `.pnpm/node_modules`). Rule: `pnpm add <pkg>` first, then `include`, then confirm `desktop/node_modules/.vite/deps/_metadata.json` lists it. Vitest cannot catch this (it imports `.ts` sources with its own resolver) — only `pnpm -C desktop dev` with a zero `(client)` error count does.
 - Roots: `ConfirmProvider`, `ToastProvider`, `TooltipProvider` are mounted in `store/providers.tsx`; `useConfirm` / `useToast` only work under them (Tooltip throws without its provider).
-- Theme: the anti-flash script in `index.html` sets `.dark` on `<html>` from `localStorage['theme']` before the bundle runs. The runtime switch is kit `useTheme()` / `setTheme()` under the same default key; the only UI for it is the 设置页「通用」module's `GeneralPanel` (since 12-10-settings-general-theme) — see §Settings page.
+- Theme: the anti-flash script in `index.html` sets `.dark` on `<html>` from `localStorage['theme']` before the bundle runs. The runtime switch is kit `useTheme()` / `setTheme()` under the same default key; the only UI for it is the 设置页「通用」module's `GeneralPanel` (since 12-10-settings-general-theme) — see §Settings page. **Accent colour is a second, orthogonal dimension** (since 12-10-settings-theme-color): `<html data-accent="<key>">` from `localStorage['accent']` (default `purple` = the kit's `tokens.css` values, byte-identical), driven by the in-app `features/settings/useAccentColor.ts` store (same shape as kit `useTheme`, the kit has no accent API) and overridden by the `[data-accent]` rules in `index.css`. The anti-flash script reads **both** keys. Palette literals live in exactly two places — `features/settings/accent-palettes.ts` (the table) and `index.css` (the `[data-accent]` block) — plus the hand-copied key list in the inline `index.html` script; `accent-palettes.test.ts` locks all three to each other by text. See §Settings page → GeneralPanel.
 - **`Button` since kit 0.7.1 is `inline-flex items-center justify-center gap-1.5 shrink-0 whitespace-nowrap`** (same base as `IconButton`). In a flex row a Button is never the side that gives way: put `min-w-0 flex-1` on the sibling `Input` (pattern: `ProjectForm.tsx` root_path row — the kit `Input` carries `w-full`, which `flex-1`'s `flex-basis: 0%` overrides; `min-w-0` lifts the long-path min-content). Never pass `shrink` / `grow` / `basis-*` / `inline-block` / `block` / `justify-*` / `whitespace-*` through `className`: the kit's `cn()` is a plain join (no tailwind-merge), so a same-group clash is decided by Tailwind's stylesheet order, not by call-site intent — `flex-1` keeps `flex-basis: 0%` but its `flex-shrink: 1` loses to `shrink-0` (the button collapses to its padding). Layout classes that are safe: `w-full`, `max-w-full`, margins, `ml-auto`. A label that must truncate goes in `<span className="truncate">` inside the button (`FollowupSuggestionsStrip.tsx`: the span's `overflow: hidden` makes the button's min-content 0, so `max-w-full` still truncates despite `shrink-0`). `gap-1.5` applies between **every** child, so icon + label buttons (`<IconPlus size={14} />` + text) get a 6px gap with no extra class — do not add `ml-1.5` / `mr-1.5` to the icon.
 
 ## Where components live
@@ -52,7 +52,7 @@ The daemon persists **one row per pi delta** for `text` (`internal/agent/pi.go` 
 
 ## Styling rules
 
-- Tailwind utility classes + kit design tokens only; no inline `style=` except for genuinely dynamic values (e.g. a computed pane width), no raw hex colours.
+- Tailwind utility classes + kit design tokens only; no inline `style=` except for genuinely dynamic values (e.g. a computed pane width, the GeneralPanel accent swatches' `--swatch-*` candidates — see §Settings page), no raw hex colours. The only sanctioned homes for accent colour literals are `features/settings/accent-palettes.ts` and the `[data-accent]` block of `index.css`.
 - Respect `.dark` (use `dark:` variants); never hardcode a light-only colour.
 - Layout skeleton (since 11-29-desktop-ui-layout, Multica-style): `App.tsx` renders
   `flex h-screen` → [`AppRail` 56px `bg-sidebar`] + [column: `WindowToolbar` 40px drag strip
@@ -353,6 +353,46 @@ The daemon persists **one row per pi delta** for `text` (`internal/agent/pi.go` 
   draft / dirty / 保存 and the panel never touches `window.nontica` (the title-bar overlay follows through
   `App`'s existing `resolvedTheme` effect). `onValueChange` narrows the Radix `string` by looking it up in
   the options table instead of `as ThemeSetting`, so an unknown value is dropped rather than asserted.
+- **主题色 (`GeneralPanel`'s second RadioGroup, since 12-10-settings-theme-color)** — six preset palettes
+  in `features/settings/accent-palettes.ts` (`ACCENT_PALETTES`: `key` / `label` / `light` / `dark`, each
+  `{ accent, accentFg, accentSoft }`), `aria-label="主题色"`, rows `RadioGroupItem id="general-accent-<key>"`
+  + `<label htmlFor>` whose text is the Chinese name preceded by an `aria-hidden` `span.accent-swatch`
+  (the state is never colour-only). Selection applies at once through `setAccentColor` → `localStorage['accent']`
+  + `<html data-accent>`; `onValueChange` narrows with `isAccentColor` (same rule as the theme group).
+  **Mechanism, not components**: every accent utility (kit + app, incl. the `/N` alpha variants, which
+  compile to `color-mix(in oklab, var(--accent) N%, transparent)`) reads `var(--accent*)`, so overriding the
+  three custom properties on `<html>` recolours the whole app with zero component edits — never add a
+  `data-accent` variant to a component. **Cascade** (verified on the built `out/renderer/assets/index.css`):
+  kit's `:root {…}` / `.dark {…}` token blocks are single-selector top-level rules (0,1,0) and `index.css`
+  is `@import`ed after `tokens.css`, so the light rule `[data-accent='x']` (0,1,0) wins by source order and
+  the dark rule **must** be `[data-accent='x'].dark` (0,2,0) to beat `.dark`. Keep these rules **outside any
+  `@layer`** — the kit tokens are unlayered, and a layered rule loses to an unlayered one regardless of
+  specificity. **The swatch is the one place that may carry candidate colours inline**: only the selected
+  palette equals `--accent`, so each swatch sets `style={{ '--swatch-light': …, '--swatch-dark': … }}`
+  (typed `CSSProperties & { '--swatch-light': string; '--swatch-dark': string }` — a bare literal fails
+  TS2353) and `index.css` `.accent-swatch` / `.dark .accent-swatch` picks one; `style={{ background }}` with
+  a literal is still forbidden. **Storage contract** (`useAccentColor.ts`): missing or invalid → `purple`,
+  and **never written back** (opening the page must not write storage); `purple` itself is an ordinary,
+  persistable choice; `data-accent` is always present (the default is mounted too, so the DOM always
+  states the current value). Not on `RealtimeStore` (device-level UI preference, one reader — same family
+  as `theme` / sidebar width). Orthogonal to the theme: never touches `.dark`, `localStorage['theme']` or
+  `nontica:setTheme`; the title-bar overlay uses only `--bg` / `--fg-muted`, so it does not follow accent.
+  **No `applyStoredAccentColor` export on purpose**: the kit's `applyStoredTheme` earns its existence by being
+  importable from `@non/ui/theme/preload`; the inline `index.html` script here cannot import anything, so the
+  anti-flash logic is a hand copy and a zero-caller export would only masquerade as its source of truth.
+  `getStore()`'s first-run `applyToDocument(readSetting())` is the in-bundle fallback. **Contrast is enforced, not
+  promised**: `accent-palettes.test.ts`「every palette meets WCAG AA 4.5:1」computes accent-fg-on-accent and
+  accent-as-text-on-surface in both modes (kit `Button` / `Tabs` selected state are normal-weight small text, so the
+  3:1 large-text exception does not apply) — a palette that fails goes red (the first teal / orange did).
+  **Adding a 7th palette** = one row in `accent-palettes.ts` + one light / one dark rule in `index.css` + the
+  key in the inline `index.html` list — `accent-palettes.test.ts` goes red until all three agree (it compares per
+  selector per property, so a value swap between palettes or an `--accent` / `--accent-fg` swap is caught too). Tests: `accent-palettes.test.ts` (table shape,
+  紫 ↔ kit `tokens.css`, the three-way text lock), `useAccentColor.test.ts` (first-load echo / no write-back /
+  setter side effects / privacy-mode throw, all under `vi.resetModules` + dynamic import),
+  `GeneralPanel.test.tsx`「主题色单选」(DOM contract: attribute + storage + aria + orthogonality) and
+  `GeneralPanel.accent.test.tsx` (stored-value echo, the `resetModules` file). jsdom does not load
+  `index.css`, so「the variable actually changed」is verified on a real run only — tests assert the
+  attribute, which is the CSS rule's sole input.
 - **Skeleton**: `SidebarPanel` (`useSidebarState('nontica.sidebar.settings')`, its own width / fold
   preference) with `<ul aria-label="设置模块">` of single-line rows (`icon` + title, the §Light sidebar
   list row classes, `divide-y divide-border`), `aria-current="true"` + `data-settings-selected` on the
