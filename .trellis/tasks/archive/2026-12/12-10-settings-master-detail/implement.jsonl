@@ -1,0 +1,5 @@
+{"file": ".trellis/spec/frontend/index.md", "reason": "前端总入口：Pre-Development Checklist 与质量门命令"}
+{"file": ".trellis/spec/frontend/component-guidelines.md", "reason": "§Styling rules 布局骨架（SidebarPanel | 内容列、侧栏偏好 key 约定）、§Agents master-detail 同构先例、§Settings form 内嵌表单头部/滚动容器约定"}
+{"file": ".trellis/spec/frontend/state-management.md", "reason": "store 形状与选择态约定——判断设置模块选中项是否需要入 store"}
+{"file": ".trellis/spec/frontend/hook-guidelines.md", "reason": "useSyncExternalStore selector 稳定性；挂载即加载的 effect 写法"}
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "工具链命令、测试规则（co-locate、mock window.nontica、无显示环境不可声称 GUI 验证）"}
