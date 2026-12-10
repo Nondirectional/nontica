@@ -199,11 +199,13 @@ interface StoreShape {
    * 'issues' the issue list + detail, 'projects' the project management
    * page, 'conversations' the chat view. The dedicated tasks view is gone
    * (12-03-remove-tasks-view): a run's details expand in place inside the
-   * issue timeline's RunBlocks. */
+   * issue timeline's RunBlocks. 'settings' is the 设置页（master-detail，
+   * 12-10-settings-master-detail）：它不依赖 workspace、在画布分支里先于
+   * onboarding 渲染（远程模式 token 失效时的唯一自救入口）。 */
   view: AppView
 }
 
-export type AppView = 'issues' | 'projects' | 'agents' | 'conversations'
+export type AppView = 'issues' | 'projects' | 'agents' | 'conversations' | 'settings'
 
 const initialState: StoreShape = {
   tasks: new Map(),

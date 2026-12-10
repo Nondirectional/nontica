@@ -8,7 +8,7 @@
 // PATCH 是指针语义：缺键 = 不改，'' = 清除 / 解绑。保存成功后以**服务端响应**
 // 为新基线（服务端可能规范化字段），失败时 toast 服务端原文、表单保持不变。
 
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useMemo, useState } from 'react'
 import {
   Badge,
   Button,
@@ -25,6 +25,7 @@ import { ApiError, getApi } from '../../api/client'
 import type { CreateAgentInput } from '../../api/client'
 import type { Agent, Runtime } from '../../../../shared/protocol'
 import { useCurrentProjects } from '../../store/hooks'
+import { useAlive } from '../shared/useAlive'
 import {
   INHERIT_MODEL,
   fromModelValue,
@@ -83,13 +84,10 @@ export function AgentForm({ mode, agent, runtimes, onSaved, onCancel, onDelete }
   // （父组件按 key 重挂载），此时再 setForm / onSaved 会把 UI 拽回旧行，
   // 新建表单里已输入的内容也会被丢掉。与「key 重挂载是唯一重灌时机」
   // 同构——卸载即失效。失败 toast 例外：它是全局反馈，不受存活守卫。
-  const alive = useRef(true)
-  useEffect(() => {
-    alive.current = true
-    return () => {
-      alive.current = false
-    }
-  }, [])
+  // 这里的守卫有真失败的集成用例（AgentsPage.test「a save response that
+  // lands after the user switched to 新建 is dropped」）：onSaved 会改动仍然
+  // 存活的父组件状态，所以卸载后的调用在 jsdom 下可观察。
+  const alive = useAlive()
 
   const creating = mode === 'create'
   // edit 合同上 agent 非空；类型收窄用（create 态恒 null）。

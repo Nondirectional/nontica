@@ -4,10 +4,10 @@
 // RunBlocks, so the old list → detail cases were removed with it.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { ConfirmProvider, ToastProvider, TooltipProvider } from '@non/ui'
 import App from './App'
-import { getApi } from './api/client'
+import { getApi, resetApiErrorStatus } from './api/client'
 import { realtimeStore } from './store/realtime'
 import type { Agent, Runtime, Task } from '../../shared/protocol'
 
@@ -26,7 +26,7 @@ const { bridge, connectSpies, redialSpies } = vi.hoisted(() => {
     redialSpies: {
       // Effect C registers its handler here; tests capture it to drive the
       // manual-redial channel (remote-mode 重新连接) without going through
-      // ConnectionSettings.
+      // ConnectionPanel.
       handler: null as (() => void) | null,
     },
     bridge: {
@@ -49,6 +49,20 @@ const { bridge, connectSpies, redialSpies } = vi.hoisted(() => {
       readConfig: vi.fn(async () => ({}) as never),
       writeConfig: vi.fn(async () => ({}) as never),
       probeConnection: vi.fn(async () => ({ ok: true }) as never),
+      // 12-10-settings-master-detail: 设置页里的 ConnectionPanel 只在
+      // settings 视图挂载时才调用；返回一份合法 PublicDesktopConfig。
+      getConfig: vi.fn(async () => ({
+        database_url: 'postgres://db/local',
+        bind_addr: '127.0.0.1',
+        port: 8080,
+        mode: 'local',
+        remote_url: '',
+        has_daemon_token: true,
+        has_human_token: false,
+        max_concurrent: 4,
+        pi_executable: 'pi',
+      })),
+      saveConfig: vi.fn(async () => null),
     },
     connectSpies: {
       connectRealtime: vi.fn((url: string) => ({
@@ -96,6 +110,9 @@ beforeEach(() => {
   window.nontica = bridge as unknown as typeof window.nontica
   realtimeStore.reset()
   seedWorkspace()
+  // client 模块级的「上一个 HTTP 错误」不随 store.reset 复位：上一条用例
+  // 记过的 401 会漏到下一条的横幅判断里。
+  resetApiErrorStatus()
   connectSpies.connectRealtime.mockClear()
   vi.mocked(connectSpies.connectRealtime).mockClear()
   connectSpies.switchWorkspace.mockClear()
@@ -226,7 +243,9 @@ describe('App shell (11-29-desktop-ui-layout)', () => {
 
   it('exposes the global entry points on the rail', () => {
     renderApp()
-    expect(screen.getByRole('button', { name: '连接设置' })).toBeInTheDocument()
+    // 12-10-settings-master-detail: the entry is now「设置」（a view, not a
+    // dialog）。
+    expect(screen.getByRole('button', { name: '设置' })).toBeInTheDocument()
     // "日志" exists twice on purpose: rail icon button + toolbar text button.
     expect(screen.getAllByRole('button', { name: '日志' }).length).toBe(2)
     // Rail tabs are vertical and carry the four views (workspace switcher in
@@ -234,6 +253,81 @@ describe('App shell (11-29-desktop-ui-layout)', () => {
     const tablist = screen.getByRole('tablist', { name: '主导航' })
     expect(within(tablist).getAllByRole('tab').map((t) => t.textContent)).toEqual(['Issues', '对话', '项目', 'Agents'])
     expect(screen.getByRole('button', { name: '切换 workspace' })).toBeInTheDocument()
+  })
+})
+
+describe('App settings view (12-10-settings-master-detail)', () => {
+  /** AC5 的入口：client 没有可直写的错误 setter（只有 getLast /
+   *  subscribe / reset 导出），所以走真实路径——让一次 HumanApi 调用
+   *  （mount 后的 listWorkspaces 重试）吃到一个 401 响应，由 client 自己
+   *  记录状态并广播。 */
+  async function recordUnauthorized(): Promise<void> {
+    fetchMock.mockImplementation(async () => new Response(JSON.stringify({ error: 'unauthorized' }), { status: 401 }))
+    await act(async () => {
+      await getApi().listWorkspaces().catch(() => {}) // 401 是预期，吞掉
+    })
+  }
+
+  it('AC1: 设置 opens the master-detail page above the workspace canvas, and leaving clears it', async () => {
+    snapshot({ runtimes: [runtime], agents: [agent] })
+    renderApp()
+    // 初始不在设置页（也不受 onboarding 影响——seeded workspace 抑制了它）。
+    expect(screen.queryByTestId('onboarding-page')).not.toBeInTheDocument()
+
+    // rail 底部入口「设置」→ settings 视图。
+    fireEvent.click(screen.getByRole('button', { name: '设置' }))
+
+    // master-detail：左侧「设置模块」列表唯一行「连接」恒选中。
+    const list = screen.getByRole('list', { name: '设置模块' })
+    const row = within(list).getByRole('button', { name: '连接' })
+    expect(row).toHaveAttribute('aria-current', 'true')
+    // 右侧：模块标题 + 真实的连接表单。
+    expect(screen.getByRole('heading', { name: '连接' })).toBeInTheDocument()
+    await vi.waitFor(() => expect(bridge.getConfig).toHaveBeenCalled())
+    await vi.waitFor(() => expect(screen.getByLabelText(/模式/)).toBeInTheDocument())
+    // 不是弹窗：页面上不存在任何 dialog。
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    // rail 按钮选中态（aria-pressed，底部工具组不是 tablist）。
+    expect(screen.getByRole('button', { name: '设置' })).toHaveAttribute('aria-pressed', 'true')
+    expect(realtimeStore.getView()).toBe('settings')
+
+    // 切回 Issues：设置页消失、选中态消失、视图回到 issues。
+    fireEvent.click(screen.getByRole('tab', { name: 'Issues' }))
+    expect(screen.queryByRole('list', { name: '设置模块' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '设置' })).not.toHaveAttribute('aria-pressed')
+    expect(realtimeStore.getView()).toBe('issues')
+  })
+
+  it('AC5: the 401 banner\'s 打开连接设置 lands on the settings page', async () => {
+    snapshot({ runtimes: [runtime], agents: [agent] })
+    renderApp()
+    // wsState 初始即 'connecting'（非 open），只要记录一条 401 横幅就该出现。
+    expect(realtimeStore.getWsState()).not.toBe('open')
+    await recordUnauthorized()
+    const openSettings = await screen.findByRole('button', { name: '打开连接设置' })
+    fireEvent.click(openSettings)
+    expect(screen.getByRole('list', { name: '设置模块' })).toBeInTheDocument()
+  })
+
+  it('AC6: 设置 renders above onboarding without dialing a workspace socket, and onboarding returns on Issues', async () => {
+    realtimeStore.reset()
+    fetchMock.mockImplementation(async () => new Response(JSON.stringify({ workspaces: [] }), { status: 200 }))
+    renderApp()
+    // 服务器无 workspace → onboarding 显示；无选择 → 无 workspace socket。
+    await vi.waitFor(() => expect(screen.getByTestId('onboarding-page')).toBeInTheDocument())
+    connectSpies.connectRealtime.mockClear()
+
+    fireEvent.click(screen.getByRole('button', { name: '设置' }))
+    // 设置页盖在 onboarding 之上（R6/D1：自救入口不被 onboarding 拦住）。
+    expect(screen.queryByTestId('onboarding-page')).not.toBeInTheDocument()
+    expect(screen.getByRole('list', { name: '设置模块' })).toBeInTheDocument()
+
+    // 切回 Issues：onboarding 照常顶替回来。
+    fireEvent.click(screen.getByRole('tab', { name: 'Issues' }))
+    expect(screen.getByTestId('onboarding-page')).toBeInTheDocument()
+
+    // 全程没有为设置页建立任何 workspace socket。
+    expect(connectSpies.connectRealtime).not.toHaveBeenCalled()
   })
 })
 

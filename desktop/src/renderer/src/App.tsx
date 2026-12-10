@@ -41,8 +41,8 @@ import { getApi } from './api/client'
 import { hostLabel, wsUrlFor } from '../../shared/urls'
 import { APP_VERSION, clientUpgradeNotice } from '../../shared/version'
 import { connectionIssue } from './features/connection/connection-issue'
-import { ConnectionSettings } from './features/connection/ConnectionSettings'
 import { AgentsPage } from './features/agents/AgentsPage'
+import { SettingsPage } from './features/settings/SettingsPage'
 import { IssuesPage } from './features/issues/IssuesPage'
 import { ProjectsPage } from './features/projects/ProjectList'
 import { ConversationsPage } from './features/conversations/ConversationsPage'
@@ -57,7 +57,13 @@ import { OnboardingPage } from './features/workspace/OnboardingPage'
  * on the supervisor's httpUrl) owns subscriptions + the first sync + the
  * HTTP-client alignment and runs even when the selection never changes; the
  * selection effect (keyed on workspaceId) is pure socket lifecycle. No
- * workspace yet → the onboarding page replaces the canvas.
+ * workspace yet → the onboarding page replaces the canvas — except the
+ * settings view: 'settings' is rendered FIRST in the canvas branch because
+ * it does not depend on a workspace at all (only reads/writes the desktop
+ * config via window.nontica). When the remote token is dead that page is
+ * the only self-service way out, so onboarding must not block it (R6 of
+ * 12-10-settings-master-detail); switching to any other view hands the
+ * canvas back to onboarding as usual.
  */
 export default function App() {
   const [status, setStatus] = useState<SupervisorStatus | null>(null)
@@ -78,7 +84,6 @@ export default function App() {
   // (connection banner), never claim "no workspace exists" and invite a
   // create that would fail.
   const [workspacesLoaded, setWorkspacesLoaded] = useState(false)
-  const [settingsOpen, setSettingsOpen] = useState(false)
   const view = useView()
   const clientRef = useRef<RealtimeClient | null>(null)
   // Torn-down flag for the status effect (below). Only the status effect's
@@ -352,7 +357,8 @@ export default function App() {
         view={view}
         onViewChange={(next) => realtimeStore.setView(next)}
         onOpenLog={isRemote ? undefined : () => realtimeStore.setLogOpen(true)}
-        onOpenSettings={() => setSettingsOpen(true)}
+        onOpenSettings={() => realtimeStore.setView('settings')}
+        settingsActive={view === 'settings'}
       />
       <div className="flex min-w-0 flex-1 flex-col">
         <WindowToolbar status={
@@ -402,7 +408,7 @@ export default function App() {
             <Banner tone={issue.tone}>
               <div className="flex items-center gap-3">
                 <span>{issue.text}</span>
-                <Button variant="secondary" size="sm" onClick={() => setSettingsOpen(true)}>
+                <Button variant="secondary" size="sm" onClick={() => realtimeStore.setView('settings')}>
                   打开连接设置
                 </Button>
               </div>
@@ -419,7 +425,12 @@ export default function App() {
         )}
 
         <MainCanvas>
-          {showOnboarding ? (
+          {/* 'settings' 必须排在最前（R6）：设置页不依赖 workspace，
+              必须能盖在 onboarding / 未选 workspace 状态之上——远程模式
+              token 失效时它是唯一的自救入口。 */}
+          {view === 'settings' ? (
+            <SettingsPage />
+          ) : showOnboarding ? (
             <OnboardingPage />
           ) : workspaceId === null ? (
             // Workspaces exist but none is selected (e.g. the persisted id
@@ -439,8 +450,6 @@ export default function App() {
           ) : null}
         </MainCanvas>
       </div>
-
-      <ConnectionSettings open={settingsOpen} onOpenChange={setSettingsOpen} />
 
       {!isRemote && <LogDrawer open={logOpen} onClose={() => realtimeStore.setLogOpen(false)} />}
     </div>

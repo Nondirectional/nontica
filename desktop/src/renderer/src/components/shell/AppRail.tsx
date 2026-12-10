@@ -1,13 +1,20 @@
 // Vertical icon rail (design D2 / Multica AppRail): primary navigation plus
-// the two global entry points (log drawer, connection settings) pinned at the
-// bottom. 56px wide, lives outside the canvas card so it never scrolls.
+// the two global entry points (log drawer, settings) pinned at the bottom.
+// 56px wide, lives outside the canvas card so it never scrolls. Settings is
+// a VIEW since 12-10-settings-master-detail (the master-detail 设置页), not
+// a dialog: the bottom icon reports `onOpenSettings` and the parent switches
+// the store's view — this rail stays presentational and never imports the
+// store; the icon just stays in the bottom tool group (设置是工具而非内容).
 
 import type { ReactNode } from 'react'
 import { IconFileText, IconSliders, IconButton, Tooltip } from '@non/ui'
 
 /** The dedicated tasks view is gone (12-03-remove-tasks-view); a run's
- *  details expand in place inside the issue timeline's RunBlocks. */
-export type ShellView = 'issues' | 'projects' | 'agents' | 'conversations'
+ *  details expand in place inside the issue timeline's RunBlocks. 'settings'
+ *  is the 设置页 (12-10) — it lives in the bottom tool group, not this
+ *  content tablist, so AppRail carries it as a dedicated prop instead of a
+ *  RailItem. */
+export type ShellView = 'issues' | 'projects' | 'agents' | 'conversations' | 'settings'
 
 export interface RailItem {
   view: ShellView
@@ -24,6 +31,7 @@ export function AppRail({
   onViewChange,
   onOpenLog,
   onOpenSettings,
+  settingsActive,
   railTestId = 'app-rail',
 }: {
   items: readonly RailItem[]
@@ -32,6 +40,10 @@ export function AppRail({
   /** Omit to hide the log entry (remote mode has no local process log). */
   onOpenLog?: () => void
   onOpenSettings: () => void
+  /** 设置页是否正在显示：底部工具组的按钮没有 role=tab / aria-selected，
+   *  选中态用 aria-pressed + 条件类（复用 RAIL_ITEM_CLASS 的 aria-selected:
+   *  变体不可行——它依赖 role="tab"）。 */
+  settingsActive: boolean
   railTestId?: string
 }) {
   return (
@@ -74,8 +86,16 @@ export function AppRail({
             </IconButton>
           </Tooltip>
         )}
-        <Tooltip label="连接设置" side="right">
-          <IconButton aria-label="连接设置" variant="ghost" size="md" onClick={onOpenSettings}>
+        <Tooltip label="设置" side="right">
+          <IconButton
+            aria-label="设置"
+            variant="ghost"
+            size="md"
+            aria-pressed={settingsActive || undefined}
+            data-view="settings"
+            className={settingsActive ? 'bg-accent-soft text-accent' : undefined}
+            onClick={onOpenSettings}
+          >
             <IconSliders />
           </IconButton>
         </Tooltip>
