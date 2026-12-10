@@ -306,7 +306,10 @@ The daemon persists **one row per pi delta** for `text` (`internal/agent/pi.go` 
   There is deliberately **no per-file removal of saved files** (the client has no content to resend for the
   siblings — a server contract limit, PRD D1).
 - Validation / copy / field ids are unchanged from the dialog (`project-name` / `project-agent` /
-  `project-root-path` / `project-instruction` / `project-context-files` / `project-dropzone`); the dialog
+  `project-root-path` / `project-instruction` / `project-context-files` / `project-dropzone`); the one
+  visual change is the instruction `Textarea` at `rows={10}` (was 5 in the dialog) — the same height as
+  `AgentForm`'s, since both fields hold the same kind of text (`--append-system-prompt` material) and an embedded
+  form has the width for it. The dialog
   footer's「任务与 issue 的 cwd 来自项目根目录」became the root-path field hint. `FormField required` renders
   `名称*` — match with `getByLabelText(/^名称/)`.
 

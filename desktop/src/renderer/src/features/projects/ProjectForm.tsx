@@ -268,7 +268,7 @@ export function ProjectForm({ mode, project, onSaved, onCancel, onDelete }: Proj
               id="project-instruction"
               value={form.instruction}
               onChange={(e) => set('instruction', e.target.value)}
-              rows={5}
+              rows={10}
               className="font-mono text-xs"
               placeholder="本项目的约定、构建命令、注意事项…"
             />
