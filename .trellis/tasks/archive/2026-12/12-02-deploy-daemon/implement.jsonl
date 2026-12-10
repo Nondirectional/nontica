@@ -1,3 +1,0 @@
-{"file": ".trellis/spec/backend/deployment-guidelines.md", "reason": "deploy.sh rules (UTF-8 $var（, server-side health, backup rotation keep-5, ROLLBACK=previous shape) that deploy-daemon must mirror; §Client hookup for the daemon config facts"}
-{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "§Daemon autostart contract — enable writes the unit (must NOT be called by an upgrade), start = reset-failed + systemctl --user restart, unit name nontica-daemon.service"}
-{"file": ".trellis/spec/backend/directory-structure.md", "reason": "§Platform seams — how the systemd user unit is generated (PATH frozen at enable time, Restart=on-failure), to justify never re-enabling during a binary upgrade"}

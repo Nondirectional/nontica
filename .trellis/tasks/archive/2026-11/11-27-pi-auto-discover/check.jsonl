@@ -1,3 +1,0 @@
-{"file": ".trellis/spec/backend/index.md", "reason": "Quality Check：golangci-lint、-race 测试"}
-{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "核对 buildPiArgs 条目已改写、日志键约定"}
-{"file": ".trellis/tasks/11-27-pi-auto-discover/prd.md", "reason": "AC1–AC4 逐条核对，含 grep 残留检查"}

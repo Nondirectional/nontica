@@ -23,7 +23,7 @@
 └──────────────────────────────────────────────────────────────────────┘
 ```
 
-核心机制（均来自 multica，详见 `.trellis/tasks/11-26-pi-scheduler-mvp/design.md`）：
+核心机制（均来自 multica；这些约定已沉淀进 `.nonllis/spec/backend/database-guidelines.md` 与 `.nonllis/spec/backend/quality-guidelines.md`，原始设计文档见 git 历史中已归档任务 `11-26-pi-scheduler-mvp/design.md`）：
 
 - **任务不下推**：WS 只发 content-free 唤醒（`daemon:task_available` / `task_cancelled` / `task_supplement_available`），daemon 反手用 `POST /api/daemon/tasks/claim` 批量领取；WS 断开时 HTTP 轮询（`poll_interval`，默认 5s）兜底。
 - **claim 事务**：`FOR UPDATE SKIP LOCKED` + runtime 在线/新鲜度 + agent/runtime 双层容量 + `pg_advisory_xact_lock(runtime_id)` 串行化；`dispatched_at` 作为 claim 代际，`start` 时 CAS 校验（过期 → 409 `task claim is stale`）。

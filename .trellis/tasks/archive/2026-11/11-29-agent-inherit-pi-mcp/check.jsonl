@@ -1,4 +1,0 @@
-{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "Verify buildPiArgs three-branch rule and ExecOptions docs"}
-{"file": ".trellis/spec/backend/database-guidelines.md", "reason": "Verify migration numbering and COALESCE update"}
-{"file": ".trellis/spec/frontend/component-guidelines.md", "reason": "Verify dialog switch follows existing form rules"}
-{"file": ".trellis/spec/frontend/type-safety.md", "reason": "Verify protocol/client types updated"}

@@ -1,5 +1,0 @@
-{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "check 需跑 DB-backed 全量门禁并核对 PATCH 校验/409 语义与既有 handler 注释一致"}
-{"file": ".trellis/spec/frontend/state-management.md", "reason": "check 归档/恢复/取消均无乐观更新、WS 帧驱动闭环未被破坏；archived tab REST refetch 机制未被绕过"}
-{"file": ".trellis/spec/frontend/type-safety.md", "reason": "check protocol.ts IssueStatus 与 Go 侧常量无 drift；Record 穷尽性由编译器保证"}
-{"file": ".trellis/tasks/12-04-row-hover-archive-cancel-button/prd.md", "reason": "验收标准清单（8 项）是 check 的判定基准"}
-{"file": ".trellis/tasks/12-04-row-hover-archive-cancel-button/design.md", "reason": "状态机契约、409 规则、DOM 结构、hover 惯例是 check 的实现符合性基准"}

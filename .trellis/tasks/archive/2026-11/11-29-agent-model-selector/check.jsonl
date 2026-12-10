@@ -1,3 +1,0 @@
-{"file": ".trellis/tasks/11-29-agent-model-selector/prd.md", "reason": "Verify acceptance criteria AC1-AC11"}
-{"file": ".trellis/tasks/11-29-agent-model-selector/design.md", "reason": "Verify implementation matches design decisions D1-D7"}
-{"file": ".trellis/tasks/11-29-agent-model-selector/implement.md", "reason": "Check every milestone checkbox is done and its verification command passes"}

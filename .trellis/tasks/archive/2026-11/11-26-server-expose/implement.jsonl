@@ -1,7 +1,0 @@
-{"file": ".trellis/spec/backend/index.md", "reason": "后端开发前检查清单与质量门"}
-{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "Go 工具链、测试规则（t.Setenv、表驱动）、日志规则"}
-{"file": ".trellis/spec/backend/error-handling.md", "reason": "配置校验错误的文案与包装约定"}
-{"file": ".trellis/spec/frontend/index.md", "reason": "desktop main 侧改动的质量门（tsc/vitest）"}
-{"file": ".trellis/spec/frontend/type-safety.md", "reason": "DesktopConfig/PublicDesktopConfig/DesktopConfigPatch 三处同步"}
-{"file": ".trellis/tasks/11-26-remote-control/prd.md", "reason": "父任务 D3（单人静态 token）与 AC3/AC4（断线宽限）"}
-{"file": ".trellis/tasks/11-26-server-expose/design.md", "reason": "IsLoopbackBind 语义、行为矩阵、connectableHost 规则的唯一技术依据"}

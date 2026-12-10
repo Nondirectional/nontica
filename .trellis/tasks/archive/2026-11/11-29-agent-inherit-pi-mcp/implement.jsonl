@@ -1,6 +1,0 @@
-{"file": ".trellis/tasks/11-29-agent-inherit-pi-mcp/prd.md", "reason": "Requirements, decisions and acceptance criteria for the inherit-Pi-MCP task"}
-{"file": ".trellis/spec/backend/index.md", "reason": "Backend layer spec entry point"}
-{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "ExecOptions/buildPiArgs contract and agent-level MCP section to extend"}
-{"file": ".trellis/spec/backend/database-guidelines.md", "reason": "Migration numbering and COALESCE update pattern for the new column"}
-{"file": ".trellis/spec/frontend/index.md", "reason": "Frontend layer spec entry point"}
-{"file": ".trellis/spec/frontend/component-guidelines.md", "reason": "Agent settings form list-field rules to extend"}

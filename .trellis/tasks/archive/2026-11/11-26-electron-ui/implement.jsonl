@@ -1,7 +1,0 @@
-{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "Go 工具链/质量门、目录布局、attribution 头、通知与日志规则——M1 后端改动必须遵守"}
-{"file": ".trellis/spec/backend/database-guidelines.md", "reason": "sqlc 约定与生成物提交规则；M1 把 CreateTaskMessages 改为 RETURNING 需按此操作"}
-{"file": ".trellis/spec/backend/index.md", "reason": "后端开发前检查清单与质量检查项（提交前逐条过）"}
-{"file": ".trellis/tasks/11-26-electron-ui/design.md", "reason": "WS 帧格式、挂钩点表格、hub 设计、main 托管状态机、IPC 白名单、目录结构——实现的唯一技术依据"}
-{"file": ".trellis/tasks/11-26-electron-ui/implement.md", "reason": "M1–M4 执行清单、每里程碑验证命令与回滚点"}
-{"file": ".trellis/tasks/11-26-electron-ui/research/non-ui-kit-integration.md", "reason": "@non/ui 必配三项（optimizeDeps/tokens.css/@source）、组件选型表、缺口与升级流程"}
-{"file": ".trellis/tasks/archive/2026-11/11-26-pi-scheduler-mvp/research/multica-daemon-protocol-1.md", "reason": "daemon hub 的慢客户端逐出、退避重连、cap-256 唤醒通道——uiws hub 与渲染进程 WS 客户端对照实现"}

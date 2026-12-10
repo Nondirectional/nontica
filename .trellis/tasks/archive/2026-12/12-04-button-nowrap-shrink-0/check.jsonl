@@ -1,2 +1,0 @@
-{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "检查类型门禁与测试命令（pnpm -C desktop exec tsc --noEmit / pnpm -C desktop test）、@non/ui pin 规则"}
-{"file": ".trellis/spec/frontend/component-guidelines.md", "reason": "检查 @non/ui 升级方式与 Styling rules（仅 Tailwind 工具类 + kit 令牌，无 inline style）"}

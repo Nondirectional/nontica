@@ -10,7 +10,7 @@
 -- This migration intentionally introduces real foreign keys with
 -- ON DELETE CASCADE along the ownership tree (workspace → project →
 -- task / issue; workspace → agent), replacing the no-FK convention for these
--- relationships — see .trellis/spec/backend/database-guidelines.md, the
+-- relationships — see .nonllis/spec/backend/database-guidelines.md, the
 -- "since 11-29-workspace-project" note. task.agent_id and
 -- project.default_agent_id stay FK-free (original convention preserved).
 --

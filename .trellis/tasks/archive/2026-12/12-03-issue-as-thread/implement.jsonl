@@ -1,9 +1,0 @@
-{"file":".trellis/spec/backend/index.md","reason":"Pre-dev checklist + quality gate for backend changes"}
-{"file":".trellis/spec/backend/database-guidelines.md","reason":"sqlc conventions, CAS, lock order, §Issue layer / §Archive layer rules to extend"}
-{"file":".trellis/spec/backend/quality-guidelines.md","reason":"Workspace scoping, human-side WS, agent instruction / brief delivery, issue tools"}
-{"file":".trellis/spec/backend/directory-structure.md","reason":"Go layout + platform seams for new handler/service files"}
-{"file":".trellis/spec/frontend/index.md","reason":"Frontend checklist"}
-{"file":".trellis/spec/frontend/state-management.md","reason":"RealtimeStore event→store mapping; new ui:comment frame must follow"}
-{"file":".trellis/spec/frontend/component-guidelines.md","reason":"Component conventions for IssueDetail rewrite"}
-{"file":".trellis/spec/frontend/type-safety.md","reason":"shared/protocol.ts type conventions"}
-{"file":".trellis/tasks/12-03-issue-as-thread/research-multica-model.md","reason":"multica comment/trigger/session model this task ports"}

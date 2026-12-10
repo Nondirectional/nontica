@@ -1,3 +1,0 @@
-{"file": ".trellis/spec/frontend/hook-guidelines.md", "reason": "WS client lifecycle rule: subscribe(taskId, lastSeq) from the effect that tracks selection; useSyncExternalStore selectors must be stable"}
-{"file": ".trellis/spec/frontend/state-management.md", "reason": "Never read store fields with bare getters during render; reconnect resubscribe semantics; mergeMessages seq dedup"}
-{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "Testing rules: ws client tests with FakeSocket, tsc + vitest quality gate"}

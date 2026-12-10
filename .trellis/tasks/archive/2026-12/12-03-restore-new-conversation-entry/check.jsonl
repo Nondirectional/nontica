@@ -1,4 +1,0 @@
-{"file": ".trellis/spec/frontend/index.md", "reason": "Quality check list (tsc, vitest, Chinese copy)"}
-{"file": ".trellis/spec/frontend/component-guidelines.md", "reason": "Verify header IconButton wiring matches PanelHeader convention and §Conversation view spec text is updated"}
-{"file": ".trellis/spec/frontend/state-management.md", "reason": "Verify the stale「hides 新建对话」bullet is gone and conversations section stays accurate"}
-{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "Review-derived rules for tests and type safety"}

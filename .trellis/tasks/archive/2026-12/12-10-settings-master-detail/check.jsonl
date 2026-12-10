@@ -1,3 +1,0 @@
-{"file": ".trellis/spec/frontend/index.md", "reason": "Quality Check 清单逐条核对"}
-{"file": ".trellis/spec/frontend/component-guidelines.md", "reason": "核对布局骨架、@non/ui 优先、文案中文、aria 与无内联 style"}
-{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "测试规则与 tsc/test 质量门"}

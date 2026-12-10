@@ -1,7 +1,0 @@
-{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "§Process handling (pi) → Message kinds：现行规则写 thinking「one Message per pi delta, do not buffer」——本任务 D1 修订为 thinking 按行缓冲（text 仍逐 delta）；§Testing rules：agent 单测不得依赖真 pi、-race 入门禁、源码 guard 测试模式（TestPiAgentStartForwardsNoMessage）"}
-{"file": ".trellis/spec/backend/error-handling.md", "reason": "Postgres text 列拒绝无效 UTF-8：thinking 8 KiB 强制切发必须落在 rune 边界（design §1.2 piThinkingCut）"}
-{"file": ".trellis/spec/frontend/component-guidelines.md", "reason": "§Message stream（:30 E1 渲染层归并、:34 ActivityRollup 窗口与 thinkingSummary、:37 Long histories 500 messages）——B 层要改 :37 为按轮，且 round-window.ts 的轮边界必须与 layoutRounds 的 bucket 规则一致"}
-{"file": ".trellis/spec/frontend/state-management.md", "reason": "§Event → store mapping：ui:messages 按 seq 去重 append；MessageStream 订阅 useMessages(taskId)，messages 引用每个 delta 变化——roundStarts 必须是廉价纯扫描、useMemo deps 与今天一致"}
-{"file": ".trellis/spec/frontend/type-safety.md", "reason": "shared/protocol.ts 与 Go wire 类型对应；本任务协议不变（TaskMessage 无新字段），Message 类型不改"}
-{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "§Testing rules：vitest + jsdom、测试与源码同目录、kit 组件不 mock、tsc 0 错误门禁；真机路径不在 vitest 覆盖范围，不得声称已验证"}
-{"file": ".trellis/tasks/12-09-run-load-more-count/research/spec-excerpts.md", "reason": "原文摘录：backend quality-guidelines :77 Message kinds（本任务要修订的「do not buffer」规则）与 §Testing rules；frontend component-guidelines :30 E1 / :34 ActivityRollup / :37 Long histories（要改为按轮）——大 spec 注入会被截断，以此文件为准"}

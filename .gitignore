@@ -4,7 +4,8 @@
 # 原则：只忽略「本地产物 / 凭据 / 工具运行时状态」。
 # 以下内容必须入库，不要加规则忽略它们：
 #   - pkg/db/generated/   sqlc 生成代码（CI 不跑 sqlc）
-#   - .trellis/tasks/**   含 *.jsonl 上下文清单、research/、prd.md
+#   - .nonllis/tasks/**   含 prd.md / design.md / research/ 任务产物
+#   - .nonllis/spec/**    项目规范，不等同于本地产物
 #   - .pi-loop.json       持久化 cron 定义
 #
 # 规则尽量用前导 `/` 锚定到仓库根：裸写 `nontica` 会连
@@ -59,12 +60,8 @@ coverage.txt
 /workspace.json
 /.pi/workspace.json
 
-# 注意：以下 Trellis 生成的平台适配文件必须入库，不要忽略——
-# .trellis/.template-hashes.json 登记了它们的哈希，trellis update 据此追踪：
-#   .pi/{agents,extensions,prompts,skills,settings.json}  Pi 适配
-#   .agents/skills/trellis-*                                 Agent Skills 适配
-#   .codex/                                                 Codex 适配
-# 历史上的 /.pi/ 与 /.agents/ 忽略规则已移除（它们会让其他机器拿不到模板）。
+# nonllis 工作流目录（.nonllis/）必须入库：spec/、tasks/、workspace/ 都是团队资产。
+# 只有它的运行时状态被忽略——由 .nonllis/.gitignore（内容 `RUNTIME/`）负责。
 
 # pi-loop（多会话调度锁）。.pi-loop.json 是持久化任务定义，保留入库
 .pi-loop.json.lock
@@ -91,8 +88,7 @@ node_modules/
 /desktop/out/
 /desktop/package.json.bak
 
-# 注：.trellis/ 自己的运行时状态（.runtime/、.developer、任务内 *.tmp 等）
-# 由 .trellis/.gitignore 负责，不在此重复。
+# 注：.nonllis/RUNTIME/（会话指针等运行时状态）由 .nonllis/.gitignore 负责，不在此重复。
 
 # 部署：本地交叉编译产物与真实部署目标/密钥，不入库
 /deploy/.deploy.local

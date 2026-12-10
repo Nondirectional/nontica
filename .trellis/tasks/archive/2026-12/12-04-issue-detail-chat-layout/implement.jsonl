@@ -1,4 +1,0 @@
-{"file": ".trellis/spec/frontend/index.md", "reason": "Frontend pre-dev checklist + quality gate commands (tsc --noEmit, vitest)"}
-{"file": ".trellis/spec/frontend/component-guidelines.md", "reason": "@non/ui is the only kit (Checkbox/Disclosure/useStickToBottom usage), §Master-detail pages (IssueDetail keyed by issue id, latest-wins fetch, NO_AGENT sentinel), §Message stream (useStickToBottom only on the OUTER scroller; nested MessageStream keeps its own autoScroll), §Styling rules (Tailwind utilities + tokens, no inline style, Chinese copy)"}
-{"file": ".trellis/spec/frontend/hook-guidelines.md", "reason": "useSyncExternalStore selectors must stay stable; effects cleanup; store hooks usage (useIssueComments / useAgents / useProject)"}
-{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "Testing rules: co-located vitest + testing-library + jsdom, mock window.nontica/WebSocket never kit components; headless GUI caveat; review-derived rules"}

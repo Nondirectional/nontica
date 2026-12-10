@@ -1,6 +1,0 @@
-{"file":".trellis/tasks/11-29-workspace-default-agent/prd.md","reason":"Verify AC1-AC8 against the implementation"}
-{"file":".trellis/tasks/11-29-workspace-default-agent/design.md","reason":"Verify ensureNino race handling, name guard, broadcast-only-on-create, desktop bootstrap dedupe"}
-{"file":".trellis/spec/backend/database-guidelines.md","reason":"Verify migration 007 up/down pair, partial unique index, ListAgents ordering"}
-{"file":".trellis/spec/backend/quality-guidelines.md","reason":"Verify instruction contract unchanged and ui:agent broadcast after bootstrap"}
-{"file":".trellis/spec/frontend/type-safety.md","reason":"Verify Agent.system_key mirrored in protocol.ts"}
-{"file":".trellis/spec/frontend/state-management.md","reason":"Verify no HTTP polling; bootstrap only after snapshot"}

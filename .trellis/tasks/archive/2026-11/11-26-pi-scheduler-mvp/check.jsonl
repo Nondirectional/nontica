@@ -1,4 +1,0 @@
-{"file": ".trellis/tasks/11-26-pi-scheduler-mvp/research/multica-daemon-protocol-2.md", "reason": "校验终态 CAS（complete 仅 running、fail 含 dispatched）、dispatched_at 代际、messages 幂等、取消链路 SIGTERM→SIGKILL、心跳阈值是否与设计一致"}
-{"file": ".trellis/tasks/11-26-pi-scheduler-mvp/research/multica-porting-checklist.md", "reason": "校验三个易踩坑是否已处理：双 claim 防护、断连脱钩顺序、批量 claim 部分成功不回滚"}
-{"file": ".trellis/tasks/11-26-pi-scheduler-mvp/research/pi-rpc.md", "reason": "校验 pi RPC 用法：JSONL 分帧不用 readline、stdout 持续读、等 agent_settled、关 stdin 优雅退出"}
-{"file": ".trellis/workspace/non/research/multica/daemon-runtime.md", "reason": "校验进程组 SIGTERM→SIGKILL、stdin 不关闭、截断三态标注、idle watchdog 清醒时钟、workdir 竞态等必踩坑是否已处理"}

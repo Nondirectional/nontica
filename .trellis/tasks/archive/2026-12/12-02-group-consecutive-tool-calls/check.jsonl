@@ -1,2 +1,0 @@
-{"file": ".trellis/spec/frontend/component-guidelines.md", "reason": "验收面：data-activity=tool_group / tool 选择器、Disclosure 复用、文案简体中文"}
-{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "质量门命令与测试规则；真机路径不在 vitest 覆盖范围（headless 限制）"}

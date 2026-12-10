@@ -1,6 +1,0 @@
-{"file":".trellis/spec/backend/index.md","reason":"Pre-Development Checklist 与 Quality Check 门禁（build/vet/lint/test、ui:* 广播规则、cmd/nontica 跨平台 vet）"}
-{"file":".trellis/spec/backend/database-guidelines.md","reason":"迁移文件命名与 down 迁移、sqlc 约定、sqlc.narg 部分更新写法、无外键约束"}
-{"file":".trellis/spec/backend/directory-structure.md","reason":"依赖方向（handler→protocol，daemon→agent）、新增 daemon 文件 prompt_files.go 的放置位置与命名"}
-{"file":".trellis/spec/backend/quality-guidelines.md","reason":"错误码约定、commit→notify 的广播顺序、工具链 PATH 与 lint/test 门禁"}
-{"file":".trellis/tasks/11-27-pi-capabilities/research/current-state.md","reason":"代码库现状取证：agent 表/查询/协议/ExecOptions/buildPiArgs/handler/CLI 的精确 file:line"}
-{"file":".trellis/tasks/11-27-pi-capabilities/research/pi-capabilities.md","reason":"pi v1.6.1 的 --append-system-prompt 语义、resolvePromptInput 路径歧义、--approve/--no-skills/--no-mcp 行为、system prompt 装配顺序"}

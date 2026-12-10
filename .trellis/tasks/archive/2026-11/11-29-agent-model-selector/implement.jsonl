@@ -1,7 +1,0 @@
-{"file": ".trellis/spec/backend/database-guidelines.md", "reason": "JSONB→[]byte, up/down migration pairs, sqlc gotchas"}
-{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "Testing gates: no real pi in unit tests, DB tests skip without DATABASE_URL, -race"}
-{"file": ".trellis/spec/frontend/component-guidelines.md", "reason": "Dialog diff-only PATCH pattern; Select usage"}
-{"file": ".trellis/spec/frontend/type-safety.md", "reason": "Mirror wire types in shared/protocol.ts in the same commit"}
-{"file": ".trellis/tasks/11-29-agent-model-selector/prd.md", "reason": "Requirements R1-R5 and acceptance criteria AC1-AC11"}
-{"file": ".trellis/tasks/11-29-agent-model-selector/design.md", "reason": "Design: protocol, daemon probe, server DTO/validation, desktop selector"}
-{"file": ".trellis/tasks/11-29-agent-model-selector/implement.md", "reason": "Milestones M1-M5 with verification commands"}

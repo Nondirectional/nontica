@@ -1,5 +1,0 @@
-{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "核对 tsc 0 错误 / vitest 全绿 / 真机 dev 启动无双 React 报错"}
-{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "核对 go vet / golangci-lint 无新告警、单测覆盖 message_start user/assistant 两种 role"}
-{"file": ".trellis/spec/frontend/state-management.md", "reason": "核对 MessageStream/TaskDetail 未引入裸 getter 读 store，仍走 useMessages/useTask"}
-{"file": ".trellis/tasks/11-27-chat-transcript/design.md", "reason": "核对实现与设计一致：Go 侧只在 message_start role=user 上报；groupTurns 先 pairToolCalls 再归并；streaming 只给最后一个 assistant 段；dedupe/include 三项齐全；ChatComposer 未传 onStop"}
-{"file": ".trellis/tasks/11-27-chat-transcript/implement.md", "reason": "逐里程碑核对验证命令已跑、四个回滚点各自独立提交"}

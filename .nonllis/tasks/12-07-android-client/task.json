@@ -1,0 +1,10 @@
+{
+  "name": "12-07-android-client",
+  "title": "Android 客户端（远程控制器）：父任务",
+  "status": "planning",
+  "created_at": "2026-12-07",
+  "completed_at": null,
+  "branch": null,
+  "parent": null,
+  "notes": "从 Trellis 任务 12-07-android-client 原样迁入（2026-12-10）。父任务：持有需求集、技术路线决策、子任务映射与跨子任务验收；子任务待建，届时用 parent=12-07-android-client 建子任务。原 Trellis 元数据：priority=P2, assignee=non, base_branch=main, dev_type=null。"
+}

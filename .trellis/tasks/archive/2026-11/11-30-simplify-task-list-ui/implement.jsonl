@@ -1,3 +1,0 @@
-{"file": ".trellis/spec/frontend/index.md", "reason": "Frontend spec index: pre-dev checklist and quality gate commands"}
-{"file": ".trellis/spec/frontend/component-guidelines.md", "reason": "@non/ui-first rule, where components live, Chinese copy / status text from taskStatusView, Tailwind + kit tokens only, sidebar layout skeleton"}
-{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "Toolchain (pnpm -C desktop), @non/ui source-direct quirk, testing rules (co-located tests, @testing-library/react, never mock kit components)"}

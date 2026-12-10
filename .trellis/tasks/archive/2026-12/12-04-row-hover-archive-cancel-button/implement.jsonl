@@ -1,5 +1,0 @@
-{"file": ".trellis/spec/backend/database-guidelines.md", "reason": "migration 016 改 issue.status CHECK 约束——需遵循项目 migration 编写/命名/事务惯例与 013_task_archive 先例"}
-{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "DB-backed Go 测试约定（DATABASE_URL=... go test -race，无 DB 跳过）；PATCH handler 热路径改动需对齐错误处理与注释惯例"}
-{"file": ".trellis/spec/frontend/state-management.md", "reason": "§Archived rows：归档行是 Tab-local REST state、WS 帧驱动活跃列表——行级归档/恢复按钮必须复用该链路，禁止乐观更新；issue 行按钮同理走 ui:issue 帧"}
-{"file": ".trellis/spec/frontend/component-guidelines.md", "reason": "多选行 shape（li/selecting 布局）、@non/ui 组件优先、hover 显隐样式惯例（opacity-0 group-hover:opacity-100）"}
-{"file": ".trellis/spec/frontend/type-safety.md", "reason": "protocol.ts 镜像 Go wire 类型，drift 即 bug——IssueStatus union 加 'cancelled' 需与 Go 侧常量严格对齐"}

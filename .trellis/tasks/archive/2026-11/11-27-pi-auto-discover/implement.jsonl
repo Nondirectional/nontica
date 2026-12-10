@@ -1,5 +1,0 @@
-{"file": ".trellis/spec/backend/index.md", "reason": "Pre-Development Checklist 与 Quality Check 门禁（build/vet/lint/test）"}
-{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "buildPiArgs 固定顺序与 --no-* 不可配置的 spec 条目（第 95 行附近），本任务要改写它"}
-{"file": ".trellis/spec/backend/directory-structure.md", "reason": "internal/agent 的职责边界与依赖方向"}
-{"file": ".trellis/tasks/11-27-pi-auto-discover/prd.md", "reason": "R1–R6 与 AC1–AC4"}
-{"file": ".trellis/tasks/archive/2026-11/11-27-pi-capabilities/research/pi-capabilities.md", "reason": "pi v1.6.1 信任决策顺序、--approve/--no-skills/--no-mcp/--no-extensions 各自控制的资源与源码位置"}

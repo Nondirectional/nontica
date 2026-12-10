@@ -1,6 +1,0 @@
-{"file":".trellis/spec/backend/quality-guidelines.md","reason":"verify argv rule table in design.md §3.2 matches TestPiArgs cases and the spec text was updated"}
-{"file":".trellis/spec/backend/index.md","reason":"quality gate commands: go build/vet/golangci-lint, go test -race with DATABASE_URL"}
-{"file":".trellis/spec/backend/database-guidelines.md","reason":"verify migration 011 pair parses under sqlc and generated code is committed"}
-{"file":".trellis/spec/frontend/quality-guidelines.md","reason":"frontend test/lint/build gate"}
-{"file":".trellis/spec/frontend/component-guidelines.md","reason":"verify third gate switch follows the plain-boolean-field diff pattern"}
-{"file":".trellis/spec/guides/cross-layer-thinking-guide.md","reason":"verify every layer carries extensions_inherit_pi with the exact JSON names in design.md §3.1"}

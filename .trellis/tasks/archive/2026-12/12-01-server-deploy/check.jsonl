@@ -1,3 +1,0 @@
-{"file": ".trellis/spec/backend/index.md", "reason": "Quality checklist baseline; verify deploy artifacts don't violate repo gates (lint targets still run, no toolchain breakage)"}
-{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "Verify prod compose env matches the §Listener exposure contract: 0.0.0.0 bind requires HUMAN_TOKEN; DAEMON_TOKEN mandatory semantics preserved"}
-{"file": ".trellis/spec/guides/code-reuse-thinking-guide.md", "reason": "Review deploy script/compose for duplication with existing Makefile & deploy/ conventions; flag invented patterns that diverge from ERP-side script style"}

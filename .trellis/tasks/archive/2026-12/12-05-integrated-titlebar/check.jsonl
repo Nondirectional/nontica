@@ -1,4 +1,0 @@
-{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "quality gate commands and review-derived rules"}
-{"file": ".trellis/spec/frontend/component-guidelines.md", "reason": "shell layout + styling rules to verify against"}
-{"file": ".trellis/spec/frontend/directory-structure.md", "reason": "verify preload whitelist / IPC table sync"}
-{"file": ".trellis/spec/frontend/type-safety.md", "reason": "unknown at IPC boundary"}

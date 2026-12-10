@@ -1,4 +1,0 @@
-{"file": ".trellis/spec/backend/index.md", "reason": "后端质量检查项逐条过"}
-{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "核对 attribution 头、日志键、错误文案"}
-{"file": ".trellis/tasks/11-26-daemon-autostart/prd.md", "reason": "逐条核对 AC1–AC10"}
-{"file": ".trellis/tasks/11-26-daemon-autostart/design.md", "reason": "核对：标记检查先于写入；Restart=on-failure + StartLimit；% 转义；seam var 非 nil"}

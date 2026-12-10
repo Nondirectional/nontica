@@ -1,3 +1,0 @@
-{"file": ".trellis/spec/backend/index.md", "reason": "Pre-development checklist + toolchain PATH (Go not on default PATH; deploy script cross-build must honor this) and quality gates the deploy artifacts must not break"}
-{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "§Listener exposure contract: BIND_ADDR non-loopback without HUMAN_TOKEN must fail in Load() — the prod compose relies on this exact behavior; toolchain section for cross-compile env"}
-{"file": ".trellis/spec/guides/code-reuse-thinking-guide.md", "reason": "Deploy artifacts should reuse existing repo conventions (Makefile targets, deploy/ layout, ERP setup/release script patterns) instead of inventing new ones"}
