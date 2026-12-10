@@ -3,10 +3,13 @@
 // 独立持久化）列出设置模块，右侧渲染选中模块的详情。
 //
 // 模块注册表 SECTIONS 是新增设置项的唯一入口：加一行 = 列表多一项 + 右侧
-// 多一种详情（R3）。本轮只有「连接」一个模块，选中态因此只是页面局部
-// useState（默认即注册表第一项）——只有 1 个模块时把它放进 store 是过度
-// 设计，等第二个模块出现时再评估。注册表在模块加载期常量非空，所以不写
-// 「无模块」空态分支，也没有 actions 插槽（没有「新建设置项」这种动作）。
+// 多一种详情（R3）。当前有「通用」「连接」两个模块，选中态仍是页面局部
+// useState；可选 prop initialSection 是 useState 的一次性初值，只在意首次
+// 挂载：连接横幅的「打开连接设置」用 'connection' 直达「连接」，rail 入口
+// 不带参（落到注册表第一项「通用」）。两个模块的读者仍然只有这一个组件，
+// 选中态继续不进 store（没有第二个读者时不加 revision key）。注册表在模块
+// 加载期常量非空，所以不写「无模块」空态分支，也没有 actions 插槽（没有
+// 「新建设置项」这种动作）。
 //
 // 刻意不读 realtime store 的任何 workspace 相关 selector：设置只读写
 // window.nontica 的 desktop config，不依赖 workspace——App 的画布分支里
@@ -15,13 +18,14 @@
 
 import { useState } from 'react'
 import type { ReactNode } from 'react'
-import { IconSliders } from '@non/ui'
+import { IconMonitor, IconSliders } from '@non/ui'
 import { SidebarCollapsedBar, SidebarPanel } from '../../components/shell/SidebarPanel'
 import { useSidebarState } from '../../components/shell/useSidebarState'
+import { GeneralPanel } from './GeneralPanel'
 import { ConnectionPanel } from '../connection/ConnectionPanel'
 
 export interface SettingsSection {
-  /** 模块 key（'connection' | 未来…），页面局部选中态的值。 */
+  /** 模块 key（'general' | 'connection' | 未来…），页面局部选中态的值。 */
   key: string
   /** 列表文案，也是右侧详情的标题。 */
   title: string
@@ -32,13 +36,17 @@ export interface SettingsSection {
 }
 
 const SECTIONS: readonly SettingsSection[] = [
+  { key: 'general', title: '通用', icon: <IconMonitor size={16} />, render: () => <GeneralPanel /> },
   { key: 'connection', title: '连接', icon: <IconSliders size={16} />, render: () => <ConnectionPanel /> },
 ]
 
-export function SettingsPage() {
+export function SettingsPage({ initialSection }: { initialSection?: string }) {
   const sidebar = useSidebarState('nontica.sidebar.settings')
-  // 当前只有 1 个模块：默认（也是唯一）选中注册表第一项。
-  const [activeKey, setActiveKey] = useState<string>(SECTIONS[0].key)
+  // initialSection 是一次性初值：只在挂载那一刻读取，不响应 prop 的后续
+  // 变化。需要「换一个初始模块」时由调用方换 key 强制重挂载（App.tsx 的
+  // 挂载点就是这么做的）。传入不存在的 key 时由下方 active 的回退逻辑兜底
+  // 回注册表第一项，不会白屏。
+  const [activeKey, setActiveKey] = useState<string>(initialSection ?? SECTIONS[0].key)
   const active = SECTIONS.find((s) => s.key === activeKey) ?? SECTIONS[0]
 
   return (
@@ -46,7 +54,10 @@ export function SettingsPage() {
       <SidebarPanel state={sidebar} title="设置">
         <ul aria-label="设置模块" className="divide-y divide-border px-2 py-2">
           {SECTIONS.map((section) => {
-            const selected = section.key === activeKey
+            // 选中态与解析后的 active.key（而非原始 activeKey）比较：传入
+            // 不存在的 initialSection 时回退项也带着行高亮，与右侧实际
+            // 渲染的面板一致；activeKey 合法时两者恒相等，行为不变。
+            const selected = section.key === active.key
             return (
               <li key={section.key}>
                 <button

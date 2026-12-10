@@ -1,10 +1,14 @@
-// SettingsPage tests (12-10-settings-master-detail): the master-detail
-// 设置页 — the left「设置模块」list holds exactly the SECTIONS registry
-// (one「连接」row, aria-current), the right column renders the section's
-// panel (ConnectionPanel) under a「连接」heading; the sidebar fold preference
-// under `nontica.sidebar.settings` hides the panel behind the collapsed bar
-// and 展开列表 brings it back. Data flows through the real ConnectionPanel,
-// so the window.nontica bridge (getConfig / saveConfig / restart) is mocked.
+// SettingsPage tests (12-10-settings-master-detail, updated by
+// 12-10-settings-general-theme): the master-detail 设置页 — the left
+// 「设置模块」list holds exactly the SECTIONS registry (two rows「通用」
+// /「连接」in registry order, aria-current on the selected one, default =
+// first row), the right column renders the section's panel (GeneralPanel /
+// ConnectionPanel) under its「通用」/「连接」heading; the sidebar fold
+// preference under `nontica.sidebar.settings` hides the panel behind the
+// collapsed bar and 展开列表 brings it back. The connection section flows
+// through the real ConnectionPanel, so the window.nontica bridge
+// (getConfig / saveConfig / restart) is mocked; the general section needs
+// no bridge at all (it only touches kit useTheme → localStorage['theme']).
 
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, cleanup, within, waitFor, fireEvent } from '@testing-library/react'
@@ -38,12 +42,19 @@ const baseConfig: PublicDesktopConfig = {
 }
 
 const SIDEBAR_KEY = 'nontica.sidebar.settings'
+// kit 的主题 store 是模块级、按 key 缓存的：首次 useTheme 从 localStorage
+// 读初值后不再重读，而本文件又 mock 不了 @non/ui（SettingsPage 经 barrel
+// 导入）。因此本文件只断言「选中态/标题/表单」这类与主题初值无关的行为，
+// 每条用例前清掉 localStorage['theme']，避免前序用例写入的 'dark' 等残留
+// 漂移 GeneralPanel 的初始渲染（主题回显的专项测试在 GeneralPanel.test.tsx
+// / GeneralPanel.stored-theme.test.tsx）。
+const THEME_KEY = 'theme'
 
-function renderPage(): void {
+function renderPage(initialSection?: string): void {
   render(
     <ToastProvider>
       <TooltipProvider>
-        <SettingsPage />
+        <SettingsPage initialSection={initialSection} />
       </TooltipProvider>
     </ToastProvider>,
   )
@@ -52,11 +63,15 @@ function renderPage(): void {
 beforeEach(() => {
   cleanup()
   window.localStorage.removeItem(SIDEBAR_KEY)
-  getConfigMock.mockReset()
+  window.localStorage.removeItem(THEME_KEY)
+  document.documentElement.classList.remove('dark')
   saveConfigMock.mockReset()
   restartMock.mockReset()
   requestRealtimeRedialMock.mockReset()
   saveConfigMock.mockResolvedValue({ ...baseConfig })
+  // ConnectionPanel 挂载即读 config：统一给默认返回值，「通用不读 config」
+  // 用例断言 not.toHaveBeenCalled() 不受影响。
+  getConfigMock.mockResolvedValue({ ...baseConfig })
   restartMock.mockResolvedValue(undefined)
   Object.defineProperty(window, 'nontica', {
     configurable: true,
@@ -67,33 +82,74 @@ beforeEach(() => {
 afterEach(() => {
   cleanup()
   window.localStorage.removeItem(SIDEBAR_KEY)
+  window.localStorage.removeItem(THEME_KEY)
+  document.documentElement.classList.remove('dark')
 })
 
 describe('SettingsPage', () => {
-  it('renders the 设置模块 list with the single 连接 section and its panel on the right', async () => {
-    getConfigMock.mockResolvedValue({ ...baseConfig })
+  it('renders the 设置模块 list with 通用 first and the 通用 panel on the right (no config read)', () => {
     renderPage()
 
-    // AC2：左侧列表存在且只有注册表里的那一项，行自带选中态（唯一模块
-    // 恒选中，注册表第一项即默认）。
+    // AC1：左侧列表 = 注册表全序（先通用后连接），默认选中注册表第一项。
     const list = screen.getByRole('list', { name: '设置模块' })
     const rows = within(list).getAllByRole('button')
-    expect(rows).toHaveLength(1)
-    expect(rows[0]).toHaveTextContent('连接')
+    expect(rows).toHaveLength(2)
+    expect(rows[0]).toHaveTextContent('通用')
+    expect(rows[1]).toHaveTextContent('连接')
     expect(rows[0]).toHaveAttribute('aria-current', 'true')
     expect(rows[0]).toHaveAttribute('data-settings-selected')
+    expect(rows[1]).not.toHaveAttribute('aria-current')
 
-    // 右侧：模块标题（ConnectionPanel 的头部）+ 它真的把连接表单渲染出来
-    // （getConfig 未 resolve 前字段区为空，等待灌入后出现「模式」字段）。
+    // 右侧：「通用」详情（GeneralPanel 的标题行 + 主题单选组）。
+    expect(screen.getByRole('heading', { name: '通用' })).toBeInTheDocument()
+    expect(screen.getByRole('radiogroup', { name: '主题' })).toBeInTheDocument()
+    // 通用详情不读 desktop config：getConfig 一次都不该被调用
+    // （GeneralPanel 只经 kit useTheme 读写 localStorage）。
+    expect(getConfigMock).not.toHaveBeenCalled()
+  })
+
+  it('switches to 连接 on click (config read + form) and back to 通用', async () => {
+    renderPage()
+
+    // AC2：点「连接」→ aria-current 移过去，右侧换成 ConnectionPanel，
+    // 真正发起 getConfig 并渲染出连接表单。
+    fireEvent.click(within(screen.getByRole('list', { name: '设置模块' })).getByRole('button', { name: '连接' }))
+    expect(
+      within(screen.getByRole('list', { name: '设置模块' })).getByRole('button', { name: '连接' }),
+    ).toHaveAttribute('aria-current', 'true')
     expect(screen.getByRole('heading', { name: '连接' })).toBeInTheDocument()
-    await waitFor(() => expect(getConfigMock).toHaveBeenCalled())
+    await waitFor(() => expect(getConfigMock).toHaveBeenCalledTimes(1))
     await waitFor(() => {
       expect(screen.getByLabelText(/模式/)).toBeInTheDocument()
     })
+    expect(screen.queryByRole('radiogroup', { name: '主题' })).not.toBeInTheDocument()
+
+    // 再点「通用」→ 回到通用详情，连接表单卸载。
+    fireEvent.click(within(screen.getByRole('list', { name: '设置模块' })).getByRole('button', { name: '通用' }))
+    expect(screen.getByRole('heading', { name: '通用' })).toBeInTheDocument()
+    expect(screen.getByRole('radiogroup', { name: '主题' })).toBeInTheDocument()
+    expect(screen.queryByLabelText(/模式/)).not.toBeInTheDocument()
+  })
+
+  it('lands on 连接 when initialSection="connection" (banner deep-link, R6)', () => {
+    renderPage('connection')
+    // AC7 的组件侧：横幅入口传 'connection' → 首次挂载即选中「连接」。
+    expect(
+      within(screen.getByRole('list', { name: '设置模块' })).getByRole('button', { name: '连接' }),
+    ).toHaveAttribute('aria-current', 'true')
+    expect(screen.getByRole('heading', { name: '连接' })).toBeInTheDocument()
+  })
+
+  it('falls back to 通用 when initialSection is unknown (no white screen)', () => {
+    renderPage('nope')
+    // active 回退逻辑：不在注册表的 key 回退到注册表第一项。
+    expect(
+      within(screen.getByRole('list', { name: '设置模块' })).getByRole('button', { name: '通用' }),
+    ).toHaveAttribute('aria-current', 'true')
+    expect(screen.getByRole('heading', { name: '通用' })).toBeInTheDocument()
   })
 
   it('honours the folded sidebar preference: collapsed bar replaces the panel until 展开列表', () => {
-    getConfigMock.mockResolvedValue({ ...baseConfig })
     // useSidebarState 在首次 render 时读取 readPref，必须先写偏好再渲染。
     window.localStorage.setItem(SIDEBAR_KEY, JSON.stringify({ width: 280, collapsed: true }))
     renderPage()
@@ -102,9 +158,11 @@ describe('SettingsPage', () => {
     expect(screen.getByRole('button', { name: '展开列表' })).toBeInTheDocument()
     expect(screen.getByTestId('sidebar-panel')).toHaveAttribute('aria-hidden')
 
-    // 点击展开：面板回来，模块行可见。
+    // 点击展开：面板回来，模块行可见（注册表两行都在）。
     fireEvent.click(screen.getByRole('button', { name: '展开列表' }))
     expect(screen.getByTestId('sidebar-panel')).not.toHaveAttribute('aria-hidden')
-    expect(within(screen.getByRole('list', { name: '设置模块' })).getByRole('button', { name: '连接' })).toBeInTheDocument()
+    const list = screen.getByRole('list', { name: '设置模块' })
+    expect(within(list).getByRole('button', { name: '通用' })).toBeInTheDocument()
+    expect(within(list).getByRole('button', { name: '连接' })).toBeInTheDocument()
   })
 })

@@ -277,13 +277,21 @@ describe('App settings view (12-10-settings-master-detail)', () => {
     // rail 底部入口「设置」→ settings 视图。
     fireEvent.click(screen.getByRole('button', { name: '设置' }))
 
-    // master-detail：左侧「设置模块」列表唯一行「连接」恒选中。
+    // master-detail：左侧「设置模块」列表 = 注册表全序（先通用后连接），
+    // 默认选中第一项「通用」，右侧是通用详情（无连接表单）。
     const list = screen.getByRole('list', { name: '设置模块' })
-    const row = within(list).getByRole('button', { name: '连接' })
-    expect(row).toHaveAttribute('aria-current', 'true')
-    // 右侧：模块标题 + 真实的连接表单。
+    const rows = within(list).getAllByRole('button')
+    expect(rows.map((r) => r.textContent)).toEqual(['通用', '连接'])
+    expect(within(list).getByRole('button', { name: '通用' })).toHaveAttribute('aria-current', 'true')
+    // 右侧：通用详情的标题 + 主题单选组；getConfig 不被通用详情触发。
+    expect(screen.getByRole('heading', { name: '通用' })).toBeInTheDocument()
+    expect(screen.getByRole('radiogroup', { name: '主题' })).toBeInTheDocument()
+    expect(bridge.getConfig).not.toHaveBeenCalled()
+    // 点「连接」行：右侧换成连接表单（标题 + getConfig + 「模式」字段）。
+    fireEvent.click(within(list).getByRole('button', { name: '连接' }))
+    expect(within(list).getByRole('button', { name: '连接' })).toHaveAttribute('aria-current', 'true')
     expect(screen.getByRole('heading', { name: '连接' })).toBeInTheDocument()
-    await vi.waitFor(() => expect(bridge.getConfig).toHaveBeenCalled())
+    await vi.waitFor(() => expect(bridge.getConfig).toHaveBeenCalledTimes(1))
     await vi.waitFor(() => expect(screen.getByLabelText(/模式/)).toBeInTheDocument())
     // 不是弹窗：页面上不存在任何 dialog。
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
@@ -298,7 +306,7 @@ describe('App settings view (12-10-settings-master-detail)', () => {
     expect(realtimeStore.getView()).toBe('issues')
   })
 
-  it('AC5: the 401 banner\'s 打开连接设置 lands on the settings page', async () => {
+  it('AC5/AC7: the 401 banner\'s 打开连接设置 lands on the 连接 section, and 通用 is one click away', async () => {
     snapshot({ runtimes: [runtime], agents: [agent] })
     renderApp()
     // wsState 初始即 'connecting'（非 open），只要记录一条 401 横幅就该出现。
@@ -307,6 +315,53 @@ describe('App settings view (12-10-settings-master-detail)', () => {
     const openSettings = await screen.findByRole('button', { name: '打开连接设置' })
     fireEvent.click(openSettings)
     expect(screen.getByRole('list', { name: '设置模块' })).toBeInTheDocument()
+    // AC7（12-10-settings-general-theme）：横幅入口直达「连接」——
+    // initialSection='connection' 让选中态落在「连接」而非新的默认「通用」。
+    const settingsList = screen.getByRole('list', { name: '设置模块' })
+    expect(within(settingsList).getByRole('button', { name: '连接' })).toHaveAttribute('aria-current', 'true')
+    expect(within(settingsList).getByRole('button', { name: '通用' })).not.toHaveAttribute('aria-current')
+    expect(screen.getByRole('heading', { name: '连接' })).toBeInTheDocument()
+    await vi.waitFor(() => expect(bridge.getConfig).toHaveBeenCalled())
+    // 随后点「通用」可切到通用详情（主题单选组出现）。
+    fireEvent.click(within(settingsList).getByRole('button', { name: '通用' }))
+    expect(within(settingsList).getByRole('button', { name: '通用' })).toHaveAttribute('aria-current', 'true')
+    expect(screen.getByRole('heading', { name: '通用' })).toBeInTheDocument()
+    expect(screen.getByRole('radiogroup', { name: '主题' })).toBeInTheDocument()
+  })
+
+  it('AC7 robustness: the banner click lands on 连接 even when the settings view is already open on 通用', async () => {
+    snapshot({ runtimes: [runtime], agents: [agent] })
+    renderApp()
+    // 先从 rail 进入设置页（落「通用」），401 横幅在其上出现后点击它。
+    fireEvent.click(screen.getByRole('button', { name: '设置' }))
+    expect(
+      within(screen.getByRole('list', { name: '设置模块' })).getByRole('button', { name: '通用' }),
+    ).toHaveAttribute('aria-current', 'true')
+    await recordUnauthorized()
+    const openSettings = await screen.findByRole('button', { name: '打开连接设置' })
+    fireEvent.click(openSettings)
+    // view 未变（setView 同值 no-op）：必须靠 App 的 key={settingsSection}
+    // 重挂载把 initialSection 换成 'connection'，否则会停在「通用」。
+    const settingsList = screen.getByRole('list', { name: '设置模块' })
+    expect(within(settingsList).getByRole('button', { name: '连接' })).toHaveAttribute('aria-current', 'true')
+    expect(within(settingsList).getByRole('button', { name: '通用' })).not.toHaveAttribute('aria-current')
+    expect(screen.getByRole('heading', { name: '连接' })).toBeInTheDocument()
+    await vi.waitFor(() => expect(bridge.getConfig).toHaveBeenCalled())
+  })
+
+  it('R6: the rail 设置 entry lands on 通用 even when the settings view is already open on 连接', async () => {
+    snapshot({ runtimes: [runtime], agents: [agent] })
+    renderApp()
+    // 进入设置页后手动切到「连接」。
+    fireEvent.click(screen.getByRole('button', { name: '设置' }))
+    fireEvent.click(within(screen.getByRole('list', { name: '设置模块' })).getByRole('button', { name: '连接' }))
+    await vi.waitFor(() => expect(bridge.getConfig).toHaveBeenCalled())
+    // 再点 rail「设置」：view 不变（no-op），靠 key 重挂载回落「通用」。
+    fireEvent.click(screen.getByRole('button', { name: '设置' }))
+    const settingsList = screen.getByRole('list', { name: '设置模块' })
+    expect(within(settingsList).getByRole('button', { name: '通用' })).toHaveAttribute('aria-current', 'true')
+    expect(screen.getByRole('heading', { name: '通用' })).toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: '连接' })).not.toBeInTheDocument()
   })
 
   it('AC6: 设置 renders above onboarding without dialing a workspace socket, and onboarding returns on Issues', async () => {

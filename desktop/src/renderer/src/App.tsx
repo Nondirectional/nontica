@@ -85,6 +85,22 @@ export default function App() {
   // create that would fail.
   const [workspacesLoaded, setWorkspacesLoaded] = useState(false)
   const view = useView()
+  // 设置页的进入意图（12-10-settings-general-theme）：'connection' = 连接横
+  // 幅的「打开连接设置」直达「连接」，undefined = rail 入口落到注册表第一项
+  // 「通用」。它是 SettingsPage 的一次性初值（initialSection），只在挂载那
+  // 一刻读取；而用户可能已经停在设置页里（setView 同值 no-op）或在页内手
+  // 动切过模块，所以仅靠 section 值做 key 不够（undefined → undefined 不重
+  // 挂载）。settingsEntry 每次入口点击都 +1，作为 key 强制重挂载：
+  // 「入口说了算」——不管当前停在哪，点 rail 回「通用」、点横幅到「连接」。
+  // 两个 setter 与 setView 同在一个事件回调里（批处理保证首帧读到新值）。
+  const [settingsEntry, setSettingsEntry] = useState<{ section?: string; seq: number }>({
+    section: undefined,
+    seq: 0,
+  })
+  const openSettings = useCallback((section?: string): void => {
+    setSettingsEntry((prev) => ({ section, seq: prev.seq + 1 }))
+    realtimeStore.setView('settings')
+  }, [])
   const clientRef = useRef<RealtimeClient | null>(null)
   // Torn-down flag for the status effect (below). Only the status effect's
   // ASYNC paths (getStatus / onStatus callbacks) check it — a promise that
@@ -357,7 +373,7 @@ export default function App() {
         view={view}
         onViewChange={(next) => realtimeStore.setView(next)}
         onOpenLog={isRemote ? undefined : () => realtimeStore.setLogOpen(true)}
-        onOpenSettings={() => realtimeStore.setView('settings')}
+        onOpenSettings={() => openSettings()}
         settingsActive={view === 'settings'}
       />
       <div className="flex min-w-0 flex-1 flex-col">
@@ -408,7 +424,11 @@ export default function App() {
             <Banner tone={issue.tone}>
               <div className="flex items-center gap-3">
                 <span>{issue.text}</span>
-                <Button variant="secondary" size="sm" onClick={() => realtimeStore.setView('settings')}>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => openSettings('connection')}
+                >
                   打开连接设置
                 </Button>
               </div>
@@ -429,7 +449,7 @@ export default function App() {
               必须能盖在 onboarding / 未选 workspace 状态之上——远程模式
               token 失效时它是唯一的自救入口。 */}
           {view === 'settings' ? (
-            <SettingsPage />
+            <SettingsPage key={settingsEntry.seq} initialSection={settingsEntry.section} />
           ) : showOnboarding ? (
             <OnboardingPage />
           ) : workspaceId === null ? (
