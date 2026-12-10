@@ -687,6 +687,62 @@ describe('agents selection (12-09-agents-master-detail)', () => {
   })
 })
 
+describe('projects selection (12-10-projects-master-detail)', () => {
+  it('selectProject sets the id, dedupes identical selections and bumps only projectSelection', () => {
+    const store = new RealtimeStore()
+    store.setCurrentWorkspace(WID_A)
+    store.upsertProject(project('p1'))
+    expect(store.getSelectedProjectId()).toBeNull()
+    const before = store.getCurrentProjects()
+    store.selectProject('p1')
+    expect(store.getSelectedProjectId()).toBe('p1')
+    // 选行不改变 projects 列表的缓存键：同一个数组引用（useCurrentProjects 不重算）。
+    expect(store.getCurrentProjects()).toBe(before)
+    store.selectProject('p1')
+    expect(store.getSelectedProjectId()).toBe('p1')
+    store.selectProject(null)
+    expect(store.getSelectedProjectId()).toBeNull()
+  })
+
+  it('removeProject clears a selection pointing at the removed row and leaves another alone', () => {
+    const store = new RealtimeStore()
+    store.setCurrentWorkspace(WID_A)
+    store.upsertProject(project('p1'))
+    store.upsertProject(project('p2'))
+    store.selectProject('p1')
+    store.removeProject('p1')
+    expect(store.getSelectedProjectId()).toBeNull()
+    store.selectProject('p2')
+    store.removeProject('missing')
+    expect(store.getSelectedProjectId()).toBe('p2')
+  })
+
+  it('applySnapshot keeps the selection; setCurrentWorkspace clears it', () => {
+    const store = new RealtimeStore()
+    store.setCurrentWorkspace(WID_A)
+    store.applySnapshot({
+      workspace_id: WID_A,
+      tasks: [],
+      runtimes: [],
+      agents: [],
+      projects: [project('p1')],
+    })
+    store.selectProject('p1')
+    // 重连对账不清选择（与 agent / issue / conversation 一致）：行还在列表里，
+    // 页面继续渲染它；行没了由页面派生回落兜底。
+    store.applySnapshot({
+      workspace_id: WID_A,
+      tasks: [],
+      runtimes: [],
+      agents: [],
+      projects: [project('p1')],
+    })
+    expect(store.getSelectedProjectId()).toBe('p1')
+    store.setCurrentWorkspace(WID_B)
+    expect(store.getSelectedProjectId()).toBeNull()
+  })
+})
+
 describe('notify semantics', () => {
   it('listeners fire on changes and selectors cache per revision', () => {
     const store = new RealtimeStore()

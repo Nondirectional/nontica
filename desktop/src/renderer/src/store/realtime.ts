@@ -183,6 +183,11 @@ interface StoreShape {
    *  重连不该把用户踢回第一行；行被删时由 removeAgent 清掉，其余情况由
    *  页面派生回落兜底。 */
   selectedAgentId: string | null
+  /** Selected project in the Projects view（master-detail 左侧列表，
+   *  12-10-projects-master-detail）。规则与 selectedAgentId 完全一致：
+   *  applySnapshot（重连对账）不清，removeProject / setCurrentWorkspace
+   *  清，其余情况由页面派生回落兜底。 */
+  selectedProjectId: string | null
   /** Conversations of the current workspace (ui:conversation upserts + REST
    * loads); not part of ui:snapshot, so a workspace switch clears them. */
   conversations: Map<string, Conversation>
@@ -222,6 +227,7 @@ const initialState: StoreShape = {
   wsEverOpened: false,
   selectedIssueId: null,
   selectedAgentId: null,
+  selectedProjectId: null,
   conversations: new Map(),
   commentsByIssue: new Map(),
   selectedConversationId: null,
@@ -254,6 +260,7 @@ export class RealtimeStore {
     runtimes: 0,
     agents: 0,
     agentSelection: 0,
+    projectSelection: 0,
     issues: 0,
     conversations: 0,
     comments: 0,
@@ -494,10 +501,14 @@ export class RealtimeStore {
       commentsByIssue: new Map(),
       selectedIssueId: null,
       selectedAgentId: null,
+      selectedProjectId: null,
       selectedConversationId: null,
       issueDetailClosed: false,
     }
-    this.bump('tasks', 'task', 'messages', 'followup', 'agents', 'issues', 'conversations', 'comments', 'conversation', 'currentWorkspace', 'projects', 'workspaces')
+    // 选中的三个 revision 一并 bump：getSelectedAgentId / getSelectedProjectId
+    // 直读 state 不走缓存，功能上任何 bump 都会让订阅者重读，但 bump 列表
+    // 应如实反映「哪些东西变了」（与 removeAgent / removeProject 的先例一致）。
+    this.bump('tasks', 'task', 'messages', 'followup', 'agents', 'agentSelection', 'projectSelection', 'issues', 'conversations', 'comments', 'conversation', 'currentWorkspace', 'projects', 'workspaces')
   }
 
   /** ui:snapshot replaces the workspace-scoped maps wholesale (对账). A frame
@@ -566,6 +577,18 @@ export class RealtimeStore {
     if (this.state.selectedAgentId === agentId) return
     this.state = { ...this.state, selectedAgentId: agentId }
     this.bump('agentSelection')
+  }
+
+  /** Projects 视图的当前选中（12-10-projects-master-detail）。同
+   *  getSelectedAgentId：直读 state，不走选择器缓存。 */
+  getSelectedProjectId = (): string | null => this.state.selectedProjectId
+
+  /** 选中一个项目行。同 selectAgent：只 bump 独立的 projectSelection revision，
+   *  不让 getCurrentProjects() 的缓存键失效。 */
+  selectProject(projectId: string | null): void {
+    if (this.state.selectedProjectId === projectId) return
+    this.state = { ...this.state, selectedProjectId: projectId }
+    this.bump('projectSelection')
   }
 
   getIssueDetailClosed = (): boolean => this.state.issueDetailClosed
@@ -818,6 +841,8 @@ export class RealtimeStore {
       this.state.selectedConversationId !== null && !conversations.has(this.state.selectedConversationId)
         ? null
         : this.state.selectedConversationId
+    // 指向被删项目的选中一并清掉（同 removeAgent），页面派生回落到第一行。
+    const selectedProjectId = this.state.selectedProjectId === id ? null : this.state.selectedProjectId
     // The cascade removed the issues: their comment timelines die with them.
     let commentsByIssue = this.state.commentsByIssue
     if (cascadedIssueIds.length > 0) {
@@ -834,8 +859,9 @@ export class RealtimeStore {
       ...this.dropFollowup(cascadedTaskIds),
       selectedIssueId,
       selectedConversationId,
+      selectedProjectId,
     }
-    this.bump('projects', 'tasks', 'task', 'issues', 'conversations', 'comments', 'conversation', 'followup')
+    this.bump('projects', 'tasks', 'task', 'issues', 'conversations', 'comments', 'conversation', 'followup', 'projectSelection')
   }
 
   /** Suggestions + pending skeleton of the given turns (a cascade deleted
@@ -930,6 +956,7 @@ export class RealtimeStore {
       runtimes: 0,
       agents: 0,
       agentSelection: 0,
+      projectSelection: 0,
       issues: 0,
       conversations: 0,
       comments: 0,

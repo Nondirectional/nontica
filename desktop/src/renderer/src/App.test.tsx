@@ -9,7 +9,7 @@ import { ConfirmProvider, ToastProvider, TooltipProvider } from '@non/ui'
 import App from './App'
 import { getApi, resetApiErrorStatus } from './api/client'
 import { realtimeStore } from './store/realtime'
-import type { Agent, Runtime, Task } from '../../shared/protocol'
+import type { Agent, Project, Runtime, Task } from '../../shared/protocol'
 
 // Hoisted mock surface: the preload bridge (window.nontica) and the WS
 // client. App must render without a real Electron main process.
@@ -173,6 +173,7 @@ function snapshot(payload: {
   tasks?: Task[]
   runtimes?: Runtime[]
   agents?: Agent[]
+  projects?: Project[]
   issues?: never[]
 }): void {
   realtimeStore.applySnapshot({
@@ -180,6 +181,7 @@ function snapshot(payload: {
     tasks: payload.tasks ?? [],
     runtimes: payload.runtimes ?? [],
     agents: payload.agents ?? [],
+    ...(payload.projects ? { projects: payload.projects } : {}),
     ...(payload.issues ? { issues: payload.issues } : {}),
   })
 }
@@ -221,6 +223,42 @@ describe('App view switch (11-28-desktop-agent-settings)', () => {
     // Back to Issues: the empty detail state again.
     fireEvent.click(screen.getByRole('tab', { name: 'Issues' }))
     expect(screen.getByText('选择一个 issue 查看详情')).toBeInTheDocument()
+  })
+
+  it('switches to the Projects page: master-detail with the embedded form, no table (12-10-projects-master-detail)', () => {
+    snapshot({
+      runtimes: [runtime],
+      agents: [{ ...agent, id: 'ag-x', name: 'reviewer' }],
+      projects: [
+        {
+          id: 'p-1',
+          workspace_id: WID,
+          name: 'shop',
+          root_path: '/work/shop',
+          default_agent_id: null,
+          instruction: '',
+          created_at: '2026-11-28T00:00:00Z',
+          updated_at: '2026-11-28T00:00:00Z',
+        },
+      ],
+    })
+    renderApp()
+    fireEvent.click(screen.getByRole('tab', { name: '项目' }))
+    expect(screen.getAllByRole('tab').find((t) => t.textContent === '项目')?.getAttribute('aria-selected')).toBe('true')
+    // 左侧列表 + 右侧内嵌表单；没有表格、没有弹窗。
+    expect(screen.queryByRole('table')).not.toBeInTheDocument()
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(
+      within(screen.getByRole('list', { name: '项目 列表' })).getByRole('button', { name: /shop/ }),
+    ).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'shop' })).toBeInTheDocument()
+    expect(screen.getByLabelText(/root_path/)).toHaveValue('/work/shop')
+    expect(screen.getAllByRole('button', { name: '新建项目' }).length).toBeGreaterThanOrEqual(1)
+
+    // Back to Issues: the issue canvas replaces it.
+    fireEvent.click(screen.getByRole('tab', { name: 'Issues' }))
+    expect(screen.getByText('选择一个 issue 查看详情')).toBeInTheDocument()
+    expect(screen.queryByRole('list', { name: '项目 列表' })).not.toBeInTheDocument()
   })
 })
 

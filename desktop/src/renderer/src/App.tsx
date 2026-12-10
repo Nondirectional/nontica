@@ -44,7 +44,7 @@ import { connectionIssue } from './features/connection/connection-issue'
 import { AgentsPage } from './features/agents/AgentsPage'
 import { SettingsPage } from './features/settings/SettingsPage'
 import { IssuesPage } from './features/issues/IssuesPage'
-import { ProjectsPage } from './features/projects/ProjectList'
+import { ProjectsPage } from './features/projects/ProjectsPage'
 import { ConversationsPage } from './features/conversations/ConversationsPage'
 import { OnboardingPage } from './features/workspace/OnboardingPage'
 
