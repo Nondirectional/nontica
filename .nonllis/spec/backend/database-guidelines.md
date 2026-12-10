@@ -232,8 +232,3 @@ if errors.Is(err, pgx.ErrNoRows) {
 - `internal/service/task_test.go` connects to `TEST_DATABASE_URL` or `DATABASE_URL` and **skips** if neither is set. Run with `DATABASE_URL=postgres://nontica:nontica@localhost:5433/nontica?sslmode=disable go test -race ./internal/service/`.
 - Tests seed their own `agent_runtime` with a unique `daemon_id` (`test-<name>-<timestamp>`) so parallel runs never share rows; assertions filter by `agent_id` for the same reason.
 - `go test -race -count=1 ./...` is the gate; the concurrency test (`TestClaimTasksForRuntimes_Concurrent`) is the one that fails if the advisory lock or `SKIP LOCKED` is removed.
-
-## Related
-
-- Design rationale: 任务 `11-26-pi-scheduler-mvp` 的 `design.md` §2–§3（该任务是 Trellis 时期的归档任务，文件已不在工作区；需要原文时从 git 历史取 `11-26-pi-scheduler-mvp/design.md`）
-- Multica reference: 同一任务下的 `research/multica-daemon-protocol-2.md` §5、§8（同上，git 历史可查）

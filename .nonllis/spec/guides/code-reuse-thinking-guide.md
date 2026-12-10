@@ -187,10 +187,3 @@ def cli_name(self) -> str:
 - When migrating directory structures, search for ALL code paths that reference the old structure
 
 ---
-
-## 本项目的适用范围
-
-本文件是思考触发器，不是 Trellis 工具链手册。Trellis 仓库自身的模板注册
-（`src/templates/*`）、`getAllScripts()`、`packages/cli` 双份脚本同步等约定与本项目无关，
-已移除；工具链相关约定见 `.nonllis/spec/backend/quality-guidelines.md` 与
-`.nonllis/spec/frontend/quality-guidelines.md`。
