@@ -61,6 +61,9 @@ describe('GeneralPanel 主题单选', () => {
     const radios = within(group).getAllByRole('radio')
     expect(radios).toHaveLength(3)
     expect(radios.map((r) => r.id)).toEqual(['general-theme-light', 'general-theme-dark', 'general-theme-system'])
+    // 横排：kit 默认带 flex-col，这里靠追加的 flex-row 覆盖（两者并存，
+    // 构建产物里 .flex-row 在后胜出）。删掉 flex-row 此断言变红。
+    expect(group).toHaveClass('flex-row')
     expect(screen.getByRole('radio', { name: '浅色' })).toBeInTheDocument()
     expect(screen.getByRole('radio', { name: '深色' })).toBeInTheDocument()
     expect(screen.getByRole('radio', { name: '跟随系统' })).toBeInTheDocument()

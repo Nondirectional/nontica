@@ -8,6 +8,9 @@
 //
 // 刻意没有底部动作条：这里没有任何需要提交的动作，不存在「保存」语义
 // （对比 ConnectionPanel 的 保存 / 重新连接三段式），所以只有标题行 + 字段区两段。
+// 主题选项横排：kit RadioGroup 默认 flex-col，这里追加 flex-row 覆盖（kit 的 cn 是
+// 纯拼接，同组类由样式表顺序决定——已核对构建产物里 .flex-row 排在 .flex-col 之后，
+// 与 kit RadioGroup.test「默认纵向可被 className 覆盖」是同一用法）。
 
 import { RadioGroup, RadioGroupItem, useTheme } from '@non/ui'
 import type { ThemeSetting } from '@non/ui'
@@ -40,7 +43,7 @@ export function GeneralPanel() {
       <div className="min-h-0 flex-1 overflow-y-auto">
         <div className="flex max-w-3xl flex-col gap-4 px-4 py-4">
           <h3 className="text-xs font-medium text-fg-muted">外观</h3>
-          <RadioGroup aria-label="主题" value={theme} onValueChange={handleThemeChange}>
+          <RadioGroup aria-label="主题" value={theme} onValueChange={handleThemeChange} className="flex-row gap-6">
             {THEME_OPTIONS.map((option) => (
               <div key={option.value} className="flex items-center gap-2">
                 <RadioGroupItem id={`general-theme-${option.value}`} value={option.value} />
