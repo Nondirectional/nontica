@@ -193,8 +193,13 @@ describe('App view switch (11-28-desktop-agent-settings)', () => {
     expect(screen.queryByText('选择一个 issue 查看详情')).not.toBeInTheDocument()
     const tabs = screen.getAllByRole('tab')
     expect(tabs.find((t) => t.textContent === 'Agents')?.getAttribute('aria-selected')).toBe('true')
-    expect(screen.getByRole('row', { name: /reviewer/ })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '新建 agent' })).toBeInTheDocument()
+    // 12-09-agents-master-detail：左侧列表 + 右侧内嵌表单（无表格）。
+    expect(screen.queryByRole('row', { name: /reviewer/ })).not.toBeInTheDocument()
+    expect(
+      within(screen.getByRole('list', { name: 'agent 列表' })).getByRole('button', { name: /reviewer/ }),
+    ).toBeInTheDocument()
+    expect(screen.getByLabelText(/^名称/)).toHaveValue('reviewer')
+    expect(screen.getAllByRole('button', { name: '新建 agent' }).length).toBeGreaterThanOrEqual(1)
 
     // Back to Issues: the empty detail state again.
     fireEvent.click(screen.getByRole('tab', { name: 'Issues' }))

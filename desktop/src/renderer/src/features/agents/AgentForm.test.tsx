@@ -1,18 +1,23 @@
-// AgentDialog tests: create payload, edit sends only the diff, '' clears /
-// unbinds, empty name blocks submit, server 4xx keeps the dialog open.
+// AgentForm tests: create payload, edit sends only the diff, '' clears /
+// unbinds, empty name blocks submit, server 4xx keeps the form intact,
+// keyed-remount re-priming (no effect), success re-baselines from the
+// server's response. Pure helpers live in agent-form.ts and are tested from
+// there.
 
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, fireEvent, cleanup, waitFor } from '@testing-library/react'
 import { ToastProvider, ConfirmProvider } from '@non/ui'
-import { AgentDialog, NO_PROJECT, diffAgentForm, emptyForm, parseMaxConcurrent, type FormState } from './AgentDialog'
+import { AgentForm } from './AgentForm'
+import { NO_PROJECT, diffAgentForm, emptyForm, parseMaxConcurrent, type FormState } from './agent-form'
 import { INHERIT_MODEL } from './model-options'
 import type { Agent, Project, Runtime, RuntimeModel } from '../../../../shared/protocol'
 import { realtimeStore } from '../../store/realtime'
 
-const { createAgentMock, updateAgentMock, toastError } = vi.hoisted(() => ({
+const { createAgentMock, updateAgentMock, toastError, toastSuccess } = vi.hoisted(() => ({
   createAgentMock: vi.fn(),
   updateAgentMock: vi.fn(),
   toastError: vi.fn(),
+  toastSuccess: vi.fn(),
 }))
 
 vi.mock('../../api/client', () => ({
@@ -37,7 +42,7 @@ vi.mock('@non/ui', async (importOriginal) => {
     ...actual,
     useToast: () => ({
       error: toastError,
-      success: (): void => {},
+      success: toastSuccess,
       info: (): void => {},
       warning: (): void => {},
     }),
@@ -114,21 +119,25 @@ function project(id: string, name: string): Project {
   }
 }
 
-function renderDialog(agent: Agent | null, runtimes: Runtime[] = [runtimeOnline, runtimeOffline]) {
-  const onOpenChange = vi.fn()
+/** The page mounts AgentForm keyed by agent id (edit) / "new" (create); a
+ *  switch remounts and useState re-primes — there is no open/effect to spy
+ *  on, so success is observed through onSaved instead of dialog closing. */
+function renderForm(agent: Agent | null, runtimes: Runtime[] = [runtimeOnline, runtimeOffline]) {
+  const onSaved = vi.fn()
   render(
     <ToastProvider>
       <ConfirmProvider>
-        <AgentDialog
-          open={true}
-          onOpenChange={onOpenChange}
+        <AgentForm
+          mode={agent === null ? 'create' : 'edit'}
           agent={agent}
           runtimes={runtimes}
+          onSaved={onSaved}
+          onCancel={() => {}}
         />
       </ConfirmProvider>
     </ToastProvider>,
   )
-  return { onOpenChange }
+  return { onSaved }
 }
 
 /** The model field is a searchable Select: the trigger is role=combobox, the
@@ -147,7 +156,12 @@ beforeEach(() => {
   createAgentMock.mockReset()
   updateAgentMock.mockReset()
   toastError.mockReset()
-  createAgentMock.mockResolvedValue({ id: 'ag-new' })
+  toastSuccess.mockReset()
+  // 成功响应必须是完整 Agent（保存成功后 formFromAgent(response) 以它为新
+  // 基线）；create 的 name 跟随请求输入，模拟服务端回显。
+  createAgentMock.mockImplementation((input: { name?: string }) =>
+    Promise.resolve({ ...loaded, id: 'ag-new', name: input.name ?? 'created' }),
+  )
   updateAgentMock.mockResolvedValue(loaded)
   realtimeStore.reset()
   realtimeStore.setCurrentWorkspace(WID)
@@ -158,7 +172,7 @@ afterEach(() => {
   realtimeStore.reset()
 })
 
-describe('AgentDialog form helpers', () => {
+describe('AgentForm helpers (agent-form.ts)', () => {
   it('parseMaxConcurrent accepts positive integers only', () => {
     expect(parseMaxConcurrent('1')).toBe(1)
     expect(parseMaxConcurrent(' 3 ')).toBe(3)
@@ -193,21 +207,21 @@ describe('AgentDialog form helpers', () => {
   })
 })
 
-describe('AgentDialog create', () => {
+describe('AgentForm create', () => {
   it('is disabled while the name is empty', () => {
-    renderDialog(null)
+    renderForm(null)
     expect(screen.getByRole('button', { name: '创建' })).toBeDisabled()
   })
 
   it('is disabled when max_concurrent is not a positive integer', () => {
-    renderDialog(null)
+    renderForm(null)
     fireEvent.change(screen.getByLabelText(/^名称/), { target: { value: 'bot' } })
     fireEvent.change(screen.getByLabelText('并发上限'), { target: { value: '0' } })
     expect(screen.getByRole('button', { name: '创建' })).toBeDisabled()
   })
 
   it('posts the form with empty optional fields as empty strings', async () => {
-    const { onOpenChange } = renderDialog(null)
+    const { onSaved } = renderForm(null)
     fireEvent.change(screen.getByLabelText(/^名称/), { target: { value: '  bot  ' } })
     fireEvent.change(screen.getByLabelText(/指令/), { target: { value: 'be brief' } })
     fireEvent.change(screen.getByLabelText('并发上限'), { target: { value: '2' } })
@@ -229,11 +243,12 @@ describe('AgentDialog create', () => {
       // 未选择项目 → 不绑定，create 请求体带空串（服务端存 NULL）。
       project_id: '',
     })
-    await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false))
+    await waitFor(() => expect(onSaved).toHaveBeenCalledWith(expect.objectContaining({ id: 'ag-new', name: 'bot' })))
+    expect(toastSuccess).toHaveBeenCalledWith('agent 已创建')
   })
 
   it('sends parsed skills and wire-shaped MCP servers, with the gate', async () => {
-    renderDialog(null)
+    renderForm(null)
     fireEvent.change(screen.getByLabelText(/^名称/), { target: { value: 'bot' } })
     fireEvent.change(screen.getByLabelText(/^Skills/), {
       target: { value: '/skills/a\n\n  /skills/b/SKILL.md  \n' },
@@ -264,7 +279,7 @@ describe('AgentDialog create', () => {
   })
 
   it('create: flipping the inherit switch sends mcp_inherit_pi: true', async () => {
-    renderDialog(null)
+    renderForm(null)
     fireEvent.change(screen.getByLabelText(/^名称/), { target: { value: 'bot' } })
     fireEvent.click(screen.getByRole('switch', { name: '继承 Pi MCP' }))
     fireEvent.click(screen.getByRole('button', { name: '创建' }))
@@ -274,14 +289,14 @@ describe('AgentDialog create', () => {
     )
   })
 
-  it('renders the 继承 Pi 扩展 switch in the dialog', () => {
-    renderDialog(null)
+  it('renders the 继承 Pi 扩展 switch in the form', () => {
+    renderForm(null)
     expect(screen.getByRole('switch', { name: '继承 Pi 扩展' })).toBeTruthy()
     expect(screen.getByText(/请只对可信 agent 开启/)).toBeTruthy()
   })
 
   it('create: flipping the extensions switch sends extensions_inherit_pi: true', async () => {
-    renderDialog(null)
+    renderForm(null)
     fireEvent.change(screen.getByLabelText(/^名称/), { target: { value: 'bot' } })
     fireEvent.click(screen.getByRole('switch', { name: '继承 Pi 扩展' }))
     fireEvent.click(screen.getByRole('button', { name: '创建' }))
@@ -292,31 +307,31 @@ describe('AgentDialog create', () => {
   })
 
   it('edit: flipping the extensions switch sends a diff-only patch with just that field', async () => {
-    renderDialog(loaded)
+    renderForm(loaded)
     fireEvent.click(screen.getByRole('switch', { name: '继承 Pi 扩展' }))
     fireEvent.click(screen.getByRole('button', { name: '保存' }))
     await waitFor(() => expect(updateAgentMock).toHaveBeenCalledWith('ag-1', { extensions_inherit_pi: true }))
   })
 
   it('edit: toggling off from a loaded true sends extensions_inherit_pi: false', async () => {
-    renderDialog({ ...loaded, extensions_inherit_pi: true })
+    renderForm({ ...loaded, extensions_inherit_pi: true })
     fireEvent.click(screen.getByRole('switch', { name: '继承 Pi 扩展' }))
     fireEvent.click(screen.getByRole('button', { name: '保存' }))
     await waitFor(() => expect(updateAgentMock).toHaveBeenCalledWith('ag-1', { extensions_inherit_pi: false }))
   })
 
   it('renders the follow-up suggestions switch, off by default', () => {
-    renderDialog(null)
+    renderForm(null)
     expect(screen.getByRole('switch', { name: '后续提问建议' })).not.toBeChecked()
   })
 
   it('edit: the follow-up suggestions switch reflects the loaded agent flag', () => {
-    renderDialog({ ...loaded, followup_suggestions: true })
+    renderForm({ ...loaded, followup_suggestions: true })
     expect(screen.getByRole('switch', { name: '后续提问建议' })).toBeChecked()
   })
 
   it('create: flipping the follow-up suggestions switch sends followup_suggestions: true', async () => {
-    renderDialog(null)
+    renderForm(null)
     fireEvent.change(screen.getByLabelText(/^名称/), { target: { value: 'bot' } })
     fireEvent.click(screen.getByRole('switch', { name: '后续提问建议' }))
     fireEvent.click(screen.getByRole('button', { name: '创建' }))
@@ -327,21 +342,21 @@ describe('AgentDialog create', () => {
   })
 
   it('edit: flipping the follow-up suggestions switch sends a diff-only patch with just that field', async () => {
-    renderDialog(loaded)
+    renderForm(loaded)
     fireEvent.click(screen.getByRole('switch', { name: '后续提问建议' }))
     fireEvent.click(screen.getByRole('button', { name: '保存' }))
     await waitFor(() => expect(updateAgentMock).toHaveBeenCalledWith('ag-1', { followup_suggestions: true }))
   })
 
   it('edit: toggling off from a loaded true sends followup_suggestions: false', async () => {
-    renderDialog({ ...loaded, followup_suggestions: true })
+    renderForm({ ...loaded, followup_suggestions: true })
     fireEvent.click(screen.getByRole('switch', { name: '后续提问建议' }))
     fireEvent.click(screen.getByRole('button', { name: '保存' }))
     await waitFor(() => expect(updateAgentMock).toHaveBeenCalledWith('ag-1', { followup_suggestions: false }))
   })
 
   it('edit: an untouched follow-up suggestions switch is not in the PATCH body', async () => {
-    renderDialog({ ...loaded, followup_suggestions: true })
+    renderForm({ ...loaded, followup_suggestions: true })
     fireEvent.change(screen.getByLabelText(/^名称/), { target: { value: 'renamed' } })
     fireEvent.click(screen.getByRole('button', { name: '保存' }))
     // Only the changed field is sent; the untouched switch (loaded true) is absent.
@@ -349,14 +364,14 @@ describe('AgentDialog create', () => {
   })
 
   it('edit: flipping the inherit switch sends a diff-only patch', async () => {
-    renderDialog(loaded)
+    renderForm(loaded)
     fireEvent.click(screen.getByRole('switch', { name: '继承 Pi MCP' }))
     fireEvent.click(screen.getByRole('button', { name: '保存' }))
     await waitFor(() => expect(updateAgentMock).toHaveBeenCalledWith('ag-1', { mcp_inherit_pi: true }))
   })
 
   it('blocks submit on a relative skill path and an MCP row without a command', async () => {
-    renderDialog(null)
+    renderForm(null)
     fireEvent.change(screen.getByLabelText(/^名称/), { target: { value: 'bot' } })
     fireEvent.change(screen.getByLabelText(/^Skills/), { target: { value: 'skills/a' } })
     expect(screen.getByRole('button', { name: '创建' })).toBeDisabled()
@@ -371,7 +386,7 @@ describe('AgentDialog create', () => {
 
   it('create: picking a project sends project_id with the project id', async () => {
     realtimeStore.upsertProject(project('p-1', 'shop'))
-    renderDialog(null)
+    renderForm(null)
     fireEvent.change(screen.getByLabelText(/^名称/), { target: { value: 'bot' } })
     fireEvent.click(screen.getByRole('combobox', { name: '所属项目' }))
     fireEvent.click(await screen.findByRole('option', { name: 'shop' }))
@@ -381,7 +396,7 @@ describe('AgentDialog create', () => {
   })
 })
 
-describe('AgentDialog edit (capabilities)', () => {
+describe('AgentForm edit (capabilities)', () => {
   it('sends skills / mcp only when the parsed list changed; blank rows and trailing newlines are noise', async () => {
     const agent: Agent = {
       ...loaded,
@@ -389,7 +404,7 @@ describe('AgentDialog edit (capabilities)', () => {
       mcp: [{ name: 'fs', transport: 'stdio', command: 'npx', args: ['-y', 'srv'] }],
       mcp_enabled: false,
     }
-    renderDialog(agent)
+    renderForm(agent)
     // Same skills with a trailing blank line and whitespace: no patch key.
     fireEvent.change(screen.getByLabelText(/^Skills/), { target: { value: '  /skills/a  \n\n' } })
     // Add an empty MCP row: still no change.
@@ -408,7 +423,7 @@ describe('AgentDialog edit (capabilities)', () => {
       mcp: [{ name: 'fs', transport: 'stdio', command: 'npx' }],
       mcp_enabled: true,
     }
-    renderDialog(agent)
+    renderForm(agent)
     fireEvent.click(screen.getByRole('button', { name: '删除服务器 fs' }))
     fireEvent.click(screen.getByRole('switch', { name: '启用 MCP' }))
     fireEvent.click(screen.getByRole('button', { name: '保存' }))
@@ -418,11 +433,11 @@ describe('AgentDialog edit (capabilities)', () => {
   })
 })
 
-describe('AgentDialog edit (project binding)', () => {
+describe('AgentForm edit (project binding)', () => {
   it('edit: rebinding to another project sends project_id with the new id', async () => {
     realtimeStore.upsertProject(project('p-1', 'shop'))
     realtimeStore.upsertProject(project('p-2', 'blog'))
-    renderDialog({ ...loaded, project_id: 'p-1' })
+    renderForm({ ...loaded, project_id: 'p-1' })
     expect(screen.getByRole('combobox', { name: '所属项目' })).toHaveTextContent('shop')
     fireEvent.click(screen.getByRole('combobox', { name: '所属项目' }))
     fireEvent.click(await screen.findByRole('option', { name: 'blog' }))
@@ -432,7 +447,7 @@ describe('AgentDialog edit (project binding)', () => {
 
   it('edit: unbinding via 不绑定 sends project_id: ""', async () => {
     realtimeStore.upsertProject(project('p-1', 'shop'))
-    renderDialog({ ...loaded, project_id: 'p-1' })
+    renderForm({ ...loaded, project_id: 'p-1' })
     fireEvent.click(screen.getByRole('combobox', { name: '所属项目' }))
     fireEvent.click(await screen.findByRole('option', { name: '不绑定（整个工作区可用）' }))
     expect(screen.getByRole('combobox', { name: '所属项目' })).toHaveTextContent('不绑定（整个工作区可用）')
@@ -443,7 +458,7 @@ describe('AgentDialog edit (project binding)', () => {
 
   it('edit: an untouched project select is not in the PATCH body', async () => {
     realtimeStore.upsertProject(project('p-1', 'shop'))
-    renderDialog({ ...loaded, project_id: 'p-1' })
+    renderForm({ ...loaded, project_id: 'p-1' })
     fireEvent.change(screen.getByLabelText(/^名称/), { target: { value: 'renamed' } })
     fireEvent.click(screen.getByRole('button', { name: '保存' }))
     // 只改名称：patch 不含 project_id 键（否则会误解绑）。
@@ -454,13 +469,13 @@ describe('AgentDialog edit (project binding)', () => {
   it('disables the project select for a workspace agent with the hint', () => {
     realtimeStore.upsertProject(project('p-1', 'shop'))
     const nino: Agent = { ...loaded, id: 'ag-nino', name: 'Nino', system_key: 'nino' }
-    renderDialog(nino)
+    renderForm(nino)
     expect(screen.getByRole('combobox', { name: '所属项目' })).toBeDisabled()
     expect(screen.getByText('工作区 agent 不绑定项目')).toBeTruthy()
   })
 
   it('keeps the select enabled for a normal agent and defaults to 不绑定', () => {
-    renderDialog(loaded)
+    renderForm(loaded)
     expect(screen.getByRole('combobox', { name: '所属项目' })).toBeEnabled()
     expect(screen.getByRole('combobox', { name: '所属项目' })).toHaveTextContent('不绑定（整个工作区可用）')
   })
@@ -475,19 +490,19 @@ describe('AgentDialog edit (project binding)', () => {
   })
 })
 
-describe('AgentDialog edit', () => {
+describe('AgentForm edit', () => {
   it('locks the name of a workspace (system_key) agent but allows editing a normal one', () => {
     const nino: Agent = { ...loaded, id: 'ag-nino', name: 'Nino', system_key: 'nino' }
-    renderDialog(nino)
+    renderForm(nino)
     expect(screen.getByLabelText(/^名称/)).toBeDisabled()
     expect(screen.getByText('工作区 agent 不可改名')).toBeTruthy()
     cleanup()
-    renderDialog(loaded)
+    renderForm(loaded)
     expect(screen.getByLabelText(/^名称/)).toBeEnabled()
   })
 
   it('sends only the changed field', async () => {
-    renderDialog(loaded)
+    renderForm(loaded)
     await pickModel('claude-sonnet-4-5 · Claude Sonnet 4.5 · 400K')
     fireEvent.click(screen.getByRole('button', { name: '保存' }))
     await waitFor(() => expect(updateAgentMock).toHaveBeenCalledTimes(1))
@@ -495,7 +510,7 @@ describe('AgentDialog edit', () => {
   })
 
   it('sends "" when the model is set back to "继承 runtime 默认"', async () => {
-    renderDialog(loaded)
+    renderForm(loaded)
     expect(modelCombobox()).toHaveTextContent('gpt-5 · 400K')
     await pickModel('继承 runtime 默认')
     expect(modelCombobox()).toHaveTextContent('继承 runtime 默认')
@@ -503,32 +518,79 @@ describe('AgentDialog edit', () => {
     await waitFor(() => expect(updateAgentMock).toHaveBeenCalledWith('ag-1', { model: '' }))
   })
 
-  it('does nothing when no field changed (save disabled? no: sends an empty patch is avoided by disabling)', async () => {
-    renderDialog(loaded)
-    // Unchanged form: button is enabled (name valid) but a save with an empty
-    // diff would be a no-op request; the dialog treats it as nothing to do.
+  it('an untouched form disables both save and revert and sends no PATCH', async () => {
+    renderForm(loaded)
+    // Untouched: dirty=false → 保存（空 PATCH 是 no-op 请求）与「放弃更改」都禁用。
+    expect(screen.getByRole('button', { name: '保存' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: '放弃更改' })).toBeDisabled()
     fireEvent.click(screen.getByRole('button', { name: '保存' }))
     await new Promise((r) => setTimeout(r, 20))
     expect(updateAgentMock).not.toHaveBeenCalled()
   })
 
-  it('keeps the dialog open and toasts the server message on a 4xx', async () => {
+  it('re-baselines from the server response: after a save, reverting to the response values disables save again', async () => {
+    // 服务端可能规范化字段（这里 max 1 → 2）；成功后基线必须是响应，不是发表单。
+    updateAgentMock.mockResolvedValueOnce({ ...loaded, max_concurrent_tasks: 2 })
+    const { onSaved } = renderForm(loaded)
+    fireEvent.change(screen.getByLabelText('并发上限'), { target: { value: '2' } })
+    expect(screen.getByRole('button', { name: '保存' })).toBeEnabled()
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1))
+    // 成功文案被锁住：编辑「已保存」/ 新建「已创建」。
+    expect(toastSuccess).toHaveBeenCalledWith('agent 已保存')
+    // 基线 = 响应（max 2），表单显示的也是 2 → diff 为空 → 保存 / 放弃禁用。
+    expect(screen.getByRole('button', { name: '保存' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: '放弃更改' })).toBeDisabled()
+    // 改回载入时的旧值 1：与响应基线的 diff 非空 → 保存可用。
+    fireEvent.change(screen.getByLabelText('并发上限'), { target: { value: '1' } })
+    expect(screen.getByRole('button', { name: '保存' })).toBeEnabled()
+  })
+
+  it('放弃更改 restores the loaded values and disables itself', () => {
+    renderForm(loaded)
+    fireEvent.change(screen.getByLabelText(/^名称/), { target: { value: 'renamed' } })
+    fireEvent.change(screen.getByLabelText('并发上限'), { target: { value: '2' } })
+    expect(screen.getByRole('button', { name: '放弃更改' })).toBeEnabled()
+    fireEvent.click(screen.getByRole('button', { name: '放弃更改' }))
+    expect(screen.getByLabelText(/^名称/)).toHaveValue('reviewer')
+    expect(screen.getByLabelText('并发上限')).toHaveValue(1)
+    expect(screen.getByRole('button', { name: '保存' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: '放弃更改' })).toBeDisabled()
+  })
+
+  it('the header title follows form.name live and falls back to （未命名） when blank', () => {
+    renderForm(loaded)
+    expect(screen.getByRole('heading', { name: 'reviewer' })).toBeTruthy()
+    fireEvent.change(screen.getByLabelText(/^名称/), { target: { value: 'renamed' } })
+    expect(screen.getByRole('heading', { name: 'renamed' })).toBeTruthy()
+    fireEvent.change(screen.getByLabelText(/^名称/), { target: { value: '   ' } })
+    expect(screen.getByRole('heading', { name: '（未命名）' })).toBeTruthy()
+    cleanup()
+    renderForm(null)
+    // create 态标题固定为「新建 agent」。
+    expect(screen.getByRole('heading', { name: '新建 agent' })).toBeTruthy()
+  })
+
+  it('keeps the form intact and toasts the server message on a 4xx', async () => {
     updateAgentMock.mockRejectedValueOnce(
       new (class extends Error {
         status = 400
       })('runtime not found'),
     )
-    const { onOpenChange } = renderDialog(loaded)
+    const { onSaved } = renderForm(loaded)
     fireEvent.change(screen.getByLabelText(/^名称/), { target: { value: 'renamed' } })
     fireEvent.click(screen.getByRole('button', { name: '保存' }))
     await waitFor(() => expect(toastError).toHaveBeenCalledWith('runtime not found'))
-    expect(onOpenChange).not.toHaveBeenCalledWith(false)
+    // 表单仍在、值未动、onSaved 未被调用（没有「成功」副作用）。
+    expect(onSaved).not.toHaveBeenCalled()
+    expect(screen.getByLabelText(/^名称/)).toHaveValue('renamed')
+    expect(screen.getByRole('button', { name: '保存' })).toBeEnabled()
   })
 })
 
-describe('AgentDialog model selector', () => {
+describe('AgentForm model selector', () => {
   it('is a searchable combobox listing the bound runtime models, filterable by keyword', async () => {
-    renderDialog(loaded)
+    renderForm(loaded)
     const combobox = modelCombobox()
     expect(combobox).toHaveAttribute('aria-haspopup', 'listbox')
     fireEvent.click(combobox)
@@ -545,7 +607,7 @@ describe('AgentDialog model selector', () => {
   })
 
   it('unbound agent: offers the union of online runtimes with a source suffix', async () => {
-    renderDialog(null, [runtimeOnline, runtimeOffline, runtimeOther])
+    renderForm(null, [runtimeOnline, runtimeOffline, runtimeOther])
     fireEvent.change(screen.getByLabelText(/^名称/), { target: { value: 'bot' } })
     fireEvent.click(modelCombobox())
     await screen.findByRole('option', { name: '继承 runtime 默认' })
@@ -555,7 +617,7 @@ describe('AgentDialog model selector', () => {
   })
 
   it('switching the runtime clears a model the new runtime does not list', async () => {
-    renderDialog(loaded, [runtimeOnline, runtimeOther])
+    renderForm(loaded, [runtimeOnline, runtimeOther])
     expect(modelCombobox()).toHaveTextContent('gpt-5 · 400K')
     fireEvent.click(screen.getByRole('combobox', { name: 'Runtime' }))
     fireEvent.click(await screen.findByRole('option', { name: 'mini' }))
@@ -565,7 +627,7 @@ describe('AgentDialog model selector', () => {
   })
 
   it('switching the runtime keeps a model both runtimes list', async () => {
-    renderDialog(loaded, [runtimeOnline, { ...runtimeOther, models: [rm('gpt-5', 'openai')] }])
+    renderForm(loaded, [runtimeOnline, { ...runtimeOther, models: [rm('gpt-5', 'openai')] }])
     fireEvent.click(screen.getByRole('combobox', { name: 'Runtime' }))
     fireEvent.click(await screen.findByRole('option', { name: 'mini' }))
     expect(modelCombobox()).toHaveTextContent('gpt-5 · 400K')
@@ -574,7 +636,7 @@ describe('AgentDialog model selector', () => {
   })
 
   it('unbinds to "任意在线 runtime" → models of every online runtime, current model kept when listed', async () => {
-    renderDialog(loaded, [runtimeOnline, runtimeOffline])
+    renderForm(loaded, [runtimeOnline, runtimeOffline])
     fireEvent.click(screen.getByRole('combobox', { name: 'Runtime' }))
     fireEvent.click(await screen.findByRole('option', { name: '任意在线 runtime' }))
     // openai/gpt-5 is still offered by the online runtime → kept.
@@ -583,7 +645,7 @@ describe('AgentDialog model selector', () => {
   })
 
   it('an agent model missing from the list is kept verbatim as "（当前值，不在列表中）" and not patched', async () => {
-    renderDialog({ ...loaded, model: 'openai/gpt-4o' })
+    renderForm({ ...loaded, model: 'openai/gpt-4o' })
     expect(modelCombobox()).toHaveTextContent('openai/gpt-4o（当前值，不在列表中）')
     fireEvent.click(modelCombobox())
     const stray = await screen.findByRole('option', { name: 'openai/gpt-4o（当前值，不在列表中）' })
@@ -600,7 +662,7 @@ describe('AgentDialog model selector', () => {
 
   it('disables the model Select and shows the hint when no runtime reports models', () => {
     const bare: Runtime = { ...runtimeOnline, models: [] }
-    renderDialog(null, [bare])
+    renderForm(null, [bare])
     expect(modelCombobox()).toBeDisabled()
     expect(screen.getByText('runtime 未上报模型列表')).toBeTruthy()
     expect(screen.queryByText('provider/id；留空继承 runtime 默认')).toBeNull()
@@ -608,13 +670,13 @@ describe('AgentDialog model selector', () => {
 
   it('disables the Select with no runtimes at all (old server: models absent)', () => {
     const { models: _ignored, ...legacy } = runtimeOnline
-    renderDialog(null, [legacy])
+    renderForm(null, [legacy])
     expect(modelCombobox()).toBeDisabled()
     expect(screen.getByText('runtime 未上报模型列表')).toBeTruthy()
   })
 
   it('keeps the Select enabled when the list is empty but the agent already has a model', async () => {
-    renderDialog({ ...loaded, runtime_id: 'rt-2' }, [runtimeOnline, { ...runtimeOffline, models: [] }])
+    renderForm({ ...loaded, runtime_id: 'rt-2' }, [runtimeOnline, { ...runtimeOffline, models: [] }])
     expect(modelCombobox()).toBeEnabled()
     expect(modelCombobox()).toHaveTextContent('openai/gpt-5（当前值，不在列表中）')
     fireEvent.click(modelCombobox())
@@ -623,7 +685,7 @@ describe('AgentDialog model selector', () => {
   })
 
   it('create: the picked selector lands in the create payload', async () => {
-    renderDialog(null)
+    renderForm(null)
     fireEvent.change(screen.getByLabelText(/^名称/), { target: { value: 'bot' } })
     await pickModel('o3 · o3 (OpenAI) · 200K')
     fireEvent.click(screen.getByRole('button', { name: '创建' }))
@@ -632,7 +694,7 @@ describe('AgentDialog model selector', () => {
   })
 
   it('sentinel round trip: INHERIT_MODEL is never sent as a selector', async () => {
-    renderDialog({ ...loaded, model: '' })
+    renderForm({ ...loaded, model: '' })
     expect(modelCombobox()).toHaveTextContent('继承 runtime 默认')
     expect(INHERIT_MODEL).not.toBe('')
   })

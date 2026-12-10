@@ -1,4 +1,5 @@
-// Projects page (R8): single-column table like the Agents page — name, root
+// Projects page (R8): the one remaining single-column table page (the Agents
+// page became master-detail in 12-09-agents-master-detail) — name, root
 // path, default agent, context-file count, updated time; create / edit via
 // ProjectDialog, delete with confirm (409 while tasks are active is toasted
 // verbatim). Data comes from the realtime store (global ui:project frames,

@@ -1,200 +1,237 @@
-// Agent settings page (single column in the shell canvas): PanelHeader with
-// the create action, one-line description, scrollable table. Data comes from
-// the realtime store (fed by ui:snapshot and ui:agent frames), so a create /
-// update done here shows up without a refetch.
+// Agents page (master-detail since 12-09-agents-master-detail): the shell's
+// SidebarPanel holds the agent list on the left, the right column IS the
+// editable AgentForm of the selected agent — no dialog, no table. Data comes
+// from the realtime store (ui:snapshot / ui:agent / ui:agent_deleted), so a
+// create / update done here shows up without a refetch.
+//
+// 选择落点：selectedAgentId 存在 realtime store（独立 revision key，选行不
+// 会重算 agents 列表）；页面对它做「有效选中」派生——store 里的 id 仍在排
+// 序后的列表里就用它，否则回落第一行（派生，不写回 store，否则删除 / 过滤
+// 会悄悄移动用户的选择）。applySnapshot（重连对账）不清选择，删除由
+// removeAgent 清掉。「正在新建」是页面局部 state（creating），新建态下列表
+// 不高亮任何行；创建成功后先把服务端响应 upsertAgent 进 store 再 selectAgent
+// （帧未到时列表里已有该行，不会闪回首行——与 WorkspaceSwitcher 的 create →
+// upsert locally 同一先例）。删除流程留在页面：confirm → deleteAgent → toast，
+// 409 原文透出；行由 ui:agent_deleted 帧移除，不是本地写。
 
 import { useMemo, useState } from 'react'
-import {
-  Badge,
-  EmptyState,
-  IconPlus,
-  IconButton,
-  StatusDot,
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  IconX,
-  TableRow,
-  useConfirm,
-  useToast,
-} from '@non/ui'
+import type { Agent, Project, Runtime } from '../../../../shared/protocol'
+import { Badge, Button, EmptyState, IconPlus, IconButton, StatusDot, useConfirm, useToast } from '@non/ui'
+import { SidebarCollapsedBar, SidebarPanel } from '../../components/shell/SidebarPanel'
+import { useSidebarState } from '../../components/shell/useSidebarState'
 import { ApiError, getApi } from '../../api/client'
-import { useAgents, useCurrentProjects, useRuntimes } from '../../store/hooks'
-import type { Agent, Project } from '../../../../shared/protocol'
-import { formatRelativeTime } from '../tasks/relative-time'
-import { PanelHeader } from '../../components/shell/PanelHeader'
-import { AgentDialog } from './AgentDialog'
+import { useAgents, useCurrentProjects, useRuntimes, useSelectedAgentId } from '../../store/hooks'
+import { realtimeStore } from '../../store/realtime'
+import { AgentForm } from './AgentForm'
 import { runtimeLabel } from './model-options'
+import { agentRowTitle, projectLabel, projectNameOrNull, runtimeDot, sortAgents } from './agent-list'
+
+function AgentRow({
+  agent,
+  projectById,
+  runtime,
+  selected,
+  onSelect,
+}: {
+  agent: Agent
+  projectById: ReadonlyMap<string, Project>
+  runtime: Runtime | undefined
+  selected: boolean
+  onSelect: (id: string) => void
+}) {
+  const offline = runtime !== undefined && runtime.status !== 'online'
+  // 第二行与 title 的项目文案同源（projectNameOrNull）；title 对 null 渲染
+  // 「工作区级」，行内由 projectLabel 给出同一文案。
+  const projectName = projectNameOrNull(agent, projectById)
+  return (
+    <button
+      type="button"
+      aria-current={selected ? 'true' : undefined}
+      data-agent-selected={selected || undefined}
+      className={
+        '-my-1 flex w-full flex-col items-stretch gap-0.5 rounded-md px-2 py-1.5 text-left text-xs text-fg-muted hover:bg-surface-hover hover:text-fg' +
+        (selected ? ' bg-accent-soft text-accent' : '')
+      }
+      title={agentRowTitle(agent, projectName, runtime)}
+      onClick={() => onSelect(agent.id)}
+    >
+      <span className="flex min-w-0 items-center gap-1.5">
+        {/* 名称不写 text-fg：选中态的 text-accent 从行上继承；未选中时
+            行默认 text-fg-muted / hover:text-fg 已给出层级。 */}
+        <span className="min-w-0 flex-1 truncate text-sm font-medium">{agent.name}</span>
+        {agent.system_key && <Badge variant="accent">工作区</Badge>}
+      </span>
+      <span className="flex min-w-0 items-center gap-1.5">
+        <span className="min-w-0 flex-1 truncate">
+          {projectLabel(agent, projectById)} · {agent.model ?? '继承 runtime'}
+        </span>
+        {/* 离线的文字标注只进 title（窄栏放不下）；状态语义由 sr-only
+            label 承载。 */}
+        <StatusDot
+          state={runtimeDot(runtime)}
+          label={
+            runtime !== undefined
+              ? `${runtimeLabel(runtime)}${offline ? '（离线）' : ''}`
+              : '任意在线 runtime'
+          }
+        />
+      </span>
+    </button>
+  )
+}
+
+/** 左侧列表：一个 agent 一个 AgentRow；空态文案与右侧一致（带新建按钮
+ *  的空态在右侧——窄栏放按钮会挤）。 */
+function AgentList({
+  agents,
+  selectedId,
+  projectById,
+  runtimeById,
+  onSelect,
+}: {
+  agents: Agent[]
+  selectedId: string | null
+  projectById: Map<string, Project>
+  runtimeById: Map<string, Runtime>
+  onSelect: (id: string) => void
+}) {
+  if (agents.length === 0) {
+    // 窄栏不放按钮（会挤）；带「新建 agent」按钮的空态在右侧。
+    return <EmptyState title="还没有 agent" />
+  }
+  return (
+    <ul className="divide-y divide-border pb-2 pt-2" aria-label="agent 列表">
+      {agents.map((agent) => {
+        const runtime = agent.runtime_id ? runtimeById.get(agent.runtime_id) : undefined
+        return (
+          <li key={agent.id}>
+            <AgentRow
+              agent={agent}
+              projectById={projectById}
+              runtime={runtime}
+              selected={agent.id === selectedId}
+              onSelect={onSelect}
+            />
+          </li>
+        )
+      })}
+    </ul>
+  )
+}
 
 export function AgentsPage() {
   const agents = useAgents()
   const runtimes = useRuntimes()
   const projects = useCurrentProjects()
+  const storeSelectedId = useSelectedAgentId()
   const toast = useToast()
   const { confirm } = useConfirm()
-  const [dialogOpen, setDialogOpen] = useState(false)
-  const [editing, setEditing] = useState<Agent | null>(null)
+  const [creating, setCreating] = useState(false)
 
-  const runtimeById = useMemo(() => new Map(runtimes.map((rt) => [rt.id, rt])), [runtimes])
-  // 项目名查表：agent.project_id 只存 id，表格显示项目名；已删除的项目
-  // （理论上 ui:agent 重播会先清掉绑定）退化显示 —。
+  const sidebar = useSidebarState('nontica.sidebar.agents')
+
+  const sorted = useMemo(() => sortAgents(agents), [agents])
   const projectById = useMemo(() => {
     const map = new Map<string, Project>()
     for (const p of projects) map.set(p.id, p)
     return map
   }, [projects])
-  // Workspace agents (server-owned, system_key set) always come first; the
-  // rest stay alphabetical. Mirrors the server's ORDER BY, but the list is
-  // sorted locally because the store keeps insertion order.
-  const sorted = useMemo(
-    () =>
-      [...agents].sort(
-        (a, b) => (b.system_key ? 1 : 0) - (a.system_key ? 1 : 0) || a.name.localeCompare(b.name),
-      ),
-    [agents],
-  )
+  const runtimeById = useMemo(() => new Map(runtimes.map((rt) => [rt.id, rt])), [runtimes])
 
-  const openCreate = (): void => {
-    setEditing(null)
-    setDialogOpen(true)
-  }
-  const openEdit = (agent: Agent): void => {
-    setEditing(agent)
-    setDialogOpen(true)
+  // 有效选中：store 的 id 仍在列表 → 用它；否则回落到排序后的第一行。
+  //   派生，不写回 store（否则删除 / 过滤会悄悄移动用户的选择——同
+  //   IssuesPage 的规则）。
+  const selected = useMemo(() => {
+    const found = storeSelectedId !== null ? sorted.find((a) => a.id === storeSelectedId) : undefined
+    return found ?? sorted[0] ?? null
+  }, [sorted, storeSelectedId])
+
+  const startCreate = (): void => {
+    setCreating(true)
   }
 
-  // No --force equivalent: an agent with active tasks cannot be deleted
-  // (its queued tasks would never be claimed), so the server's 409 is the
-  // contract and the message is shown verbatim. The row disappears via the
-  // ui:agent_deleted frame, not a local write.
-  const remove = (agent: Agent): void => {
-    void confirm({
+  // create 与 edit 共用：选中到刚保存的那一行。create 必须先 upsertAgent——
+  // ui:agent 帧未到的窗口期里 sorted 还没有这行，先 select 会闪回第一行。
+  const handleSaved = (agent: Agent): void => {
+    setCreating(false)
+    realtimeStore.upsertAgent(agent)
+    realtimeStore.selectAgent(agent.id)
+  }
+
+  const selectRow = (id: string): void => {
+    setCreating(false)
+    realtimeStore.selectAgent(id)
+  }
+
+  // 删除流程归页面（表单头部只是按钮）：确认弹窗文案与 409 原文处理不变。
+  // 返回请求的 Promise，表单用它维持删除按钮的禁用态（局部于该表单，
+  // 切行重挂载后不影响别的行）。取消确认时 Promise 立即落定。行由
+  // ui:agent_deleted 帧移除（removeAgent 顺带清选中），不是本地写。
+  const remove = (agent: Agent): Promise<void> => {
+    return confirm({
       title: `删除 agent「${agent.name}」？`,
       description: '删除后历史任务仍保留；该 agent 不能再领取新任务。',
       confirmText: '删除',
       danger: true,
     }).then((ok) => {
       if (!ok) return
-      getApi()
+      return getApi()
         .deleteAgent(agent.id)
         .then(() => toast.success('agent 已删除'))
         .catch((err: unknown) => {
+          // 无 --force 等价物：有活跃任务的 agent 删不掉（排队任务无人领取），
+          // 服务端 409 就是契约，原文透出。
           toast.error(err instanceof ApiError ? err.message : err instanceof Error ? err.message : '删除失败')
         })
     })
   }
 
+  const newAgentAction = (
+    <IconButton aria-label="新建 agent" variant="active" size="md" onClick={startCreate}>
+      <IconPlus />
+    </IconButton>
+  )
+
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
-      <PanelHeader
-        title="Agents"
-        actions={
-          <IconButton aria-label="新建 agent" variant="active" size="md" onClick={openCreate}>
-            <IconPlus />
-          </IconButton>
-        }
-      />
-      <p className="shrink-0 px-4 pt-3 text-xs text-fg-muted">
-        每个任务由一个 agent 执行；这里配置它的指令、默认模型、thinking 与运行它的 runtime。
-        未指定 agent 的任务会交给工作区 agent。
-      </p>
-
-      {sorted.length === 0 ? (
-        <div className="flex min-h-0 flex-1 items-center justify-center">
-          <EmptyState title="还没有 agent" description="新建一个 agent 后，任务创建时就可以选择它" />
-        </div>
-      ) : (
-        <div className="min-h-0 flex-1 overflow-auto px-2 pb-2">
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>名称</TableHead>
-                <TableHead>项目</TableHead>
-                <TableHead>模型</TableHead>
-                <TableHead>Thinking</TableHead>
-                <TableHead>Runtime</TableHead>
-                <TableHead className="text-right">并发</TableHead>
-                <TableHead>更新时间</TableHead>
-                <TableHead className="w-10" aria-label="操作" />
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {sorted.map((agent) => {
-                const runtime = agent.runtime_id ? runtimeById.get(agent.runtime_id) : undefined
-                return (
-                  <TableRow
-                    key={agent.id}
-                    className="cursor-pointer"
-                    data-agent-id={agent.id}
-                    onClick={() => openEdit(agent)}
-                  >
-                    <TableCell>
-                      <span className="flex items-center gap-2">
-                        <span className="font-medium">{agent.name}</span>
-                        {agent.system_key && <Badge variant="accent">工作区</Badge>}
-                        {agent.skills?.length ? <Badge variant="neutral">skills {agent.skills.length}</Badge> : null}
-                        {agent.mcp?.length ? (
-                          <Badge variant={agent.mcp_enabled ? 'success' : 'warning'}>
-                            MCP {agent.mcp.length}{agent.mcp_enabled ? '' : '（未启用）'}
-                          </Badge>
-                        ) : null}
-                        {agent.mcp_inherit_pi && <Badge variant="success">继承 Pi MCP</Badge>}
-                        {agent.extensions_inherit_pi && <Badge variant="success">继承 Pi 扩展</Badge>}
-                        {agent.followup_suggestions && <Badge variant="success">后续提问建议</Badge>}
-                      </span>
-                    </TableCell>
-                    <TableCell className="text-fg-muted">
-                      {/* 未绑定显示 —（普通的工作区级 agent），不加徽章：
-                          「工作区」徽章专指服务端拥有的 Nino。 */}
-                      {agent.project_id ? (projectById.get(agent.project_id)?.name ?? '—') : '—'}
-                    </TableCell>
-                    <TableCell className="text-fg-muted">{agent.model ?? '继承 runtime'}</TableCell>
-                    <TableCell className="text-fg-muted">{agent.thinking_level ?? '继承 runtime'}</TableCell>
-                    <TableCell>
-                      {runtime ? (
-                        <span className="flex items-center gap-1.5">
-                          <StatusDot
-                            state={runtime.status === 'online' ? 'on' : 'off'}
-                            label={runtime.status}
-                          />
-                          {runtimeLabel(runtime)}
-                          {runtime.status !== 'online' && <span className="text-fg-muted">（离线）</span>}
-                        </span>
-                      ) : (
-                        <span className="text-fg-muted">任意在线 runtime</span>
-                      )}
-                    </TableCell>
-                    <TableCell className="text-right tabular-nums">{agent.max_concurrent_tasks}</TableCell>
-                    <TableCell className="text-fg-muted">
-                      {formatRelativeTime(agent.updated_at ?? agent.created_at)}
-                    </TableCell>
-                    <TableCell>
-                      {!agent.system_key && (
-                        <IconButton
-                          variant="danger"
-                          size="sm"
-                          aria-label={`删除 agent ${agent.name}`}
-                          tooltip="删除"
-                          onClick={(e) => {
-                            e.stopPropagation()
-                            remove(agent)
-                          }}
-                        >
-                          <IconX size={14} />
-                        </IconButton>
-                      )}
-                    </TableCell>
-                  </TableRow>
-                )
-              })}
-            </TableBody>
-          </Table>
-        </div>
-      )}
-
-      <AgentDialog open={dialogOpen} onOpenChange={setDialogOpen} agent={editing} runtimes={runtimes} />
-    </div>
+    <>
+      <SidebarPanel state={sidebar} title="Agents" actions={newAgentAction}>
+        <AgentList
+          agents={sorted}
+          // 新建态：列表不高亮任何行，与右侧「新建 agent」互相印证。
+          selectedId={creating ? null : selected?.id ?? null}
+          projectById={projectById}
+          runtimeById={runtimeById}
+          onSelect={selectRow}
+        />
+      </SidebarPanel>
+      <div className="relative flex min-w-0 flex-1 flex-col overflow-hidden">
+        {sidebar.hidden && <SidebarCollapsedBar state={sidebar} title="Agents" actions={newAgentAction} />}
+        {creating ? (
+          <AgentForm key="new" mode="create" agent={null} runtimes={runtimes} onSaved={handleSaved} onCancel={() => setCreating(false)} />
+        ) : selected !== null ? (
+          <AgentForm
+            key={selected.id}
+            mode="edit"
+            agent={selected}
+            runtimes={runtimes}
+            onSaved={handleSaved}
+            onDelete={remove}
+          />
+        ) : (
+          <div className="flex min-h-0 flex-1 items-center justify-center">
+            <EmptyState
+              title="还没有 agent"
+              description="新建一个 agent 后，任务创建时就可以选择它"
+              action={
+                <Button variant="primary" size="sm" onClick={startCreate}>
+                  <IconPlus size={14} />
+                  新建 agent
+                </Button>
+              }
+            />
+          </div>
+        )}
+      </div>
+    </>
   )
 }

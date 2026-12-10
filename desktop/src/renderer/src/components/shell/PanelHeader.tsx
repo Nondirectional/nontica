@@ -1,5 +1,5 @@
 // Panel header row (design D5): fold toggle + title + actions slot.
-// Used by SidebarPanel, the collapsed bar and the single-column Agents page so
+// Used by SidebarPanel, the collapsed bar and the single-column Projects page so
 // every top row in the canvas shares one height and alignment.
 
 import type { ReactNode } from 'react'

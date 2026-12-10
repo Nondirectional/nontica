@@ -1,5 +1,5 @@
 // Agent-level capabilities: extra pi skills and MCP servers. Kept separate
-// from AgentDialog so the dialog stays about the identity fields.
+// from AgentForm so the form stays about the identity fields.
 //
 // Form model: skills are a textarea (one absolute path per line) because
 // that is how they are authored and read; MCP servers are structured rows

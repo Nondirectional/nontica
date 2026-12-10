@@ -41,6 +41,10 @@ export function useAgents(): Agent[] {
   return useSyncExternalStore(realtimeStore.subscribe, realtimeStore.getAgents)
 }
 
+export function useSelectedAgentId(): string | null {
+  return useSyncExternalStore(realtimeStore.subscribe, realtimeStore.getSelectedAgentId)
+}
+
 export function useIssues(): Issue[] {
   return useSyncExternalStore(realtimeStore.subscribe, realtimeStore.getIssues)
 }

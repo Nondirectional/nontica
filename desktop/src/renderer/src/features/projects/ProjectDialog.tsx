@@ -2,7 +2,7 @@
 // the fields that differ from the loaded project — the server's PATCH
 // semantics are pointer-based (absent = unchanged, '' = clear the default
 // agent, a present context_files key = replace the list). Same discipline as
-// AgentDialog; context files reuse the task dialog's attachment hook.
+// AgentForm (the agent settings form); context files reuse the task dialog's attachment hook.
 //
 // The picker starts empty on edit (the API echoes {path, size}, not content,
 // so saved files cannot be re-sent). Therefore `context_files` is sent **only

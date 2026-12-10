@@ -178,6 +178,11 @@ interface StoreShape {
   wsEverOpened: boolean
   /** Selected issue in the Issues view. */
   selectedIssueId: string | null
+  /** Selected agent in the Agents view（master-detail 左侧列表）。
+   *  applySnapshot（重连对账）不清它——与 issue / conversation 的选择一致，
+   *  重连不该把用户踢回第一行；行被删时由 removeAgent 清掉，其余情况由
+   *  页面派生回落兜底。 */
+  selectedAgentId: string | null
   /** Conversations of the current workspace (ui:conversation upserts + REST
    * loads); not part of ui:snapshot, so a workspace switch clears them. */
   conversations: Map<string, Conversation>
@@ -214,6 +219,7 @@ const initialState: StoreShape = {
   wsState: 'connecting',
   wsEverOpened: false,
   selectedIssueId: null,
+  selectedAgentId: null,
   conversations: new Map(),
   commentsByIssue: new Map(),
   selectedConversationId: null,
@@ -245,6 +251,7 @@ export class RealtimeStore {
     followup: 0,
     runtimes: 0,
     agents: 0,
+    agentSelection: 0,
     issues: 0,
     conversations: 0,
     comments: 0,
@@ -484,6 +491,7 @@ export class RealtimeStore {
       conversations: new Map(),
       commentsByIssue: new Map(),
       selectedIssueId: null,
+      selectedAgentId: null,
       selectedConversationId: null,
       issueDetailClosed: false,
     }
@@ -542,6 +550,20 @@ export class RealtimeStore {
     if (this.state.selectedIssueId === issueId && this.state.issueDetailClosed === issueDetailClosed) return
     this.state = { ...this.state, selectedIssueId: issueId, issueDetailClosed }
     this.bump('issues')
+  }
+
+  /** Agents 视图的当前选中（直读 state，不走选择器缓存，同
+   *  getSelectedIssueId——useSyncExternalStore 在快照不变时不会重渲染）。 */
+  getSelectedAgentId = (): string | null => this.state.selectedAgentId
+
+  /** 选中一个 agent 行（新建态由页面派生「不高亮」，不写 null 进来也安全）。
+   *  故意 bump 独立的 agentSelection revision 而不是 'agents'：bump 只递增
+   *  指定 key，agents 列表的缓存键不受影响——选行不会让所有 useAgents()
+   *  消费者重算（selectIssue bump 'issues' 的重算是既有行为，这里避开）。 */
+  selectAgent(agentId: string | null): void {
+    if (this.state.selectedAgentId === agentId) return
+    this.state = { ...this.state, selectedAgentId: agentId }
+    this.bump('agentSelection')
   }
 
   getIssueDetailClosed = (): boolean => this.state.issueDetailClosed
@@ -711,13 +733,17 @@ export class RealtimeStore {
     this.bump('comments')
   }
 
-  /** ui:agent_deleted: the server refused nothing and the row is gone. */
+  /** ui:agent_deleted: the server refused nothing and the row is gone.
+   *  A selection pointing at the removed row is cleared (same rule as
+   *  removeIssue) so the page's fallback picks the first row again. */
   removeAgent(id: string): void {
     if (!this.state.agents.has(id)) return
     const agents = new Map(this.state.agents)
     agents.delete(id)
-    this.state = { ...this.state, agents }
-    this.bump('agents')
+    const selectedAgentId = this.state.selectedAgentId === id ? null : this.state.selectedAgentId
+    this.state = { ...this.state, agents, selectedAgentId }
+    // 一次通知同时盖住列表与选择两个 revision。
+    this.bump('agents', 'agentSelection')
   }
 
   /** ui:workspace (global frame): insert / replace one workspace row. The
@@ -901,6 +927,7 @@ export class RealtimeStore {
       followup: 0,
       runtimes: 0,
       agents: 0,
+      agentSelection: 0,
       issues: 0,
       conversations: 0,
       comments: 0,

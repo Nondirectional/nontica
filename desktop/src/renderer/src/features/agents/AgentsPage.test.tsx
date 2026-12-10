@@ -1,5 +1,8 @@
-// AgentsPage tests: table rows (default badge, inherit placeholders, runtime
-// binding / unbound text), empty state, row click opens the editor.
+// AgentsPage tests (master-detail): list row shape (two lines, workspace
+// badge, project label, runtime dot), ordering, selection / creating states,
+// empty states, create → auto-select, edit save (diff, success toast, 409
+// verbatim), revert, delete confirm + 409, ui:agent_deleted fallback, folded
+// sidebar bar.
 
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, fireEvent, cleanup, within, waitFor, act } from '@testing-library/react'
@@ -9,9 +12,12 @@ import { ApiError } from '../../api/client'
 import { realtimeStore } from '../../store/realtime'
 import type { Agent, Project, Runtime } from '../../../../shared/protocol'
 
-const { deleteAgentMock, toastError, confirmMock } = vi.hoisted(() => ({
+const { createAgentMock, updateAgentMock, deleteAgentMock, toastError, toastSuccess, confirmMock } = vi.hoisted(() => ({
+  createAgentMock: vi.fn(),
+  updateAgentMock: vi.fn(),
   deleteAgentMock: vi.fn(),
   toastError: vi.fn(),
+  toastSuccess: vi.fn(),
   confirmMock: vi.fn(),
 }))
 
@@ -26,8 +32,8 @@ vi.mock('../../api/client', () => ({
     }
   },
   getApi: () => ({
-    createAgent: vi.fn(),
-    updateAgent: vi.fn(),
+    createAgent: (input: unknown) => createAgentMock(input),
+    updateAgent: (id: string, patch: unknown) => updateAgentMock(id, patch),
     deleteAgent: (id: string) => deleteAgentMock(id),
   }),
 }))
@@ -36,7 +42,12 @@ vi.mock('@non/ui', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@non/ui')>()
   return {
     ...actual,
-    useToast: () => ({ error: toastError, success: (): void => {}, info: (): void => {}, warning: (): void => {} }),
+    useToast: () => ({
+      error: toastError,
+      success: toastSuccess,
+      info: (): void => {},
+      warning: (): void => {},
+    }),
     useConfirm: () => ({ confirm: confirmMock }),
   }
 })
@@ -61,7 +72,7 @@ function agent(over: Partial<Agent> = {}): Agent {
   }
 }
 
-function rt(): Runtime {
+function rt(over: Partial<Runtime> = {}): Runtime {
   return {
     id: 'rt-1',
     daemon_id: 'd-1',
@@ -70,6 +81,7 @@ function rt(): Runtime {
     status: 'online',
     max_concurrent_tasks: 2,
     created_at: '2026-11-28T00:00:00Z',
+    ...over,
   }
 }
 
@@ -86,6 +98,10 @@ function project(id: string, name: string): Project {
   }
 }
 
+/** A full Agent row (create / update success responses need the whole shape:
+ *  the page upserts the response into the store immediately). */
+const savedAgent: Agent = agent({ id: 'ag-new', name: 'created' })
+
 function renderPage() {
   render(
     <ToastProvider>
@@ -98,55 +114,77 @@ function renderPage() {
   )
 }
 
+/** 行 accessible name 是两行文本的拼接（无分隔符）；用正则匹配，不写全名。
+ *  必须限定在列表内：右侧表单头部的「删除 agent <名称>」按钮也含行名。 */
+function row(name: string | RegExp): HTMLElement {
+  return within(screen.getByRole('list', { name: 'agent 列表' })).getByRole('button', { name })
+}
+
+function listButtons(): HTMLElement[] {
+  return within(screen.getByRole('list', { name: 'agent 列表' })).getAllByRole('button')
+}
+
 beforeEach(() => {
   cleanup()
+  window.localStorage.removeItem('nontica.sidebar.agents')
   realtimeStore.reset()
   realtimeStore.setCurrentWorkspace(WID)
+  createAgentMock.mockReset()
+  updateAgentMock.mockReset()
   deleteAgentMock.mockReset()
+  createAgentMock.mockResolvedValue(savedAgent)
+  updateAgentMock.mockResolvedValue(savedAgent)
   deleteAgentMock.mockResolvedValue(undefined)
   toastError.mockReset()
+  toastSuccess.mockReset()
   confirmMock.mockReset()
   confirmMock.mockResolvedValue(true)
 })
 
-afterEach(() => cleanup())
+afterEach(() => {
+  cleanup()
+  window.localStorage.removeItem('nontica.sidebar.agents')
+  realtimeStore.reset()
+})
 
 describe('AgentsPage', () => {
-  it('shows the empty state when no agents exist', () => {
+  it('shows empty states on both sides when no agents exist', () => {
     renderPage()
-    expect(screen.getByText('还没有 agent')).toBeTruthy()
+    // 侧栏空态 + 右侧空态（同一文案出现两次）。
+    expect(screen.getAllByText('还没有 agent')).toHaveLength(2)
     expect(screen.queryByRole('table')).toBeNull()
+    // 头部 IconButton + 右侧空态按钮，两个「新建 agent」入口。
+    expect(screen.getAllByRole('button', { name: '新建 agent' })).toHaveLength(2)
   })
 
-  it('renders one row per agent with inherit placeholders for unset model / thinking', () => {
+  it('renders a two-line row: inherit placeholders and 任意在线 runtime when unbound', () => {
     realtimeStore.applySnapshot({ workspace_id: WID, tasks: [], runtimes: [], agents: [agent({ id: 'a-1' })] })
     renderPage()
-    const row = screen.getByRole('row', { name: /reviewer/ })
-    expect(row.textContent).toContain('继承 runtime')
-    expect(row.textContent).toContain('任意在线 runtime')
+    const r = row(/reviewer/)
+    expect(r.textContent).toContain('工作区级 · 继承 runtime')
+    // 选中回落首行：首行渲染的是 agent 表单（名称字段有值）。
+    expect(screen.getByLabelText(/^名称/)).toHaveValue('reviewer')
+    // 未绑定的普通 agent 没有「工作区」徽章。
     expect(screen.queryByText('工作区')).toBeNull()
   })
 
-  it('shows the bound project name in the 项目 column, and — when unbound', () => {
+  it('shows the bound project name and model in the second line', () => {
     realtimeStore.applySnapshot({
       workspace_id: WID,
       tasks: [],
       runtimes: [],
       projects: [project('p-1', 'shop')],
       agents: [
-        agent({ id: 'a-1', project_id: 'p-1' }),
+        agent({ id: 'a-1', project_id: 'p-1', model: 'openai/gpt-5' }),
         agent({ id: 'a-2', name: 'free' }),
-        agent({ id: 'a-nino', name: 'Nino', system_key: 'nino' }),
       ],
     })
     renderPage()
-    expect(within(screen.getByRole('row', { name: /reviewer/ })).getByText('shop')).toBeTruthy()
-    // 未绑定的普通 agent 与 Nino 都显示 —（— 不加徽章：工作区徽章专指 Nino）。
-    expect(within(screen.getByRole('row', { name: /free/ })).getByText('—')).toBeTruthy()
-    expect(within(screen.getByRole('row', { name: /Nino/ })).getByText('—')).toBeTruthy()
+    expect(row(/reviewer/).textContent).toContain('shop · openai/gpt-5')
+    expect(row(/free/).textContent).toContain('工作区级 · 继承 runtime')
   })
 
-  it('falls back to — when the bound project is no longer in the store (deleted)', () => {
+  it('falls back to — in the second line when the bound project is no longer in the store', () => {
     // 删项目后 ui:agent 重播应已清掉绑定；重播未到的窗口期里项目名查不到，
     // 显示 — 是可接受的退化。
     realtimeStore.applySnapshot({
@@ -157,112 +195,83 @@ describe('AgentsPage', () => {
       agents: [agent({ id: 'a-1', project_id: 'p-gone' })],
     })
     renderPage()
-    expect(within(screen.getByRole('row', { name: /reviewer/ })).getByText('—')).toBeTruthy()
+    expect(row(/reviewer/).textContent).toContain('— · ')
   })
 
-  it('marks the workspace agent with a badge and shows the bound runtime device name', () => {
+  it('marks the workspace agent with a badge and lists runtime details in the row title', () => {
     realtimeStore.applySnapshot({
       workspace_id: WID,
       tasks: [],
       runtimes: [rt()],
       agents: [
-        agent({ id: 'a-nino', name: 'Nino', system_key: 'nino', runtime_id: 'rt-1', model: 'm', thinking_level: 'high', max_concurrent_tasks: 3 }),
+        agent({
+          id: 'a-nino',
+          name: 'Nino',
+          system_key: 'nino',
+          runtime_id: 'rt-1',
+          model: 'openai/gpt-5',
+          thinking_level: 'high',
+          max_concurrent_tasks: 3,
+        }),
       ],
     })
     renderPage()
-    const row = screen.getByRole('row', { name: /Nino/ })
-    expect(within(row).getByText('工作区')).toBeTruthy()
-    expect(row.textContent).toContain('macbook')
-    expect(row.textContent).toContain('3')
-    expect(row.textContent).not.toContain('继承 runtime')
+    // 列表行徽章 + 表单头徽章（右侧表单对 system_key agent 也带「工作区」徽章）。
+    expect(screen.getAllByText('工作区').length).toBeGreaterThanOrEqual(2)
+    expect(within(row(/Nino/)).getAllByText('工作区')).toHaveLength(1)
+    const title = row(/Nino/).getAttribute('title') ?? ''
+    expect(title).toContain('项目：工作区级')
+    expect(title).toContain('模型：openai/gpt-5')
+    expect(title).toContain('Thinking：high')
+    expect(title).toContain('Runtime：macbook')
+    expect(title).toContain('并发：3')
+    expect(title).toContain('更新于 ')
+    // 选中态由行自身设置（回落首行）。
+    expect(row(/Nino/)).toHaveAttribute('aria-current', 'true')
+    expect(row(/Nino/)).toHaveAttribute('data-agent-selected')
   })
 
-  it('shows capability badges: skills count, MCP count with the enabled state', () => {
+  it('does not render capability badges in list rows (they live in the form)', () => {
     realtimeStore.applySnapshot({
       workspace_id: WID,
       tasks: [],
       runtimes: [],
       agents: [
-        agent({ id: 'a-1', skills: ['/s/a', '/s/b'], mcp: [{ name: 'fs', transport: 'stdio', command: 'npx' }], mcp_enabled: false }),
-        agent({ id: 'a-2', name: 'on', mcp: [{ name: 'fs', transport: 'stdio', command: 'npx' }], mcp_enabled: true }),
+        agent({
+          id: 'a-1',
+          skills: ['/s/a', '/s/b'],
+          mcp: [{ name: 'fs', transport: 'stdio', command: 'npx' }],
+          mcp_enabled: false,
+          mcp_inherit_pi: true,
+          extensions_inherit_pi: true,
+          followup_suggestions: true,
+        }),
       ],
     })
     renderPage()
-    const off = screen.getByRole('row', { name: /reviewer/ })
-    expect(within(off).getByText('skills 2')).toBeTruthy()
-    expect(within(off).getByText('MCP 1（未启用）')).toBeTruthy()
-    const on = screen.getByRole('row', { name: /on/ })
-    expect(within(on).getByText('MCP 1')).toBeTruthy()
-    expect(within(on).queryByText(/skills/)).toBeNull()
+    const r = row(/reviewer/)
+    // 徽章不再进列表行（窄栏放不下）；这些配置的全量视图在右侧表单里。
+    expect(r.textContent).not.toContain('skills 2')
+    expect(r.textContent).not.toContain('MCP 1')
+    expect(within(r).queryByText('继承 Pi MCP')).toBeNull()
+    expect(within(r).queryByText('继承 Pi 扩展')).toBeNull()
+    expect(within(r).queryByText('后续提问建议')).toBeNull()
   })
 
-  it('shows the inherit badge when mcp_inherit_pi is true', () => {
+  it('flags an offline bound runtime in the StatusDot label and the row title', () => {
     realtimeStore.applySnapshot({
       workspace_id: WID,
       tasks: [],
-      runtimes: [],
-      agents: [agent({ id: 'a-1', mcp_inherit_pi: true })],
-    })
-    renderPage()
-    expect(within(screen.getByRole('row', { name: /reviewer/ })).getByText('继承 Pi MCP')).toBeTruthy()
-    // Off by default: no badge.
-    act(() => realtimeStore.applySnapshot({ workspace_id: WID, tasks: [], runtimes: [], agents: [agent({ id: 'a-2', name: 'plain' })] }))
-    expect(screen.queryByText('继承 Pi MCP')).toBeNull()
-  })
-
-  it('shows the extensions inherit badge only when extensions_inherit_pi is true', () => {
-    realtimeStore.applySnapshot({
-      workspace_id: WID,
-      tasks: [],
-      runtimes: [],
-      agents: [agent({ id: 'a-1', extensions_inherit_pi: true })],
-    })
-    renderPage()
-    expect(within(screen.getByRole('row', { name: /reviewer/ })).getByText('继承 Pi 扩展')).toBeTruthy()
-    // Off: no badge (the other row keeps its own).
-    act(() => realtimeStore.applySnapshot({ workspace_id: WID, tasks: [], runtimes: [], agents: [agent({ id: 'a-2', name: 'plain', extensions_inherit_pi: false })] }))
-    expect(screen.queryByText('继承 Pi 扩展')).toBeNull()
-  })
-
-  it('flags an offline bound runtime', () => {
-    realtimeStore.applySnapshot({
-      workspace_id: WID,
-      tasks: [],
-      runtimes: [{ ...rt(), status: 'offline' }],
+      runtimes: [rt({ status: 'offline' })],
       agents: [agent({ id: 'a-1', runtime_id: 'rt-1' })],
     })
     renderPage()
-    expect(screen.getByRole('row', { name: /reviewer/ }).textContent).toContain('（离线）')
+    // StatusDot 的语义由 sr-only 文案承载（在线 / 离线 / 任意在线）。
+    expect(within(row(/reviewer/)).getByText('macbook（离线）')).toBeTruthy()
+    expect(row(/reviewer/).getAttribute('title') ?? '').toContain('Runtime：macbook（离线）')
   })
 
-  it('opens the editor with the agent when a row is clicked', () => {
-    realtimeStore.applySnapshot({ workspace_id: WID, tasks: [], runtimes: [], agents: [agent({ id: 'a-1', name: 'reviewer' })] })
-    renderPage()
-    fireEvent.click(screen.getByRole('row', { name: /reviewer/ }))
-    expect(screen.getByText('编辑 agent：reviewer')).toBeTruthy()
-  })
-
-  it('opens a blank create dialog from the button', () => {
-    renderPage()
-    fireEvent.click(screen.getByRole('button', { name: '新建 agent' }))
-    // The dialog title and the page button share the text; the dialog adds a
-    // create button that only exists when the create form is open.
-    // Blank form: name empty, so create is rendered but disabled.
-    expect(screen.getByRole('button', { name: '创建' })).toBeDisabled()
-  })
-
-  it('hides the delete button on the workspace agent', () => {
-    realtimeStore.applySnapshot({
-      workspace_id: WID,
-      tasks: [],
-      runtimes: [],
-      agents: [agent({ id: 'a-nino', name: 'Nino', system_key: 'nino' })],
-    })
-    renderPage()
-    expect(screen.queryByRole('button', { name: /删除 agent/ })).toBeNull()
-  })
-
-  it('sorts the workspace agent first, before alphabetical order', () => {
+  it('orders rows: workspace agent first, then alphabetical', () => {
     realtimeStore.applySnapshot({
       workspace_id: WID,
       tasks: [],
@@ -274,13 +283,143 @@ describe('AgentsPage', () => {
       ],
     })
     renderPage()
-    const rows = within(screen.getByRole('table')).getAllByRole('row')
-    // Row 0 is the header row; the first body row must be Nino.
-    expect(rows[1]?.textContent).toContain('Nino')
-    expect(rows[1]?.textContent).toContain('工作区')
+    const names = listButtons().map((b) => b.textContent ?? '')
+    // 工作区 agent 置顶，其余按名称序：Nino → aaa → zzz。
+    expect(names.map((n) => (n.match(/^(Nino|aaa|zzz)/) ?? [''])[0])).toEqual(['Nino', 'aaa', 'zzz'])
   })
 
-  it('asks for confirmation, then calls deleteAgent for the row', async () => {
+  it('selects the first row by fallback, switches on click, and the form follows', () => {
+    realtimeStore.applySnapshot({
+      workspace_id: WID,
+      tasks: [],
+      runtimes: [],
+      agents: [agent({ id: 'a-1', name: 'reviewer' }), agent({ id: 'a-2', name: 'zzz' })],
+    })
+    renderPage()
+    // 无 store 选择 → 回落第一行。
+    expect(row(/reviewer/)).toHaveAttribute('aria-current', 'true')
+    expect(row(/zzz/)).not.toHaveAttribute('aria-current')
+    expect(screen.getByLabelText(/^名称/)).toHaveValue('reviewer')
+    fireEvent.click(row(/zzz/))
+    expect(row(/zzz/)).toHaveAttribute('aria-current', 'true')
+    expect(row(/reviewer/)).not.toHaveAttribute('aria-current')
+    expect(screen.getByRole('heading', { name: 'zzz' })).toBeTruthy()
+  })
+
+  it('create: the header button shows a blank form and dims the list selection', () => {
+    realtimeStore.applySnapshot({ workspace_id: WID, tasks: [], runtimes: [], agents: [agent({ id: 'a-1' })] })
+    renderPage()
+    expect(row(/reviewer/)).toHaveAttribute('aria-current', 'true')
+    fireEvent.click(screen.getAllByRole('button', { name: '新建 agent' })[0])
+    // 右侧是空白创建表单；列表不高亮任何行。
+    expect(screen.getByRole('heading', { name: '新建 agent' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: '创建' })).toBeDisabled()
+    expect(row(/reviewer/)).not.toHaveAttribute('aria-current')
+  })
+
+  it('create: cancel returns to the previously selected row', () => {
+    realtimeStore.applySnapshot({ workspace_id: WID, tasks: [], runtimes: [], agents: [agent({ id: 'a-1' })] })
+    renderPage()
+    fireEvent.click(screen.getAllByRole('button', { name: '新建 agent' })[0])
+    fireEvent.click(screen.getByRole('button', { name: '取消' }))
+    expect(row(/reviewer/)).toHaveAttribute('aria-current', 'true')
+    expect(screen.getByLabelText(/^名称/)).toHaveValue('reviewer')
+  })
+
+  it('create: submitting calls createAgent, upserts + selects the response row', async () => {
+    realtimeStore.applySnapshot({ workspace_id: WID, tasks: [], runtimes: [], agents: [agent({ id: 'a-1', name: 'reviewer' })] })
+    renderPage()
+    fireEvent.click(screen.getAllByRole('button', { name: '新建 agent' })[0])
+    fireEvent.change(screen.getByLabelText(/^名称/), { target: { value: 'created' } })
+    fireEvent.click(screen.getByRole('button', { name: '创建' }))
+    await waitFor(() => expect(createAgentMock).toHaveBeenCalledTimes(1))
+    // 帧未到也先选中：handleSaved 先 upsertAgent(response) 再 selectAgent。
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { name: 'created' })).toBeTruthy()
+      expect(row(/created/)).toHaveAttribute('aria-current', 'true')
+    })
+    // 创建按钮消失（已退出新建态）。
+    expect(screen.queryByRole('button', { name: '创建' })).toBeNull()
+  })
+
+  it('edit: a change enables 保存 / 放弃更改, the save sends only the diff, success re-baselines', async () => {
+    realtimeStore.applySnapshot({ workspace_id: WID, tasks: [], runtimes: [], agents: [agent({ id: 'a-1' })] })
+    renderPage()
+    expect(screen.getByRole('button', { name: '保存' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: '放弃更改' })).toBeDisabled()
+    fireEvent.change(screen.getByLabelText('并发上限'), { target: { value: '2' } })
+    expect(screen.getByRole('button', { name: '保存' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: '放弃更改' })).toBeEnabled()
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    await waitFor(() => expect(updateAgentMock).toHaveBeenCalledWith('a-1', { max_concurrent_tasks: 2 }))
+    // 成功后以响应为新基线：保存再次禁用。
+    await waitFor(() => expect(screen.getByRole('button', { name: '保存' })).toBeDisabled())
+  })
+
+  it('edit: a save response that lands after the user switched to 新建 is dropped (typed input survives)', async () => {
+    // 回归：保存请求在途时用户点「新建」开始填写——响应回来后不能把表单
+    // 拽回旧行，也不能卸载正在填的新建表单（AgentForm 卸载后丢弃结果）。
+    let resolveSave: (agent: Agent) => void = () => {}
+    updateAgentMock.mockReturnValueOnce(
+      new Promise<Agent>((resolve) => {
+        resolveSave = resolve
+      }),
+    )
+    realtimeStore.applySnapshot({ workspace_id: WID, tasks: [], runtimes: [], agents: [agent({ id: 'a-1', name: 'reviewer' })] })
+    renderPage()
+    fireEvent.change(screen.getByLabelText(/^名称/), { target: { value: 'renamed' } })
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    expect(updateAgentMock).toHaveBeenCalledTimes(1)
+    // 请求在途 → 切到新建并输入。
+    fireEvent.click(screen.getAllByRole('button', { name: '新建 agent' })[0])
+    fireEvent.change(screen.getByLabelText(/^名称/), { target: { value: 'half-typed' } })
+    // 响应落地。
+    await act(async () => {
+      resolveSave({ ...agent({ id: 'a-1', name: 'renamed' }) })
+      await Promise.resolve()
+    })
+    // 仍在新建态：标题是「新建 agent」，输入还在，列表无高亮。
+    expect(screen.getByRole('heading', { name: '新建 agent' })).toBeTruthy()
+    expect(screen.getByLabelText(/^名称/)).toHaveValue('half-typed')
+    expect(row(/reviewer|renamed/)).not.toHaveAttribute('aria-current')
+  })
+
+  it('edit: a 4xx that lands after the user left the row still toasts (global feedback survives the unmount)', async () => {
+    // 存活守卫只挡本地副作用（setForm / onSaved），toast 是全局的：切走后也该知道没存上。
+    updateAgentMock.mockReturnValueOnce(new Promise<Agent>((_, reject) => setTimeout(() => reject(new ApiError('runtime not found', 400)), 0)))
+    realtimeStore.applySnapshot({ workspace_id: WID, tasks: [], runtimes: [], agents: [agent({ id: 'a-1', name: 'reviewer' }), agent({ id: 'a-2', name: 'zzz' })] })
+    renderPage()
+    fireEvent.change(screen.getByLabelText(/^名称/), { target: { value: 'renamed' } })
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    fireEvent.click(row(/zzz/))
+    await waitFor(() => expect(toastError).toHaveBeenCalledWith('runtime not found'))
+    // 切到的行不受影响。
+    expect(screen.getByRole('heading', { name: 'zzz' })).toBeTruthy()
+  })
+
+  it('edit: revert restores the loaded values and disables both buttons', () => {
+    realtimeStore.applySnapshot({ workspace_id: WID, tasks: [], runtimes: [], agents: [agent({ id: 'a-1' })] })
+    renderPage()
+    fireEvent.change(screen.getByLabelText('并发上限'), { target: { value: '2' } })
+    fireEvent.click(screen.getByRole('button', { name: '放弃更改' }))
+    expect(screen.getByLabelText('并发上限')).toHaveValue(1)
+    expect(screen.getByRole('button', { name: '保存' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: '放弃更改' })).toBeDisabled()
+  })
+
+  it('edit: a 4xx toasts the server message verbatim and keeps the form value', async () => {
+    updateAgentMock.mockRejectedValueOnce(new ApiError('runtime not found', 400))
+    realtimeStore.applySnapshot({ workspace_id: WID, tasks: [], runtimes: [], agents: [agent({ id: 'a-1' })] })
+    renderPage()
+    fireEvent.change(screen.getByLabelText('并发上限'), { target: { value: '2' } })
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    await waitFor(() => expect(toastError).toHaveBeenCalledWith('runtime not found'))
+    // 表单值保留，保存仍可用（可以修正后重试）。
+    expect(screen.getByLabelText('并发上限')).toHaveValue(2)
+    expect(screen.getByRole('button', { name: '保存' })).toBeEnabled()
+  })
+
+  it('delete: confirms, calls deleteAgent and the row stays until the frame', async () => {
     realtimeStore.applySnapshot({ workspace_id: WID, tasks: [], runtimes: [], agents: [agent({ id: 'a-1', name: 'reviewer' })] })
     renderPage()
     fireEvent.click(screen.getByRole('button', { name: '删除 agent reviewer' }))
@@ -289,34 +428,115 @@ describe('AgentsPage', () => {
     expect(opts.title).toContain('reviewer')
     expect(opts.danger).toBe(true)
     await waitFor(() => expect(deleteAgentMock).toHaveBeenCalledWith('a-1'))
-    // Row is still there until the server's ui:agent_deleted frame lands.
-    expect(screen.getByRole('row', { name: /reviewer/ })).toBeTruthy()
+    // 行仍在：删除由 ui:agent_deleted 帧落地，不是本地写。
+    expect(row(/reviewer/)).toBeTruthy()
   })
 
-  it('does nothing when the confirmation is dismissed', () => {
+  it('delete: a dismissed confirmation does nothing', async () => {
     confirmMock.mockResolvedValue(false)
-    realtimeStore.applySnapshot({ workspace_id: WID, tasks: [], runtimes: [], agents: [agent({ id: 'a-1' })] })
+    realtimeStore.applySnapshot({ workspace_id: WID, tasks: [], runtimes: [], agents: [agent({ id: 'a-1', name: 'reviewer' })] })
     renderPage()
     fireEvent.click(screen.getByRole('button', { name: '删除 agent reviewer' }))
+    expect(confirmMock).toHaveBeenCalledTimes(1)
     expect(deleteAgentMock).not.toHaveBeenCalled()
+    // 取消确认后按钮立即可用（Promise 已落定）。
+    await waitFor(() => expect(screen.getByRole('button', { name: '删除 agent reviewer' })).toBeEnabled())
   })
 
-  it('toasts the server message on 409 and keeps the row', async () => {
+  it('delete: the in-flight disable is local to the row — switching rows keeps the other delete button enabled', async () => {
+    // 回归：deleting 曾是页面级单例，删 A 在途时切到 B 会把 B 的删除按钮也禁掉。
+    let resolveDelete: () => void = () => {}
+    deleteAgentMock.mockReturnValueOnce(
+      new Promise<void>((resolve) => {
+        resolveDelete = resolve
+      }),
+    )
+    realtimeStore.applySnapshot({
+      workspace_id: WID,
+      tasks: [],
+      runtimes: [],
+      agents: [agent({ id: 'a-1', name: 'reviewer' }), agent({ id: 'a-2', name: 'zzz' })],
+    })
+    renderPage()
+    fireEvent.click(screen.getByRole('button', { name: '删除 agent reviewer' }))
+    await waitFor(() => expect(deleteAgentMock).toHaveBeenCalledWith('a-1'))
+    expect(screen.getByRole('button', { name: '删除 agent reviewer' })).toBeDisabled()
+    // 切到 B：B 的删除按钮可用。
+    fireEvent.click(row(/zzz/))
+    expect(screen.getByRole('button', { name: '删除 agent zzz' })).toBeEnabled()
+    await act(async () => {
+      resolveDelete()
+      await Promise.resolve()
+    })
+    // A 的帧未到，行仍在；切回 A 时按钮已复位。
+    fireEvent.click(row(/reviewer/))
+    expect(screen.getByRole('button', { name: '删除 agent reviewer' })).toBeEnabled()
+  })
+
+  it('delete: a 409 toasts the server message verbatim and keeps the row', async () => {
     deleteAgentMock.mockRejectedValue(new ApiError('agent has 1 active task(s); cancel or wait for them first', 409))
-    realtimeStore.applySnapshot({ workspace_id: WID, tasks: [], runtimes: [], agents: [agent({ id: 'a-1' })] })
+    realtimeStore.applySnapshot({ workspace_id: WID, tasks: [], runtimes: [], agents: [agent({ id: 'a-1', name: 'reviewer' })] })
     renderPage()
     fireEvent.click(screen.getByRole('button', { name: '删除 agent reviewer' }))
     await waitFor(() => expect(toastError).toHaveBeenCalled())
     expect(toastError.mock.calls[0][0]).toContain('1 active task')
-    expect(screen.getByRole('row', { name: /reviewer/ })).toBeTruthy()
+    expect(row(/reviewer/)).toBeTruthy()
   })
 
-  it('removes the row when the ui:agent_deleted frame arrives', () => {
-    realtimeStore.applySnapshot({ workspace_id: WID, tasks: [], runtimes: [], agents: [agent({ id: 'a-1' })] })
+  it('delete: the ui:agent_deleted frame removes the row and falls back to the first (or empty state)', () => {
+    realtimeStore.applySnapshot({
+      workspace_id: WID,
+      tasks: [],
+      runtimes: [],
+      agents: [agent({ id: 'a-1', name: 'reviewer' }), agent({ id: 'a-2', name: 'zzz' })],
+    })
     renderPage()
+    // 选中第二行再删它：回落到排序后的第一行，右侧表单跟着切。
+    fireEvent.click(row(/zzz/))
+    expect(row(/zzz/)).toHaveAttribute('aria-current', 'true')
+    act(() => realtimeStore.removeAgent('a-2'))
+    expect(screen.queryByRole('button', { name: /zzz/ })).toBeNull()
+    expect(row(/reviewer/)).toHaveAttribute('aria-current', 'true')
+    expect(screen.getByLabelText(/^名称/)).toHaveValue('reviewer')
+    // 删到空：两侧空态。
     act(() => realtimeStore.removeAgent('a-1'))
-    expect(screen.queryByRole('row', { name: /reviewer/ })).toBeNull()
-    expect(screen.getByText('还没有 agent')).toBeTruthy()
+    expect(screen.queryByRole('list', { name: 'agent 列表' })).toBeNull()
+    expect(screen.getAllByText('还没有 agent')).toHaveLength(2)
+  })
+
+  it('hides the delete button for the workspace agent and disables name / project', () => {
+    realtimeStore.upsertProject(project('p-1', 'shop'))
+    realtimeStore.applySnapshot({
+      workspace_id: WID,
+      tasks: [],
+      runtimes: [],
+      projects: [project('p-1', 'shop')],
+      agents: [agent({ id: 'a-nino', name: 'Nino', system_key: 'nino' })],
+    })
+    renderPage()
+    expect(within(row(/Nino/)).queryByRole('button', { name: /删除 agent/ })).toBeNull()
+    // 表单头部同样不渲染删除（页面不会注入 onDelete）。
+    expect(screen.queryByRole('button', { name: /删除 agent/ })).toBeNull()
+    expect(within(row(/Nino/)).getAllByText('工作区')).toHaveLength(1)
+    expect(screen.getByLabelText(/^名称/)).toBeDisabled()
+    expect(screen.getByText('工作区 agent 不可改名')).toBeTruthy()
+    expect(screen.getByRole('combobox', { name: '所属项目' })).toBeDisabled()
+    expect(screen.getByText('工作区 agent 不绑定项目')).toBeTruthy()
+  })
+
+  it('shows the collapsed bar with the create action when the sidebar is folded', () => {
+    realtimeStore.applySnapshot({ workspace_id: WID, tasks: [], runtimes: [], agents: [agent({ id: 'a-1', name: 'reviewer' })] })
+    // useSidebarState 初次读取 readPref：预置折叠偏好。
+    window.localStorage.setItem('nontica.sidebar.agents', JSON.stringify({ width: 280, collapsed: true }))
+    renderPage()
+    expect(screen.getByRole('button', { name: '展开列表' })).toBeTruthy()
+    // 折叠条上也有新建入口（创建规则：始终渲染）。
+    const bar = screen.getByRole('button', { name: '展开列表' }).closest('div')
+    expect(bar).not.toBeNull()
+    expect(within(bar as HTMLElement).getByRole('button', { name: '新建 agent' })).toBeTruthy()
+    // 展开后侧栏回来。
+    fireEvent.click(screen.getByRole('button', { name: '展开列表' }))
+    expect(screen.getByTestId('sidebar-panel')).not.toHaveAttribute('aria-hidden')
+    expect(row(/reviewer/)).toBeTruthy()
   })
 })
-

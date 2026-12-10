@@ -199,7 +199,7 @@ describe('NewConversationDialog', () => {
     render(<NewConversationDialog open onOpenChange={() => {}} />)
     await waitFor(() => expect(projectSelect().value).toBe('p1'))
     // 选项文案带项目名（agentLabel）：用户在下拉里就知道选它会落在哪。这里的
-    // Select 是 stub（不渲染 children），文案渲染由真实 kit 覆盖（见 AgentDialog
+    // Select 是 stub（不渲染 children），文案渲染由真实 kit 覆盖（见 AgentForm
     // 与 repro 验证）；本用例断言值链路 + hint。
     await pickAgent('a-1')
     await waitFor(() => expect(projectSelect().value).toBe('p2'))

@@ -641,6 +641,52 @@ describe('workspaces / projects / switching', () => {
   })
 })
 
+describe('agents selection (12-09-agents-master-detail)', () => {
+  it('selectAgent sets the id, dedupes identical selections and bumps only agentSelection', () => {
+    const store = new RealtimeStore()
+    expect(store.getSelectedAgentId()).toBeNull()
+    store.applySnapshot({ workspace_id: WID_A, tasks: [], runtimes: [], agents: [agent('a1', 'reviewer')] })
+    const before = store.getAgents()
+    store.selectAgent('a1')
+    expect(store.getSelectedAgentId()).toBe('a1')
+    // 选行不改变 agents 列表的缓存键：同一个数组引用（useAgents 不重算）。
+    expect(store.getAgents()).toBe(before)
+    store.selectAgent('a1')
+    expect(store.getSelectedAgentId()).toBe('a1')
+    store.selectAgent(null)
+    expect(store.getSelectedAgentId()).toBeNull()
+  })
+
+  it('removeAgent clears a selection pointing at the removed row and leaves another alone', () => {
+    const store = new RealtimeStore()
+    store.applySnapshot({
+      workspace_id: WID_A,
+      tasks: [],
+      runtimes: [],
+      agents: [agent('a1', 'reviewer'), agent('a2', 'coder')],
+    })
+    store.selectAgent('a1')
+    store.removeAgent('a1')
+    expect(store.getSelectedAgentId()).toBeNull()
+    store.selectAgent('a2')
+    store.removeAgent('missing')
+    expect(store.getSelectedAgentId()).toBe('a2')
+  })
+
+  it('applySnapshot keeps the selection; setCurrentWorkspace clears it', () => {
+    const store = new RealtimeStore()
+    store.setCurrentWorkspace(WID_A)
+    store.applySnapshot({ workspace_id: WID_A, tasks: [], runtimes: [], agents: [agent('a1')] })
+    store.selectAgent('a1')
+    // 重连对账不清选择（与 issue / conversation 一致）：行还在列表里，
+    // 页面继续渲染它；行没了由页面派生回落兜底。
+    store.applySnapshot({ workspace_id: WID_A, tasks: [], runtimes: [], agents: [agent('a1')] })
+    expect(store.getSelectedAgentId()).toBe('a1')
+    store.setCurrentWorkspace(WID_B)
+    expect(store.getSelectedAgentId()).toBeNull()
+  })
+})
+
 describe('notify semantics', () => {
   it('listeners fire on changes and selectors cache per revision', () => {
     const store = new RealtimeStore()
