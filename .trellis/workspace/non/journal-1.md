@@ -1717,3 +1717,26 @@ nontica_api 新增 create_agent / list_agents / update_agent / delete_agent / ge
 ### Status
 
 [OK] **Completed**
+
+
+## Session 45: 设置页「通用」模块：主题切换（12-10-settings-general-theme）
+<!-- trellis-session: v=2 fp=aa2a060f756fd068 -->
+
+**Date**: 2026-12-10
+**Task**: 设置页「通用」模块：主题切换（12-10-settings-general-theme）
+**Branch**: `feat/settings-general-theme`
+
+### Summary
+
+设置页 SECTIONS 新增「通用」并排首位：GeneralPanel 以 RadioGroup 接 @non/ui useTheme，浅色/深色/跟随系统选即生效（localStorage['theme'] + html.dark），无保存、无底部动作条，主进程零改动。连接横幅「打开连接设置」经 SettingsPage 的 initialSection 一次性初值直达「连接」；评审发现用户可能已停在设置页（setView 同值 no-op）或已在页内切过模块，改为 App 持有进入意图并以每次点击递增的 key 强制重挂载——变异验证证明按 section 派生 key 不够。kit 主题 store 为模块级缓存，回显测试须 resetModules + 动态 import。tsc 0 错误，782 用例通过（+13）；既有 ConnectionPanel.test.tsx:283 未处理 rejection 非本任务引入。分支 feat/settings-general-theme。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `2271c1c` | feat(desktop): 设置页新增「通用」模块，提供浅色/深色/跟随系统主题切换 |
+| `61a3331` | docs(spec): 记录设置页「通用」模块、入口意图重挂载与主题 store 测试约定 |
+
+### Status
+
+[OK] **Completed**
