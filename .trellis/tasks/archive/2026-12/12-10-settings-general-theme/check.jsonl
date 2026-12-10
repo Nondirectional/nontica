@@ -1,0 +1,4 @@
+{"file": ".trellis/spec/frontend/index.md", "reason": "Quality Check 清单逐条核对（tsc / test / 无新增 ipcRenderer / 文案中文）"}
+{"file": ".trellis/spec/frontend/component-guidelines.md", "reason": "核对设置页骨架未被破坏（注册表顺序、aria-current、折叠条对齐）、@non/ui 优先、无内联 style、无硬编码明色；通用详情不应有空的动作条"}
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "测试规则：每个新用例在删掉对应代码时必须变红；jsdom matchMedia 恒为浅色，跟随系统用例的断言要据此设计"}
+{"file": ".trellis/spec/frontend/state-management.md", "reason": "确认没有为设置模块选中态新增 store 字段 / revision key"}

@@ -1,0 +1,6 @@
+{"file": ".trellis/spec/frontend/index.md", "reason": "前端总入口：Pre-Development Checklist（含「Adding a settings module」一条）与质量门命令"}
+{"file": ".trellis/spec/frontend/component-guidelines.md", "reason": "§Settings page——SECTIONS 注册表是唯一扩展点、选中态为页面局部 useState、右侧列骨架；§Settings form / §Styling rules——详情面板标题行 h-12 与折叠条对齐、字段区独立滚动 max-w-3xl；§Light sidebar list 行样式；Theme（.dark / localStorage['theme']）与 @non/ui 优先规则"}
+{"file": ".trellis/spec/frontend/state-management.md", "reason": "「settings 模块选中态不进 store」的既有约定——本任务用一次性 prop 初值（R6），不新增 revision key"}
+{"file": ".trellis/spec/frontend/hook-guidelines.md", "reason": "useSyncExternalStore 稳定性：useTheme 返回的 setTheme 每次渲染是新函数，不得放进 effect 依赖"}
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "pnpm -C desktop 命令、测试规则（co-locate、mock window.nontica、只允许替换单个 kit hook、「删掉被测代码必须变红」）、无显示环境不可声称 GUI 验证"}
+{"file": ".trellis/spec/frontend/type-safety.md", "reason": "onValueChange 回调是 string，须在边界收窄为 ThemeSetting 后再调 setTheme；无 any"}
