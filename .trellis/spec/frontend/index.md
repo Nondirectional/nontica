@@ -12,6 +12,8 @@
 - [ ] Showing a run / transcript anywhere? It must go through `features/issues/RunBlock` (the standalone Tasks view is gone since 12-03-remove-tasks-view) — read [State Management](./state-management.md) §Issue comment timeline for the subscribe channel
 - [ ] Adding a UI control? Read [Component Guidelines](./component-guidelines.md) — `@non/ui` first, business widgets live under `features/`
 - [ ] Touching the Agents page or the agent settings form? Read [Component Guidelines](./component-guidelines.md) §Agents master-detail + §Settings form — keyed remount instead of an effect, responses dropped after unmount, create → `upsertAgent(response)` before `selectAgent`, delete owned by the page
+- [ ] Adding a settings module, or any page that must work before a workspace exists? Read [Component Guidelines](./component-guidelines.md) §Settings page (the `SECTIONS` registry is the extension point) + the canvas-branch-order note under §Styling rules (`view === 'settings'` is tested before onboarding on purpose)
+- [ ] Writing an in-flight request handler in a component that can unmount? Read [Component Guidelines](./component-guidelines.md) §Alive guard on a leaf panel — use `useAlive()`, never guard toasts / module channels, and do **not** write an「unmount then resolve」test for a leaf component (it passes with the guard deleted)
 - [ ] Adding a menu / popover / dismissible layer, or a document/window-level `keydown` handler? Read [Component Guidelines](./component-guidelines.md) §`FloatingMenu` — Escape goes on the document **bubble** phase behind Radix's capture listener, never `stopPropagation()`, and focus leaving closes without refocusing
 - [ ] Writing any hook or async effect? Read [Hook Guidelines](./hook-guidelines.md) — `useSyncExternalStore` selectors must be stable
 - [ ] Read [Type Safety](./type-safety.md) — `shared/protocol.ts` mirrors the Go wire types; drift is a bug
@@ -19,7 +21,7 @@
 ## Quality Check
 
 - [ ] `pnpm -C desktop exec tsc --noEmit` → 0 errors (this also type-checks `@non/ui`'s `.ts` sources because the package ships source, not `dist`)
-- [ ] `pnpm -C desktop test` → all green (vitest, jsdom; 12 files / 123 tests as of M4)
+- [ ] `pnpm -C desktop test` → all green (vitest, jsdom; 57 files / 769 tests + 7 skipped as of 12-10-settings-master-detail — the skipped ones are the gated `supervisor.integration` suite, see Quality Guidelines §Process-level acceptance)
 - [ ] `pnpm -C desktop build` → main + preload emitted as **`.cjs`** (`out/main/index.cjs`, `out/preload/index.cjs`), renderer as ESM
 - [ ] No new `ipcRenderer` usage outside `src/preload/index.ts`; every new capability is added to the `NonticaBridge` whitelist first
 - [ ] UI copy is Simplified Chinese (D10); status labels come from `features/tasks/task-status.ts` / `store/status-labels.ts`, never inline strings

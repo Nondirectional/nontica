@@ -19,6 +19,7 @@
 | Generic, reusable, no nontica concepts | the kit (`@non/ui`) | `DataTable`, `SplitPane`, `AppDialog`, `Select`, `StatusDot`, `Badge`, `Disclosure`, `JsonView`, `useConfirm`, `useToast` |
 | Nontica business widget | `renderer/src/features/tasks/` | `MessageStream`, `ActivityRollup`, `Markdown`, `UsageTable` (run presentation shared by issues / conversations; the standalone task widgets were removed by 12-03-remove-tasks-view) |
 | Nontica business widget | `renderer/src/features/agents/` | `AgentsPage` (master-detail), `AgentForm`, `agent-form.ts`, `agent-list.ts` |
+| Nontica business widget | `renderer/src/features/settings/` + `renderer/src/features/connection/` | `SettingsPage` (the 设置页, master-detail over a `SECTIONS` registry), `ConnectionPanel` (the 连接 section's detail — not a dialog since 12-10-settings-master-detail) |
 | Nontica business widget | `renderer/src/features/issues/` | `IssuesPage`, `IssueDetail`, `CommentTimeline`, `RunBlock`, `NewIssueDialog` |
 | App chrome | `renderer/src/components/` | `LogDrawer` |
 | Pure presentation logic | a `.ts` sibling next to the widget, no JSX | `task-status.ts`, `pair-tool-calls.ts`, `prompt-summary.ts`, `relative-time.ts`, `context-attachments.ts`, `failure-reason.ts`, `usage-summary.ts`, `issues/issue-status.ts` |
@@ -61,6 +62,16 @@ The daemon persists **one row per pi delta** for `text` (`internal/agent/pi.go` 
   (`PanelHeader` + scrollable body). Shell pieces live in `components/shell/`, are presentational (the parent owns
   `useSidebarState(storageKey)` so it can also render `SidebarCollapsedBar`), and never import
   the realtime store. The one allowed inline `style=` here is the sidebar's pixel width.
+  **Canvas branch order (since 12-10-settings-master-detail)**: `App.tsx` tests `view === 'settings'`
+  **first**, then `showOnboarding`, then `workspaceId === null`, then the data views. The 设置页
+  reads / writes only the desktop config through `window.nontica`, so it needs no workspace; a dead
+  remote token can leave the server with no workspace to list, and the settings page is then the one
+  self-service way out (the old dialog sat outside the canvas and got this for free). Switching to any
+  other view hands the canvas back to onboarding as usual. `AppRail`'s settings entry stays in the
+  bottom tool group (设置是工具而非内容, next to 日志) — it is a plain `IconButton` with
+  `aria-pressed={settingsActive || undefined}` + a conditional `bg-accent-soft text-accent`, never a
+  fifth tab. A page that must work without a workspace goes into that first branch; a page that
+  reads store data must not.
 - Integrated title bar (12-05-integrated-titlebar): the window is frameless (`titleBarStyle: 'hidden'` +
   `titleBarOverlay`, options in `main/window-options.ts`) and the native window buttons overlay the
   right end of the 40px `WindowToolbar` strip. The drag strip spans the full window width: the
@@ -149,8 +160,9 @@ The daemon persists **one row per pi delta** for `text` (`internal/agent/pi.go` 
   would re-prime the form under the user's fingers and drop the half-typed input. Keyed remount
   is the only re-priming moment. (The dialog shape this replaced kept an effect keyed on
   `[open, entity]`; that was correct for a dialog that is reused across rows, and is wrong here.)
-- **A response that lands after the form unmounted is dropped — except the error toast.** `AgentForm` keeps
-  an `alive` ref (set `false` in an effect cleanup); `handleSubmit`'s `.then` and `.finally` return early
+- **A response that lands after the form unmounted is dropped — except the toasts.** `AgentForm` keeps
+  an `alive` ref (since 12-10 the shared `useAlive()` from `features/shared/useAlive.ts`); `handleSubmit`'s
+  `.then` and `.finally` return early
   when it is `false`, and `handleDelete`'s reset does too. Otherwise a save still in flight while the
   user clicked 新建 would call `onSaved` → the page's `setCreating(false)` → the half-filled create form
   unmounts and its input is lost (regression test: `AgentsPage.test.tsx`「a save response that lands after
@@ -252,6 +264,61 @@ The daemon persists **one row per pi delta** for `text` (`internal/agent/pi.go` 
   request Promise so the form can hold its delete button `disabled` while it is in flight (that state is
   form-local — see §Settings form). The row leaves via the `ui:agent_deleted` frame, never a local write.
 - Known limit (PRD out of scope): switching rows with unsaved edits discards them without a prompt.
+
+## Settings page (`features/settings/SettingsPage.tsx`, since 12-10-settings-master-detail)
+
+- **Settings is a view, not a dialog.** `'settings'` is an `AppView` / `ShellView` member; the rail's
+  bottom `IconButton aria-label="设置"` calls `onOpenSettings` and `App` does `realtimeStore.setView('settings')`
+  (the rail itself never imports the store). The 401 / unreachable connection banner's「打开连接设置」does
+  the same — the banner's wording is kept because it names the problem, not the destination. There is no
+  `settingsOpen` state and no `AppDialog` for settings any more; leaving the page = clicking another view.
+- **One registry is the whole extension point.** `SECTIONS: readonly SettingsSection[]`
+  (`{ key, title, icon, render }`) drives both the left list and the right detail. Adding a settings
+  module = appending one entry — no switch statement, no new route, no store field. The active key is
+  page-local `useState` seeded from `SECTIONS[0]`; with a single module that is deliberately **not** on the
+  store (a revision key nobody reads). Revisit only when a second module needs to be deep-linked.
+- **Skeleton**: `SidebarPanel` (`useSidebarState('nontica.sidebar.settings')`, its own width / fold
+  preference) with `<ul aria-label="设置模块">` of single-line rows (`icon` + title, the §Light sidebar
+  list row classes, `divide-y divide-border`), `aria-current="true"` + `data-settings-selected` on the
+  selected row; right column `relative flex min-w-0 flex-1 flex-col overflow-hidden` with
+  `SidebarCollapsedBar title="设置"` when folded. No `actions` slot (nothing to create), and no empty
+  state — the registry is non-empty at module load, which is a compile-time fact, not runtime state.
+- **`ConnectionPanel` (`features/connection/ConnectionPanel.tsx`) is the 连接 section's detail**: the old
+  `ConnectionSettings` dialog with the `AppDialog` removed and no props. Three bands, same shape as
+  `AgentForm`: an `h-12` title row (lines up with `PanelHeader` / the collapsed bar), a
+  `min-h-0 flex-1 overflow-y-auto` field area (`max-w-3xl` inside), and an `h-12` bottom action bar holding
+  what used to be the dialog footer (重新连接 / 保存). There is **no 关闭 button and no close call** — a page
+  has no close semantics. Form logic, field ids (`conn-mode` / `conn-remote-url` / `conn-token`) and every
+  string are unchanged from the dialog era; the tests moved with it (`ConnectionPanel.test.tsx`).
+- **Re-priming is the mount.** The `getConfig()` effect has `[]` deps and the `cancelled` guard: the panel
+  is remounted on every entry to the settings page, so each entry re-reads the config and unsaved edits
+  are lost — the same「reload on every open」the dialog had, not a regression. Do not add an
+  `[open, …]`-style effect here (see §Settings form on why that shape is wrong for embedded forms).
+
+## Alive guard on a leaf panel: what is and is not testable (`features/shared/useAlive.ts`, since 12-10-settings-master-detail)
+
+- `useAlive()` is the one implementation of the「drop responses that land after unmount」ref
+  (`AgentForm` and `ConnectionPanel` both use it; do not re-inline a `useRef(true)` + cleanup). Ref, not
+  state: it is written in an effect cleanup and must not re-render. The effect sets `true` first so a
+  StrictMode setup → cleanup → setup re-arms it — without that, every response after the first frame is
+  dropped as「unmounted」and the symptom is「保存成功但界面没反应」in dev only.
+- **Two deliberate exceptions, never guarded**: toasts (global feedback — the user who navigated away
+  must still learn the save failed) and module-level channels such as `requestRealtimeRedial()` (an action
+  the user clicked must complete). Guarding those is the realistic over-correction: put the `alive` check
+  **after** the toast calls and leave the redial call outside it.
+- **> Warning: on a component whose whole subtree unmounts, the local-state half of the guard is not
+  observable in jsdom.** React 18+ makes `setState` on an unmounted component a silent no-op — no throw,
+  no `console.error`, no render. A test shaped like「unmount, resolve the promise, assert the DOM does not
+  show X / nothing threw」passes with the guard **deleted** (verified in the 12-10 review: three such cases,
+  all green with `alive` removed). Do not write them — they claim protection that does not exist.
+  - The rule is locked where it **can** fail: `useAlive.test.tsx` asserts the ref itself (`true` mounted,
+    `false` after unmount, re-armed under `StrictMode`), and call sites are kept in shape by review.
+  - A call site **is** integration-testable only when the guarded callback changes a still-mounted
+    parent's state — `AgentForm.onSaved` → `AgentsPage.setCreating` (`AgentsPage.test.tsx`「a save response
+    that lands after the user switched to 新建 is dropped」is the one real regression test of this rule).
+  - For a leaf panel, test the **exceptions** instead: `ConnectionPanel.test.tsx`「a save response landing
+    after unmount still toasts」and「…still requests the redial」fail the moment someone moves those calls
+    inside the guard.
 
 ## File attachments in a form (`features/tasks/useContextAttachments.ts`, since 11-28-desktop-task-attachments)
 

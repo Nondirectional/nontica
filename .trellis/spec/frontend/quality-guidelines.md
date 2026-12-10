@@ -41,7 +41,8 @@ NONTICA_ACCEPT=1 pnpm -C desktop test supervisor.integration   # 7 tests: AC2 / 
 ## Testing rules
 
 - Co-locate tests as `<name>.test.ts(x)` next to the source; pure logic (status views, pairing, config merge, transitions, backoff) is tested without rendering.
-- Component tests use `@testing-library/react` + jsdom; mock `window.nontica` and `WebSocket` (see `realtime/ws.test.ts`), never the kit components themselves.
+- Component tests use `@testing-library/react` + jsdom; mock `window.nontica` and `WebSocket` (see `realtime/ws.test.ts`), never the kit components themselves. Replacing **only** a kit hook via `vi.mock('@non/ui', async (importOriginal) => ({ ...actual, useToast: () => ({…}) }))` is the established exception (agent / connection / settings tests): the components stay real, the assertions move from the toast DOM to the `vi.fn()` spies.
+- **A test must fail when the code it names is deleted.** Before keeping a regression case, ask what turns red if the guard / branch is removed. Known trap: React 18+ makes `setState` on an unmounted component a silent no-op, so「unmount, resolve, assert nothing rendered / nothing threw」passes with an alive guard deleted — lock such rules on the hook (`useAlive.test.tsx`) or on a still-mounted parent (`AgentsPage.test.tsx`), or assert the **exception** (the toast / module-channel call that must still happen). See component-guidelines §Alive guard on a leaf panel.
 - Tests that need real shiki must import it for real (`highlighter.test.ts`); a mock hid the "root export has no grammars" bug.
 - `supervisor-logic.test.ts` must cover every `STATE_TRANSITIONS` edge, including the two that were missing once (`migrating → starting-daemon`, `stopped → db-unreachable`) — add a case whenever you add an edge.
 - Headless caveat: there is no display in CI/dev-container, so GUI interactions (AC6/7/8/10/11 click-paths) are verified manually; do not claim them from unit tests.
