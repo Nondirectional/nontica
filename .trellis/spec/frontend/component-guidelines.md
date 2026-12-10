@@ -9,7 +9,7 @@
 - `electron.vite.config.ts` renderer: `optimizeDeps.exclude: ['@non/ui']` paired with `include: [radix packages the kit uses, react-remove-scroll]`. Exclude without include → two copies of Radix DismissableLayer → dialogs' Select/Popover become unclickable.
 - **Every package the kit imports at module top level must be a direct dependency of `desktop/` and listed in `optimizeDeps.include` + `resolve.dedupe`** (currently `react-markdown`, `remark-gfm`, `rehype-highlight`, and `dedupe: ['react', 'react-dom']`). The kit is `exclude`d, so its barrel (`src/index.ts`) is source-transformed at request time and **every top-level `import` in every re-exported module runs**, even for components the app never uses (the app imports only from the `'@non/ui'` barrel). Since kit 0.6.0 that barrel pulls `rehype-highlight → lowlight → highlight.js/lib/core`, which is **CJS**; Vite only performs CJS interop during pre-bundling, so an un-prebundled chain reaches the browser as `module.exports = …` and dies with `SyntaxError: The requested module '…/highlight.js/lib/core.js' does not provide an export named 'default'` — a blank window with the error only in the terminal, not in DevTools. Why `include` alone was not enough: pnpm's strict layout means a package that is only a transitive dep of the kit is **not resolvable from the project root**, so Vite logs `Failed to resolve dependency: rehype-highlight, present in client 'optimizeDeps.include'` and silently skips it (the same line for `@radix-ui/*` / `react-remove-scroll` is pre-existing noise — those still work because request-time resolution uses the kit's realpath under `.pnpm/node_modules`). Rule: `pnpm add <pkg>` first, then `include`, then confirm `desktop/node_modules/.vite/deps/_metadata.json` lists it. Vitest cannot catch this (it imports `.ts` sources with its own resolver) — only `pnpm -C desktop dev` with a zero `(client)` error count does.
 - Roots: `ConfirmProvider`, `ToastProvider`, `TooltipProvider` are mounted in `store/providers.tsx`; `useConfirm` / `useToast` only work under them (Tooltip throws without its provider).
-- Theme: the anti-flash script in `index.html` sets `.dark` on `<html>` from `localStorage['theme']` before the bundle runs.
+- Theme: the anti-flash script in `index.html` sets `.dark` on `<html>` from `localStorage['theme']` before the bundle runs. The runtime switch is kit `useTheme()` / `setTheme()` under the same default key; the only UI for it is the 设置页「通用」module's `GeneralPanel` (since 12-10-settings-general-theme) — see §Settings page.
 - **`Button` since kit 0.7.1 is `inline-flex items-center justify-center gap-1.5 shrink-0 whitespace-nowrap`** (same base as `IconButton`). In a flex row a Button is never the side that gives way: put `min-w-0 flex-1` on the sibling `Input` (pattern: `ProjectDialog.tsx` root_path row — the kit `Input` carries `w-full`, which `flex-1`'s `flex-basis: 0%` overrides; `min-w-0` lifts the long-path min-content). Never pass `shrink` / `grow` / `basis-*` / `inline-block` / `block` / `justify-*` / `whitespace-*` through `className`: the kit's `cn()` is a plain join (no tailwind-merge), so a same-group clash is decided by Tailwind's stylesheet order, not by call-site intent — `flex-1` keeps `flex-basis: 0%` but its `flex-shrink: 1` loses to `shrink-0` (the button collapses to its padding). Layout classes that are safe: `w-full`, `max-w-full`, margins, `ml-auto`. A label that must truncate goes in `<span className="truncate">` inside the button (`FollowupSuggestionsStrip.tsx`: the span's `overflow: hidden` makes the button's min-content 0, so `max-w-full` still truncates despite `shrink-0`). `gap-1.5` applies between **every** child, so icon + label buttons (`<IconPlus size={14} />` + text) get a 6px gap with no extra class — do not add `ml-1.5` / `mr-1.5` to the icon.
 
 ## Where components live
@@ -47,7 +47,7 @@ The daemon persists **one row per pi delta** for `text` (`internal/agent/pi.go` 
 ## Copy and icons
 
 - All UI copy is Simplified Chinese. Status text must come from `taskStatusView` / `STATE_LABELS` / `REASON_MESSAGES` so wording stays consistent across list, detail, and tray.
-- Kit icons are named `Icon*` and exported from `@non/ui`; check the kit's `llms.txt` for the exact export before importing.
+- Kit icons are named `Icon*` and exported from `@non/ui`; check the kit's `llms.txt` for the exact export before importing. The kit has **no gear / cog icon** (37 icons as of kit 0.8.0): the rail's 设置 button and the「连接」module row share `IconSliders`, and「通用」uses `IconMonitor` (the kit's own「跟随系统」glyph). Want a real gear? Add it to the kit first (§`@non/ui` rule above), do not draw one here.
 
 ## Styling rules
 
@@ -269,14 +269,42 @@ The daemon persists **one row per pi delta** for `text` (`internal/agent/pi.go` 
 
 - **Settings is a view, not a dialog.** `'settings'` is an `AppView` / `ShellView` member; the rail's
   bottom `IconButton aria-label="设置"` calls `onOpenSettings` and `App` does `realtimeStore.setView('settings')`
-  (the rail itself never imports the store). The 401 / unreachable connection banner's「打开连接设置」does
-  the same — the banner's wording is kept because it names the problem, not the destination. There is no
-  `settingsOpen` state and no `AppDialog` for settings any more; leaving the page = clicking another view.
+  (the rail itself never imports the store). The 401 / unreachable connection banner's「打开连接设置」
+  enters the same view but targets the「连接」module (see §Entry intent below) — the banner's wording is kept
+  because it names the problem, not the destination. There is no `settingsOpen` state and no `AppDialog` for
+  settings any more; leaving the page = clicking another view.
 - **One registry is the whole extension point.** `SECTIONS: readonly SettingsSection[]`
   (`{ key, title, icon, render }`) drives both the left list and the right detail. Adding a settings
   module = appending one entry — no switch statement, no new route, no store field. The active key is
-  page-local `useState` seeded from `SECTIONS[0]`; with a single module that is deliberately **not** on the
-  store (a revision key nobody reads). Revisit only when a second module needs to be deep-linked.
+  page-local `useState` seeded from `SECTIONS[0]`; the module selection is deliberately **not** on the
+  store (a revision key nobody reads — its only reader is this page). Registry order as of
+  12-10-settings-general-theme:「通用」first (= the default), then「连接」.
+- **Entry intent: `initialSection` is a one-shot seed, and the mount is forced by a key** (since
+  12-10-settings-general-theme). `SettingsPage({ initialSection?: string })` reads the prop **only** as the
+  `useState`初值 — never in an effect — and an unknown key falls back to `SECTIONS[0]` (the row highlight
+  compares against the *resolved* `active.key`, so the fallback row is highlighted too). Because a seed is
+  only read at mount, `App` owns「which module did the user ask for」as page-local state
+  `{ section?: string; seq: number }` behind one `openSettings(section?)` callback: `seq` increments on
+  **every** entry click and is the `<SettingsPage key>` (forced remount), `section` becomes the seed —
+  rail → `openSettings()` (「通用」), banner → `openSettings('connection')`. Why a counter and not
+  `key={section ?? 'general'}`: the user may already be on the settings view (`setView('settings')` is a
+  same-value no-op, no remount) **and** may have switched modules by hand inside the page, where the
+  intent is unchanged (`undefined → undefined`) — only a changing key re-seeds. Rule: 「入口说了算」— clicking
+  an entry always lands on the module that entry names. The seed setter and `setView` must stay in the
+  **same event handler** (React batching makes the first render of the remounted page read the new value;
+  deferring the seed to a `setTimeout` leaves the old module selected — `App.test.tsx`
+  「AC7 robustness」/「R6: the rail 设置 entry …」turn red). Both remount cases are harmless to state:
+  「通用」has nothing unsaved and「连接」already re-primes on every entry.
+- **`GeneralPanel` (`features/settings/GeneralPanel.tsx`) is the 通用 section's detail** (since
+  12-10-settings-general-theme): no props, two bands only — the `h-12` title row and the
+  `min-h-0 flex-1 overflow-y-auto` field area (`max-w-3xl` inside) — and **no bottom action bar**: three
+  bands are not a law, the `h-12` bar exists to hold a panel's own submit actions and this panel has
+  none. Content: one「主题」`RadioGroup` (`aria-label`, three rows `RadioGroupItem id="general-theme-<value>"`
+  + `<label htmlFor>`), bound straight to kit `useTheme()` (`value={theme}`) — picking an option applies
+  at once (`localStorage['theme']` + `<html>.dark`, the same key as the anti-flash script), there is no
+  draft / dirty / 保存 and the panel never touches `window.nontica` (the title-bar overlay follows through
+  `App`'s existing `resolvedTheme` effect). `onValueChange` narrows the Radix `string` by looking it up in
+  the options table instead of `as ThemeSetting`, so an unknown value is dropped rather than asserted.
 - **Skeleton**: `SidebarPanel` (`useSidebarState('nontica.sidebar.settings')`, its own width / fold
   preference) with `<ul aria-label="设置模块">` of single-line rows (`icon` + title, the §Light sidebar
   list row classes, `divide-y divide-border`), `aria-current="true"` + `data-settings-selected` on the

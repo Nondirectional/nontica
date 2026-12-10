@@ -161,8 +161,11 @@ Budgets: health wait 15 s (poll 250 ms), migrate 60 s, daemon kill grace 35 s (d
   inspected inside the issue timeline), and switching never tears down the WS client. `'settings'`
   (since 12-10-settings-master-detail) is a view too, but an unusual one: its page reads nothing from the
   store, and `App` renders it **before** the onboarding / no-workspace branches (component-guidelines
-  §Styling rules → canvas branch order). The settings module selection is **not** on the store — one
-  module = page-local `useState`; do not add a revision key with no reader.
+  §Styling rules → canvas branch order). The settings module selection is **not** on the store — it is
+  page-local `useState` in `SettingsPage` seeded once from `initialSection` (the only reader is that page;
+  do not add a revision key with no reader). What `App` keeps instead is the **entry intent** — which
+  module the clicked entry asked for plus a per-click counter that remounts the page (component-guidelines
+  §Settings page → Entry intent) — also component-local, for the same reason.
 - **Agent selection (since 12-09-agents-master-detail)** `selectedAgentId` sits on the store like the issue /
   conversation selection, but `selectAgent` bumps its **own** revision key `agentSelection` (it had to be
   added to the `revs` table — `bump()` is typed `keyof typeof this.revs`), so picking a row does not

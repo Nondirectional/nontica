@@ -46,6 +46,18 @@ NONTICA_ACCEPT=1 pnpm -C desktop test supervisor.integration   # 7 tests: AC2 / 
 - Tests that need real shiki must import it for real (`highlighter.test.ts`); a mock hid the "root export has no grammars" bug.
 - `supervisor-logic.test.ts` must cover every `STATE_TRANSITIONS` edge, including the two that were missing once (`migrating → starting-daemon`, `stopped → db-unreachable`) — add a case whenever you add an edge.
 - Headless caveat: there is no display in CI/dev-container, so GUI interactions (AC6/7/8/10/11 click-paths) are verified manually; do not claim them from unit tests.
+- **The kit theme store is module-level and cached per storage key** (`@non/ui` `useTheme.ts`: `readSetting`
+  runs once when `getStore(key)` first creates the store; later `localStorage` writes are not re-read, and
+  `setTheme` updates that cached store). Consequences for tests: (a) clearing `localStorage['theme']` in
+  `beforeEach` does **not** reset the theme — it only removes the persistence — so ordinary component tests
+  must not assert「which option is initially checked」based on a storage value they just wrote; assert
+  click-driven behaviour instead. (b)「A stored value is reflected on first mount」needs a **fresh module
+  graph**: `vi.resetModules()` in `beforeEach` + `await import('@non/ui' / './GeneralPanel' /
+  '@testing-library/react')` *after* seeding `localStorage` — and because RTL is re-imported too, take
+  `screen` / `cleanup` from that same dynamic instance and call `cleanup()` per test (no auto-cleanup
+  from the static import). Each fresh `@non/ui` copy also registers one never-removed `matchMedia` change
+  listener on the setup stub — harmless for a 3-case file, do not scale that pattern to dozens of cases.
+  Reference: `GeneralPanel.stored-theme.test.tsx`.
 
 ## Review findings that became rules
 
