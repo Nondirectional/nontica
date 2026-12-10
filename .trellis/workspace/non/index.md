@@ -8,7 +8,7 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-1.md`
-- **Total Sessions**: 43
+- **Total Sessions**: 44
 - **Last Active**: 2026-12-10
 <!-- @@@/auto:current-status -->
 
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-1.md` | ~1696 | Active |
+| `journal-1.md` | ~1719 | Active |
 <!-- @@@/auto:active-documents -->
 
 ---
@@ -29,6 +29,7 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 44 | 2026-12-10 | 设置页 master-detail：左侧模块列表 + 右侧详情（去弹窗） | `9082b05`, `c5c9cb0` | `main` |
 | 43 | 2026-12-10 | Agents 页 master-detail：左侧列表 + 右侧内嵌编辑表单 | `6eb08d3`, `93c607e` | `main` |
 | 42 | 2026-12-10 | Agent 绑定到项目（工作区 Agent 除外）：收尾——五段提交 + 归档 | `8b9e051`, `5149da0`, `ac030cc`, `d805386`, `31c340c` | `main` |
 | 41 | 2026-12-10 | run 转录加载更多计数失真：thinking 按行缓冲 + 按轮切窗 | `e8be08f`, `eaa153f` | `main` |

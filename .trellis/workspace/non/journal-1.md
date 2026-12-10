@@ -1694,3 +1694,26 @@ nontica_api 新增 create_agent / list_agents / update_agent / delete_agent / ge
 ### Status
 
 [OK] **Completed**
+
+
+## Session 44: 设置页 master-detail：左侧模块列表 + 右侧详情（去弹窗）
+<!-- trellis-session: v=2 fp=4849e1960389d316 -->
+
+**Date**: 2026-12-10
+**Task**: 设置页 master-detail：左侧模块列表 + 右侧详情（去弹窗）
+**Branch**: `main`
+
+### Summary
+
+把桌面端设置从 AppDialog 弹窗改为一级视图 settings：AppRail 底部入口（aria-pressed 选中态）切到 SettingsPage——左侧 SidebarPanel（nontica.sidebar.settings）列出 SECTIONS 注册表里的模块，右侧渲染选中模块详情；ConnectionSettings 经 git mv 改为无 props 的 ConnectionPanel（三段式内嵌面板，删「关闭」按钮与关闭动作，表单逻辑 / 字段 id / 文案不变）。画布分支把 settings 排在 onboarding 与「未选 workspace」之前，远程 token 失效时设置页仍是可进入的自救入口。评审抓到一个真问题：给叶子面板补的 3 条「卸载后响应被丢弃」用例是空测试——React 19 对已卸载组件的 setState 静默 no-op，删掉守卫照样绿。处理：守卫抽成共享 useAlive()（AgentForm 一并改用），契约由 useAlive.test 锁住，面板侧只测 toast / redial 两个不受守卫的例外；用「把守卫写过头」反向验证过新用例确实会红。spec 四个文件同步（新增 §Settings page 与 §Alive guard on a leaf panel，测试规则加「删掉被测代码测试必须变红」）。tsc 0 错，vitest 57 文件 769 passed（基线 757）。未做：真实渲染人工验证（无显示环境）。归档时分支校验按 12-09 先例用 --skip-branch-validation（任务目录从未被跟踪，脚本自动提交失败后手动补提交）。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `9082b05` | feat(desktop): 设置页改为左侧模块 + 右侧详情布局（去弹窗） |
+| `c5c9cb0` | docs(spec): 记录设置页 master-detail 与叶子面板存活守卫的可测性约定 |
+
+### Status
+
+[OK] **Completed**
