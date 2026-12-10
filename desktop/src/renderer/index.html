@@ -9,14 +9,23 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>nontica</title>
     <script>
-      // 防白闪：在应用 bundle 加载前按存储的主题设置给 <html> 挂 .dark 类。
-      // key 与 useTheme 默认 key（'theme'）一致。
+      // 防白闪 / 防闪色：在应用 bundle 加载前按存储的外观设置给 <html> 挂
+      // .dark 类与 data-accent 属性。key 与 kit useTheme（'theme'）、
+      // features/settings/useAccentColor（'accent'）一致；逻辑与 kit
+      // applyStoredTheme / 本仓 applyStoredAccentColor 等价（内联脚本无法
+      // import，是两份拷贝，改一处必改另一处）。accent 非法 / 缺失 → 紫（与
+      // kit :root 现值一致，挂 purple 让 DOM 上永远有明确的当前值）；localStorage
+      // 整体抛异常时两个都不挂——.dark 缺省即浅色、data-accent 缺省即 kit :root
+      // 的紫，视觉等价，不阻塞启动。
       ;(function () {
         try {
           var t = localStorage.getItem('theme')
           var dark =
             t === 'dark' || (!t || t === 'system') && matchMedia('(prefers-color-scheme: dark)').matches
           document.documentElement.classList.toggle('dark', dark)
+          var palettes = ['purple', 'blue', 'teal', 'green', 'orange', 'red']
+          var a = localStorage.getItem('accent')
+          document.documentElement.setAttribute('data-accent', palettes.indexOf(a) >= 0 ? a : 'purple')
         } catch (e) {}
       })()
     </script>
