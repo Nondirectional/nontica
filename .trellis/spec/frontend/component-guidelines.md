@@ -18,7 +18,7 @@
 |---|---|---|
 | Generic, reusable, no nontica concepts | the kit (`@non/ui`) | `DataTable`, `SplitPane`, `AppDialog`, `Select`, `StatusDot`, `Badge`, `Disclosure`, `JsonView`, `useConfirm`, `useToast` |
 | Nontica business widget | `renderer/src/features/tasks/` | `MessageStream`, `ActivityRollup`, `Markdown`, `UsageTable` (run presentation shared by issues / conversations; the standalone task widgets were removed by 12-03-remove-tasks-view) |
-| Nontica business widget | `renderer/src/features/agents/` | `AgentsPage`, `AgentDialog` |
+| Nontica business widget | `renderer/src/features/agents/` | `AgentsPage` (master-detail), `AgentForm`, `agent-form.ts`, `agent-list.ts` |
 | Nontica business widget | `renderer/src/features/issues/` | `IssuesPage`, `IssueDetail`, `CommentTimeline`, `RunBlock`, `NewIssueDialog` |
 | App chrome | `renderer/src/components/` | `LogDrawer` |
 | Pure presentation logic | a `.ts` sibling next to the widget, no JSX | `task-status.ts`, `pair-tool-calls.ts`, `prompt-summary.ts`, `relative-time.ts`, `context-attachments.ts`, `failure-reason.ts`, `usage-summary.ts`, `issues/issue-status.ts` |
@@ -56,8 +56,9 @@ The daemon persists **one row per pi delta** for `text` (`internal/agent/pi.go` 
   `flex h-screen` → [`AppRail` 56px `bg-sidebar`] + [column: `WindowToolbar` 40px drag strip
   (runtime `StatusDot`, supervisor `Badge`, WS state, global actions) → banners → `MainCanvas`
   (rounded `bg-surface` card, `m-2`, `ring-1 ring-border`)]. Inside the canvas a master-detail
-  view is `SidebarPanel | content column`; a single-column page (Agents) is `PanelHeader` +
-  scrollable body. Shell pieces live in `components/shell/`, are presentational (the parent owns
+  view is `SidebarPanel | content column`; since 12-09-agents-master-detail the Agents page is
+  master-detail too (see §Agents master-detail), so the only single-column page left is Projects
+  (`PanelHeader` + scrollable body). Shell pieces live in `components/shell/`, are presentational (the parent owns
   `useSidebarState(storageKey)` so it can also render `SidebarCollapsedBar`), and never import
   the realtime store. The one allowed inline `style=` here is the sidebar's pixel width.
 - Integrated title bar (12-05-integrated-titlebar): the window is frameless (`titleBarStyle: 'hidden'` +
@@ -137,21 +138,47 @@ The daemon persists **one row per pi delta** for `text` (`internal/agent/pi.go` 
   timeline (`GET /api/issues/:id` no longer lists it). Archive / restore frames are still routed by
   `realtime/ws.ts` (`removeTaskFromList`).
 
-## Settings forms: one create / edit dialog, diff-only PATCH (`features/agents/AgentDialog.tsx`)
+## Settings form: one create / edit component, diff-only PATCH (`features/agents/AgentForm.tsx`)
 
-- A dialog that both creates and edits takes `entity: T | null` (`null` = create) plus the
-  lookup lists it needs (`runtimes`), and re-primes its local form state in an effect keyed on
-  `[open, entity]` so opening it for another row never leaks the previous values.
+- Since 12-09-agents-master-detail the agent form is **an embedded settings form, not a dialog**:
+  `AgentForm` takes `mode: 'create' | 'edit'` + `agent: Agent | null` + `runtimes` + `onSaved(agent)`
+  (+ `onCancel` in create mode, `onDelete?: (agent) => Promise<void>` in edit mode) and is
+  mounted by `AgentsPage` with `key={agent.id}` / `key="new"`. A switch therefore **remounts** and
+  `useState(() => formFromAgent(agent))` re-primes — there is deliberately **no `[open, entity]`
+  effect**: an unrelated `ui:agent` frame (e.g. an agent replayed because its runtime changed status)
+  would re-prime the form under the user's fingers and drop the half-typed input. Keyed remount
+  is the only re-priming moment. (The dialog shape this replaced kept an effect keyed on
+  `[open, entity]`; that was correct for a dialog that is reused across rows, and is wrong here.)
+- **A response that lands after the form unmounted is dropped — except the error toast.** `AgentForm` keeps
+  an `alive` ref (set `false` in an effect cleanup); `handleSubmit`'s `.then` and `.finally` return early
+  when it is `false`, and `handleDelete`'s reset does too. Otherwise a save still in flight while the
+  user clicked 新建 would call `onSaved` → the page's `setCreating(false)` → the half-filled create form
+  unmounts and its input is lost (regression test: `AgentsPage.test.tsx`「a save response that lands after
+  the user switched to 新建 is dropped」). The `.catch` **does** still toast: the error is global
+  feedback and the user should learn the save failed even after leaving the row (test:「a 4xx that lands
+  after the user left the row still toasts」). Same shape as the keyed remount: unmounted = out of date
+  for local state, not for the rest of the app.
 - Create posts the whole form. Edit sends **only the fields that differ from the loaded entity**
-  (`diffAgentForm(initial, current)` returns a `Partial`), because the server's PATCH is
-  pointer-semantics: absent = unchanged, `''` = clear / unbind. Sending an untouched empty
-  field would wrongly "clear" it. An empty diff disables the submit button instead of firing a
-  no-op request.
+  (`diffAgentForm(initial, current)` in `agent-form.ts` returns a `Partial`), because the server's
+  PATCH is pointer-semantics: absent = unchanged, `''` = clear / unbind. Sending an untouched empty
+  field would wrongly "clear" it. An empty diff disables the submit button (and「放弃更改」)
+  instead of firing a no-op request.
 - Validation is local and pure (`parseMaxConcurrent`): name non-blank after `trim`, numbers
   parsed with an explicit regex so `"1.5"` / `""` are rejected, not coerced. Server 4xx
-  messages are toasted verbatim (`ApiError.message`) and the dialog stays open with the form
-  intact. Success closes the dialog; the list updates via the `ui:agent` frame, never an
-  optimistic write.
+  messages are toasted verbatim (`ApiError.message`) and the form stays as it was. On success
+  the form **re-baselines from the server's response** (`formFromAgent(response)` for both
+  `initial` and `form` — the server may normalise fields, and using the submitted form as the
+  baseline would re-send the normalised values on the next save), toasts「agent 已保存」/
+  「agent 已创建」and calls `onSaved(response)`; the list updates via the `ui:agent` frame (and,
+  for create, the page's immediate `upsertAgent(response)` — see §Agents master-detail), never an
+  optimistic write built from the form.
+- The header is a `shrink-0` row (same height / padding as `PanelHeader`, so it lines up with the
+  collapsed bar above it) and the fields scroll in their **own** `min-h-0 flex-1 overflow-y-auto`
+  container (`max-w-3xl` inside) — not `sticky`, because the scroller is a sibling, not an ancestor.
+  Actions: 「放弃更改」(`disabled={!dirty || submitting}`, `setForm(initial)`) + 保存 / 创建; in edit
+  mode the page-injected delete `IconButton variant="danger"` sits at the far end behind a
+  divider. The delete-in-flight `disabled` state is **local to the form** (`onDelete` returns the
+  request Promise) — a page-level flag would disable the next row's button after a switch.
 - `FormField` with `required` renders the label as `名称*`; tests must match with
   `getByLabelText(/^名称/)` (exact `'名称'` fails).
 - **List-valued fields (skills, MCP servers)** live in a sibling module
@@ -176,14 +203,55 @@ The daemon persists **one row per pi delta** for `text` (`internal/agent/pi.go` 
   (`fromModelValue` / `toModelValue`); the form state and the wire value stay `''` = inherit.
   In `searchable` mode every option's `children` must be a **single string** (template literal
   is fine, JSX is not) or the kit stops filtering that item. Options come from
-  `modelOptions(runtimes, runtimeId)` — a runtime-bound dialog lists that runtime's models, an
+  `modelOptions(runtimes, runtimeId)` — a runtime-bound form lists that runtime's models, an
   unbound one the union of all online runtimes with a source suffix — and any select that can
-  change the runtime (runtime Select in `AgentDialog`) must clear a picked
+  change the runtime (runtime Select in `AgentForm`) must clear a picked
   model the new runtime does not list (`modelBelongsTo`), because `/api/tasks` does not
   validate. A stored model missing from the list is kept as an option labelled
-  `（当前值，不在列表中）` so opening the dialog never silently rewrites it.
+  `（当前值，不在列表中）` so opening the form never silently rewrites it.
   Tests drive it as `click(getByRole('combobox', { name }))` → `click(await findByRole('option', { name: <label> }))`;
   the option's accessible name is the label, the value is the selector.
+
+## Agents master-detail (`features/agents/AgentsPage.tsx`, since 12-09-agents-master-detail)
+
+- Same skeleton as Issues / Conversations: `SidebarPanel` (`useSidebarState('nontica.sidebar.agents')`,
+  its own width / fold preference) on the left, the selected agent's **embedded `AgentForm`** on the right,
+  `SidebarCollapsedBar` over the right column when folded. The create `IconButton aria-label="新建 agent"`
+  is passed to **both** `SidebarPanel.actions` and `SidebarCollapsedBar.actions` (always rendered, like
+  对话). There is no table and no dialog any more.
+- **List row** (`AgentRow`): one `<button>` per agent, two lines — name (`text-sm font-medium`) +「工作区」
+  `Badge` for `system_key`; `<projectLabel> · <model ?? 继承 runtime>` muted, with the bound runtime's
+  `StatusDot` at the end (`runtimeDot`: unbound `unknown`, online `on`, offline `off`; the sr-only label
+  carries the runtime name +「（离线）」). The row owns its highlight: `aria-current="true"` +
+  `data-agent-selected` + `bg-accent-soft text-accent` as a **conditional class string** (not the
+  `aria-current:` variant — nothing else in the renderer uses it). The name span carries no `text-fg`
+  so the selected `text-accent` inherits. `title={agentRowTitle(…)}` lists everything the narrow
+  sidebar cannot show (project / model / thinking / runtime / concurrency / updated) on separate lines.
+  Skills / MCP / inherit badges are **not** in the row — the form on the right is their full view.
+  Pure derivations (`sortAgents`, `projectLabel`, `projectNameOrNull`, `runtimeDot`, `agentRowTitle`) live
+  in `agent-list.ts` and are unit-tested without rendering.
+- **Selection lives in the store** (`selectedAgentId`, `selectAgent`, `useSelectedAgentId`) on its own
+  revision key `agentSelection`: `selectAgent` bumps only that key, so choosing a row does not invalidate
+  the `agents` cache and every `useAgents()` consumer stays un-re-rendered (contrast `selectIssue`, which
+  bumps `issues` — that recompute is pre-existing and deliberately not copied). The page **derives** the
+  effective selection — the stored id if it is still in the sorted list, else the first row — and never
+  writes the fallback back (a delete / filter must not silently move the user's choice).
+  `applySnapshot` (reconnect) does **not** clear the selection, like issues / conversations; `removeAgent`
+  clears it when it pointed at the deleted row, `setCurrentWorkspace` clears it with the other
+  selections. In create mode (`creating`, page-local state) the list highlights **nothing** — the「新建 agent」
+  header and the un-highlighted list tell the same story.
+- **Create lands immediately from the response.** `handleSaved(agent)` calls `realtimeStore.upsertAgent(agent)`
+  **before** `selectAgent(agent.id)`: the `ui:agent` frame may not have arrived, and without the local upsert
+  the derived selection would fall back to the first row for one render (a visible flash). This is the
+  same sanctioned shape as `WorkspaceSwitcher`'s create → `upsertWorkspace` (write the server's final
+  object after a successful request, never a value built from the form); the later frame is an idempotent
+  upsert of the same row. Edit goes through the same `handleSaved` (the upsert is a no-op-equivalent
+  replace, the selection is already there).
+- **Delete belongs to the page.** The form header only renders the button; the page's `remove(agent)` runs
+  the `useConfirm` copy, `deleteAgent`, the success toast and the 409-verbatim error toast, and returns the
+  request Promise so the form can hold its delete button `disabled` while it is in flight (that state is
+  form-local — see §Settings form). The row leaves via the `ui:agent_deleted` frame, never a local write.
+- Known limit (PRD out of scope): switching rows with unsaved edits discards them without a prompt.
 
 ## File attachments in a form (`features/tasks/useContextAttachments.ts`, since 11-28-desktop-task-attachments)
 
@@ -349,16 +417,18 @@ The daemon persists **one row per pi delta** for `text` (`internal/agent/pi.go` 
 ### Agent ⇄ project binding in the UI (since 12-08-agent-project-binding)
 
 - `Agent.project_id?: string | null` mirrors `agentResponse.ProjectID` (`*string`, `omitempty` — the key is **absent** when unbound, never `""`). Read it as `agent.project_id ?? ''`. Binding is **information, not a permission**: no agent selector filters by project; issues / project defaults keep listing every agent (PRD D5).
-- `AgentDialog` owns a「所属项目」`Select` with its own sentinel `NO_PROJECT = '__none__'` (same reason as `NO_AGENT`: the kit swallows `''`). `''` is the wire value for "unbind" and goes through `diffAgentForm` **only when it changed** — an untouched unbound agent must not send `project_id: ''` on edit (create does send it; the server treats `""` as unbound). The field is `disabled` for `agent.system_key` (the workspace agent is never bound; the server would 400 `the workspace agent cannot be bound to a project`). `AgentsPage` shows a「项目」column (`projectById.get(agent.project_id)?.name ?? '—'`) — `—` for unbound, no badge (the「工作区」badge stays reserved for Nino).
+- `AgentForm` owns a「所属项目」`Select` with its own sentinel `NO_PROJECT = '__none__'` (same reason as `NO_AGENT`: the kit swallows `''`). `''` is the wire value for "unbind" and goes through `diffAgentForm` **only when it changed** — an untouched unbound agent must not send `project_id: ''` on edit (create does send it; the server treats `""` as unbound). The field is `disabled` for `agent.system_key` (the workspace agent is never bound; the server would 400 `the workspace agent cannot be bound to a project`). The Agents list row's second line shows the project via `projectLabel` (`agent-list.ts`): project name when bound, `—` in the window where the project was deleted but the `ui:agent` replay has not landed, 「工作区级」when unbound — no badge (the「工作区」badge stays reserved for Nino).
 - `NewConversationDialog` derives the project from the picked agent (D3): picking an agent with `project_id` sets the project Select to that project and the hint reads「已由 agent「X」带出…」; picking Nino / an unbound agent **restores** the user's own choice. That choice lives in `manualProjectId` (set by the project Select's `onValueChange`, distinct from `projectId`): restoring `manualProjectId || projects[0]?.id || WORKSPACE_LEVEL` is what makes「pick a bound agent, change my mind, switch back」land on what the user had, not on the agent's project. Reset it on successful submit next to `setAgentId('')` — the page stays mounted, so stale state would otherwise leak into the next「新建对话」. The project Select stays editable while an agent is bound: the server rejects a mismatch with 400 `agent belongs to another project`, surfaced verbatim by the existing `toast.error(err.message)`. Submit always sends `project_id` explicitly (`null` = workspace-level) plus `agent_id`; the server-side auto-derive (`{agent_id}` alone) exists for the CLI / tools, not for the desktop. The test for「switch back restores my pick」needs **three distinct projects** (default ≠ manual ≠ agent's) — with two, the assertion passes with the restore logic deleted.
 - Deleting a project unbinds its agents server-side (`ON DELETE SET NULL`) and the server re-broadcasts each affected agent as `ui:agent` **before** `ui:project_deleted`; the store needs no special case — never clear `agent.project_id` in the `project_deleted` branch (two sources of truth would drift).
 
 ### System agents in the UI (since 11-29-workspace-default-agent)
 
 - `Agent.system_key` (optional; `'nino'` = the workspace agent) is the only marker — never the name (an
-  upgraded install may still call it `default`). `AgentsPage` pins system agents to the top (then
-  `name.localeCompare`), shows the「工作区」`Badge` and hides the delete button; `AgentDialog` disables the
-  name `Input` for them (hint「工作区 agent 不可改名」) — the server also rejects a rename with 400.
+  upgraded install may still call it `default`). `sortAgents` (`agent-list.ts`) pins system agents to the
+  top (then `name.localeCompare`); the list row and the form header show the「工作区」`Badge`, and the
+  form renders no delete button for them (the page passes `onDelete`, the form gates it on
+  `!isWorkspaceAgent`). `AgentForm` disables the name `Input` for them (hint「工作区 agent 不可改名」)
+  — the server also rejects a rename with 400.
 - `NewIssueDialog` (and, until 12-03-remove-tasks-view, `NewTaskDialog`) auto-selects the workspace agent when it appears in the store, **including
   when the snapshot / `ui:agent` frame lands after the dialog opened**: an effect keyed on
   `[open, agentId, nino]` sets the id while `agentId === ''`. An `agentTouchedRef` (set by the user's own

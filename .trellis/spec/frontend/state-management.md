@@ -19,7 +19,7 @@
 | `ui:task` | `upsertTask(task)` | by `id`; the payload is the complete row, no client-side diffing |
 | `ui:runtime` | `upsertRuntime(rt)` | by `id` |
 | `ui:agent` | `upsertAgent(agent)` | by `id` |
-| `ui:agent_deleted` | `removeAgent(id)` | deletion is always an explicit frame |
+| `ui:agent_deleted` | `removeAgent(id)` | deletion is always an explicit frame; also clears `selectedAgentId` if it pointed at the deleted row (since 12-09-agents-master-detail) |
 | `ui:issue` | `upsertIssue(issue)` | by `id`; fired on create / field update / **derived status change** |
 | `ui:issue_deleted` | `removeIssue(id)` | also clears `selectedIssueId` if it pointed at the deleted row |
 | `ui:comment` | `upsertComment(issueId, comment)` (since 12-03-issue-as-thread) | `{workspace_id, issue_id, comment}`; dropped when `workspace_id` ≠ current; merged by `id` into `commentsByIssue` (new row wins), sorted `created_at, id`; bumps rev `comments` |
@@ -30,7 +30,7 @@
 
 ### Workspaces (since 11-29-workspace-project)
 
-- `currentWorkspaceId` is **client-held state** persisted in `localStorage['nontica.workspace_id']`; the server never picks a workspace implicitly (PRD W7/W8). `setCurrentWorkspace(id)` writes the storage, replaces `tasks` / `messagesByTask` / `agents` / `issues` / `selectedIssueId` with empty values and **keeps** `projects` (other workspaces' rows) and `runtimes` (global, W3). `''` normalises to `null` (the deleted-workspace path back into onboarding).
+- `currentWorkspaceId` is **client-held state** persisted in `localStorage['nontica.workspace_id']`; the server never picks a workspace implicitly (PRD W7/W8). `setCurrentWorkspace(id)` writes the storage, replaces `tasks` / `messagesByTask` / `agents` / `issues` / `selectedIssueId` / `selectedAgentId` with empty values and **keeps** `projects` (other workspaces' rows) and `runtimes` (global, W3). `''` normalises to `null` (the deleted-workspace path back into onboarding).
 - **Persistence is scoped per server** (since 12-01 remote-mode fix): a workspace id is only meaningful on the server that issued it, so every write lands under both the bare key (the「last server」slot, kept for upgrade compatibility) **and** `nontica.workspace_id:<status.httpUrl>`. `App.tsx`'s status effect calls `realtimeStore.setServerScope(s.httpUrl)` on every status; a **changed** scope resets the in-memory rows, re-reads the selection from that server's slot, closes the live client (its workspace-scoped URL is stale) and flips `workspacesLoaded` back so the list effect refetches and reconciles. The bug this fixes: switching local → remote hot replayed the local server's id against the remote socket (404 → reconnect loop → 「无法连接」). `setServerScope` is idempotent; the harness must push a **new** status object (React bails on the same reference) and make `getStatus` answer with the new server too.
 - **The list effect retries** (`App.tsx`, deps `[status?.httpUrl, listRetryTick, workspacesLoaded]`): a failed `listWorkspaces()` leaves `workspacesLoaded=false` and the effect re-runs on every socket state change (`listRetryTick`), so one aborted fetch (StrictMode double-invoke, a deploy recreating the container, a transient network error) no longer strands the app with an unreconciled persisted id forever. Only `workspacesLoaded === true` stops it.
 - The app has **one `RealtimeClient` per workspace selection** (`App.tsx`): the socket URL is `wsUrlFor(status.wsUrl, workspaceId)` → `/api/workspaces/{id}/ws`. The selection effect (keyed on `[workspaceId]`, pure socket lifecycle since 12-01-cold-start-persisted-workspace-init) closes the client when the target URL differs (`workspaceWsUrl`) and reconnects; no selection → no socket (onboarding). `switchWorkspace(store, id)` (`realtime/ws.ts`) is the one entry point the switcher / onboarding call: it updates the store **and** `getApi().setWorkspaceId(id)` so every subsequent HTTP write is already prefixed (with the same id it does not bump the store, but the HTTP client still lands on the selection). On a cold start with a persisted id the status effect (keyed on `status?.httpUrl`) aligns `getApi().setWorkspaceId` with the selection itself — no `switchWorkspace` has run yet, and an unaligned singleton makes every page throw `未选择 workspace`.
@@ -154,8 +154,16 @@ Budgets: health wait 15 s (poll 250 ms), migrate 60 s, daemon kill grace 35 s (d
 - Component-level unit tests do not cover wiring. `App.test.tsx` renders the real `<App />` (mocked `window.nontica` + `connectRealtime`, real store / `@non/ui` / the same `ConfirmProvider → ToastProvider → TooltipProvider` stack as `main.tsx`) and asserts the shell (rail → default Issues view, issue list → detail). When you add a store-driven cross-component interaction, extend that file rather than only testing the leaf component — 203 green tests once missed a dead `selectedTaskId` because none crossed the list → detail boundary (that selection no longer exists; the lesson stands).
 - **A spec rule without a wiring test is a rule waiting to be violated.** `hook-guidelines.md` has required "subscribe from the effect that tracks selection" since 11-26; the effect never existed and 500+ green tests did not notice (11-30-fix-task-detail-message-replay). When a guideline names a data-flow edge (store field → effect → client call), add the test that crosses that edge — today `RunBlock.test.tsx` / `IssueDetail.test.tsx` assert the subscribe call on expand — and when you read a spec bullet that prescribes code, `grep` for it before assuming it is there.
 - Actions (create / cancel / steer) call `HumanApi` and let the resulting `ui:*` frame update the store — do not optimistic-write server data.
-- UI-only state that more than one component needs (selected issue / conversation, log drawer, main
+- UI-only state that more than one component needs (selected issue / conversation / agent, log drawer, main
   view `view: 'issues' | 'agents' | …`) lives on the store next to the server data, with a `use*` binding
   (`useView`). There is no router; `App` renders the Issues / Conversations / Projects / Agents page from
   `view` (default `'issues'` since 12-03-remove-tasks-view; there is no standalone Tasks view — runs are
   inspected inside the issue timeline), and switching never tears down the WS client.
+- **Agent selection (since 12-09-agents-master-detail)** `selectedAgentId` sits on the store like the issue /
+  conversation selection, but `selectAgent` bumps its **own** revision key `agentSelection` (it had to be
+  added to the `revs` table — `bump()` is typed `keyof typeof this.revs`), so picking a row does not
+  invalidate the `agents` cache and `useAgents()` consumers do not re-render (`selectIssue` bumps `issues`
+  and re-renders every `useIssues()` consumer; that is pre-existing, not the pattern to copy). The page
+  derives the effective row (stored id if still listed, else the first) and never writes the fallback back;
+  `applySnapshot` keeps the selection (reconnect must not kick the user to the first row), `removeAgent` /
+  `setCurrentWorkspace` clear it.
