@@ -26,11 +26,11 @@
 | `ui:messages` | `appendMessages(taskId, msgs)` | merge by `seq`, sorted ascending; a later frame with the same `seq` overwrites (idempotent replay) |
 
 | `ui:workspace` / `ui:workspace_deleted` | `upsertWorkspace(ws)` / `removeWorkspace(id)` | **global** frames (arrive on every workspace socket): the workspace list is cross-workspace metadata the switcher needs. `removeWorkspace` also drops that workspace's projects. Deleting the *current* workspace is handled in `realtime/ws.ts` `handleFrame`: `switchWorkspace(store, '')` clears the persisted selection so the app re-enters onboarding |
-| `ui:project` / `ui:project_deleted` | `upsertProject(p)` / `removeProject(id)` | **global** frames. The dialog / selector re-resolves on the next render when the selected project disappears |
+| `ui:project` / `ui:project_deleted` | `upsertProject(p)` / `removeProject(id)` | **global** frames. The page / selector re-resolves on the next render when the selected project disappears; `removeProject` also clears `selectedProjectId` if it pointed at the deleted row (since 12-10-projects-master-detail) |
 
 ### Workspaces (since 11-29-workspace-project)
 
-- `currentWorkspaceId` is **client-held state** persisted in `localStorage['nontica.workspace_id']`; the server never picks a workspace implicitly (PRD W7/W8). `setCurrentWorkspace(id)` writes the storage, replaces `tasks` / `messagesByTask` / `agents` / `issues` / `selectedIssueId` / `selectedAgentId` with empty values and **keeps** `projects` (other workspaces' rows) and `runtimes` (global, W3). `''` normalises to `null` (the deleted-workspace path back into onboarding).
+- `currentWorkspaceId` is **client-held state** persisted in `localStorage['nontica.workspace_id']`; the server never picks a workspace implicitly (PRD W7/W8). `setCurrentWorkspace(id)` writes the storage, replaces `tasks` / `messagesByTask` / `agents` / `issues` / `selectedIssueId` / `selectedAgentId` / `selectedProjectId` with empty values and **keeps** `projects` (other workspaces' rows) and `runtimes` (global, W3). `''` normalises to `null` (the deleted-workspace path back into onboarding).
 - **Persistence is scoped per server** (since 12-01 remote-mode fix): a workspace id is only meaningful on the server that issued it, so every write lands under both the bare key (the「last server」slot, kept for upgrade compatibility) **and** `nontica.workspace_id:<status.httpUrl>`. `App.tsx`'s status effect calls `realtimeStore.setServerScope(s.httpUrl)` on every status; a **changed** scope resets the in-memory rows, re-reads the selection from that server's slot, closes the live client (its workspace-scoped URL is stale) and flips `workspacesLoaded` back so the list effect refetches and reconciles. The bug this fixes: switching local → remote hot replayed the local server's id against the remote socket (404 → reconnect loop → 「无法连接」). `setServerScope` is idempotent; the harness must push a **new** status object (React bails on the same reference) and make `getStatus` answer with the new server too.
 - **The list effect retries** (`App.tsx`, deps `[status?.httpUrl, listRetryTick, workspacesLoaded]`): a failed `listWorkspaces()` leaves `workspacesLoaded=false` and the effect re-runs on every socket state change (`listRetryTick`), so one aborted fetch (StrictMode double-invoke, a deploy recreating the container, a transient network error) no longer strands the app with an unreconciled persisted id forever. Only `workspacesLoaded === true` stops it.
 - The app has **one `RealtimeClient` per workspace selection** (`App.tsx`): the socket URL is `wsUrlFor(status.wsUrl, workspaceId)` → `/api/workspaces/{id}/ws`. The selection effect (keyed on `[workspaceId]`, pure socket lifecycle since 12-01-cold-start-persisted-workspace-init) closes the client when the target URL differs (`workspaceWsUrl`) and reconnects; no selection → no socket (onboarding). `switchWorkspace(store, id)` (`realtime/ws.ts`) is the one entry point the switcher / onboarding call: it updates the store **and** `getApi().setWorkspaceId(id)` so every subsequent HTTP write is already prefixed (with the same id it does not bump the store, but the HTTP client still lands on the selection). On a cold start with a persisted id the status effect (keyed on `status?.httpUrl`) aligns `getApi().setWorkspaceId` with the selection itself — no `switchWorkspace` has run yet, and an unaligned singleton makes every page throw `未选择 workspace`.
@@ -174,3 +174,20 @@ Budgets: health wait 15 s (poll 250 ms), migrate 60 s, daemon kill grace 35 s (d
   derives the effective row (stored id if still listed, else the first) and never writes the fallback back;
   `applySnapshot` keeps the selection (reconnect must not kick the user to the first row), `removeAgent` /
   `setCurrentWorkspace` clear it.
+- **Project selection (since 12-10-projects-master-detail)** `selectedProjectId` / `selectProject` /
+  `useSelectedProjectId` mirror the agent selection (own revision key `projectSelection`, derived effective
+  row, `applySnapshot` keeps it, `removeProject` / `setCurrentWorkspace` clear it). One difference in what the
+  page reads: the project list is `useCurrentProjects()` — the store's cross-workspace `projects` map filtered
+  to the current workspace, **already sorted** (`sortProjects`), so the page adds no sort of its own. **Add a
+  new selection = add the field to `StoreShape` + `initialState` + the `setCurrentWorkspace` reset object + the
+  `reset()` revs table + the `bump()` lists** — `reset()` hand-writes the whole `revs` object and `bump()` is typed
+  `keyof typeof this.revs`, so a missing key is a compile error, but a selection that `setCurrentWorkspace` nulls
+  out without bumping its key is not (it still works because `getSelected*` reads state directly and any
+  `revisionBump()` makes subscribers re-read — the bump list is for the cached selectors and for honesty about
+  what changed). The agent selection had exactly that gap from 12-09 until this task added `agentSelection` to
+  the `setCurrentWorkspace` bump list alongside `projectSelection`.
+- **Master-detail selection is store state even when only one page reads it** (issue / conversation / agent /
+  project), so that cross-reference entry points (`openIssue`) can land on the right row and so that the
+  page's derived「effective row」survives a remount. The settings-module selection is the deliberate exception
+  (see §Rules of thumb below: no store field, its only reader is the page and nothing else can ever target a
+  module).

@@ -10,7 +10,7 @@
 - **Every package the kit imports at module top level must be a direct dependency of `desktop/` and listed in `optimizeDeps.include` + `resolve.dedupe`** (currently `react-markdown`, `remark-gfm`, `rehype-highlight`, and `dedupe: ['react', 'react-dom']`). The kit is `exclude`d, so its barrel (`src/index.ts`) is source-transformed at request time and **every top-level `import` in every re-exported module runs**, even for components the app never uses (the app imports only from the `'@non/ui'` barrel). Since kit 0.6.0 that barrel pulls `rehype-highlight → lowlight → highlight.js/lib/core`, which is **CJS**; Vite only performs CJS interop during pre-bundling, so an un-prebundled chain reaches the browser as `module.exports = …` and dies with `SyntaxError: The requested module '…/highlight.js/lib/core.js' does not provide an export named 'default'` — a blank window with the error only in the terminal, not in DevTools. Why `include` alone was not enough: pnpm's strict layout means a package that is only a transitive dep of the kit is **not resolvable from the project root**, so Vite logs `Failed to resolve dependency: rehype-highlight, present in client 'optimizeDeps.include'` and silently skips it (the same line for `@radix-ui/*` / `react-remove-scroll` is pre-existing noise — those still work because request-time resolution uses the kit's realpath under `.pnpm/node_modules`). Rule: `pnpm add <pkg>` first, then `include`, then confirm `desktop/node_modules/.vite/deps/_metadata.json` lists it. Vitest cannot catch this (it imports `.ts` sources with its own resolver) — only `pnpm -C desktop dev` with a zero `(client)` error count does.
 - Roots: `ConfirmProvider`, `ToastProvider`, `TooltipProvider` are mounted in `store/providers.tsx`; `useConfirm` / `useToast` only work under them (Tooltip throws without its provider).
 - Theme: the anti-flash script in `index.html` sets `.dark` on `<html>` from `localStorage['theme']` before the bundle runs. The runtime switch is kit `useTheme()` / `setTheme()` under the same default key; the only UI for it is the 设置页「通用」module's `GeneralPanel` (since 12-10-settings-general-theme) — see §Settings page.
-- **`Button` since kit 0.7.1 is `inline-flex items-center justify-center gap-1.5 shrink-0 whitespace-nowrap`** (same base as `IconButton`). In a flex row a Button is never the side that gives way: put `min-w-0 flex-1` on the sibling `Input` (pattern: `ProjectDialog.tsx` root_path row — the kit `Input` carries `w-full`, which `flex-1`'s `flex-basis: 0%` overrides; `min-w-0` lifts the long-path min-content). Never pass `shrink` / `grow` / `basis-*` / `inline-block` / `block` / `justify-*` / `whitespace-*` through `className`: the kit's `cn()` is a plain join (no tailwind-merge), so a same-group clash is decided by Tailwind's stylesheet order, not by call-site intent — `flex-1` keeps `flex-basis: 0%` but its `flex-shrink: 1` loses to `shrink-0` (the button collapses to its padding). Layout classes that are safe: `w-full`, `max-w-full`, margins, `ml-auto`. A label that must truncate goes in `<span className="truncate">` inside the button (`FollowupSuggestionsStrip.tsx`: the span's `overflow: hidden` makes the button's min-content 0, so `max-w-full` still truncates despite `shrink-0`). `gap-1.5` applies between **every** child, so icon + label buttons (`<IconPlus size={14} />` + text) get a 6px gap with no extra class — do not add `ml-1.5` / `mr-1.5` to the icon.
+- **`Button` since kit 0.7.1 is `inline-flex items-center justify-center gap-1.5 shrink-0 whitespace-nowrap`** (same base as `IconButton`). In a flex row a Button is never the side that gives way: put `min-w-0 flex-1` on the sibling `Input` (pattern: `ProjectForm.tsx` root_path row — the kit `Input` carries `w-full`, which `flex-1`'s `flex-basis: 0%` overrides; `min-w-0` lifts the long-path min-content). Never pass `shrink` / `grow` / `basis-*` / `inline-block` / `block` / `justify-*` / `whitespace-*` through `className`: the kit's `cn()` is a plain join (no tailwind-merge), so a same-group clash is decided by Tailwind's stylesheet order, not by call-site intent — `flex-1` keeps `flex-basis: 0%` but its `flex-shrink: 1` loses to `shrink-0` (the button collapses to its padding). Layout classes that are safe: `w-full`, `max-w-full`, margins, `ml-auto`. A label that must truncate goes in `<span className="truncate">` inside the button (`FollowupSuggestionsStrip.tsx`: the span's `overflow: hidden` makes the button's min-content 0, so `max-w-full` still truncates despite `shrink-0`). `gap-1.5` applies between **every** child, so icon + label buttons (`<IconPlus size={14} />` + text) get a 6px gap with no extra class — do not add `ml-1.5` / `mr-1.5` to the icon.
 
 ## Where components live
 
@@ -19,6 +19,7 @@
 | Generic, reusable, no nontica concepts | the kit (`@non/ui`) | `DataTable`, `SplitPane`, `AppDialog`, `Select`, `StatusDot`, `Badge`, `Disclosure`, `JsonView`, `useConfirm`, `useToast` |
 | Nontica business widget | `renderer/src/features/tasks/` | `MessageStream`, `ActivityRollup`, `Markdown`, `UsageTable` (run presentation shared by issues / conversations; the standalone task widgets were removed by 12-03-remove-tasks-view) |
 | Nontica business widget | `renderer/src/features/agents/` | `AgentsPage` (master-detail), `AgentForm`, `agent-form.ts`, `agent-list.ts` |
+| Nontica business widget | `renderer/src/features/projects/` | `ProjectsPage` (master-detail, since 12-10-projects-master-detail), `ProjectForm`, `project-form.ts`, `project-list.ts` |
 | Nontica business widget | `renderer/src/features/settings/` + `renderer/src/features/connection/` | `SettingsPage` (the 设置页, master-detail over a `SECTIONS` registry), `ConnectionPanel` (the 连接 section's detail — not a dialog since 12-10-settings-master-detail) |
 | Nontica business widget | `renderer/src/features/issues/` | `IssuesPage`, `IssueDetail`, `CommentTimeline`, `RunBlock`, `NewIssueDialog` |
 | App chrome | `renderer/src/components/` | `LogDrawer` |
@@ -58,8 +59,9 @@ The daemon persists **one row per pi delta** for `text` (`internal/agent/pi.go` 
   (runtime `StatusDot`, supervisor `Badge`, WS state, global actions) → banners → `MainCanvas`
   (rounded `bg-surface` card, `m-2`, `ring-1 ring-border`)]. Inside the canvas a master-detail
   view is `SidebarPanel | content column`; since 12-09-agents-master-detail the Agents page is
-  master-detail too (see §Agents master-detail), so the only single-column page left is Projects
-  (`PanelHeader` + scrollable body). Shell pieces live in `components/shell/`, are presentational (the parent owns
+  master-detail too (see §Agents master-detail), and since 12-10-projects-master-detail so is Projects
+  (see §Projects master-detail) — **every data view is master-detail now**; there is no single-column
+  `PanelHeader + scrollable body` page left. Shell pieces live in `components/shell/`, are presentational (the parent owns
   `useSidebarState(storageKey)` so it can also render `SidebarCollapsedBar`), and never import
   the realtime store. The one allowed inline `style=` here is the sidebar's pixel width.
   **Canvas branch order (since 12-10-settings-master-detail)**: `App.tsx` tests `view === 'settings'`
@@ -264,6 +266,49 @@ The daemon persists **one row per pi delta** for `text` (`internal/agent/pi.go` 
   request Promise so the form can hold its delete button `disabled` while it is in flight (that state is
   form-local — see §Settings form). The row leaves via the `ui:agent_deleted` frame, never a local write.
 - Known limit (PRD out of scope): switching rows with unsaved edits discards them without a prompt.
+
+## Projects master-detail (`features/projects/ProjectsPage.tsx`, since 12-10-projects-master-detail)
+
+- **Same skeleton as Agents, one-for-one.** `SidebarPanel` (`useSidebarState('nontica.sidebar.projects')`) +
+  `<ul aria-label="项目 列表">` on the left, the selected project's **embedded `ProjectForm`** on the right,
+  `SidebarCollapsedBar` over the right column when folded, create `IconButton aria-label="新建项目"` in **both**
+  `actions` slots. The table, the `ProjectDialog` and the read-only「指令」`Disclosure` strip at the bottom of the
+  old page are gone. Pure derivations live in `project-list.ts` (`defaultAgentLabel`, `projectRowTitle`) and the
+  form logic in `project-form.ts` (`ProjectFormState`, `formFromProject`, `diffProjectForm`) — the same split as
+  `agent-list.ts` / `agent-form.ts`. **Do not look for a page-local sort**: the list is `useCurrentProjects()` in the
+  store's own `sortProjects` order (`created_at` desc) — unlike `sortAgents`, which is page-side.
+- **List row (`ProjectRow`)**: one `<button>` per project, two lines — name (`text-sm font-medium`) +「指令」
+  `Badge variant="neutral"` when `instruction !== ''`; the second line is the **root path** (`font-mono`,
+  truncated). **No `StatusDot`**: a project has no online / offline semantics (unlike an agent's runtime), so
+  nothing sits at the row end. `title={projectRowTitle(…)}` carries name / root path / default agent /
+  指令有无 / context-file count / updated on separate lines. The default-agent name, the file count and the
+  updated time are **title-only** — the form on the right is their full view.
+- **Selection** is `selectedProjectId` on the store (own revision key `projectSelection`, `selectProject`,
+  `useSelectedProjectId`), derived the same way as the agent selection (stored id if still in the current
+  workspace's list, else the first row; never written back). `applySnapshot` keeps it, `removeProject` /
+  `setCurrentWorkspace` clear it. `creating` is page-local; in create mode the list highlights nothing.
+- **`ProjectForm` is keyed by `project.id` / `"new"`** and re-primes only through the remount (`useState(() =>
+  formFromProject(project))`) — the dialog-era `[open, project]` effect is gone for the reason in §Settings form.
+  `useAlive()` guards `.then` / `.finally`; the `.catch` toast is not guarded. `onDelete` is optional: no
+  `onDelete` → no delete button (the page always passes it; the form is safe without).
+- **Create and edit both `upsertProject(response)` in the page's `handleSaved`**, then `selectProject`. Create
+  needs it for the usual no-flash reason; **edit needs it too** because the keyed form takes its initial value from
+  the `project` *prop*, and `selected` is derived from the store — without the upsert a「save → switch row →
+  switch back」remounts the form on the **old** object and the next diff is computed against a stale baseline.
+- **The context-file contract is unchanged from the dialog era and is a data-loss guard**: the API echoes
+  `{path, size}` only, so the picker starts **empty** on edit, and `context_files` is sent **only when the user
+  touched the picker** (`filesTouched`: add / remove / drop, including a drop that added nothing) — as a whole-list
+  replacement (remove-all sends `[]`). An untouched edit must never carry the key; the「已保存 N 个文件（…），本次
+  不改动则保持不变」hint is the read-only view of the saved list. Consequence that the dialog got for free from
+  unmounting: **after a successful save the form re-baselines the file state too** — `savedFiles` from the
+  response, `filesTouched` back to `false`, `files.reset()` — or the next save would resend the list just
+  committed (regression test: `ProjectForm.test.tsx`「a successful save re-baselines … re-arms the picker」).
+  There is deliberately **no per-file removal of saved files** (the client has no content to resend for the
+  siblings — a server contract limit, PRD D1).
+- Validation / copy / field ids are unchanged from the dialog (`project-name` / `project-agent` /
+  `project-root-path` / `project-instruction` / `project-context-files` / `project-dropzone`); the dialog
+  footer's「任务与 issue 的 cwd 来自项目根目录」became the root-path field hint. `FormField required` renders
+  `名称*` — match with `getByLabelText(/^名称/)`.
 
 ## Settings page (`features/settings/SettingsPage.tsx`, since 12-10-settings-master-detail)
 
@@ -496,17 +541,12 @@ The daemon persists **one row per pi delta** for `text` (`internal/agent/pi.go` 
   call hits the list route", not an exact call count. `App.test.tsx` stubs `globalThis.fetch` in
   `beforeEach` for this; tests that want onboarding must `realtime.reset()` (the default `seedWorkspace()`
   leaves a row in the store, which suppresses onboarding even after `setCurrentWorkspace('')`).
-- **`ProjectDialog`** (`features/projects/`) is the create / edit dialog in one component (`project: null` =
-  create). Edit sends **only the diff** — `diffProjectForm(initial, form)` + `diffProjectContextFiles` — because
-  the server's PATCH is pointer-based: absent = keep, `default_agent_id: ""` = clear, `context_files` key
-  present = replace the whole list (so an unchanged attachment list must never reach the wire). The diff
-  baseline is re-primed on every open (`[open, project?.id]`). `root_path` is free text with an absolute-path
+- **The project create / edit form is `ProjectForm`** (`features/projects/`, since 12-10-projects-master-detail; the dialog-era
+  name `ProjectDialog` is gone) — see §Projects master-detail for the embedded-form rules. `root_path` is free text with an absolute-path
   hint; existence is **not** checked on the client or the server (W6) — the daemon fails the task with
-  `project root_path does not exist on this runtime` if the directory is missing.
-- **`ProjectList`** (`features/projects/`, AppRail「项目」) lists `useCurrentProjects()` with name / `root_path` /
-  default agent name / context file count; delete uses `useConfirm` and toasts the 409 text as-is. The agent
-  name lookup is `agents.find(…)?.name ?? '—'` — a deleted agent leaves `default_agent_id` NULL server-side
-  (clear-on-delete), so `—` means "none", not "dangling".
+  `project root_path does not exist on this runtime` if the directory is missing. The agent name lookup for
+  `default_agent_id` is `defaultAgentLabel` (`project-list.ts`): unset →「工作区 agent」, a deleted agent leaves
+  `default_agent_id` NULL server-side (clear-on-delete) and the agent-less window shows `—`.
 - Copy: 「创建你的第一个 workspace」「请填写 workspace 名称」「请选择项目」「先在「项目」页创建一个项目」.
 
 ### Agent ⇄ project binding in the UI (since 12-08-agent-project-binding)
