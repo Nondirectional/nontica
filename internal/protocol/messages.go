@@ -365,6 +365,15 @@ type ClaimedTask struct {
 	// turn completes (12-01-chat-followup-suggestions). A toggle that lands
 	// mid-conversation therefore takes effect from the next claimed turn.
 	AgentFollowupSuggestions bool `json:"agent_followup_suggestions,omitempty"`
+	// ToolModel is the workspace-level utility model (`provider/id`) used for
+	// the one-off session-title generation (12-11 D1). Empty when the
+	// workspace has none configured or the claim is not a title candidate.
+	ToolModel string `json:"tool_model,omitempty"`
+	// ConversationNeedsTitle is true only on the FIRST turn of a conversation
+	// whose title is still pending and whose workspace has a tool model
+	// (12-11 D2). The daemon then runs one session-free title generation after
+	// this turn completes; a later turn never carries it.
+	ConversationNeedsTitle bool `json:"conversation_needs_title,omitempty"`
 	// WorkspaceID / ProjectID scope the issue tools a conversation turn gets
 	// (they call the human API, which routes by workspace id).
 	WorkspaceID string `json:"workspace_id,omitempty"`
@@ -539,6 +548,20 @@ type ReportFollowupSuggestionsRequest struct {
 // ReportFollowupSuggestionsResponse echoes the stored list.
 type ReportFollowupSuggestionsResponse struct {
 	Suggestions []FollowupSuggestion `json:"followup_suggestions"`
+}
+
+// ReportConversationTitleRequest carries the model-generated title of a
+// conversation's first turn (12-11 §3.3). The server validates and stores it;
+// a conversation whose title is no longer pending answers 409 and the daemon
+// drops the result without retrying.
+type ReportConversationTitleRequest struct {
+	Title string `json:"title"`
+}
+
+// ReportConversationTitleResponse echoes the stored title.
+type ReportConversationTitleResponse struct {
+	ConversationID string `json:"conversation_id"`
+	Title          string `json:"title"`
 }
 
 // AgentDeletedPayload tells UI clients to drop an agent from their map. It is

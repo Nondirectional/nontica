@@ -360,6 +360,67 @@ func (h *Handler) buildClaimedTasks(ctx context.Context, tasks []db.Task) ([]pro
 		}
 	}
 
+	// Session-title candidates (12-11 §3.2): only the FIRST turn of a
+	// conversation whose title is still pending can ask for a model title.
+	// Two batched queries when any claimed task is a conversation turn, none
+	// otherwise, so the claim path keeps one query per entity kind.
+	conversationIDs := make([]pgtype.UUID, 0, len(tasks))
+	seenConversations := make(map[string]struct{}, len(tasks))
+	for _, task := range tasks {
+		if !task.ConversationID.Valid {
+			continue
+		}
+		idKey := uuidString(task.ConversationID)
+		if _, dup := seenConversations[idKey]; dup {
+			continue
+		}
+		seenConversations[idKey] = struct{}{}
+		conversationIDs = append(conversationIDs, task.ConversationID)
+	}
+	// conv id → workspace id, only for pending conversations; conv id → its
+	// first task id.
+	pendingConversations := make(map[string]pgtype.UUID, len(conversationIDs))
+	firstTaskOf := make(map[string]string, len(conversationIDs))
+	if len(conversationIDs) > 0 {
+		pending, err := h.DB.ListConversationsTitlePending(ctx, conversationIDs)
+		if err != nil {
+			return nil, err
+		}
+		if len(pending) > 0 {
+			pendingIDs := make([]pgtype.UUID, 0, len(pending))
+			for _, conv := range pending {
+				pendingIDs = append(pendingIDs, conv.ID)
+				pendingConversations[uuidString(conv.ID)] = conv.WorkspaceID
+			}
+			firstRows, err := h.DB.ListFirstTaskIDsByConversation(ctx, pendingIDs)
+			if err != nil {
+				return nil, err
+			}
+			for _, row := range firstRows {
+				firstTaskOf[uuidString(row.ConversationID)] = uuidString(row.ID)
+			}
+		}
+	}
+	// workspace id → tool model ('' = unconfigured), filled lazily so only a
+	// real title candidate costs a workspace read.
+	toolModels := make(map[string]string, 1)
+	toolModelOf := func(wsID pgtype.UUID) (string, error) {
+		wsKey := uuidString(wsID)
+		if model, ok := toolModels[wsKey]; ok {
+			return model, nil
+		}
+		ws, err := h.DB.GetWorkspace(ctx, wsID)
+		if err != nil {
+			return "", err
+		}
+		model := ""
+		if ws.ToolModel.Valid {
+			model = ws.ToolModel.String
+		}
+		toolModels[wsKey] = model
+		return model, nil
+	}
+
 	for _, task := range tasks {
 		key := uuidString(task.AgentID)
 		agent, ok := agents[key]
@@ -386,6 +447,23 @@ func (h *Handler) buildClaimedTasks(ctx context.Context, tasks []db.Task) ([]pro
 		if project, ok := projects[uuidString(task.ProjectID)]; ok {
 			projectInstruction = project.Instruction
 			projectContextFiles = decodeContextFiles(project.ContextFiles)
+		}
+
+		// Title generation (12-11 §3.2): first turn of a pending conversation
+		// in a workspace that has a tool model. Everything else gets neither
+		// field, and a second turn can never re-trigger it.
+		toolModel := ""
+		needsTitle := false
+		if task.ConversationID.Valid {
+			convKey := uuidString(task.ConversationID)
+			if wsID, ok := pendingConversations[convKey]; ok && firstTaskOf[convKey] == uuidString(task.ID) {
+				loadedModel, loadErr := toolModelOf(wsID)
+				if loadErr != nil {
+					return nil, loadErr
+				}
+				toolModel = loadedModel
+				needsTitle = toolModel != ""
+			}
 		}
 
 		// (agent, issue) session pointer (12-03 §4.1): written only by terminal
@@ -425,6 +503,8 @@ func (h *Handler) buildClaimedTasks(ctx context.Context, tasks []db.Task) ([]pro
 			AgentMCPInheritPi:        agent.McpInheritPi,
 			AgentExtensionsInheritPi: agent.ExtensionsInheritPi,
 			AgentFollowupSuggestions: agent.FollowupSuggestions,
+			ToolModel:                toolModel,
+			ConversationNeedsTitle:   needsTitle,
 			IssueID:                  uuidString(task.IssueID),
 			IssueSessionPath:         issueSessionPath,
 			DispatchedAt:             timestamp(task.DispatchedAt),

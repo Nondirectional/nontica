@@ -50,9 +50,41 @@ SELECT * FROM task WHERE conversation_id = @conversation_id ORDER BY created_at,
 SELECT * FROM task WHERE conversation_id = @conversation_id ORDER BY created_at DESC, id DESC;
 
 -- name: UpdateConversationTitle :one
-UPDATE conversation SET title = @title, updated_at = now()
+-- A human rename: title_state becomes 'user' so a model-generated title that
+-- lands afterwards can never overwrite it (12-11 §3.3).
+UPDATE conversation SET title = @title, title_state = 'user', updated_at = now()
 WHERE id = @id
 RETURNING *;
+
+-- name: SetConversationPendingTitle :one
+-- First turn of a conversation (12-11 D2): store the first-line fallback
+-- immediately — the list never shows an empty title — and mark it pending so
+-- the workspace's tool model may replace it. Only the send path calls this,
+-- and only when the conversation has no title yet.
+UPDATE conversation SET title = @title, title_state = 'pending', updated_at = now()
+WHERE id = @id
+RETURNING *;
+
+-- name: SetConversationGeneratedTitle :one
+-- Model-generated title, conditional on the row still being pending: a
+-- concurrent human rename ('user') or an earlier generation ('auto') matches
+-- zero rows, which the handler answers with 409 to the daemon.
+UPDATE conversation SET title = @title, title_state = 'auto', updated_at = now()
+WHERE id = @id AND title_state = 'pending'
+RETURNING *;
+
+-- name: ListConversationsTitlePending :many
+-- Claim-time batch (12-11 §3.2): which of these conversations still want a
+-- model title. Zero ids means the caller skips the query entirely.
+SELECT * FROM conversation
+WHERE id = ANY(@ids::uuid[]) AND title_state = 'pending';
+
+-- name: ListFirstTaskIDsByConversation :many
+-- Claim-time batch (12-11 §3.2): the earliest task of each conversation, so
+-- only the FIRST turn ever triggers a title generation run.
+SELECT DISTINCT ON (conversation_id) conversation_id, id FROM task
+WHERE conversation_id = ANY(@ids::uuid[])
+ORDER BY conversation_id, created_at, id;
 
 -- name: TouchConversation :execrows
 -- Bump updated_at so the sidebar sorts by last activity. Called when a task

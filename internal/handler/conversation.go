@@ -564,10 +564,14 @@ func (h *Handler) SendMessage(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to create task")
 		return
 	}
-	// The first message names the conversation unless the user did.
+	// The first message names the conversation unless the user did: store the
+	// first-line fallback right away (the list never shows an empty title) and
+	// mark the row pending so the workspace's tool model may replace it once
+	// this turn completed (12-11 D2). A title the user set on create keeps
+	// title_state='user' and is therefore never touched by the model path.
 	var updated db.Conversation
 	if conv.Title == "" {
-		updated, err = q.UpdateConversationTitle(ctx, db.UpdateConversationTitleParams{
+		updated, err = q.SetConversationPendingTitle(ctx, db.SetConversationPendingTitleParams{
 			Title: autoTitle(prompt),
 			ID:    conv.ID,
 		})
@@ -788,6 +792,61 @@ func messageResponses(msgs []db.TaskMessage) []messageResponse {
 		out = append(out, newMessageResponse(m))
 	}
 	return out
+}
+
+// ReportConversationTitle stores the model-generated title of the conversation
+// whose first turn is the given task (12-11 §3.3). The daemon generates it
+// after that turn completed; the server validates, stores and pushes it. The
+// conditional UPDATE is the whole "never overwrite a human" contract: a rename
+// (title_state='user') or an earlier generation ('auto') matches zero rows and
+// the daemon is told 409. Like the follow-up report there is no retry path.
+func (h *Handler) ReportConversationTitle(w http.ResponseWriter, r *http.Request) {
+	taskID, ok := pathUUID(w, r, "id")
+	if !ok {
+		return
+	}
+	var req protocol.ReportConversationTitleRequest
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	title := strings.TrimSpace(sanitizeText(req.Title))
+	if i := strings.IndexByte(title, '\n'); i >= 0 {
+		title = strings.TrimSpace(title[:i])
+	}
+	if n := utf8.RuneCountInString(title); n < 1 || n > conversationAutoTitleRunes {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("title must be 1-%d characters", conversationAutoTitleRunes))
+		return
+	}
+	task, err := h.DB.GetTask(r.Context(), taskID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		writeError(w, http.StatusNotFound, "task not found")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to load task")
+		return
+	}
+	if !task.ConversationID.Valid {
+		writeError(w, http.StatusConflict, "task is not a conversation turn")
+		return
+	}
+	conv, err := h.DB.SetConversationGeneratedTitle(r.Context(), db.SetConversationGeneratedTitleParams{
+		Title: title,
+		ID:    task.ConversationID,
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		writeError(w, http.StatusConflict, "conversation title is not pending")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to store conversation title")
+		return
+	}
+	h.notifyConversationUpserted(conv)
+	writeJSON(w, http.StatusOK, protocol.ReportConversationTitleResponse{
+		ConversationID: uuidString(conv.ID),
+		Title:          conv.Title,
+	})
 }
 
 // touchConversationByTask bumps the conversation's updated_at after one of its

@@ -366,6 +366,7 @@ func newUIHandler(t *testing.T, pool *pgxpool.Pool, notifier *fakeNotifier) (*Ha
 	r.Post("/api/daemon/tasks/{id}/complete", h.CompleteTask)
 	r.Get("/api/daemon/tasks/{id}/followup_context", h.FollowupContext)
 	r.Post("/api/daemon/tasks/{id}/followup_suggestions", h.ReportFollowupSuggestions)
+	r.Post("/api/daemon/tasks/{id}/conversation_title", h.ReportConversationTitle)
 	r.Post("/api/daemon/tasks/{id}/cancel-ack", h.AckTaskCancelled)
 	r.Post("/api/daemon/tasks/{id}/supplements/claim", h.ClaimTaskSupplements)
 	r.Post("/api/daemon/tasks/claim", h.ClaimTasks)

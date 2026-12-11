@@ -53,6 +53,7 @@ type Conversation struct {
 	ArchivedAt  pgtype.Timestamptz
 	CreatedAt   pgtype.Timestamptz
 	UpdatedAt   pgtype.Timestamptz
+	TitleState  string
 }
 
 type Issue struct {

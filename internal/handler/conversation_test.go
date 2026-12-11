@@ -1276,3 +1276,202 @@ func TestCreateConversationAgentProject(t *testing.T) {
 		t.Fatalf("row = project %v cwd %q", row.ProjectID, row.Cwd)
 	}
 }
+
+// TestConversationTitleState pins the 12-11 title state machine end to end:
+// the first send stores the first-line fallback as 'pending', a model report
+// replaces it ('auto'), a human rename owns the title ('user') and any later
+// report is refused — so a generated title can never overwrite a human one.
+func TestConversationTitleState(t *testing.T) {
+	pool := newTestPool(t)
+	notifier := &fakeNotifier{}
+	_, q, router := newUIHandler(t, pool, notifier)
+	ctx := context.Background()
+	env := seedEnv(t, q, 4, 4)
+	conv := newConversation(t, router, env, "")
+	convID := pgtype.UUID{Bytes: uuid.MustParse(conv.ID), Valid: true}
+
+	// A conversation created without a title starts as 'user' until its first
+	// message arrives.
+	row, err := q.GetConversation(ctx, convID)
+	if err != nil {
+		t.Fatalf("get conversation: %v", err)
+	}
+	if row.TitleState != "user" {
+		t.Fatalf("title_state before any message = %q, want user", row.TitleState)
+	}
+
+	// First message: fallback title stored immediately, state flipped.
+	rec := postJSON(t, router, wsPrefix(env)+"/conversations/"+conv.ID+"/messages", `{"prompt":"你好\n第二行"}`)
+	requireStatus(t, rec, http.StatusCreated)
+	task := decodeBody[taskResponse](t, rec)
+	row, err = q.GetConversation(ctx, convID)
+	if err != nil {
+		t.Fatalf("get conversation: %v", err)
+	}
+	if row.Title != "你好" || row.TitleState != "pending" {
+		t.Fatalf("after first send: title=%q state=%q, want 你好/pending", row.Title, row.TitleState)
+	}
+
+	// Malformed reports are 400 and change nothing.
+	for _, body := range []string{
+		`{"title":"   "}`,
+		fmt.Sprintf(`{"title":%q}`, strings.Repeat("长", conversationAutoTitleRunes+1)),
+	} {
+		rec = postJSON(t, router, "/api/daemon/tasks/"+task.ID+"/conversation_title", body)
+		requireStatus(t, rec, http.StatusBadRequest)
+	}
+	row, err = q.GetConversation(ctx, convID)
+	if err != nil {
+		t.Fatalf("get conversation: %v", err)
+	}
+	if row.Title != "你好" || row.TitleState != "pending" {
+		t.Fatalf("rejected report changed the row: title=%q state=%q", row.Title, row.TitleState)
+	}
+
+	// A valid report replaces the fallback, marks the row 'auto' and pushes it.
+	rec = postJSON(t, router, "/api/daemon/tasks/"+task.ID+"/conversation_title", `{"title":"模型生成的标题"}`)
+	requireStatus(t, rec, http.StatusOK)
+	reported := decodeBody[protocol.ReportConversationTitleResponse](t, rec)
+	if reported.ConversationID != conv.ID || reported.Title != "模型生成的标题" {
+		t.Fatalf("report response = %+v", reported)
+	}
+	row, err = q.GetConversation(ctx, convID)
+	if err != nil {
+		t.Fatalf("get conversation: %v", err)
+	}
+	if row.Title != "模型生成的标题" || row.TitleState != "auto" {
+		t.Fatalf("after report: title=%q state=%q, want 模型生成的标题/auto", row.Title, row.TitleState)
+	}
+	if last := notifier.conversations[len(notifier.conversations)-1]; last.Title != "模型生成的标题" {
+		t.Fatalf("pushed conversation title = %q", last.Title)
+	}
+
+	// A second report is refused: the row is no longer pending.
+	rec = postJSON(t, router, "/api/daemon/tasks/"+task.ID+"/conversation_title", `{"title":"再来一次"}`)
+	requireStatus(t, rec, http.StatusConflict)
+
+	// A human rename owns the title from then on.
+	rec = requestJSON(t, router, http.MethodPatch, wsPrefix(env)+"/conversations/"+conv.ID, `{"title":"人工标题"}`)
+	requireStatus(t, rec, http.StatusOK)
+	row, err = q.GetConversation(ctx, convID)
+	if err != nil {
+		t.Fatalf("get conversation: %v", err)
+	}
+	if row.Title != "人工标题" || row.TitleState != "user" {
+		t.Fatalf("after rename: title=%q state=%q, want 人工标题/user", row.Title, row.TitleState)
+	}
+
+	// Rename-before-report: a fresh conversation goes pending, the user renames
+	// it, and the late report must not overwrite.
+	// (The report carries the second conversation's own first task id.)
+	conv2 := newConversation(t, router, env, "")
+	rec = postJSON(t, router, wsPrefix(env)+"/conversations/"+conv2.ID+"/messages", `{"prompt":"第二个会话"}`)
+	requireStatus(t, rec, http.StatusCreated)
+	task2 := decodeBody[taskResponse](t, rec)
+	rec = requestJSON(t, router, http.MethodPatch, wsPrefix(env)+"/conversations/"+conv2.ID, `{"title":"用户抢先改名"}`)
+	requireStatus(t, rec, http.StatusOK)
+	rec = postJSON(t, router, "/api/daemon/tasks/"+task2.ID+"/conversation_title", `{"title":"迟到模型标题"}`)
+	requireStatus(t, rec, http.StatusConflict)
+	row2, err := q.GetConversation(ctx, pgtype.UUID{Bytes: uuid.MustParse(conv2.ID), Valid: true})
+	if err != nil {
+		t.Fatalf("get conversation: %v", err)
+	}
+	if row2.Title != "用户抢先改名" || row2.TitleState != "user" {
+		t.Fatalf("late report overwrote the human title: title=%q state=%q", row2.Title, row2.TitleState)
+	}
+
+	// A conversation created WITH a title keeps it: the first send never flips
+	// it to pending and the report is refused.
+	conv3 := newConversation(t, router, env, "创建时标题")
+	rec = postJSON(t, router, wsPrefix(env)+"/conversations/"+conv3.ID+"/messages", `{"prompt":"第三个会话"}`)
+	requireStatus(t, rec, http.StatusCreated)
+	task3 := decodeBody[taskResponse](t, rec)
+	row3, err := q.GetConversation(ctx, pgtype.UUID{Bytes: uuid.MustParse(conv3.ID), Valid: true})
+	if err != nil {
+		t.Fatalf("get conversation: %v", err)
+	}
+	if row3.Title != "创建时标题" || row3.TitleState != "user" {
+		t.Fatalf("created-with-title row: title=%q state=%q", row3.Title, row3.TitleState)
+	}
+	rec = postJSON(t, router, "/api/daemon/tasks/"+task3.ID+"/conversation_title", `{"title":"不该出现"}`)
+	requireStatus(t, rec, http.StatusConflict)
+
+	// A non-conversation task is refused.
+	plain, err := q.CreateTask(ctx, db.CreateTaskParams{
+		AgentID: env.Agent.ID, Source: "api", Prompt: "p", Cwd: env.Project.RootPath,
+		ProjectID: env.Project.ID, WorkspaceID: env.WS.ID,
+	})
+	if err != nil {
+		t.Fatalf("create plain task: %v", err)
+	}
+	rec = postJSON(t, router, "/api/daemon/tasks/"+uuidString(plain.ID)+"/conversation_title", `{"title":"标题"}`)
+	requireStatus(t, rec, http.StatusConflict)
+}
+
+// TestClaimCarriesToolModel pins 12-11 §3.2: only the FIRST turn of a pending
+// conversation in a workspace with a configured tool model carries
+// tool_model + conversation_needs_title, and an unconfigured workspace never
+// carries them at all.
+func TestClaimCarriesToolModel(t *testing.T) {
+	pool := newTestPool(t)
+	_, q, router := newUIHandler(t, pool, &fakeNotifier{})
+	env := seedEnv(t, q, 4, 4)
+	ctx := context.Background()
+	daemonID := seededDaemonID(ctx, t, q, env.RuntimeID)
+	const selector = "fake/tiny-model"
+
+	rec := requestJSON(t, router, http.MethodPatch, wsPrefix(env), fmt.Sprintf(`{"tool_model":%q}`, selector))
+	requireStatus(t, rec, http.StatusOK)
+
+	conv := newConversation(t, router, env, "")
+	rec = postJSON(t, router, wsPrefix(env)+"/conversations/"+conv.ID+"/messages", `{"prompt":"first"}`)
+	requireStatus(t, rec, http.StatusCreated)
+	task := decodeBody[taskResponse](t, rec)
+
+	claimed := claimOne(t, router, daemonID, env.RuntimeID)
+	if len(claimed.Tasks) != 1 || claimed.Tasks[0].ID != task.ID {
+		t.Fatalf("first claim = %+v, want task %s", claimed.Tasks, task.ID)
+	}
+	if claimed.Tasks[0].ToolModel != selector {
+		t.Fatalf("tool_model = %q, want %q", claimed.Tasks[0].ToolModel, selector)
+	}
+	if !claimed.Tasks[0].ConversationNeedsTitle {
+		t.Fatal("first turn of a pending conversation must carry conversation_needs_title")
+	}
+	startClaimedRun(t, q, task.ID)
+	rec = postJSON(t, router, "/api/daemon/tasks/"+task.ID+"/complete", `{"output":"ok"}`)
+	requireStatus(t, rec, http.StatusOK)
+
+	// Second turn: the title is still pending (nothing reported) but this is
+	// no longer the first task, so neither field is carried.
+	rec = postJSON(t, router, wsPrefix(env)+"/conversations/"+conv.ID+"/messages", `{"prompt":"second"}`)
+	requireStatus(t, rec, http.StatusCreated)
+	second := decodeBody[taskResponse](t, rec)
+	claimed = claimOne(t, router, daemonID, env.RuntimeID)
+	if len(claimed.Tasks) != 1 || claimed.Tasks[0].ID != second.ID {
+		t.Fatalf("second claim = %+v, want task %s", claimed.Tasks, second.ID)
+	}
+	if claimed.Tasks[0].ToolModel != "" || claimed.Tasks[0].ConversationNeedsTitle {
+		t.Fatalf("second turn carried title fields: tool_model=%q needs_title=%v",
+			claimed.Tasks[0].ToolModel, claimed.Tasks[0].ConversationNeedsTitle)
+	}
+	startClaimedRun(t, q, second.ID)
+	rec = postJSON(t, router, "/api/daemon/tasks/"+second.ID+"/complete", `{"output":"ok"}`)
+	requireStatus(t, rec, http.StatusOK)
+
+	// Clearing the workspace's tool model stops the fields entirely.
+	rec = requestJSON(t, router, http.MethodPatch, wsPrefix(env), `{"tool_model":""}`)
+	requireStatus(t, rec, http.StatusOK)
+	conv2 := newConversation(t, router, env, "")
+	rec = postJSON(t, router, wsPrefix(env)+"/conversations/"+conv2.ID+"/messages", `{"prompt":"third"}`)
+	requireStatus(t, rec, http.StatusCreated)
+	third := decodeBody[taskResponse](t, rec)
+	claimed = claimOne(t, router, daemonID, env.RuntimeID)
+	if len(claimed.Tasks) != 1 || claimed.Tasks[0].ID != third.ID {
+		t.Fatalf("third claim = %+v, want task %s", claimed.Tasks, third.ID)
+	}
+	if claimed.Tasks[0].ToolModel != "" || claimed.Tasks[0].ConversationNeedsTitle {
+		t.Fatalf("unconfigured workspace carried title fields: tool_model=%q needs_title=%v",
+			claimed.Tasks[0].ToolModel, claimed.Tasks[0].ConversationNeedsTitle)
+	}
+}
