@@ -34,6 +34,7 @@ const (
 	followupRunTimeout = 60 * time.Second
 	// followupResultGrace is how long a cancelled run still waits for the
 	// backend's Result before the run is abandoned (consumeSession's shape).
+	// Helper runs (follow-up suggestions, conversation title) share it.
 	followupResultGrace = 10 * time.Second
 	// followupReportTimeout bounds the storing POST, which must outlive a
 	// cancelled run context (the daemon may be shutting down mid-report).
@@ -55,13 +56,14 @@ const (
 	followupNearDuplicateThreshold = 0.85
 )
 
-// followupPiArgs neutralises what buildPiArgs adds unconditionally for
-// task runs. The last occurrence of a flag wins in pi, and ExtraArgs is
-// appended after --approve (TestPiArgs pins the order), so the one-off
-// run trusts no project-local resources, loads no skills or prompt
-// templates and exposes no tools at all — R6's "no tools / skills" is
-// only true with these flags, not with zero-valued ExecOptions.
-var followupPiArgs = []string{"--no-approve", "--no-skills", "--no-prompt-templates", "--no-tools"}
+// helperPiArgs neutralises what buildPiArgs adds unconditionally for task
+// runs. The last occurrence of a flag wins in pi, and ExtraArgs is appended
+// after --approve (TestPiArgs pins the order), so a session-free helper run
+// (follow-up suggestions, conversation title — 12-01 R6 / 12-11 D2) trusts no
+// project-local resources, loads no skills or prompt templates and exposes no
+// tools at all: their "no tools / skills" contract is only true with these
+// flags, not with zero-valued ExecOptions.
+var helperPiArgs = []string{"--no-approve", "--no-skills", "--no-prompt-templates", "--no-tools"}
 
 // followupInstruction is appended to pi's system prompt through a 0600 temp
 // file (writeFollowupInstructionFile), never as argv text: pi's
@@ -100,7 +102,7 @@ func (d *Daemon) runFollowupSuggestions(ctx context.Context, task protocol.Claim
 		return
 	}
 
-	instructionPath, err := writeFollowupInstructionFile(taskLog)
+	instructionPath, err := writeInstructionFile(taskLog, "followup-instruction.md", followupInstruction)
 	if err != nil {
 		taskLog.Warn("write followup instruction file failed", "error", err)
 		return
@@ -116,7 +118,7 @@ func (d *Daemon) runFollowupSuggestions(ctx context.Context, task protocol.Claim
 		SessionPath:         "",
 		Timeout:             followupRunTimeout,
 		AppendSystemPrompts: []string{instructionPath},
-		ExtraArgs:           followupPiArgs,
+		ExtraArgs:           helperPiArgs,
 		ExecutablePath:      d.cfg.PiExecutable,
 		Logger:              taskLog,
 	})
@@ -127,7 +129,7 @@ func (d *Daemon) runFollowupSuggestions(ctx context.Context, task protocol.Claim
 	d.trackTaskProcess(task.ID+":followup", session.Pid)
 	defer d.untrackTaskProcess(task.ID + ":followup")
 
-	result := consumeFollowupSession(runCtx, session)
+	result := consumeHelperSession(runCtx, session)
 	if result.Status != agent.StatusCompleted {
 		taskLog.Warn("followup run did not complete", "status", result.Status, "error", result.Error)
 		return
@@ -153,11 +155,11 @@ func (d *Daemon) runFollowupSuggestions(ctx context.Context, task protocol.Claim
 	)
 }
 
-// consumeFollowupSession drains the one-off run: every message is discarded
-// (tool_use etc. is never persisted) and only the terminal Result is kept.
-// Messages closes before Result is published; when runCtx is cancelled the
-// Result still gets followupResultGrace before the run is abandoned.
-func consumeFollowupSession(runCtx context.Context, session *agent.Session) agent.Result {
+// consumeHelperSession drains a session-free helper run: every message is
+// discarded (tool_use etc. is never persisted) and only the terminal Result is
+// kept. Messages closes before Result is published; when runCtx is cancelled
+// the Result still gets followupResultGrace before the run is abandoned.
+func consumeHelperSession(runCtx context.Context, session *agent.Session) agent.Result {
 	messages := session.Messages
 	for messages != nil {
 		select {
@@ -167,7 +169,7 @@ func consumeFollowupSession(runCtx context.Context, session *agent.Session) agen
 			}
 		case result, ok := <-session.Result:
 			if !ok {
-				return agent.Result{Status: agent.StatusFailed, Error: "followup run produced no result"}
+				return agent.Result{Status: agent.StatusFailed, Error: "helper run produced no result"}
 			}
 			return result
 		case <-runCtx.Done():
@@ -179,11 +181,11 @@ func consumeFollowupSession(runCtx context.Context, session *agent.Session) agen
 	select {
 	case result, ok := <-session.Result:
 		if !ok {
-			return agent.Result{Status: agent.StatusFailed, Error: "followup run produced no result"}
+			return agent.Result{Status: agent.StatusFailed, Error: "helper run produced no result"}
 		}
 		return result
 	case <-time.After(followupResultGrace):
-		return agent.Result{Status: agent.StatusFailed, Error: "followup run produced no result"}
+		return agent.Result{Status: agent.StatusFailed, Error: "helper run produced no result"}
 	}
 }
 
@@ -208,17 +210,18 @@ func followupResultAfterCancel(messages <-chan agent.Message, session *agent.Ses
 	}
 }
 
-// writeFollowupInstructionFile materializes followupInstruction as a 0600
+// writeInstructionFile materializes a helper run's instruction text as a 0600
 // file under a fresh temp directory, ready to be handed to pi as an
 // --append-system-prompt argument. The caller removes the directory with
 // cleanupTempPromptDir(logger, filepath.Dir(path)) when the run is over.
-func writeFollowupInstructionFile(logger *slog.Logger) (string, error) {
-	dir, err := os.MkdirTemp("", "nontica-followup-")
+// Shared by the follow-up and conversation-title runs (12-11).
+func writeInstructionFile(logger *slog.Logger, name, instruction string) (string, error) {
+	dir, err := os.MkdirTemp("", "nontica-helper-")
 	if err != nil {
-		return "", fmt.Errorf("create followup temp dir: %w", err)
+		return "", fmt.Errorf("create helper temp dir: %w", err)
 	}
-	path := filepath.Join(dir, "followup-instruction.md")
-	if err := writeFile0600(path, followupInstruction); err != nil {
+	path := filepath.Join(dir, name)
+	if err := writeFile0600(path, instruction); err != nil {
 		cleanupTempPromptDir(logger, dir)
 		return "", err
 	}

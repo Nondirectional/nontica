@@ -926,21 +926,30 @@ func (d *Daemon) handleTask(ctx context.Context, task protocol.ClaimedTask) {
 	taskLog.Info("agent finished", "status", result.Status, "duration_ms", result.DurationMs)
 	d.finishTask(ctx, task.ID, workDir, filepath.Base(sessionPath), result, ctx.Err() != nil, taskLog)
 
-	// Follow-up suggestions (12-01-chat-followup-suggestions R9): a completed
-	// conversation turn on an agent with the switch on gets one session-free
-	// one-off run. It takes no task slot and is not counted in activeTasks,
-	// but taskWG makes shutdown wait for it and trackTaskProcess lets the
-	// shutdown kill it. It must outlive this task's ctx (cancelled by the
-	// caller on return), hence the daemon lifetime context.
-	if result.Status == agent.StatusCompleted && task.ConversationID != "" && task.AgentFollowupSuggestions {
-		followupCtx := d.rootCtx
-		if followupCtx == nil {
-			followupCtx = context.WithoutCancel(ctx)
+	// Session-free helper runs after a completed turn (12-01 follow-up
+	// suggestions, 12-11 conversation title). They take no task slot and are
+	// not counted in activeTasks, but taskWG makes shutdown wait for them and
+	// trackTaskProcess lets the shutdown kill them. They must outlive this
+	// task's ctx (cancelled by the caller on return), hence the daemon lifetime
+	// context, and they share one goroutine so two helper pi processes never
+	// compete with each other for this machine.
+	wantsFollowup := result.Status == agent.StatusCompleted && task.ConversationID != "" && task.AgentFollowupSuggestions
+	wantsTitle := result.Status == agent.StatusCompleted && task.ConversationNeedsTitle
+	if wantsFollowup || wantsTitle {
+		helperCtx := d.rootCtx
+		if helperCtx == nil {
+			helperCtx = context.WithoutCancel(ctx)
 		}
 		d.taskWG.Add(1)
 		go func() {
 			defer d.taskWG.Done()
-			d.runFollowupSuggestions(followupCtx, task, workDir, taskLog)
+			// Title first: it is the first turn's user-visible outcome.
+			if wantsTitle {
+				d.runConversationTitle(helperCtx, task, workDir, taskLog)
+			}
+			if wantsFollowup {
+				d.runFollowupSuggestions(helperCtx, task, workDir, taskLog)
+			}
 		}()
 	}
 }

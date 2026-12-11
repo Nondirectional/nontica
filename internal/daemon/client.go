@@ -224,6 +224,15 @@ func (c *Client) ReportFollowupSuggestions(ctx context.Context, taskID string, r
 	return c.postJSON(ctx, "/api/daemon/tasks/"+url.PathEscape(taskID)+"/followup_suggestions", req, nil)
 }
 
+// ReportConversationTitle stores the model-generated title of one completed
+// first turn (12-11 §3.3). Like the follow-up report it has no retry: 404 (an
+// old server without the endpoint) and 409 (the title is no longer pending —
+// a human renamed it, or it was already generated) are dead ends by design.
+func (c *Client) ReportConversationTitle(ctx context.Context, taskID, title string) error {
+	return c.postJSON(ctx, "/api/daemon/tasks/"+url.PathEscape(taskID)+"/conversation_title",
+		protocol.ReportConversationTitleRequest{Title: title}, nil)
+}
+
 // StartTask acknowledges a claim. A 409 means the claim generation is stale.
 func (c *Client) StartTask(ctx context.Context, taskID, runtimeID, dispatchedAt string) error {
 	err := c.postJSONRetry(ctx, "/api/daemon/tasks/"+url.PathEscape(taskID)+"/start",

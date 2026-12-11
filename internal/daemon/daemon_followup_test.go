@@ -79,6 +79,9 @@ type followupServer struct {
 	excerpt       string
 	contextStatus int
 	reported      *protocol.ReportFollowupSuggestionsRequest
+	// title is the last conversation_title report body; the conversation-title
+	// tests (12-11) reuse this server instead of growing a second fake.
+	title *string
 }
 
 func (s *followupServer) handler() http.Handler {
@@ -108,6 +111,13 @@ func (s *followupServer) handler() http.Handler {
 				return
 			}
 			_ = json.NewEncoder(w).Encode(protocol.FollowupContextResponse{TaskID: "abc", ConversationID: "cv-1", Prompt: excerpt})
+		case r.Method == http.MethodPost && r.URL.Path == task+"/conversation_title":
+			var req protocol.ReportConversationTitleRequest
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			s.mu.Lock()
+			s.title = &req.Title
+			s.mu.Unlock()
+			_ = json.NewEncoder(w).Encode(protocol.ReportConversationTitleResponse{ConversationID: "cv-1", Title: req.Title})
 		case r.Method == http.MethodPost && r.URL.Path == task+"/followup_suggestions":
 			var req protocol.ReportFollowupSuggestionsRequest
 			_ = json.NewDecoder(r.Body).Decode(&req)
@@ -221,8 +231,8 @@ func TestHandleTaskFollowupSuggestionsHappyPath(t *testing.T) {
 	// buildPiArgs adds --approve unconditionally; the one-off run must undo
 	// it (and drop skills / prompt templates / tools) through ExtraArgs,
 	// which are appended last so they win.
-	if !reflect.DeepEqual(opts.ExtraArgs, followupPiArgs) {
-		t.Fatalf("follow-up ExtraArgs = %v, want %v", opts.ExtraArgs, followupPiArgs)
+	if !reflect.DeepEqual(opts.ExtraArgs, helperPiArgs) {
+		t.Fatalf("follow-up ExtraArgs = %v, want %v", opts.ExtraArgs, helperPiArgs)
 	}
 	if opts.Model != task.Model || opts.Cwd != task.Cwd {
 		t.Fatalf("follow-up Model/Cwd = %q/%q, want %q/%q", opts.Model, opts.Cwd, task.Model, task.Cwd)
