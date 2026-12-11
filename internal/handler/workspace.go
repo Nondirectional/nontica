@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5"
@@ -75,8 +77,37 @@ type workspaceResponse struct {
 	// AutoRunConfig is the raw stored JSON (already server-validated on
 	// write); sent as json.RawMessage so it round-trips byte-for-byte.
 	AutoRunConfig json.RawMessage `json:"auto_run_config"`
-	CreatedAt     string          `json:"created_at"`
-	UpdatedAt     string          `json:"updated_at"`
+	// ToolModel is the workspace's utility model selector (`provider/id`) for
+	// automatic conversation titles (12-11 D1). Omitted when unconfigured, so
+	// an older desktop reads exactly what it read before.
+	ToolModel string `json:"tool_model,omitempty"`
+	CreatedAt string `json:"created_at"`
+	UpdatedAt string `json:"updated_at"`
+}
+
+// toolModelMax bounds a stored pi model selector; long enough for real
+// `provider/id` pairs, short enough to stay a column value.
+const toolModelMax = 200
+
+// validateToolModel normalises and checks a `provider/id` selector (12-11
+// §3.1). "" means "clear the column" and is always allowed. The id may
+// itself contain '/', so only the FIRST separator is structural.
+func validateToolModel(raw string) (string, error) {
+	model := strings.TrimSpace(raw)
+	if model == "" {
+		return "", nil
+	}
+	if utf8.RuneCountInString(model) > toolModelMax {
+		return "", fmt.Errorf("tool_model must be at most %d characters", toolModelMax)
+	}
+	if strings.ContainsAny(model, " \t\r\n") {
+		return "", errors.New("tool_model must not contain whitespace")
+	}
+	provider, id, ok := strings.Cut(model, "/")
+	if !ok || provider == "" || id == "" {
+		return "", errors.New("tool_model must be provider/id")
+	}
+	return model, nil
 }
 
 func newWorkspaceResponse(ws db.Workspace) workspaceResponse {
@@ -84,10 +115,15 @@ func newWorkspaceResponse(ws db.Workspace) workspaceResponse {
 	if len(cfg) == 0 {
 		cfg = json.RawMessage("{}")
 	}
+	toolModel := ""
+	if ws.ToolModel.Valid {
+		toolModel = ws.ToolModel.String
+	}
 	return workspaceResponse{
 		ID:            uuidString(ws.ID),
 		Name:          ws.Name,
 		AutoRunConfig: cfg,
+		ToolModel:     toolModel,
 		CreatedAt:     timestamp(ws.CreatedAt),
 		UpdatedAt:     timestamp(ws.UpdatedAt),
 	}
@@ -157,6 +193,9 @@ type updateWorkspaceRequest struct {
 	// stored JSON is replaced by the (validated) value; when absent the
 	// column is left alone. Design §2 — whole replace, no merge.
 	AutoRunConfig *json.RawMessage `json:"auto_run_config"`
+	// ToolModel is present-or-absent too: nil keeps the column, "" clears it
+	// (NULL), anything else must be a `provider/id` selector (12-11 §3.1).
+	ToolModel *string `json:"tool_model"`
 }
 
 // UpdateWorkspace handles PATCH /api/workspaces/{workspace_id}.
@@ -192,6 +231,18 @@ func (h *Handler) UpdateWorkspace(w http.ResponseWriter, r *http.Request) {
 		}
 		params.SetAutoRunConfig = true
 		params.AutoRunConfig = stored
+	}
+	if req.ToolModel != nil {
+		model, err := validateToolModel(*req.ToolModel)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		// nullableText: "" raises ClearToolModel, a value fills ToolModel, and
+		// an absent key never reaches this branch. Both flags may be set in one
+		// body — this branch must keep walking, never return (database-
+		// guidelines §Partial update, second shape of the bug).
+		params.ToolModel = nullableText(model, &params.ClearToolModel)
 	}
 
 	updated, err := h.DB.UpdateWorkspace(r.Context(), params)

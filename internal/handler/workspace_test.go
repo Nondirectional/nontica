@@ -252,3 +252,105 @@ func TestWorkspaceDeleteRefusedWhileRunning(t *testing.T) {
 }
 
 var _ = pgx.ErrNoRows // imported for the survival assertions above
+
+// TestWorkspaceToolModel pins the workspace utility-model PATCH contract
+// (12-11 §3.1): a `provider/id` selector is stored and echoed, "" clears the
+// column, a malformed selector is 400 without touching the row, and one body
+// may carry name + auto_run_config + tool_model together (a clear branch must
+// never short-circuit the params builder — database-guidelines §Partial
+// update, second shape of the bug).
+func TestWorkspaceToolModel(t *testing.T) {
+	pool := newTestPool(t)
+	notifier := &fakeNotifier{}
+	_, q, router := newUIHandler(t, pool, notifier)
+	ctx := context.Background()
+	env := seedEnv(t, q, 4, 4)
+	path := wsPrefix(env)
+	rename := "tool-model-ws-" + time.Now().Format("150405.000000000")
+	const selector = "anthropic/claude-haiku-4-5"
+
+	// Set, together with a rename and an auto-run config in the same body.
+	rec := requestJSON(t, router, http.MethodPatch, path, fmt.Sprintf(
+		`{"name":%q,"tool_model":%q,"auto_run_config":{"enabled":true,"timezone":"Asia/Shanghai","max_in_flight":2,"busy":[]}}`,
+		rename, selector))
+	requireStatus(t, rec, http.StatusOK)
+	var patched workspaceResponse
+	if err := json.NewDecoder(rec.Body).Decode(&patched); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if patched.ToolModel != selector {
+		t.Fatalf("tool_model = %q, want %q", patched.ToolModel, selector)
+	}
+	if patched.Name != rename {
+		t.Fatalf("name = %q, want %q", patched.Name, rename)
+	}
+	if len(patched.AutoRunConfig) == 0 || string(patched.AutoRunConfig) == "{}" {
+		t.Fatalf("auto_run_config not stored: %s", patched.AutoRunConfig)
+	}
+	row, err := q.GetWorkspace(ctx, env.WS.ID)
+	if err != nil {
+		t.Fatalf("get workspace: %v", err)
+	}
+	if !row.ToolModel.Valid || row.ToolModel.String != selector {
+		t.Fatalf("column tool_model = %+v", row.ToolModel)
+	}
+	if row.Name != rename {
+		t.Fatalf("column name = %q", row.Name)
+	}
+	if len(notifier.workspaces) != 1 || notifier.workspaces[0].ToolModel != selector {
+		t.Fatalf("workspace pushes = %+v", notifier.workspaces)
+	}
+
+	// Malformed selectors: 400 and the column keeps its value.
+	for _, body := range []string{
+		`{"tool_model":"no-selector"}`,
+		`{"tool_model":"provider/with space"}`,
+		`{"tool_model":"/missing-provider"}`,
+		`{"tool_model":"missing-id/"}`,
+		fmt.Sprintf(`{"tool_model":%q}`, "p/"+strings.Repeat("x", 200)),
+	} {
+		rec = requestJSON(t, router, http.MethodPatch, path, body)
+		requireStatus(t, rec, http.StatusBadRequest)
+	}
+	row, err = q.GetWorkspace(ctx, env.WS.ID)
+	if err != nil {
+		t.Fatalf("get workspace: %v", err)
+	}
+	if !row.ToolModel.Valid || row.ToolModel.String != selector {
+		t.Fatalf("rejected PATCH changed tool_model: %+v", row.ToolModel)
+	}
+	if len(notifier.workspaces) != 1 {
+		t.Fatalf("rejected PATCHes pushed %d workspace frames, want 1", len(notifier.workspaces))
+	}
+
+	// Only the FIRST separator is structural: model ids may contain '/'.
+	rec = requestJSON(t, router, http.MethodPatch, path, `{"tool_model":"openrouter/anthropic/claude-haiku-4-5"}`)
+	requireStatus(t, rec, http.StatusOK)
+
+	// "" clears the column and the response omits the key (omitempty).
+	rec = requestJSON(t, router, http.MethodPatch, path, `{"tool_model":""}`)
+	requireStatus(t, rec, http.StatusOK)
+	if body := rec.Body.String(); strings.Contains(body, `"tool_model"`) {
+		t.Fatalf("cleared workspace still echoes tool_model: %s", body)
+	}
+	row, err = q.GetWorkspace(ctx, env.WS.ID)
+	if err != nil {
+		t.Fatalf("get workspace: %v", err)
+	}
+	if row.ToolModel.Valid {
+		t.Fatalf("tool_model not cleared: %+v", row.ToolModel)
+	}
+
+	// An absent key keeps the column: re-set, then PATCH only the name.
+	rec = requestJSON(t, router, http.MethodPatch, path, fmt.Sprintf(`{"tool_model":%q}`, selector))
+	requireStatus(t, rec, http.StatusOK)
+	rec = requestJSON(t, router, http.MethodPatch, path, `{"name":"renamed-again"}`)
+	requireStatus(t, rec, http.StatusOK)
+	row, err = q.GetWorkspace(ctx, env.WS.ID)
+	if err != nil {
+		t.Fatalf("get workspace: %v", err)
+	}
+	if !row.ToolModel.Valid || row.ToolModel.String != selector {
+		t.Fatalf("absent key cleared tool_model: %+v", row.ToolModel)
+	}
+}

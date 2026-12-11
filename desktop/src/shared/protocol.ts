@@ -36,6 +36,9 @@ export interface Workspace {
   /** Auto-run schedule; absent (older server) or {} = disabled. Normalised
    *  by the store so consumers never see undefined. */
   auto_run_config?: AutoRunConfig
+  /** Workspace-level utility model (`provider/id`) for automatic conversation
+   *  titles (12-11 D1). Absent = unconfigured = first-line autoTitle fallback. */
+  tool_model?: string
   created_at: string
   updated_at: string
 }

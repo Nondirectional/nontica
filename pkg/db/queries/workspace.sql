@@ -25,9 +25,12 @@ RETURNING *;
 -- name: UpdateWorkspace :one
 -- auto_run_config is a whole-value replace gated by a flag (same shape as
 -- issue's clear_description): absence keeps the stored JSON untouched.
+-- tool_model is nullable and clearable (12-11 §3.1): clear_tool_model sets
+-- NULL, an omitted value keeps the column, anything else replaces it.
 UPDATE workspace
 SET name = COALESCE(sqlc.narg('name'), name),
     auto_run_config = CASE WHEN sqlc.arg('set_auto_run_config')::boolean THEN sqlc.narg('auto_run_config')::jsonb ELSE auto_run_config END,
+    tool_model = CASE WHEN sqlc.arg('clear_tool_model')::boolean THEN NULL ELSE COALESCE(sqlc.narg('tool_model'), tool_model) END,
     updated_at = now()
 WHERE id = @id
 RETURNING *;

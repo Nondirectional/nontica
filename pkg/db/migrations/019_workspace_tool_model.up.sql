@@ -1,0 +1,13 @@
+-- 019_workspace_tool_model.up.sql
+-- Workspace-level utility model for automatic conversation titles
+-- (12-11-conversation-title-tool-model, PRD D1).
+--
+-- tool_model is one pi model selector (`provider/id`) per workspace, used by
+-- the daemon for the one-off, session-free title generation run after the
+-- first turn of a conversation completes. NULL = not configured: the
+-- first-line autoTitle fallback (internal/handler/conversation.go) stays in
+-- charge and the server never asks a model for a title.
+--
+-- No row is rewritten; every existing workspace starts unconfigured, so the
+-- upgrade is behaviour-preserving.
+ALTER TABLE workspace ADD COLUMN IF NOT EXISTS tool_model TEXT;

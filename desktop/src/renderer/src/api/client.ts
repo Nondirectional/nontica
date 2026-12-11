@@ -170,10 +170,12 @@ export interface UpdateProjectInput {
 }
 
 /** PATCH /api/workspaces/{id}: every field is optional; `auto_run_config`
- *  replaces the whole config when present. */
+ *  replaces the whole config when present, `tool_model` is replaced when
+ *  present and cleared by "" (12-11 §3.1). */
 export interface UpdateWorkspaceInput {
   name?: string
   auto_run_config?: AutoRunConfig
+  tool_model?: string
 }
 
 export class ApiError extends Error {

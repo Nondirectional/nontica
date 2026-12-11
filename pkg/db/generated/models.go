@@ -162,4 +162,5 @@ type Workspace struct {
 	CreatedAt     pgtype.Timestamptz
 	UpdatedAt     pgtype.Timestamptz
 	AutoRunConfig []byte
+	ToolModel     pgtype.Text
 }
