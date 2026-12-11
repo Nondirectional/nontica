@@ -103,6 +103,13 @@ func validateToolModel(raw string) (string, error) {
 	if strings.ContainsAny(model, " \t\r\n") {
 		return "", errors.New("tool_model must not contain whitespace")
 	}
+	for _, r := range model {
+		// The value reaches `pi --model` as an argv element: control characters
+		// have no business in a model selector.
+		if r < 0x20 || r == 0x7f {
+			return "", errors.New("tool_model must not contain control characters")
+		}
+	}
 	provider, id, ok := strings.Cut(model, "/")
 	if !ok || provider == "" || id == "" {
 		return "", errors.New("tool_model must be provider/id")
@@ -193,8 +200,10 @@ type updateWorkspaceRequest struct {
 	// stored JSON is replaced by the (validated) value; when absent the
 	// column is left alone. Design §2 — whole replace, no merge.
 	AutoRunConfig *json.RawMessage `json:"auto_run_config"`
-	// ToolModel is present-or-absent too: nil keeps the column, "" clears it
-	// (NULL), anything else must be a `provider/id` selector (12-11 §3.1).
+	// ToolModel is present-or-absent too: an absent key AND an explicit null
+	// (both decode to nil) keep the column, "" clears it (NULL), anything else
+	// must be a `provider/id` selector (12-11 §3.1). Same three-state rule as
+	// agent runtime_id; document it rather than "fixing" null to clear.
 	ToolModel *string `json:"tool_model"`
 }
 

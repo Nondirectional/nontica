@@ -79,6 +79,25 @@ RETURNING *;
 SELECT * FROM conversation
 WHERE id = ANY(@ids::uuid[]) AND title_state = 'pending';
 
+-- name: GetFirstTaskID :one
+-- The earliest task of one conversation: the only turn allowed to carry a
+-- model title generation (12-11) and the one whose failure/cancel retires the
+-- pending title.
+SELECT id FROM task
+WHERE conversation_id = @conversation_id
+ORDER BY created_at, id
+LIMIT 1;
+
+-- name: SetConversationTitleStateUser :one
+-- Converge a pending title when the first turn ended without completing
+-- (12-11 D2): no generation will ever come, so the row must stop advertising
+-- one. The first-line fallback is already stored and updated_at is left alone
+-- (the terminal touch already bumped it). Zero rows = already converged or a
+-- human rename won the race.
+UPDATE conversation SET title_state = 'user'
+WHERE id = @id AND title_state = 'pending'
+RETURNING *;
+
 -- name: ListFirstTaskIDsByConversation :many
 -- Claim-time batch (12-11 §3.2): the earliest task of each conversation, so
 -- only the FIRST turn ever triggers a title generation run.

@@ -184,6 +184,23 @@ func (q *Queries) GetConversationInWorkspace(ctx context.Context, arg GetConvers
 	return i, err
 }
 
+const getFirstTaskID = `-- name: GetFirstTaskID :one
+SELECT id FROM task
+WHERE conversation_id = $1
+ORDER BY created_at, id
+LIMIT 1
+`
+
+// The earliest task of one conversation: the only turn allowed to carry a
+// model title generation (12-11) and the one whose failure/cancel retires the
+// pending title.
+func (q *Queries) GetFirstTaskID(ctx context.Context, conversationID pgtype.UUID) (pgtype.UUID, error) {
+	row := q.db.QueryRow(ctx, getFirstTaskID, conversationID)
+	var id pgtype.UUID
+	err := row.Scan(&id)
+	return id, err
+}
+
 const listConversationTasks = `-- name: ListConversationTasks :many
 SELECT id, agent_id, runtime_id, source, status, priority, prompt, cwd, model, thinking_level, session_id, work_dir, attempt, max_attempts, parent_task_id, failure_reason, result, error, created_at, dispatched_at, started_at, completed_at, cancel_requested_at, context_files, issue_id, project_id, workspace_id, conversation_id, followup_suggestions, followup_suggestions_at, archived_at, trigger_comment_id, coalesced_comment_ids FROM task WHERE conversation_id = $1 ORDER BY created_at, id
 `
@@ -509,6 +526,34 @@ type SetConversationPendingTitleParams struct {
 // and only when the conversation has no title yet.
 func (q *Queries) SetConversationPendingTitle(ctx context.Context, arg SetConversationPendingTitleParams) (Conversation, error) {
 	row := q.db.QueryRow(ctx, setConversationPendingTitle, arg.Title, arg.ID)
+	var i Conversation
+	err := row.Scan(
+		&i.ID,
+		&i.WorkspaceID,
+		&i.ProjectID,
+		&i.AgentID,
+		&i.Title,
+		&i.ArchivedAt,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.TitleState,
+	)
+	return i, err
+}
+
+const setConversationTitleStateUser = `-- name: SetConversationTitleStateUser :one
+UPDATE conversation SET title_state = 'user'
+WHERE id = $1 AND title_state = 'pending'
+RETURNING id, workspace_id, project_id, agent_id, title, archived_at, created_at, updated_at, title_state
+`
+
+// Converge a pending title when the first turn ended without completing
+// (12-11 D2): no generation will ever come, so the row must stop advertising
+// one. The first-line fallback is already stored and updated_at is left alone
+// (the terminal touch already bumped it). Zero rows = already converged or a
+// human rename won the race.
+func (q *Queries) SetConversationTitleStateUser(ctx context.Context, id pgtype.UUID) (Conversation, error) {
+	row := q.db.QueryRow(ctx, setConversationTitleStateUser, id)
 	var i Conversation
 	err := row.Scan(
 		&i.ID,

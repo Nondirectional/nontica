@@ -353,4 +353,16 @@ func TestWorkspaceToolModel(t *testing.T) {
 	if !row.ToolModel.Valid || row.ToolModel.String != selector {
 		t.Fatalf("absent key cleared tool_model: %+v", row.ToolModel)
 	}
+
+	// An explicit JSON null decodes to nil = "key absent" = keep the column
+	// (workspace.go updateWorkspaceRequest: document the three-state rule).
+	rec = requestJSON(t, router, http.MethodPatch, path, `{"tool_model":null}`)
+	requireStatus(t, rec, http.StatusOK)
+	row, err = q.GetWorkspace(ctx, env.WS.ID)
+	if err != nil {
+		t.Fatalf("get workspace: %v", err)
+	}
+	if !row.ToolModel.Valid || row.ToolModel.String != selector {
+		t.Fatalf("JSON null cleared tool_model: %+v", row.ToolModel)
+	}
 }

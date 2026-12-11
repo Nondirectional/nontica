@@ -459,10 +459,15 @@ func (h *Handler) buildClaimedTasks(ctx context.Context, tasks []db.Task) ([]pro
 			if wsID, ok := pendingConversations[convKey]; ok && firstTaskOf[convKey] == uuidString(task.ID) {
 				loadedModel, loadErr := toolModelOf(wsID)
 				if loadErr != nil {
-					return nil, loadErr
+					// The title is optional: one unreadable workspace must not
+					// fail the whole claim batch (every other task in it would
+					// stay undispatched). This turn simply carries no title.
+					slog.Warn("load workspace tool model", "err", loadErr,
+						"workspace_id", uuidString(wsID), "task_id", uuidString(task.ID))
+				} else {
+					toolModel = loadedModel
+					needsTitle = toolModel != ""
 				}
-				toolModel = loadedModel
-				needsTitle = toolModel != ""
 			}
 		}
 

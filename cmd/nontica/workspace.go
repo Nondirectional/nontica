@@ -15,8 +15,11 @@ type workspaceView struct {
 	ID            string          `json:"id"`
 	Name          string          `json:"name"`
 	AutoRunConfig json.RawMessage `json:"auto_run_config"`
-	CreatedAt     string          `json:"created_at"`
-	UpdatedAt     string          `json:"updated_at"`
+	// ToolModel is the utility model for automatic conversation titles
+	// (12-11); omitted when unconfigured.
+	ToolModel string `json:"tool_model,omitempty"`
+	CreatedAt string `json:"created_at"`
+	UpdatedAt string `json:"updated_at"`
 }
 
 func newWorkspaceCmd() *cobra.Command {
@@ -85,6 +88,9 @@ func newWorkspaceGetCmd() *cobra.Command {
 				return err
 			}
 			fmt.Printf("id:       %s\nname:     %s\ncreated:  %s\nupdated:  %s\n", ws.ID, ws.Name, ws.CreatedAt, ws.UpdatedAt)
+			if ws.ToolModel != "" {
+				fmt.Printf("tool_model: %s\n", ws.ToolModel)
+			}
 			if len(ws.AutoRunConfig) > 0 {
 				var buf bytes.Buffer
 				if err := json.Indent(&buf, ws.AutoRunConfig, "", "  "); err == nil {

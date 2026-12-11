@@ -1475,3 +1475,72 @@ func TestClaimCarriesToolModel(t *testing.T) {
 			claimed.Tasks[0].ToolModel, claimed.Tasks[0].ConversationNeedsTitle)
 	}
 }
+
+// TestConversationTitleReportOnlyFromFirstTurn pins the server-side defence:
+// only the conversation's earliest task may report a title. The claim is the
+// primary gate; this one keeps a retry child / hand-rolled request out too.
+func TestConversationTitleReportOnlyFromFirstTurn(t *testing.T) {
+	pool := newTestPool(t)
+	notifier := &fakeNotifier{}
+	_, q, router := newUIHandler(t, pool, notifier)
+	env := seedEnv(t, q, 4, 4)
+	ctx := context.Background()
+	conv := newConversation(t, router, env, "")
+
+	rec := postJSON(t, router, wsPrefix(env)+"/conversations/"+conv.ID+"/messages", `{"prompt":"首轮"}`)
+	requireStatus(t, rec, http.StatusCreated)
+	first := decodeBody[taskResponse](t, rec)
+	finishTurn(t, q, router, env, first.ID)
+
+	rec = postJSON(t, router, wsPrefix(env)+"/conversations/"+conv.ID+"/messages", `{"prompt":"第二轮"}`)
+	requireStatus(t, rec, http.StatusCreated)
+	second := decodeBody[taskResponse](t, rec)
+
+	rec = postJSON(t, router, "/api/daemon/tasks/"+second.ID+"/conversation_title", `{"title":"不该接受"}`)
+	requireStatus(t, rec, http.StatusConflict)
+	if body := rec.Body.String(); !strings.Contains(body, "first turn") {
+		t.Fatalf("body = %s", body)
+	}
+	row, err := q.GetConversation(ctx, pgtype.UUID{Bytes: uuid.MustParse(conv.ID), Valid: true})
+	if err != nil {
+		t.Fatalf("get conversation: %v", err)
+	}
+	if row.TitleState != "pending" || row.Title != "首轮" {
+		t.Fatalf("a second-turn report changed the row: title=%q state=%q", row.Title, row.TitleState)
+	}
+}
+
+// TestConversationTitleConvergesAfterFirstTurnFails pins the pending→user
+// convergence (review 12-11): a first turn that ends without completing can
+// never produce a model title, so the row must stop advertising one. The
+// first-line fallback stays the visible title.
+func TestConversationTitleConvergesAfterFirstTurnFails(t *testing.T) {
+	pool := newTestPool(t)
+	notifier := &fakeNotifier{}
+	_, q, router := newUIHandler(t, pool, notifier)
+	env := seedEnv(t, q, 4, 4)
+	ctx := context.Background()
+	conv := newConversation(t, router, env, "")
+	convID := pgtype.UUID{Bytes: uuid.MustParse(conv.ID), Valid: true}
+
+	rec := postJSON(t, router, wsPrefix(env)+"/conversations/"+conv.ID+"/messages", `{"prompt":"首轮"}`)
+	requireStatus(t, rec, http.StatusCreated)
+	task := decodeBody[taskResponse](t, rec)
+	daemonID := seededDaemonID(ctx, t, q, env.RuntimeID)
+	claimOne(t, router, daemonID, env.RuntimeID)
+	startClaimedRun(t, q, task.ID)
+
+	rec = postJSON(t, router, "/api/daemon/tasks/"+task.ID+"/fail", `{"error":"boom","failure_reason":"agent_error"}`)
+	requireStatus(t, rec, http.StatusOK)
+
+	row, err := q.GetConversation(ctx, convID)
+	if err != nil {
+		t.Fatalf("get conversation: %v", err)
+	}
+	if row.TitleState != "user" {
+		t.Fatalf("failed first turn left title_state = %q, want user", row.TitleState)
+	}
+	if row.Title != "首轮" {
+		t.Fatalf("convergence must keep the fallback title, got %q", row.Title)
+	}
+}

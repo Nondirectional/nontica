@@ -809,10 +809,15 @@ func (h *Handler) ReportConversationTitle(w http.ResponseWriter, r *http.Request
 	if !decodeJSON(w, r, &req) {
 		return
 	}
+	// Same shape as autoTitle's fallback: NUL stripped, first line only,
+	// whitespace collapsed (this also drops stray \r / \t). The daemon already
+	// normalises, but the server must not persist a looser shape than the
+	// fallback it replaces.
 	title := strings.TrimSpace(sanitizeText(req.Title))
 	if i := strings.IndexByte(title, '\n'); i >= 0 {
-		title = strings.TrimSpace(title[:i])
+		title = title[:i]
 	}
+	title = strings.Join(strings.Fields(title), " ")
 	if n := utf8.RuneCountInString(title); n < 1 || n > conversationAutoTitleRunes {
 		writeError(w, http.StatusBadRequest, fmt.Sprintf("title must be 1-%d characters", conversationAutoTitleRunes))
 		return
@@ -828,6 +833,18 @@ func (h *Handler) ReportConversationTitle(w http.ResponseWriter, r *http.Request
 	}
 	if !task.ConversationID.Valid {
 		writeError(w, http.StatusConflict, "task is not a conversation turn")
+		return
+	}
+	// Defence in depth (12-11 §3.3): only the conversation's FIRST task may
+	// report a title. The claim is the primary gate, but a retry child or a
+	// hand-rolled request must not be able to land here either.
+	firstID, err := h.DB.GetFirstTaskID(r.Context(), task.ConversationID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to load conversation")
+		return
+	}
+	if uuidString(firstID) != uuidString(task.ID) {
+		writeError(w, http.StatusConflict, "task is not the conversation's first turn")
 		return
 	}
 	conv, err := h.DB.SetConversationGeneratedTitle(r.Context(), db.SetConversationGeneratedTitleParams{
@@ -864,6 +881,31 @@ func (h *Handler) touchConversationByTask(ctx context.Context, task db.Task) {
 	if err != nil {
 		slog.Warn("reload conversation", "err", err, "conversation_id", uuidString(task.ConversationID))
 		return
+	}
+	// A FIRST turn that ended without completing takes the model-title
+	// opportunity with it (12-11 D2): no generation will ever run for this
+	// conversation, so 'pending' would advertise one forever. Converge it to
+	// 'user'; the first-line fallback is already stored, so nothing visible
+	// changes. Best-effort like the rest of this function.
+	if task.Status != "completed" && conv.TitleState == "pending" {
+		firstID, firstErr := h.DB.GetFirstTaskID(ctx, task.ConversationID)
+		if firstErr != nil {
+			slog.Warn("load conversation first task", "err", firstErr, "conversation_id", uuidString(task.ConversationID))
+			return
+		}
+		if uuidString(firstID) == uuidString(task.ID) {
+			converged, convErr := h.DB.SetConversationTitleStateUser(ctx, task.ConversationID)
+			switch {
+			case convErr == nil:
+				conv = converged
+			case errors.Is(convErr, pgx.ErrNoRows):
+				// A concurrent rename / generation already settled the row;
+				// the reload below serves whatever won.
+			default:
+				slog.Warn("converge pending conversation title", "err", convErr, "conversation_id", uuidString(task.ConversationID))
+				return
+			}
+		}
 	}
 	h.notifyConversationUpserted(conv)
 }
