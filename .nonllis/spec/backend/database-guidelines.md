@@ -20,7 +20,7 @@ Generated code lives in `pkg/db/generated/` and is **committed**. Run `make sqlc
 
 ## Migrations
 
-- File naming: `NNN_short_name.up.sql` + matching `.down.sql`. Applied so far: `001_init`, `002_agent_capabilities` (adds `agent.instruction / skills / mcp / mcp_enabled`), `008_workspace_project` (workspace / project two-level entities; see the FK note below), `011_agent_extensions_inherit_pi` (adds `agent.extensions_inherit_pi`; `012_followup_suggestions` (adds `agent.followup_suggestions BOOLEAN NOT NULL DEFAULT false`, and `task.followup_suggestions JSONB` + `task.followup_suggestions_at TIMESTAMPTZ`; NULL vs `[]` on the JSONB column is the distinction "never generated" vs "generated, nothing suggested"), `013_task_archive` (adds `task.archived_at TIMESTAMPTZ` + index `task_archived_idx ON task (workspace_id, archived_at DESC)`; see §Archive layer below), `014_idle_auto_run` (adds `issue.auto_run BOOLEAN NOT NULL DEFAULT false` + `workspace.auto_run_config JSONB NOT NULL DEFAULT '{}'`, and rebuilds `task_source_check` to allow `'auto'` next to api/cli; the down migration **refuses** while any `task.source='auto'` row exists — terminal rows included, the CHECK validates the whole table — with `cannot roll back 014: auto-run tasks exist; delete them first`; see the idle auto-run block in §Issue layer below), `016_issue_cancelled` (since 12-04-row-hover-archive-cancel-button; rebuilds `issue_status_check` — the anonymous column CHECK from `004_issue`, which PG names `{table}_{column}_check`, same rebuild-with-default-name precedent as 014's `task_source_check` — to allow `'cancelled'` next to the four lifecycle values; the down migration first `UPDATE issue SET status='open' WHERE status='cancelled'` then restores the 4-value CHECK, so it never refuses and stays reversible; no queries touched, so no sqlc regen).
+- File naming: `NNN_short_name.up.sql` + matching `.down.sql`. Applied so far: `001_init`, `002_agent_capabilities` (adds `agent.instruction / skills / mcp / mcp_enabled`), `008_workspace_project` (workspace / project two-level entities; see the FK note below), `011_agent_extensions_inherit_pi` (adds `agent.extensions_inherit_pi`; `012_followup_suggestions` (adds `agent.followup_suggestions BOOLEAN NOT NULL DEFAULT false`, and `task.followup_suggestions JSONB` + `task.followup_suggestions_at TIMESTAMPTZ`; NULL vs `[]` on the JSONB column is the distinction "never generated" vs "generated, nothing suggested"), `013_task_archive` (adds `task.archived_at TIMESTAMPTZ` + index `task_archived_idx ON task (workspace_id, archived_at DESC)`; see §Archive layer below), `014_idle_auto_run` (adds `issue.auto_run BOOLEAN NOT NULL DEFAULT false` + `workspace.auto_run_config JSONB NOT NULL DEFAULT '{}'`, and rebuilds `task_source_check` to allow `'auto'` next to api/cli; the down migration **refuses** while any `task.source='auto'` row exists — terminal rows included, the CHECK validates the whole table — with `cannot roll back 014: auto-run tasks exist; delete them first`; see the idle auto-run block in §Issue layer below), `016_issue_cancelled` (since 12-04-row-hover-archive-cancel-button; rebuilds `issue_status_check` — the anonymous column CHECK from `004_issue`, which PG names `{table}_{column}_check`, same rebuild-with-default-name precedent as 014's `task_source_check` — to allow `'cancelled'` next to the four lifecycle values; the down migration first `UPDATE issue SET status='open' WHERE status='cancelled'` then restores the 4-value CHECK, so it never refuses and stays reversible; no queries touched, so no sqlc regen), `019_workspace_tool_model` (adds `workspace.tool_model TEXT` — one `provider/id` utility-model selector per workspace, NULL = unconfigured; behaviour-preserving upgrade, no row rewritten) and `020_conversation_title_state` (adds `conversation.title_state TEXT NOT NULL DEFAULT 'user'` + `conversation_title_state_check`; see §Conversation title provenance below).
 - `sqlc.yaml` points `schema` at the **directory** `pkg/db/migrations` (relative path only — sqlc appends it to the config's directory, an absolute path doubles). sqlc v1.31 reads every `*.sql` in order **including the `.down.sql` files**; `DROP COLUMN IF EXISTS` on a column the up file just added parses fine, so keep up/down pairs side by side and never add a down statement sqlc cannot parse (e.g. `DROP TABLE` of a table later files reference).
 - `make migrate` / `make migrate-down` wrap `go run ./cmd/migrate`. Applied versions are recorded in `schema_migrations(version, applied_at)`.
 - **No foreign keys** between domain tables (inherited from Multica). Relationships are application-level; `ON DELETE CASCADE` is therefore unavailable, so cleanup code must delete children explicitly (`task_message`, `task_supplement` before `task`).
@@ -42,6 +42,30 @@ Generated code lives in `pkg/db/generated/` and is **committed**. Run `make sqlc
 ---
 
 ## Query conventions
+
+### Conversation title provenance (since 12-11-conversation-title-tool-model)
+
+`conversation.title_state` is the who-may-write state machine behind the workspace tool model:
+
+| value | written by | meaning |
+|---|---|---|
+| `user` | `CreateConversation` with a title, `UpdateConversationTitle` (rename) | a human owns the title; the model path can never touch it |
+| `pending` | `SetConversationPendingTitle` (first send, `conv.Title == ""` under `FOR UPDATE`) | the first-line `autoTitle` fallback is stored, a model title may still replace it |
+| `auto` | `SetConversationGeneratedTitle` | a model title was stored; never regenerated |
+
+- The **only** protection against overwriting a human rename is the conditional UPDATE:
+  `UPDATE conversation SET title=@title, title_state='auto' … WHERE id=@id AND title_state='pending' RETURNING *`.
+  Zero rows (rename raced ahead, or already generated) is answered **409** by the daemon endpoint and the
+  daemon drops the run — never retry, never write unconditionally.
+- `UpdateConversationTitle` sets `title_state='user'` in the same statement; do not add a second UPDATE for it.
+- Claim-time candidates are batched (`buildClaimedTasks`, `internal/handler/daemon.go`): one
+  `ListConversationsTitlePending` (ids of claimed conversation turns) + one `ListFirstTaskIDsByConversation`
+  (`DISTINCT ON (conversation_id) … ORDER BY conversation_id, created_at, id`) + a lazy per-workspace
+  `GetWorkspace` for the tool model. Only `title_state='pending' AND firstTaskID == task.ID AND tool_model <> ''`
+  puts `ClaimedTask.ToolModel` / `ConversationNeedsTitle` on the wire, so a **second** turn can never re-trigger
+  a generation and an unconfigured workspace costs zero queries.
+- Pre-12-11 rows default to `'user'`: history is never rewritten and can never be overwritten. The 020 down
+  migration drops the CHECK **before** the column (dropping a column a CHECK depends on fails).
 
 ### Partial update with "clear" semantics (PATCH endpoints)
 

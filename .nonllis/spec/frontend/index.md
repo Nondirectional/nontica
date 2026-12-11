@@ -23,7 +23,7 @@
 ## Quality Check
 
 - [ ] `pnpm -C desktop exec tsc --noEmit` → 0 errors (this also type-checks `@non/ui`'s `.ts` sources because the package ships source, not `dist`)
-- [ ] `pnpm -C desktop test` → all green (vitest, jsdom; 65 files / 846 tests + 7 skipped as of 12-10-settings-theme-color — the skipped ones are the gated `supervisor.integration` suite, see Quality Guidelines §Process-level acceptance). Note: the run reports 1 unhandled rejection from `ConnectionPanel.test.tsx`「a save failure landing after unmount still toasts the error」(pre-existing, the test itself passes) — a *new* `Errors` line is a regression, that one is not.
+- [ ] `pnpm -C desktop test` → all green (vitest, jsdom; 66 files / 852 tests + 7 skipped as of 12-11-conversation-title-tool-model — the skipped ones are the gated `supervisor.integration` suite, see Quality Guidelines §Process-level acceptance). Note: the run reports 1 unhandled rejection from `ConnectionPanel.test.tsx`「a save failure landing after unmount still toasts the error」(pre-existing, the test itself passes) — a *new* `Errors` line is a regression, that one is not.
 - [ ] `pnpm -C desktop build` → main + preload emitted as **`.cjs`** (`out/main/index.cjs`, `out/preload/index.cjs`), renderer as ESM
 - [ ] No new `ipcRenderer` usage outside `src/preload/index.ts`; every new capability is added to the `NonticaBridge` whitelist first
 - [ ] UI copy is Simplified Chinese (D10); status labels come from `features/tasks/task-status.ts` / `store/status-labels.ts`, never inline strings

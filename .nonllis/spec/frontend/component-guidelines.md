@@ -326,7 +326,7 @@ The daemon persists **one row per pi delta** for `text` (`internal/agent/pi.go` 
   module = appending one entry — no switch statement, no new route, no store field. The active key is
   page-local `useState` seeded from `SECTIONS[0]`; the module selection is deliberately **not** on the
   store (a revision key nobody reads — its only reader is this page). Registry order as of
-  12-10-settings-general-theme:「通用」first (= the default), then「连接」.
+  12-11-conversation-title-tool-model:「通用」first (= the default), then「模型」, then「连接」.
 - **Entry intent: `initialSection` is a one-shot seed, and the mount is forced by a key** (since
   12-10-settings-general-theme). `SettingsPage({ initialSection?: string })` reads the prop **only** as the
   `useState`初值 — never in an effect — and an unknown key falls back to `SECTIONS[0]` (the row highlight
@@ -393,6 +393,21 @@ The daemon persists **one row per pi delta** for `text` (`internal/agent/pi.go` 
   `GeneralPanel.accent.test.tsx` (stored-value echo, the `resetModules` file). jsdom does not load
   `index.css`, so「the variable actually changed」is verified on a real run only — tests assert the
   attribute, which is the CSS rule's sole input.
+- **`ModelPanel` (`features/settings/ModelPanel.tsx`) is the 模型 section's detail (since
+  12-11-conversation-title-tool-model)** and the **only settings module that reads the realtime store**:
+  `useCurrentWorkspace()` + `useRuntimes()` feed `modelOptions(runtimes, '')` (the Agents form's
+  `features/agents/model-options.ts` — the `INHERIT_MODEL` sentinel is the「留空」choice because kit
+  `Select` ignores `''`). Three bands like `ConnectionPanel` (it has a real submit: 保存). The **canvas-branch
+  rule still holds**: with no current workspace the panel renders a disabled state plus
+  「先选择一个工作区」 and never blocks entering 设置; `view === 'settings'` stays tested before onboarding.
+  Save sends **only** `{ tool_model }` (`''` clears the column server-side, absent key keeps it) via
+  `getApi().updateWorkspace(ws.id, …)`; the new row arrives through the `ui:workspace` frame, so there is no
+  optimistic write and `baseline` (the last saved value) is what disables 保存 until the form is dirty.
+  A saved selector that **no online runtime offers** is flagged with a warning `Banner` but stays savable —
+  the machine that actually runs the turn makes the final call (backend `D3`: skip, never fall back to the
+  turn's model). `useAlive()` guards the in-flight save only (toast is global). Tests: `ModelPanel.test.tsx`
+  (save body `{tool_model}`, `""` clear, unknown-selector warning, no-workspace degraded state, failure toast)
+  and `SettingsPage.test.tsx` / `App.test.tsx` pin the three-row registry order.
 - **Skeleton**: `SidebarPanel` (`useSidebarState('nontica.sidebar.settings')`, its own width / fold
   preference) with `<ul aria-label="设置模块">` of single-line rows (`icon` + title, the §Light sidebar
   list row classes, `divide-y divide-border`), `aria-current="true"` + `data-settings-selected` on the

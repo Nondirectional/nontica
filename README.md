@@ -282,12 +282,15 @@ pnpm -C desktop dist        # 打包 → desktop/release/nontica-<version>.AppIm
 server / daemon 的 stdout+stderr 逐行追加到 `~/.nontica/desktop.log`，界面右上「日志」可看尾部（远程模式没有本地进程，故不显示「重启服务」与「日志」）。
 连接设置页可切换模式、填 server 地址与 human token、「测试连接」（正常 / token 无效 / 不可达三态）；保存后需点「重新连接」生效。远程模式下连不上会显示「无法连接到 <地址>」，token 错误会显示「token 无效（401）」，两者都带「打开连接设置」入口。
 
+设置页的「模型」模块给**当前工作区**选一个工具模型（`provider/id`，选项来自在线 runtime 的上报模型列表），用于自动生成新对话的标题：对话首轮 turn 完成后，daemon 用该模型跑一次无 session、无工具的一次性 `pi` 调用，把标题换成模型生成的标题（首轮发送时仍先写入首条消息的首行截断标题，避免空窗）。留空 = 不配置，标题保持首行截断（默认行为）。生成失败、该模型不在执行那台机器的模型列表里、或用户手动改过标题时，标题保持不变且不重试；工具模型不影响「后续提问建议」使用的模型。
+
 ### 已知限制
 
 - 复用已有 server 时不校验其 `DAEMON_TOKEN` 是否与本机一致；不一致时 daemon 注册 401，状态「异常」，看日志即可定位。
 - 消息流只渲染最近 500 条（向上可继续加载），超长任务可能有卡顿；没有虚拟列表。
 - 只保证 Linux AppImage；mac / win 的 electron-builder 目标为空。
 - 连接设置页只管「连接」（模式 / 地址 / human token）；`database_url`、`bind_addr`、`port`、`max_concurrent`、`pi_executable` 仍需手编 `~/.nontica/desktop.json`。只支持一个远程地址，不做 profile 切换历史。
+- 工具模型只作用于保存之后开始的新会话首轮；已存在的会话与进行中的 turn 不会被改写，也不会批量补生成标题。
 - 界面 CSP 的 `connect-src` 按协议放行（`http(s)://*:*`、`ws(s)://*:*`），因为 Electron 的 `file://` 页面上 meta CSP 无法在运行期收窄（header 注入只能与之取交集）；脚本来源仍是 `'self'`，真正的边界是 server 的 `HUMAN_TOKEN`。
 - `bind_addr` 为非回环地址而 `human_token` 为空时，托管的 server 会按上文规则拒绝启动，界面显示「异常（server 退出）」，看日志可见 `set HUMAN_TOKEN` 提示。
 
