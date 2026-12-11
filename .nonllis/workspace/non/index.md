@@ -8,8 +8,8 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-1.md`
-- **Total Sessions**: 1
-- **Last Active**: 2026-12-10
+- **Total Sessions**: 3
+- **Last Active**: 2026-12-11
 <!-- @@@/auto:current-status -->
 
 ---
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-1.md` | ~51 | Active |
+| `journal-1.md` | ~156 | Active |
 <!-- @@@/auto:active-documents -->
 
 ---
@@ -29,6 +29,8 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 3 | 2026-12-11 | 12-11 配置页工具模型（自动生成会话标题） | `a7f690b`, `b3ee49b`, `b111cbf`, `30898c1`, `f6b7569`, `d7176c4`, `d2f6b72`, `a2950ee`, `0ce1af3`, `c916ab2`, `db709d8` | `main` |
+| 2 | 2026-12-10 | 设置页主题色切换（6 个预设色板） | `6928e32`, `a296c0c`, `54ef4ec` | `main` |
 | 1 | 2026-12-10 | 项目页改为左侧列表 + 右侧内嵌编辑表单 | `2d39aa4`, `796b85b` | `main` |
 <!-- @@@/auto:session-history -->
 

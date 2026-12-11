@@ -49,3 +49,108 @@
 - 工作区有 5 处本任务之前就存在的未提交改动待用户处置：electron.vite.config.ts（strictPort）、.pi/settings.json 删除、spec/index.md、spec/backend/database-guidelines.md、spec/guides/code-reuse-thinking-guide.md
 - 未保存更改时切换行 / 离开页面的拦截提示（与 Agents 一致的已知限制）
 - 指令框是否加高（rows）待用户定
+
+
+## Session 2: 设置页主题色切换（6 个预设色板）
+<!-- nonllis:session 2 -->
+
+**Date**: 2026-12-10
+**Task**: 12-10-settings-theme-color
+**Branch**: `main`
+
+### Summary
+
+设置页「通用 → 外观」新增「主题色」单选组（紫/蓝/青/绿/橙/红 6 个预设），选即生效、重启保留、与明暗正交；机制为 <html data-accent> + index.css [data-accent] 规则覆盖三个 accent 令牌，零组件改动；评审后修了顺序依赖用例、把 CSS 文本锁升级为逐选择器逐属性比对、删了零调用方的防闪导出、把 teal/orange 调深到 WCAG AA。
+
+### Decisions
+
+- 颜色字面量放渲染器（accent-palettes.ts + index.css [data-accent] 块）而不改 kit：色板选哪几个色是产品决策，kit 是通用库且无 accent 维度；作为 kit「字面量只在 tokens.css」规则的受控例外写进 spec
+- 覆盖 <html> 上的三个 CSS 变量而非给组件加变体：所有 accent 工具类（含 color-mix 透明度变体）都引用 var(--accent*)，零组件改动
+- 预设色板而非自定义取色器（用户拍板）：暗色 accent 不是亮色的简单调亮，人工定值才能保证明暗两模式对比度达标
+- 不导出 applyStoredAccentColor：index.html 内联脚本无法 import，防闪逻辑只能是手拷，零调用方的导出会伪装成单一真源
+- teal / orange 亮色 accent 评审后调深一档（#0d817b / #bf5207）以满足 WCAG AA 4.5，对比度算进测试
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `6928e32` | feat(desktop): 设置页主题色切换（6 个预设色板） |
+| `a296c0c` | docs(spec): 主题色约定与模块级 store 测试的顺序依赖规则 |
+| `54ef4ec` | chore(task): 12-10-settings-theme-color 任务产物 |
+
+### Testing
+
+- [OK] pnpm -C desktop exec tsc --noEmit → 0 错误
+- [OK] pnpm -C desktop test → 65 files / 847 passed / 7 skipped（gated）/ Errors 1（既有 ConnectionPanel 基线）
+- [OK] pnpm -C desktop build → out/main/index.cjs + out/preload/index.cjs
+- [OK] accent-palettes.test：色板表 ↔ kit tokens.css ↔ index.css ↔ index.html 三方逐选择器逐属性锁 + 对比度 ≥ 4.5 + 顶层深度检查（11 例）
+- [OK] useAccentColor.test：首次加载回显 / 不写回 / setter 三副作用 / 正交 / 隐私模式（resetModules 套路，9 例）
+- [OK] GeneralPanel.test 主题色单选 4 例 + GeneralPanel.accent.test 3 例（resetModules）
+- [OK] 变异验证 10 组：评审指出的值互换 / 属性对调 / 丢 .dark / 进 @layer / 对比度回退等此前不红的回归现全部变红
+- [OK] --sequence.shuffle seed 1/2/3/7/42：新用例全绿（剩余 1 红为 HEAD 既有的「主题」组用例）
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- window-options.ts:6 的「ONLY place hex」注释已过时（本任务新增了两个受控字面量之家），一行注释改动
+- GeneralPanel.test.tsx 原「主题」组两条用例在 --sequence.shuffle 下会红（HEAD 同样，kit useTheme 缓存所致），可按 quality-guidelines §Testing rules (c) 的新规则修
+- 真机验证：jsdom 不加载 index.css，「--accent 变量真的变了」与色块明暗切换只能在 Electron 里看
+- .pi/settings.json 在会话开始前已是 D 状态，由用户决定 restore 或单独提交
+
+
+## Session 3: 12-11 配置页工具模型（自动生成会话标题）
+<!-- nonllis:session 3 -->
+
+**Date**: 2026-12-11
+**Task**: 12-11-conversation-title-tool-model
+**Branch**: `main`
+
+### Summary
+
+设置页新增「模型」模块配置 workspace 级工具模型，对话首轮 turn 完成后由 daemon 用该模型一次性生成会话标题并覆盖首行截断兜底；用户改名不覆盖、模型缺失/失败静默保留兜底。
+
+### Decisions
+
+- 工具模型是 workspace 级服务端配置（workspace.tool_model），claim 时随 ClaimedTask 下发；不做本机 daemon 配置
+- 标题生成时机 = 首轮 turn 完成后，复用 followup 的收尾编排点；turn 失败/取消不生成
+- 执行 runtime 缺该模型时跳过（warn），绝不回退到 task.Model
+- 工具模型只服务会话标题，不动 followup 建议的模型
+- conversation.title_state 三态 user/pending/auto；条件 UPDATE WHERE title_state='pending' 是防覆盖唯一机制；评审后补首轮非 completed 时 pending→user 收敛，以及上报端点校验首轮
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `a7f690b` | feat(backend): workspace 级工具模型配置（迁移 019 + PATCH tool_model） |
+| `b3ee49b` | feat(backend): 会话标题状态机与模型标题上报端点（迁移 020 + claim 下发工具模型） |
+| `b111cbf` | feat(daemon): 工具模型生成首轮会话标题（一次性 pi run + 模型可用性校验） |
+| `30898c1` | feat(desktop): 设置页「模型」模块配置工具模型 |
+| `f6b7569` | docs(spec): 工具模型与会话标题状态机约定（019/020 迁移 + 设置页「模型」模块） |
+| `d7176c4` | fix(backend): 首轮未完成时收敛 pending 标题；上报校验首轮；claim 读取失败降级 |
+| `d2f6b72` | fix(daemon): 区分模型列表未探测与工具模型缺失，补 helper run 失败路径测试 |
+| `a2950ee` | fix(desktop): 保存中禁用工具模型选择 |
+| `0ce1af3` | docs(spec): 标题收敛、helper run 串行与设置表单例外约定 |
+| `c916ab2` | chore(task): 12-11-conversation-title-tool-model 任务产物 |
+| `db709d8` | chore(task): archive 12-11-conversation-title-tool-model |
+
+### Testing
+
+- [OK] go build ./... && go vet ./... && golangci-lint run ./...（新增文件 0 issue；全仓 13 条为既有基线）
+- [OK] DATABASE_URL=…5433 go test -race -count=1 ./... 全绿（handler DB 用例真跑）
+- [OK] 迁移 019/020 up→down→up 双向验证
+- [OK] pnpm -C desktop exec tsc --noEmit 0 error
+- [OK] pnpm -C desktop test：853 passed / 7 skipped，1 条既有 ConnectionPanel unhandled rejection（基线已复现）
+- [OK] pnpm -C desktop build 产出 out/main/index.cjs + out/preload/index.cjs
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- 手工联调：真实 pi + 工具模型下观察首轮标题覆盖与侧栏刷新
+- 后续可选：让工具模型接管 followup 建议（需另开任务）
+- 仓库存在既有 lint 基线 13 issues（agent/daemon test 与 extension_assets），与本任务无关，未处理
