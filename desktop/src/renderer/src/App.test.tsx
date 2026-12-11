@@ -319,7 +319,7 @@ describe('App settings view (12-10-settings-master-detail)', () => {
     // 默认选中第一项「通用」，右侧是通用详情（无连接表单）。
     const list = screen.getByRole('list', { name: '设置模块' })
     const rows = within(list).getAllByRole('button')
-    expect(rows.map((r) => r.textContent)).toEqual(['通用', '连接'])
+    expect(rows.map((r) => r.textContent)).toEqual(['通用', '模型', '连接'])
     expect(within(list).getByRole('button', { name: '通用' })).toHaveAttribute('aria-current', 'true')
     // 右侧：通用详情的标题 + 主题单选组；getConfig 不被通用详情触发。
     expect(screen.getByRole('heading', { name: '通用' })).toBeInTheDocument()

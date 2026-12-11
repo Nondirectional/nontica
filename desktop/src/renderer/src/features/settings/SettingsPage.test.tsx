@@ -1,9 +1,9 @@
 // SettingsPage tests (12-10-settings-master-detail, updated by
 // 12-10-settings-general-theme): the master-detail 设置页 — the left
-// 「设置模块」list holds exactly the SECTIONS registry (two rows「通用」
-// /「连接」in registry order, aria-current on the selected one, default =
-// first row), the right column renders the section's panel (GeneralPanel /
-// ConnectionPanel) under its「通用」/「连接」heading; the sidebar fold
+// 「设置模块」list holds exactly the SECTIONS registry (three rows「通用」
+// /「模型」/「连接」in registry order, aria-current on the selected one,
+// default = first row), the right column renders the section's panel
+// (GeneralPanel / ModelPanel / ConnectionPanel) under its heading; the sidebar fold
 // preference under `nontica.sidebar.settings` hides the panel behind the
 // collapsed bar and 展开列表 brings it back. The connection section flows
 // through the real ConnectionPanel, so the window.nontica bridge
@@ -14,6 +14,7 @@ import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, cleanup, within, waitFor, fireEvent } from '@testing-library/react'
 import { ToastProvider, TooltipProvider } from '@non/ui'
 import { SettingsPage } from './SettingsPage'
+import { realtimeStore } from '../../store/realtime'
 import type { PublicDesktopConfig } from '../../../../shared/types'
 
 const { getConfigMock, saveConfigMock, restartMock, requestRealtimeRedialMock } = vi.hoisted(() => ({
@@ -62,6 +63,9 @@ function renderPage(initialSection?: string): void {
 
 beforeEach(() => {
   cleanup()
+  // ModelPanel 读 realtime store 的 current workspace；无 workspace 时它渲染
+  // 降级态（下面的「点模型」用例依赖这一点）。
+  realtimeStore.reset()
   window.localStorage.removeItem(SIDEBAR_KEY)
   window.localStorage.removeItem(THEME_KEY)
   document.documentElement.classList.remove('dark')
@@ -90,12 +94,13 @@ describe('SettingsPage', () => {
   it('renders the 设置模块 list with 通用 first and the 通用 panel on the right (no config read)', () => {
     renderPage()
 
-    // AC1：左侧列表 = 注册表全序（先通用后连接），默认选中注册表第一项。
+    // AC1：左侧列表 = 注册表全序（通用 → 模型 → 连接），默认选中注册表第一项。
     const list = screen.getByRole('list', { name: '设置模块' })
     const rows = within(list).getAllByRole('button')
-    expect(rows).toHaveLength(2)
+    expect(rows).toHaveLength(3)
     expect(rows[0]).toHaveTextContent('通用')
-    expect(rows[1]).toHaveTextContent('连接')
+    expect(rows[1]).toHaveTextContent('模型')
+    expect(rows[2]).toHaveTextContent('连接')
     expect(rows[0]).toHaveAttribute('aria-current', 'true')
     expect(rows[0]).toHaveAttribute('data-settings-selected')
     expect(rows[1]).not.toHaveAttribute('aria-current')
@@ -158,11 +163,24 @@ describe('SettingsPage', () => {
     expect(screen.getByRole('button', { name: '展开列表' })).toBeInTheDocument()
     expect(screen.getByTestId('sidebar-panel')).toHaveAttribute('aria-hidden')
 
-    // 点击展开：面板回来，模块行可见（注册表两行都在）。
+    // 点击展开：面板回来，模块行可见（注册表三行都在）。
     fireEvent.click(screen.getByRole('button', { name: '展开列表' }))
     expect(screen.getByTestId('sidebar-panel')).not.toHaveAttribute('aria-hidden')
     const list = screen.getByRole('list', { name: '设置模块' })
     expect(within(list).getByRole('button', { name: '通用' })).toBeInTheDocument()
+    expect(within(list).getByRole('button', { name: '模型' })).toBeInTheDocument()
     expect(within(list).getByRole('button', { name: '连接' })).toBeInTheDocument()
+  })
+
+  it('switches to 模型 and renders its disabled state without a workspace', () => {
+    renderPage()
+    fireEvent.click(within(screen.getByRole('list', { name: '设置模块' })).getByRole('button', { name: '模型' }))
+    expect(
+      within(screen.getByRole('list', { name: '设置模块' })).getByRole('button', { name: '模型' }),
+    ).toHaveAttribute('aria-current', 'true')
+    expect(screen.getByRole('heading', { name: '模型' })).toBeInTheDocument()
+    // No current workspace in this test: the module degrades instead of breaking.
+    expect(screen.getByText(/先选择一个工作区/)).toBeInTheDocument()
+    expect(getConfigMock).not.toHaveBeenCalled()
   })
 })

@@ -11,17 +11,19 @@
 // 加载期常量非空，所以不写「无模块」空态分支，也没有 actions 插槽（没有
 // 「新建设置项」这种动作）。
 //
-// 刻意不读 realtime store 的任何 workspace 相关 selector：设置只读写
-// window.nontica 的 desktop config，不依赖 workspace——App 的画布分支里
-// `view === 'settings'` 先于 onboarding / 「未选择 workspace」判断，远程
-// 模式 token 失效时这是唯一不用先有 workspace 就能进去的自救入口。
+// 「通用」「连接」只读写 window.nontica 的 desktop config，不依赖
+// workspace——App 的画布分支里 `view === 'settings'` 先于 onboarding /
+// 「未选择 workspace」判断，远程模式 token 失效时这是唯一不用先有
+// workspace 就能进去的自救入口。「模型」模块（12-11）读写当前 workspace，
+// 但没有 workspace 时它不阻塞页面，只渲染禁用态与说明。
 
 import { useState } from 'react'
 import type { ReactNode } from 'react'
-import { IconMonitor, IconSliders } from '@non/ui'
+import { IconMonitor, IconSliders, IconSparkle } from '@non/ui'
 import { SidebarCollapsedBar, SidebarPanel } from '../../components/shell/SidebarPanel'
 import { useSidebarState } from '../../components/shell/useSidebarState'
 import { GeneralPanel } from './GeneralPanel'
+import { ModelPanel } from './ModelPanel'
 import { ConnectionPanel } from '../connection/ConnectionPanel'
 
 export interface SettingsSection {
@@ -37,6 +39,9 @@ export interface SettingsSection {
 
 const SECTIONS: readonly SettingsSection[] = [
   { key: 'general', title: '通用', icon: <IconMonitor size={16} />, render: () => <GeneralPanel /> },
+  // 模型（12-11-conversation-title-tool-model）：唯一读写 workspace 的模块，
+  // 无 current workspace 时它自己降级为禁用态（面板内处理）。
+  { key: 'model', title: '模型', icon: <IconSparkle size={16} />, render: () => <ModelPanel /> },
   { key: 'connection', title: '连接', icon: <IconSliders size={16} />, render: () => <ConnectionPanel /> },
 ]
 
