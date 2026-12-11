@@ -102,7 +102,7 @@ export function ModelPanel() {
                   aria-label="工具模型"
                   value={fromModelValue(toolModel)}
                   onValueChange={(value) => setToolModel(toModelValue(value))}
-                  disabled={noModels}
+                  disabled={noModels || saving}
                 >
                   <SelectItem value={INHERIT_MODEL}>不配置（首行截断兜底）</SelectItem>
                   {options.map((option) => (

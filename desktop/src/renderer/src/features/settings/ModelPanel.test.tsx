@@ -150,6 +150,17 @@ describe('ModelPanel', () => {
     await waitFor(() => expect(updateWorkspaceMock).toHaveBeenCalledWith(WID, { tool_model: 'fake/tiny-model' }))
   })
 
+  it('flags a saved selector while no runtime list has arrived yet', () => {
+    // Same degradation as an unknown selector: the value is kept, the warning
+    // explains that no online runtime currently offers it (D3 is decided on
+    // the machine that runs the turn, so saving stays allowed).
+    seed(workspace({ tool_model: 'fake/tiny-model' }))
+    render(<ModelPanel />)
+
+    expect(toolModelSelect()).toHaveTextContent('（当前值，不在列表中）')
+    expect(screen.getByText(/当前在线的 runtime 都没有提供该模型/)).toBeInTheDocument()
+  })
+
   it('degrades to a disabled panel when there is no current workspace', () => {
     seed(null)
     render(<ModelPanel />)
