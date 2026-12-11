@@ -14,6 +14,7 @@ import (
 	"strings"
 	"testing"
 
+	"nontica/internal/agent"
 	"nontica/internal/protocol"
 )
 
@@ -153,21 +154,126 @@ func TestNormalizeConversationTitle(t *testing.T) {
 
 func TestDaemonHasModel(t *testing.T) {
 	d := New(Config{ServerURL: "http://unused", DaemonToken: "t"}, nil, nil)
-	if d.hasModel("fake/tiny-model") {
-		t.Fatal("hasModel must be false before the first probe")
+	if available, probed := d.hasModel("fake/tiny-model"); available || probed {
+		t.Fatalf("before the first probe: available=%v probed=%v, want false/false", available, probed)
 	}
 	d.modelsJSON = []byte(`[{"id":"tiny-model","provider":"fake"}]`)
-	if !d.hasModel("fake/tiny-model") {
-		t.Fatal("hasModel must accept a probed provider/id selector")
+	if available, probed := d.hasModel("fake/tiny-model"); !available || !probed {
+		t.Fatalf("probed selector: available=%v probed=%v, want true/true", available, probed)
 	}
-	if d.hasModel("fake/missing") {
-		t.Fatal("hasModel accepted a model the runtime does not offer")
+	if available, probed := d.hasModel("fake/missing"); available || !probed {
+		t.Fatalf("missing model: available=%v probed=%v, want false/true", available, probed)
 	}
-	if d.hasModel("") {
-		t.Fatal("an empty selector must never be available")
+	if available, probed := d.hasModel(""); available || probed {
+		t.Fatalf("empty selector: available=%v probed=%v, want false/false", available, probed)
 	}
 	d.modelsJSON = []byte(`not json`)
-	if d.hasModel("fake/tiny-model") {
-		t.Fatal("hasModel must reject an undecodable probe result")
+	if available, probed := d.hasModel("fake/tiny-model"); available || probed {
+		t.Fatalf("undecodable probe: available=%v probed=%v, want false/false", available, probed)
+	}
+}
+
+func TestConversationTitleSkipsWhenModelsNotProbed(t *testing.T) {
+	backend := &followupBackend{followupOutput: "不该被使用"}
+	server := &followupServer{}
+	d := newFollowupTestDaemon(t, backend, server)
+	// No modelsJSON at all: the daemon never finished its first probe.
+	task := titleTask("fake/tiny-model", "cv-1")
+	task.Cwd = t.TempDir()
+	runTurnAndFollowup(t, d, task)
+
+	backend.mu.Lock()
+	calls := backend.calls
+	backend.mu.Unlock()
+	if calls != 1 {
+		t.Fatalf("Execute calls = %d, want 1: no probe result means no title run", calls)
+	}
+	server.mu.Lock()
+	reported := server.title
+	server.mu.Unlock()
+	if reported != nil {
+		t.Fatalf("title reported without a probed model list: %q", *reported)
+	}
+}
+
+func TestConversationTitleSkipsWhenRunNotCompleted(t *testing.T) {
+	backend := &followupBackend{followupOutput: "半截输出", helperStatus: agent.StatusFailed}
+	server := &followupServer{}
+	d := newFollowupTestDaemon(t, backend, server)
+	d.modelsJSON = []byte(`[{"id":"tiny-model","provider":"fake"}]`)
+	task := titleTask("fake/tiny-model", "cv-1")
+	task.Cwd = t.TempDir()
+	runTurnAndFollowup(t, d, task)
+
+	backend.mu.Lock()
+	calls := backend.calls
+	backend.mu.Unlock()
+	if calls != 2 {
+		t.Fatalf("Execute calls = %d, want 2 (turn + attempted title)", calls)
+	}
+	server.mu.Lock()
+	reported := server.title
+	server.mu.Unlock()
+	if reported != nil {
+		t.Fatalf("a failed title run must not report anything, got %q", *reported)
+	}
+}
+
+func TestConversationTitleSkipsEmptyOutput(t *testing.T) {
+	backend := &followupBackend{followupOutput: "   \n  "}
+	server := &followupServer{}
+	d := newFollowupTestDaemon(t, backend, server)
+	d.modelsJSON = []byte(`[{"id":"tiny-model","provider":"fake"}]`)
+	task := titleTask("fake/tiny-model", "cv-1")
+	task.Cwd = t.TempDir()
+	runTurnAndFollowup(t, d, task)
+
+	server.mu.Lock()
+	reported := server.title
+	server.mu.Unlock()
+	if reported != nil {
+		t.Fatalf("an unusable title must not be reported, got %q", *reported)
+	}
+}
+
+func TestConversationTitleReportRefusedIsDropped(t *testing.T) {
+	backend := &followupBackend{followupOutput: "修复登录"}
+	server := &followupServer{titleStatus: 409}
+	d := newFollowupTestDaemon(t, backend, server)
+	d.modelsJSON = []byte(`[{"id":"tiny-model","provider":"fake"}]`)
+	task := titleTask("fake/tiny-model", "cv-1")
+	task.Cwd = t.TempDir()
+	// The 409 must be swallowed: no retry, no panic, the turn is untouched.
+	runTurnAndFollowup(t, d, task)
+
+	if !server.saw("POST /api/daemon/tasks/abc/conversation_title") {
+		t.Fatal("no conversation_title report attempted")
+	}
+}
+
+func TestHelperRunsAreSequentialTitleFirst(t *testing.T) {
+	backend := &followupBackend{followupOutput: "修复登录"}
+	server := &followupServer{excerpt: "### 用户\nhello"}
+	d := newFollowupTestDaemon(t, backend, server)
+	d.modelsJSON = []byte(`[{"id":"tiny-model","provider":"fake"}]`)
+	task := titleTask("fake/tiny-model", "cv-1")
+	task.AgentFollowupSuggestions = true
+	task.Cwd = t.TempDir()
+	runTurnAndFollowup(t, d, task)
+
+	backend.mu.Lock()
+	models := append([]string(nil), backend.models...)
+	backend.mu.Unlock()
+	if len(models) != 3 {
+		t.Fatalf("Execute calls = %d, want 3 (turn + title + follow-up)", len(models))
+	}
+	if models[0] != task.Model {
+		t.Fatalf("turn model = %q, want %q", models[0], task.Model)
+	}
+	if models[1] != "fake/tiny-model" {
+		t.Fatalf("second run model = %q, want the tool model (title first)", models[1])
+	}
+	if models[2] != task.Model {
+		t.Fatalf("third run model = %q, want the turn model (follow-up keeps task.Model)", models[2])
 	}
 }

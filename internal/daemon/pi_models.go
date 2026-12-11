@@ -346,29 +346,29 @@ func (d *Daemon) modelProbeLoop(ctx context.Context) {
 }
 
 // hasModel reports whether the last probed pi model list offers selector
-// (`provider/id`). Title generation uses it for D3 (12-11): a tool model this
-// runtime does not offer is skipped, never replaced by the turn's model. An
-// empty selector (workspace unconfigured) is never available, and a daemon
-// that has not probed yet reports false — the next claim will try again.
-func (d *Daemon) hasModel(selector string) bool {
+// (`provider/id`), and whether a probe result exists at all. Title generation
+// uses both halves for D3 (12-11): unavailable → skip, never replace with the
+// turn's model; not probed yet → a different warning, because "no list yet"
+// is a timing fact, not a missing model (the conversation is not retried).
+func (d *Daemon) hasModel(selector string) (available, probed bool) {
 	selector = strings.TrimSpace(selector)
 	if selector == "" {
-		return false
+		return false, false
 	}
 	d.modelsMu.Lock()
 	raw := d.modelsJSON
 	d.modelsMu.Unlock()
 	if len(raw) == 0 {
-		return false
+		return false, false
 	}
 	var models []protocol.RuntimeModel
 	if err := json.Unmarshal(raw, &models); err != nil {
-		return false
+		return false, false
 	}
 	for _, m := range models {
 		if m.Provider+"/"+m.ID == selector {
-			return true
+			return true, true
 		}
 	}
-	return false
+	return false, true
 }

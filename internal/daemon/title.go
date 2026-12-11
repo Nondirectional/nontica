@@ -63,7 +63,14 @@ func (d *Daemon) runConversationTitle(ctx context.Context, task protocol.Claimed
 		taskLog.Info("title prompt is empty; skipping")
 		return
 	}
-	if !d.hasModel(task.ToolModel) {
+	available, probed := d.hasModel(task.ToolModel)
+	if !probed {
+		// "No model list yet" is a timing fact; the conversation is not
+		// retried, so keep the wording distinct from an actually missing model.
+		taskLog.Warn("model list not probed yet; skipping title generation", "model", task.ToolModel)
+		return
+	}
+	if !available {
 		// D3: the configured selector is the only model this run may use.
 		taskLog.Warn("tool model unavailable on this runtime; skipping title generation", "model", task.ToolModel)
 		return

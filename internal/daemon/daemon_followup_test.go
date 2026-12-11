@@ -33,12 +33,20 @@ type followupBackend struct {
 	instruction    string
 	instrErr       error
 	followupOutput string
+	// helperStatus, when set, is the status the SECOND/THIRD (helper) call
+	// returns; the conversation-title tests use it to pin the "run did not
+	// complete" path (12-11).
+	helperStatus agent.Status
+	// models records the Model of every Execute call, in order, so the
+	// title-then-follow-up sequencing can be asserted.
+	models []string
 }
 
 func (b *followupBackend) Execute(_ context.Context, prompt string, opts agent.ExecOptions) (*agent.Session, error) {
 	b.mu.Lock()
 	b.calls++
 	n := b.calls
+	b.models = append(b.models, opts.Model)
 	if n == 1 {
 		b.turnOpts = opts
 	} else {
@@ -54,19 +62,22 @@ func (b *followupBackend) Execute(_ context.Context, prompt string, opts agent.E
 		}
 	}
 	output := b.followupOutput
+	status := agent.StatusCompleted
 	if n == 1 {
 		if b.turnErr != nil {
 			b.mu.Unlock()
 			return nil, b.turnErr
 		}
 		output = "answer"
+	} else if b.helperStatus != "" {
+		status = b.helperStatus
 	}
 	b.mu.Unlock()
 
 	messages := make(chan agent.Message)
 	close(messages)
 	result := make(chan agent.Result, 1)
-	result <- agent.Result{Status: agent.StatusCompleted, Output: output, SessionID: "session-1"}
+	result <- agent.Result{Status: status, Output: output, SessionID: "session-1"}
 	close(result)
 	return &agent.Session{Pid: 0, Messages: messages, Result: result}, nil
 }
@@ -82,6 +93,9 @@ type followupServer struct {
 	// title is the last conversation_title report body; the conversation-title
 	// tests (12-11) reuse this server instead of growing a second fake.
 	title *string
+	// titleStatus, when non-zero, is answered for conversation_title instead of
+	// 200 (e.g. 409 "no longer pending").
+	titleStatus int
 }
 
 func (s *followupServer) handler() http.Handler {
@@ -116,7 +130,13 @@ func (s *followupServer) handler() http.Handler {
 			_ = json.NewDecoder(r.Body).Decode(&req)
 			s.mu.Lock()
 			s.title = &req.Title
+			status := s.titleStatus
 			s.mu.Unlock()
+			if status != 0 {
+				w.WriteHeader(status)
+				_, _ = w.Write([]byte(`{"error":"conversation title is not pending"}`))
+				return
+			}
 			_ = json.NewEncoder(w).Encode(protocol.ReportConversationTitleResponse{ConversationID: "cv-1", Title: req.Title})
 		case r.Method == http.MethodPost && r.URL.Path == task+"/followup_suggestions":
 			var req protocol.ReportFollowupSuggestionsRequest
