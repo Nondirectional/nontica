@@ -195,3 +195,49 @@
 - 发版任务 12-12-12-11-release-auto-update 仍在 planning，prd 待用户拍板 Q-A~Q-F；其目录尚未提交
 - .pi/settings.json 的删除是本任务开始前就存在的工作区改动，未处理，待用户决定
 - 归档移动产生的 .nonllis/tasks 变更尚未提交
+
+
+## Session 5: 对话列表选中态与按项目分组
+<!-- nonllis:session 5 -->
+
+**Date**: 2026-12-13
+**Task**: 12-12-conversation-list-selected-group
+**Branch**: `main`
+
+### Summary
+
+会话列表补上选中视觉（高亮跟随右侧真正渲染的那条）并按项目分组，组头可折叠、折叠偏好按 workspace 持久化；同套选中样式修到 issue 列表。
+
+### Decisions
+
+- 选中态用行 <button> 自己的 aria-current + kit NavItem 配色 + inset accent 竖条实现，不新增 index.css [data-*] 规则（data-task-selected 只当测试锚点）
+- 高亮唯一来源是 ConversationsPage 的 effective?.id（既修好了自动打开第一行/归档 fallback 时左侧零高亮的既有 bug，也保证「高亮 == 右侧渲染」不可漂移）
+- 分组/折叠拆成纯函数 conversation-groups.ts + useCollapsedGroups hook，沿用 sidebar-prefs 的 parse/serialize 范式
+- 组头不用 @non/ui Disclosure：关闭的 <details> 内容仍在 DOM 里，做不到「折叠后不渲染」，改用自写 <button aria-expanded> + 条件渲染
+- 折叠偏好按 workspace 作用域存（工作区/未知项目这两个组 key 不带 workspace 维度，共用会跨空间泄漏）；活跃与已归档共用一份
+- 选中变化自动展开其所在组（effect 只依赖 selection），之后用户仍可手动折叠
+- 全选/BulkActionBar.total/批量归档收窄为「展开可见的行」：批量归档不可撤销，不动用户看不见的行；折叠不改勾选集合
+- 用户拍板：折叠 + issue 列表一起修；全选按「只见所得」
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `915f788` | feat(desktop): 对话列表选中态与按项目分组 |
+
+### Testing
+
+- [OK] pnpm -C desktop exec tsc --noEmit → 0 error
+- [OK] pnpm -C desktop test → 67 files passed / 1 skipped，882 passed / 7 skipped（唯一 Errors 1 是既有 ConnectionPanel unhandled rejection）
+- [OK] pnpm -C desktop build → out/main/index.cjs + out/preload/index.cjs
+- [OK] 新增 conversation-groups.test.ts（组序/未知项目/工作区殿后/空组/不重排 + 偏好非法值兜底）、useCollapsedGroups.test.tsx（每次 toggle 落盘、重挂载回读、storage 抛异常、key 切换重读）、ConversationList 分组/折叠/高亮/全选 8 例、ConversationsPage 传参 1 例、IssuesPage 选中行 1 例
+- [OK] reviewer 子代理评审：5 条应修全部处理（折叠组吞高亮、竖条缺失、aria-expanded/计数无断言、selectedId 传递无测试、全选含折叠行），结论由「需修后再提交」转为全绿
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- 12-12-12-11-release-auto-update 仍在 planning，prd 待用户拍板 Q-A~Q-F
+- .pi/settings.json 的删除是历史遗留工作区改动，待用户决定

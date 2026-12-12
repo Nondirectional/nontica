@@ -1,9 +1,9 @@
 {
   "name": "12-12-conversation-list-selected-group",
   "title": "对话列表选中态与按项目分组",
-  "status": "in_progress",
+  "status": "completed",
   "created_at": "2026-12-12",
-  "completed_at": null,
+  "completed_at": "2026-12-13",
   "branch": "main",
   "parent": null,
   "notes": ""

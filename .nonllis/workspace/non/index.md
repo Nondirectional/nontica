@@ -8,8 +8,8 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-1.md`
-- **Total Sessions**: 4
-- **Last Active**: 2026-12-12
+- **Total Sessions**: 5
+- **Last Active**: 2026-12-13
 <!-- @@@/auto:current-status -->
 
 ---
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-1.md` | ~197 | Active |
+| `journal-1.md` | ~243 | Active |
 <!-- @@@/auto:active-documents -->
 
 ---
@@ -29,6 +29,7 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 5 | 2026-12-13 | 对话列表选中态与按项目分组 | `915f788` | `main` |
 | 4 | 2026-12-12 | 执行过程默认折叠为最新 5 条 | `d610a1d`, `a5dff97` | `main` |
 | 3 | 2026-12-11 | 12-11 配置页工具模型（自动生成会话标题） | `a7f690b`, `b3ee49b`, `b111cbf`, `30898c1`, `f6b7569`, `d7176c4`, `d2f6b72`, `a2950ee`, `0ce1af3`, `c916ab2`, `db709d8` | `main` |
 | 2 | 2026-12-10 | 设置页主题色切换（6 个预设色板） | `6928e32`, `a296c0c`, `54ef4ec` | `main` |
