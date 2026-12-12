@@ -154,3 +154,44 @@
 - 手工联调：真实 pi + 工具模型下观察首轮标题覆盖与侧栏刷新
 - 后续可选：让工具模型接管 followup 建议（需另开任务）
 - 仓库存在既有 lint 基线 13 issues（agent/daemon test 与 extension_assets），与本任务无关，未处理
+
+
+## Session 4: 执行过程默认折叠为最新 5 条
+<!-- nonllis:session 4 -->
+
+**Date**: 2026-12-12
+**Task**: 12-12-activity-window-5
+**Branch**: `main`
+
+### Summary
+
+执行过程（ActivityRollup）默认折叠窗口由 15 条收到 5 条；折叠语义不变。顺带修正了一个夹具大小由常量推导、导致绝对期望随常量漂移的既有测试，并补上阈值边界用例。
+
+### Decisions
+
+- 保留折叠语义（默认最新 5 条 + 展开全部 / 收起），不做硬截断
+- 测试夹具改为固定 26 行，不再由 ACTIVITY_WINDOW 推导大小——绝对行号期望不随常量漂移
+- ACTIVITY_WINDOW 所在行之外不改任何折叠逻辑；round-layout.ts 仅同步头注释里的 15-row
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `d610a1d` | feat(desktop): 执行过程默认折叠为最新 5 条 |
+| `a5dff97` | chore(task): 12-12-activity-window-5 任务产物 |
+
+### Testing
+
+- [OK] pnpm -C desktop exec tsc --noEmit → 0 errors
+- [OK] pnpm -C desktop test → 65 files passed / 1 skipped；855 passed / 7 skipped；1 个已登记的既有 unhandled rejection（ConnectionPanel.test.tsx）
+- [OK] reviewer 子代理：真实 DOM 探针核对 AC1–AC6 + 10 组变异确认测试有效，未改动任何文件
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- 发版任务 12-12-12-11-release-auto-update 仍在 planning，prd 待用户拍板 Q-A~Q-F；其目录尚未提交
+- .pi/settings.json 的删除是本任务开始前就存在的工作区改动，未处理，待用户决定
+- 归档移动产生的 .nonllis/tasks 变更尚未提交
