@@ -13,7 +13,7 @@
 // blocks flattened) and `result` / `resultRange` (the final TextBlock's
 // reading) remain as DERIVED fields filled by layoutRounds, so existing
 // readers and assertions keep working. Errors are pulled out of the flow
-// entirely so the 15-row activity window can never scroll the failure
+// entirely so the activity window (5 rows) can never scroll the failure
 // reason away (AC4).
 //
 // `status` rows are a FALLBACK for an empty round, not a peer of

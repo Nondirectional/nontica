@@ -2,7 +2,7 @@
 // rollup-result-split, 12-09 blocks). Intermediate text renders as its OWN
 // markdown body BETWEEN the process stretches (NOT in the activity list),
 // the final reply after the last tool is the round's last markdown body,
-// the activity window collapses to the newest 15 with 展开全部 / 收起,
+// the activity window collapses to the newest 5 with 展开全部 / 收起,
 // collapsed thinking rows summarize their LAST non-empty line (streaming
 // deltas keep following the newest line), tool rows expand to INPUT/OUTPUT,
 // errors render below all blocks in danger style, user messages render as
@@ -185,14 +185,20 @@ describe('MessageStream transcript rendering', () => {
     expect(screen.getByText('无调用')).toBeInTheDocument()
   })
 
-  it('collapses the activity list to the newest 15 rows with 展开全部 / 收起', () => {
+  it('collapses the activity list to the newest 5 rows with 展开全部 / 收起', () => {
     const messages: Message[] = [msg({ type: 'user', content: 'q' })]
     // Alternating thinking / single-half tool rows with DIFFERENT tool names:
     // text is no longer an activity (12-09: it renders as its own markdown
     // block), same-kind neighbours merge into one activity, and consecutive
     // same-tool calls would collapse into a tool_group — so the alternation
-    // plus distinct names is what keeps one row per step (26 rows).
-    for (let i = 1; i <= ACTIVITY_WINDOW + 10; i++) {
+    // plus distinct names is what keeps one row per step. The size is a
+    // FIXED 25 steps + the read row (26 rows), deliberately NOT derived
+    // from ACTIVITY_WINDOW: the row-number expectations below are absolute
+    // (「步骤 22」, not「the newest」), and a window-sized fixture would
+    // silently rescale them when the constant changes (12-12-activity-window-5
+    // moved 15 → 5 and a `+ 10` fixture shrank to 16 rows, which would have
+    // made「newest window = 5」and「whole list = 5 + something」the same thing).
+    for (let i = 1; i <= 25; i++) {
       messages.push(
         i % 2 === 0
           ? msg({ type: 'thinking', content: `步骤 ${i}` })
@@ -204,25 +210,66 @@ describe('MessageStream transcript rendering', () => {
     const { container } = render(<MessageStream taskId="t-render" />)
 
     const rows = () => container.querySelectorAll('[data-activity]:not([data-activity="error"])')
-    // Collapsed: newest 15 (i = 11..25 + the read row), the older rows are
-    // hidden. Row textContent doubles (summary + expanded body stay
+    // Collapsed: newest 5 (i = 22..25 + the read row), the older 21 rows
+    // are hidden. Row textContent doubles (summary + expanded body stay
     // mounted), so compare the trimmed single line via each row's summary
-    // span instead. i = 11 is a tool row, so the newest HIDDEN thinking row
-    // is 步骤 10 — that is the one the window must not show.
+    // span instead. i = 22 is a thinking row, i = 20 the newest HIDDEN
+    // thinking row — that is the one the window must not show.
     const summaries = () => [...rows()].map((r) => r.querySelector('span.truncate')?.textContent ?? '')
     expect(rows()).toHaveLength(ACTIVITY_WINDOW)
-    expect(container.querySelector('[data-activity-list]')?.textContent).toContain(`共 ${ACTIVITY_WINDOW + 10 + 1} 条`)
-    expect(summaries()).not.toContain('步骤 10')
-    expect(summaries()).toContain('步骤 12')
+    expect(ACTIVITY_WINDOW).toBe(5) // the absolute row numbers below assume the 12-12 window
+    expect(container.querySelector('[data-activity-list]')?.textContent).toContain('共 26 条')
+    expect(summaries()).not.toContain('步骤 20')
+    expect(summaries()).toContain('步骤 22')
+    expect(summaries()).toContain('步骤 24')
 
     fireEvent.click(screen.getByRole('button', { name: '展开全部' }))
-    expect(rows()).toHaveLength(ACTIVITY_WINDOW + 11)
+    expect(rows()).toHaveLength(26)
     // Oldest rows: i=1 is a tool row (odd i), i=2 the first thinking row.
     expect(summaries()).toContain('tool-1 /a')
     expect(summaries()).toContain('步骤 2')
 
     fireEvent.click(screen.getByRole('button', { name: '收起' }))
     expect(rows()).toHaveLength(ACTIVITY_WINDOW)
+  })
+
+  // The window boundary itself (AC2 below, AC1 in the next case), both
+  // from 12-12-activity-window-5. The header count and the 展开全部 button
+  // key off the block's FULL length — exactly ACTIVITY_WINDOW rows is
+  // still「everything visible, nothing to expand」, and the
+  // (ACTIVITY_WINDOW + 1)-th row is what turns the list into「newest N +
+  // 展开全部」. A regression that compared with `>=`, or sliced one row too
+  // few / too many, turns one of these two red.
+  it('shows a block of exactly ACTIVITY_WINDOW rows in full, with no 展开全部 button', () => {
+    // Single-half tool rows with distinct names: one row per step, no
+    // grouping, so the block is exactly ACTIVITY_WINDOW long.
+    const messages: Message[] = [msg({ type: 'user', content: 'q' })]
+    for (let i = 1; i <= ACTIVITY_WINDOW; i++) {
+      messages.push(msg({ type: 'tool_use', tool: `t-${i}`, call_id: `cb${i}`, input: { path: '/a' } }))
+    }
+    pushMessages('t-render', messages)
+    const { container } = render(<MessageStream taskId="t-render" />)
+    const rows = () => [...container.querySelectorAll('[data-activity-list] > ol > [data-activity]')]
+    expect(rows()).toHaveLength(ACTIVITY_WINDOW)
+    expect(container.querySelector('[data-activity-list]')?.textContent).toContain(`共 ${ACTIVITY_WINDOW} 条`)
+    expect(screen.queryByRole('button', { name: '展开全部' })).toBeNull()
+    expect(rows()[0]?.textContent).toContain('t-1') // the OLDEST row is still there — nothing was cut
+  })
+
+  it('folds a block of ACTIVITY_WINDOW + 1 rows to the newest ACTIVITY_WINDOW and offers 展开全部', () => {
+    const messages: Message[] = [msg({ type: 'user', content: 'q' })]
+    for (let i = 1; i <= ACTIVITY_WINDOW + 1; i++) {
+      messages.push(msg({ type: 'tool_use', tool: `t-${i}`, call_id: `cb${i}`, input: { path: '/a' } }))
+    }
+    pushMessages('t-render', messages)
+    const { container } = render(<MessageStream taskId="t-render" />)
+    const rows = () => [...container.querySelectorAll('[data-activity-list] > ol > [data-activity]')]
+    expect(rows()).toHaveLength(ACTIVITY_WINDOW)
+    expect(rows()[0]?.textContent).toContain('t-2') // t-1 fell out of the window
+    expect(container.querySelector('[data-activity-list]')?.textContent).toContain(`共 ${ACTIVITY_WINDOW + 1} 条`)
+    fireEvent.click(screen.getByRole('button', { name: '展开全部' }))
+    expect(rows()).toHaveLength(ACTIVITY_WINDOW + 1)
+    expect(rows()[0]?.textContent).toContain('t-1')
   })
 
   // AC1: a collapsed thinking row summarizes its LAST non-empty line, so a
@@ -567,7 +614,7 @@ describe('MessageStream tool grouping', () => {
     expect(summary?.querySelectorAll('span.truncate')).toHaveLength(0)
   })
 
-  it('counts groups, not members, towards the 15-row window (AC5)', () => {
+  it('counts groups, not members, towards the 5-row window (AC5)', () => {
     // 16 INDEPENDENT pairs of bash calls. Pairs must be separated by a
     // non-tool activity or they would merge into ONE ×32 run (that IS the
     // rule — 32 consecutive bash calls are a single group); a thinking row
@@ -586,16 +633,17 @@ describe('MessageStream tool grouping', () => {
     const header = container.querySelector('[data-activity-list]')?.textContent ?? ''
     expect(header).toContain('共 32 条')
     expect(header).toContain('展开全部')
-    // The window's newest 15 rows alternate thinking / group, so 15 direct
-    // rows = 7 thinking + 8 groups (the older 8 thinking + 8 groups are
-    // hidden) — and the nested member rows (closed <details>) are NOT
+    // The window's newest 5 rows end on a group (the sequence is
+    // thinking, group, thinking, group, …, thinking, group), so 5 direct
+    // rows = 2 thinking + 3 groups (the other 16 − 2 thinking + 16 − 3 groups
+    // are hidden) — and the nested member rows (closed <details>) are NOT
     // counted, which is the point of AC5.
-    expect(direct.filter((r) => r.getAttribute('data-activity') === 'tool_group')).toHaveLength(8)
-    expect(direct.filter((r) => r.getAttribute('data-activity') === 'thinking')).toHaveLength(7)
+    expect(direct.filter((r) => r.getAttribute('data-activity') === 'tool_group')).toHaveLength(3)
+    expect(direct.filter((r) => r.getAttribute('data-activity') === 'thinking')).toHaveLength(2)
     expect(direct.every((r) => r.getAttribute('data-activity') !== 'tool')).toBe(true)
-    // Only the 8 in-window groups mount their members (8 × 2 = 16 member
+    // Only the 3 in-window groups mount their members (3 × 2 = 6 member
     // rows, inside closed <details>); the hidden groups are not rendered.
-    expect(container.querySelectorAll('[data-activity="tool"]').length).toBe(16)
+    expect(container.querySelectorAll('[data-activity="tool"]').length).toBe(6)
 
     fireEvent.click(screen.getByRole('button', { name: '展开全部' }))
     expect(listRows(container)).toHaveLength(32)

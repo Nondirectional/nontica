@@ -1,7 +1,8 @@
 // Activity rollup (the「执行过程」list): ONE activity block's agent process —
 // thinking, tool calls, status rows — collapsed to the newest
 // ACTIVITY_WINDOW rows with a count header and 展开全部 / 收起
-// (11-30-activity-rollup-result-split, R2). Each row is a per-kind icon +
+// (11-30-activity-rollup-result-split, R2; window 15 → 5 since
+// 12-12-activity-window-5). Each row is a per-kind icon +
 // one-line summary and expands (Disclosure) to its full content: thinking →
 // pre-wrap full text, tool → INPUT/OUTPUT detail (JsonView / output
 // pre / 已截断 / 无结果 / 无调用 badges, migrated from the old ToolRow).
@@ -24,8 +25,8 @@ import type { Message } from '../../../../shared/protocol'
 import { truncate } from './pair-tool-calls'
 import type { Activity, ToolActivity } from './round-layout'
 
-/** Collapsed state shows only the newest N activity rows. */
-export const ACTIVITY_WINDOW = 15
+/** Collapsed state shows only the newest N activity rows (default window: 5). */
+export const ACTIVITY_WINDOW = 5
 
 interface ActivityRollupProps {
   activities: Activity[]

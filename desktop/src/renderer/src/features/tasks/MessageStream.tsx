@@ -1,7 +1,7 @@
 // Message stream: chat-like transcript. One task's messages are laid out by
 // layoutRounds into rounds, each an ORDERED BLOCK LIST (`RoundSegment.blocks`)
 // rendered in time order: process stretches (the ActivityRollup 执行过程,
-// newest-15 window) and text stretches alternate, and the FINAL text stretch
+// newest-5 window) and text stretches alternate, and the FINAL text stretch
 // is the round's reply. Intermediate text and the final reply share the same
 // AssistantBlock container — both Markdown, no visual distinction (D3) — so
 // a `final: false` stretch demoted by a later tool keeps its DOM node and
