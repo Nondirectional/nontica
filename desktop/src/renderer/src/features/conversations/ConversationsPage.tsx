@@ -97,6 +97,7 @@ export function ConversationsPage() {
           onNewConversation={() => setNewOpen(true)}
           selecting={selecting}
           onToggleSelecting={toggleSelecting}
+          selectedId={effective?.id ?? null}
         />
       </SidebarPanel>
       <div className="relative flex min-w-0 flex-1 flex-col overflow-hidden">

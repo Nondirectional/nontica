@@ -6,19 +6,22 @@
 // under test here.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { act } from '@testing-library/react'
 import { ToastProvider } from '@non/ui'
 import { ConversationsPage } from './ConversationsPage'
 import { realtimeStore } from '../../store/realtime'
-import type { Project, Workspace } from '../../../../shared/protocol'
+import type { Conversation, Project, Workspace } from '../../../../shared/protocol'
 
-const { api, toastError } = vi.hoisted(() => ({
+const { api, toastError, listProps } = vi.hoisted(() => ({
   api: {
     listConversations: vi.fn(),
     listIssues: vi.fn(),
   },
   toastError: vi.fn(),
+  // The page owns the effective selection; the list only renders it. Capturing
+  // the prop is what proves the two cannot drift apart (12-12).
+  listProps: { selectedId: 'unset' as string | null | 'unset' },
 }))
 
 vi.mock('../../api/client', () => ({
@@ -34,9 +37,13 @@ vi.mock('../../api/client', () => ({
   getApi: () => api,
 }))
 
-// Heavy children — out of scope, keep the render to the sidebar chrome.
+// Heavy children — out of scope, keep the render to the sidebar chrome, except
+// for the one prop this task is about.
 vi.mock('./ConversationList', () => ({
-  ConversationList: (): null => null,
+  ConversationList: (props: { selectedId: string | null }): null => {
+    listProps.selectedId = props.selectedId
+    return null
+  },
 }))
 vi.mock('./ConversationView', () => ({
   ConversationView: (): null => null,
@@ -77,6 +84,19 @@ function project(partial: Partial<Project> & { id: string }): Project {
     created_at: '2026-11-28T10:00:00Z',
     updated_at: '2026-11-28T10:00:00Z',
     ...partial,
+  }
+}
+
+function conversation(id: string): Conversation {
+  return {
+    id,
+    workspace_id: WID,
+    project_id: null,
+    agent_id: 'a-1',
+    title: `对话 ${id}`,
+    archived: false,
+    created_at: '2026-11-30T00:00:00Z',
+    updated_at: '2026-11-30T00:00:00Z',
   }
 }
 
@@ -129,6 +149,17 @@ describe('ConversationsPage (12-03-restore-new-conversation-entry)', () => {
     })
     expect(screen.getByRole('button', { name: '新建对话' })).toBeTruthy()
     expect(screen.queryByTestId('conversations-issue-hint')).toBeNull()
+  })
+
+  // 12-12: the highlight follows the conversation the page actually renders.
+  // The pre-12-12 list read `selectedConversationId` itself, so the fallback
+  // ("no explicit selection → open the first active row") highlighted nothing.
+  it('passes the effective conversation down as selectedId, fallback included', async () => {
+    api.listConversations.mockResolvedValue([conversation('c1'), conversation('c2')])
+    renderPage()
+    await waitFor(() => expect(listProps.selectedId).toBe('c1'))
+    act(() => realtimeStore.selectConversation('c2'))
+    expect(listProps.selectedId).toBe('c2')
   })
 
   // Folding hides the panel (<aside aria-hidden inert>), so the button that

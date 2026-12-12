@@ -5,6 +5,18 @@
 // ConversationsPage loads them over REST once per workspace and then keeps
 // them fresh through ui:conversation pushes.
 //
+// Grouping + selected row (12-12-conversation-list-selected-group):
+// rows are grouped by project (`groupConversations`, groups ordered like
+// `useCurrentProjects` → 未知项目 → 工作区), each group header is a local
+// `GroupHeader` `<button aria-expanded>` that folds its rows away; the folded
+// set is a localStorage preference (`useCollapsedGroups`, per workspace, shared
+// by both tabs). The row that is actually
+// rendered in the right pane is passed down as `selectedId` (ConversationsPage
+// resolves the fallback), so「高亮的那条」and「右边打开的那条」can never drift
+// apart — including the auto-open-first-row path where no explicit selection
+// exists. Highlight is owned by the row `<button>` itself (kit NavItem
+// colours + `aria-current`), never by an `index.css` `[data-*]` rule.
+//
 // Multi-select (12-02-archive-bulk): 活跃 / 已归档 tabs; a header toggle in
 // ConversationsPage enters select mode and rows render a leading Checkbox
 // inside their <li>. Bulk archive / restore runs Promise.allSettled loops
@@ -16,10 +28,10 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
-  Badge,
   Button,
   Checkbox,
   EmptyState,
+  IconChevronDown,
   IconArrowUp,
   IconInbox,
   IconPlus,
@@ -36,13 +48,15 @@ import {
   useActiveConversationTurn,
   useConversations,
   useConversationsRevision,
+  useCurrentProjects,
   useCurrentWorkspaceId,
-  useSelectedConversationId,
   useSnapshotRevision,
 } from '../../store/hooks'
 import { realtimeStore } from '../../store/realtime'
 import { BulkActionBar, useBulkSelection } from '../shared/bulk-selection'
 import { taskStatusView } from '../tasks/task-status'
+import { COLLAPSED_GROUPS_KEY, groupConversations } from './conversation-groups'
+import { useCollapsedGroups } from './useCollapsedGroups'
 
 type ConversationFilter = 'active' | 'archived'
 
@@ -117,16 +131,25 @@ interface ConversationListProps {
   /** Multi-select mode is owned above (ConversationsPage's header IconButton). */
   selecting: boolean
   onToggleSelecting: () => void
+  /** The conversation actually rendered in the right pane (fallback resolved
+   *  by ConversationsPage) — the single source of the row highlight. */
+  selectedId: string | null
 }
 
-export function ConversationList({ onNewConversation, selecting, onToggleSelecting }: ConversationListProps) {
+export function ConversationList({ onNewConversation, selecting, onToggleSelecting, selectedId }: ConversationListProps) {
   const [filter, setFilter] = useState<ConversationFilter>('active')
   const toast = useToast()
   const workspaceId = useCurrentWorkspaceId()
+  const projects = useCurrentProjects()
   const snapshotRevision = useSnapshotRevision()
   const conversationsRevision = useConversationsRevision()
   const conversations = useConversations()
-  const selectedId = useSelectedConversationId()
+  // The fold set is scoped to the workspace: the 工作区 / 未知项目 group keys
+  // carry no workspace id, so a shared key would fold workspace B's 工作区
+  // group just because it was folded in A.
+  const collapsedGroups = useCollapsedGroups(
+    workspaceId === null ? COLLAPSED_GROUPS_KEY : `${COLLAPSED_GROUPS_KEY}.${workspaceId}`,
+  )
   const archived = useArchivedConversations(workspaceId, snapshotRevision, conversationsRevision)
   const bulk = useBulkSelection<string>()
   const [busy, setBusy] = useState(false)
@@ -139,12 +162,42 @@ export function ConversationList({ onNewConversation, selecting, onToggleSelecti
     () => (filter === 'active' ? conversations.filter((c) => !c.archived) : archived.rows),
     [conversations, archived.rows, filter],
   )
+  // Groups are derived from the visible (tab-filtered) rows.
+  const groups = useMemo(() => groupConversations(visible, projects), [visible, projects])
+  // The right pane keeps rendering the open conversation even when its group is
+  // folded (folding is a left-pane preference, never a selection reset), so a
+  // new selection must unfold the group holding it — otherwise a page load or
+  // the post-archive fallback leaves「右边开着一条，左边一条都没高亮」, the exact
+  // symptom this task fixes. Keyed on the selection alone: re-running on every
+  // group/fold change would fight the user, who may fold the group of the open
+  // conversation afterwards.
+  const latest = useRef({ groups, collapsedGroups })
+  latest.current = { groups, collapsedGroups }
+  useEffect(() => {
+    if (selectedId === null) return
+    const current = latest.current
+    const group = current.groups.find((candidate) => candidate.rows.some((row) => row.id === selectedId))
+    if (group !== undefined && current.collapsedGroups.isCollapsed(group.key)) current.collapsedGroups.toggle(group.key)
+  }, [selectedId])
 
+  // Bulk actions reach the rows the user can actually SEE (12-12): 全选 / 共 N 项 /
+  // 归档 all key on the unfolded rows, so a batch archive can never touch a row
+  // hidden inside a folded group — archiving is not undoable, and「全选」meaning
+  // 「all of it, including what you cannot see」is the wrong trade here. A row
+  // stays checked across a fold (the Set is untouched); it simply stops counting
+  // and stops being acted on until its group is unfolded again.
+  const selectableRows = useMemo(
+    () => groups.filter((group) => !collapsedGroups.isCollapsed(group.key)).flatMap((group) => group.rows),
+    [groups, collapsedGroups],
+  )
   // Bulk actions must operate on the CHECKED rows only — the full visible set
   // would archive conversations the user never ticked (review blocker).
-  const checkedRows = useMemo(() => visible.filter((c) => bulk.isSelected(c.id)), [visible, bulk])
+  const checkedRows = useMemo(
+    () => selectableRows.filter((c) => bulk.isSelected(c.id)),
+    [selectableRows, bulk],
+  )
   const selectedCount = checkedRows.length
-  const allSelected = visible.length > 0 && selectedCount === visible.length
+  const allSelected = selectableRows.length > 0 && selectedCount === selectableRows.length
 
   const runBulk = useCallback(
     async (
@@ -205,9 +258,9 @@ export function ConversationList({ onNewConversation, selecting, onToggleSelecti
         <div className="px-2 pt-2">
           <BulkActionBar
             count={selectedCount}
-            total={visible.length}
+            total={selectableRows.length}
             allSelected={allSelected}
-            onToggleSelectAll={() => (allSelected ? bulk.clear() : bulk.selectAll(visible.map((c) => c.id)))}
+            onToggleSelectAll={() => (allSelected ? bulk.clear() : bulk.selectAll(selectableRows.map((c) => c.id)))}
             actionLabel={filter === 'archived' ? `恢复 (${selectedCount})` : `归档 (${selectedCount})`}
             onAction={onBulkAction}
             onCancel={onToggleSelecting}
@@ -234,35 +287,93 @@ export function ConversationList({ onNewConversation, selecting, onToggleSelecti
             />
           )
         ) : (
-          <ul className="divide-y divide-border" aria-label="对话列表">
-            {visible.map((conversation) => {
-              const selected = conversation.id === selectedId
-              return (
-                <li
-                  key={conversation.id}
-                  data-conversation-selected={selected || undefined}
-                  className={'group flex items-center ' + (selecting ? 'gap-2 py-1.5' : 'gap-1')}
-                >
-                  {selecting ? (
-                    <Checkbox
-                      checked={bulk.isSelected(conversation.id)}
-                      aria-label={`选择对话 ${conversation.title === '' ? '新对话' : conversation.title}`}
-                      onCheckedChange={() => bulk.toggle(conversation.id)}
-                    />
-                  ) : null}
-                  <ConversationRow
-                    conversation={conversation}
-                    selected={selected}
-                    onSelect={(id) => realtimeStore.selectConversation(id)}
-                  />
-                  {selecting ? null : <RowActionIcon filter={filter} conversation={conversation} />}
-                </li>
-              )
-            })}
-          </ul>
+          groups.map((group) => {
+            const collapsed = collapsedGroups.isCollapsed(group.key)
+            return (
+              <div key={group.key} data-conversation-group={group.key} className="pt-1">
+                <GroupHeader
+                  groupKey={group.key}
+                  title={group.title}
+                  count={group.rows.length}
+                  collapsed={collapsed}
+                  onToggle={() => collapsedGroups.toggle(group.key)}
+                />
+                {collapsed ? null : (
+                  <ul id={groupListId(group.key)} className="divide-y divide-border" aria-label={`${group.title} 的对话`}>
+                    {group.rows.map((conversation) => {
+                      const selected = conversation.id === selectedId
+                      return (
+                        <li
+                          key={conversation.id}
+                          data-conversation-selected={selected || undefined}
+                          className={'group flex items-center ' + (selecting ? 'gap-2 py-1.5' : 'gap-1')}
+                        >
+                          {selecting ? (
+                            <Checkbox
+                              checked={bulk.isSelected(conversation.id)}
+                              aria-label={`选择对话 ${conversation.title === '' ? '新对话' : conversation.title}`}
+                              onCheckedChange={() => bulk.toggle(conversation.id)}
+                            />
+                          ) : null}
+                          <ConversationRow
+                            conversation={conversation}
+                            selected={selected}
+                            onSelect={(id) => realtimeStore.selectConversation(id)}
+                          />
+                          {selecting ? null : <RowActionIcon filter={filter} conversation={conversation} />}
+                        </li>
+                      )
+                    })}
+                  </ul>
+                )}
+              </div>
+            )
+          })
         )}
       </div>
     </div>
+  )
+}
+
+/** DOM id of a group's list, so the header can point at it with aria-controls.
+ *  Group keys are `project:<uuid>` / `unknown` / `workspace` — safe in an id. */
+function groupListId(key: string): string {
+  return `conversation-group-${key}`
+}
+
+/** Foldable group header (12-12): a plain `<button aria-expanded>` instead of
+ *  the kit `Disclosure`, because a folded group must actually stop rendering
+ *  its rows — a closed `<details>` keeps them in the DOM (invisible to a
+ *  browser, still queryable everywhere else). The chevron is the fold cue and
+ *  the count stays visible while folded, so the user can see what is hidden. */
+function GroupHeader({
+  groupKey,
+  title,
+  count,
+  collapsed,
+  onToggle,
+}: {
+  groupKey: string
+  title: string
+  count: number
+  collapsed: boolean
+  onToggle: () => void
+}) {
+  return (
+    <button
+      type="button"
+      aria-expanded={!collapsed}
+      aria-controls={collapsed ? undefined : groupListId(groupKey)}
+      className="flex w-full items-center gap-1.5 rounded-md px-2 py-1 text-left text-xs font-medium text-fg-muted transition-colors hover:bg-surface-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-soft"
+      onClick={onToggle}
+    >
+      <IconChevronDown
+        size={12}
+        className={'shrink-0 text-fg-subtle transition-transform ' + (collapsed ? '-rotate-90' : '')}
+      />
+      <span className="min-w-0 flex-1 truncate">{title}</span>
+      <span className="shrink-0 text-fg-subtle">{count}</span>
+    </button>
   )
 }
 
@@ -277,23 +388,33 @@ function ConversationRow({
 }) {
   const turn = useActiveConversationTurn(conversation.id)
   const status = turn === null ? null : taskStatusView(turn)
+  // The project badge is gone (12-12): the group header carries the project
+  // name now, so a per-row 「工作区 / 对话」 badge would be noise. The row is
+  // classed like the kit's NavItem and owns its own highlight (aria-current),
+  // per §Styling rules → 「Light sidebar lists」.
   return (
     <button
       type="button"
       data-task-selected={selected || undefined}
-      className="-my-1 flex min-w-0 flex-1 items-center gap-2 px-1 py-1 text-left"
+      aria-current={selected ? 'true' : undefined}
+      className={
+        '-my-1 flex min-w-0 flex-1 items-center gap-2 rounded-md px-2 py-1.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-soft ' +
+        // Selected: accent tint + a 2px accent bar drawn as an inset shadow (an
+        // inset box-shadow rather than a border/pseudo element so the row never
+        // shifts width or height between states).
+        (selected
+          ? 'bg-accent-soft text-accent shadow-[inset_2px_0_0_var(--accent)]'
+          : 'text-fg-muted hover:bg-surface-hover hover:text-fg')
+      }
       onClick={() => onSelect(conversation.id)}
     >
-      <Badge variant="neutral" dot>
-        {conversation.project_id === null ? '工作区' : '对话'}
-      </Badge>
       {status !== null ? (
-        <span className="flex shrink-0 items-center gap-1 text-xs text-fg-muted">
+        <span className="flex shrink-0 items-center gap-1 text-xs">
           <StatusDot state={status.dot} label={status.label} />
           {status.label}
         </span>
       ) : null}
-      <span className="min-w-0 flex-1 truncate text-sm text-fg" title={conversation.title}>
+      <span className="min-w-0 flex-1 truncate text-sm" title={conversation.title}>
         {conversation.title === '' ? '新对话' : conversation.title}
       </span>
     </button>

@@ -186,6 +186,35 @@ describe('IssuesPage', () => {
     expect(within(screen.getByTestId('issue-detail')).getByText('第二个')).toBeTruthy()
   })
 
+  // 12-12-conversation-list-selected-group: the issue row owns its highlight
+  // (kit NavItem colours + aria-current) — before this the row only carried
+  // `data-task-selected`, which no stylesheet matched, so the selected row was
+  // indistinguishable from the others.
+  it('highlights the selected row and only that row', async () => {
+    realtimeStore.applySnapshot({
+      workspace_id: WID,
+      tasks: [],
+      runtimes: [],
+      agents: [],
+      issues: [issue('i1', '第一个', 'open', '2026-11-28T10:00:00Z'), issue('i2', '第二个', 'open', '2026-11-28T09:00:00Z')],
+    })
+    renderPage()
+    await screen.findByTestId('issue-detail')
+    // Scope to the list: the detail pane repeats the same titles.
+    const list = screen.getByRole('list', { name: 'issue 列表' })
+    const rowOf = (title: string): HTMLElement => within(list).getByText(title).closest('button')!
+    const selected = rowOf('第一个')
+    const other = rowOf('第二个')
+    expect(selected.getAttribute('aria-current')).toBe('true')
+    expect(selected.className).toContain('bg-accent-soft')
+    expect(other.getAttribute('aria-current')).toBeNull()
+    expect(other.className).not.toContain('bg-accent-soft')
+    expect(other.className).toContain('text-fg-muted')
+    fireEvent.click(rowOf('第二个'))
+    expect(rowOf('第二个').getAttribute('aria-current')).toBe('true')
+    expect(rowOf('第一个').getAttribute('aria-current')).toBeNull()
+  })
+
   it('the close button on the detail empties the right pane until a row is clicked', async () => {
     realtimeStore.applySnapshot({
       workspace_id: WID,

@@ -170,7 +170,20 @@ function SelectCell({
     <button
       type="button"
       data-task-selected={selected || undefined}
-      className={'-my-1 flex items-center gap-2 px-1 py-1 text-left ' + (className ?? 'w-full')}
+      // The row owns its highlight (kit NavItem colours, aria-current) — same
+      // shape as the conversation rows since 12-12; the `data-*` attribute is
+      // only a test anchor (no index.css `[data-*]` rule exists).
+      aria-current={selected ? 'true' : undefined}
+      className={
+        '-my-1 flex items-center gap-2 rounded-md px-2 py-1.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-soft ' +
+        // Same selected treatment as the conversation rows: accent tint + a 2px
+        // accent bar as an inset shadow (no width/height shift between states).
+        (selected
+          ? 'bg-accent-soft text-accent shadow-[inset_2px_0_0_var(--accent)]'
+          : 'text-fg-muted hover:bg-surface-hover hover:text-fg') +
+        ' ' +
+        (className ?? 'w-full')
+      }
       onClick={() => onSelect(issue.id)}
     >
       {children}
@@ -220,11 +233,11 @@ function IssueList({ selectedIssueId, onSelect, onNewIssue }: IssueListProps) {
                       <Badge variant={status.badge} dot>
                         {status.label}
                       </Badge>
-                      <span className="min-w-0 flex-1 truncate text-sm text-fg" title={issue.title}>
+                      <span className="min-w-0 flex-1 truncate text-sm" title={issue.title}>
                         {issue.title}
                       </span>
                       {runStatus !== null ? (
-                        <span className="flex shrink-0 items-center gap-1 text-xs text-fg-muted">
+                        <span className="flex shrink-0 items-center gap-1 text-xs">
                           <StatusDot state={runStatus.dot} label={runStatus.label} />
                           {runStatus.label}
                         </span>

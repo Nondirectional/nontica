@@ -6,7 +6,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { TooltipProvider } from '@non/ui'
 import { ApiError } from '../../api/client'
-import { ConversationList } from './ConversationList'
 import { ConversationView } from './ConversationView'
 import { realtimeStore } from '../../store/realtime'
 import type { Agent, Conversation, ConversationMessagesResponse, Message, Task } from '../../../../shared/protocol'
@@ -16,7 +15,6 @@ const { api, toast } = vi.hoisted(() => ({
     conversationMessages: vi.fn(),
     sendMessage: vi.fn(),
     cancelTask: vi.fn().mockResolvedValue(undefined),
-    // ConversationList's archived-tab fetch (rendered by these tests).
     listConversations: vi.fn().mockResolvedValue([]),
   },
   toast: { error: vi.fn(), success: vi.fn(), info: vi.fn(), warning: vi.fn() },
@@ -296,14 +294,6 @@ describe('ConversationView', () => {
     await screen.findByText('你好')
     expect(screen.getByText('工作区对话')).toBeTruthy()
     expect(screen.queryByText('项目')).toBeNull()
-  })
-
-  it('labels a project-less conversation as 工作区 in the list', () => {
-    realtimeStore.upsertConversation({ ...conversation('c1'), project_id: null })
-    realtimeStore.upsertConversation({ ...conversation('c2'), project_id: 'p1' })
-    render(<ConversationList onNewConversation={() => {}} selecting={false} onToggleSelecting={() => {}} />)
-    expect(screen.getByText('工作区')).toBeTruthy()
-    expect(screen.getByText('对话')).toBeTruthy()
   })
 
   // Older-history pagination (11-30-fix-conversation-replay-truncation):
