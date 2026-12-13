@@ -151,6 +151,40 @@ describe('ConversationView', () => {
     expect(screen.queryByTestId('conversation-active-status')).toBeNull()
   })
 
+  // 12-13-activity-auto-collapse AC6: a completed replayed turn is FINISHED —
+  // its whole process folds into one header and only the result body stays
+  // visible. This locks the ConversationView entry point (finished turns pass
+  // `running: false`), not just the shared MessageStream component.
+  it('folds a completed replayed turn to its result (12-13 AC6)', async () => {
+    api.conversationMessages.mockResolvedValue({
+      conversation_id: 'c1',
+      tasks: [
+        {
+          task_id: 't1',
+          status: 'completed',
+          messages: [
+            msg(1, 'user', '你好', 't1'),
+            msg(2, 'thinking', '想一想', 't1'),
+            { ...msg(3, 'tool_use', '', 't1'), tool: 'read', call_id: 'c1', input: { path: '/a' } },
+            { ...msg(4, 'tool_result', '', 't1'), tool: 'read', call_id: 'c1', output: 'ok' },
+            msg(5, 'text', '在的', 't1'),
+          ],
+        },
+      ],
+      truncated: false,
+    } satisfies ConversationMessagesResponse)
+    render(<ConversationView conversation={conversation('c1')} />)
+    expect(await screen.findByText('在的')).toBeTruthy()
+    expect(document.querySelector('[data-activity-fold]')?.textContent).toContain('执行过程 · 共 2 条')
+    // Collapsed: no process row and no live rollup anywhere in the DOM.
+    expect(document.querySelector('[data-activity="thinking"]')).toBeNull()
+    expect(document.querySelector('[data-activity-list]')).toBeNull()
+    expect(document.querySelectorAll('.markdown-body')).toHaveLength(1)
+    // Expanding returns the completed turn's process rows.
+    fireEvent.click(screen.getByRole('button', { name: '展开' }))
+    expect(document.querySelector('[data-activity="thinking"]')).not.toBeNull()
+  })
+
   it('keeps a turn that failed before its first transcript row (prompt bubble + why)', async () => {
     // 12-01: a missing project root_path fails the task before pi starts, so
     // the replay carries the turn with messages: [] plus prompt/error. The

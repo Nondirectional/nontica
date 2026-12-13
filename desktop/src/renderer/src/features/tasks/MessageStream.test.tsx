@@ -1,9 +1,12 @@
 // MessageStream component tests: block layout rendering (11-30-activity-
 // rollup-result-split, 12-09 blocks). Intermediate text renders as its OWN
 // markdown body BETWEEN the process stretches (NOT in the activity list),
-// the final reply after the last tool is the round's last markdown body,
-// the activity window collapses to the newest 5 with 展开全部 / 收起,
-// collapsed thinking rows summarize their LAST non-empty line (streaming
+// the final reply after the last tool is the round's last markdown body.
+// A round still in flight (the trailing round with `running`) shows the
+// activity window (newest 5 + 展开全部 / 收起); a FINISHED round folds its whole
+// process (intermediate prose + every stretch) into one「执行过程 · 共 N 条」
+// header and keeps only the result visible (12-13-activity-auto-collapse).
+// Collapsed thinking rows summarize their LAST non-empty line (streaming
 // deltas keep following the newest line), tool rows expand to INPUT/OUTPUT,
 // errors render below all blocks in danger style, user messages render as
 // right-aligned bubbles, and the streaming cursor appears only on the last
@@ -94,7 +97,7 @@ describe('MessageStream transcript rendering', () => {
       msg({ type: 'tool_result', tool: 'read', call_id: 'c1', output: '127.0.0.1 localhost' }),
       msg({ type: 'text', content: '找到了' }),
     ])
-    const { container } = render(<MessageStream taskId="t-render" />)
+    const { container } = render(<MessageStream taskId="t-render" running />)
     // AC4: text stretches are markdown bodies in time order, the process
     // stretch sits between them, and NO text row remains in the list.
     const bodies = container.querySelectorAll('.markdown-body')
@@ -126,7 +129,7 @@ describe('MessageStream transcript rendering', () => {
       msg({ type: 'text', content: 'D' }),
     ])
     cleanup()
-    const five = render(<MessageStream taskId="t-render5" />).container
+    const five = render(<MessageStream taskId="t-render5" running />).container
     const fiveBodies = [...five.querySelectorAll('.markdown-body')]
     const fiveLists = [...five.querySelectorAll('[data-activity-list]')]
     expect(fiveBodies).toHaveLength(3)
@@ -145,7 +148,7 @@ describe('MessageStream transcript rendering', () => {
       msg({ type: 'tool_use', tool: 'read', call_id: 'c1', input: { path: '/a' } }),
       msg({ type: 'tool_result', tool: 'read', call_id: 'c1', output: 'ok' }),
     ])
-    const { container } = render(<MessageStream taskId="t-render" />)
+    const { container } = render(<MessageStream taskId="t-render" running />)
     expect(container.querySelector('[data-activity="thinking"]')).not.toBeNull()
     // Expand the thinking row to see its full text (the summary row and the
     // expanded body both carry the text — match on all occurrences).
@@ -160,7 +163,7 @@ describe('MessageStream transcript rendering', () => {
       msg({ type: 'tool_use', tool: 'read', call_id: 'c1', input: { path: '/etc/hosts' } }),
       msg({ type: 'tool_result', tool: 'read', call_id: 'c1', output: '127.0.0.1 localhost' }),
     ])
-    render(<MessageStream taskId="t-render" />)
+    render(<MessageStream taskId="t-render" running />)
     const toolRow = screen.getByText('read /etc/hosts')
     fireEvent.click(toolRow)
     expect(screen.getByText('OUTPUT')).toBeInTheDocument()
@@ -173,7 +176,7 @@ describe('MessageStream transcript rendering', () => {
       msg({ type: 'tool_use', tool: 'bash', call_id: 'c2', input: { command: 'cat big.log' } }),
       msg({ type: 'tool_result', tool: 'bash', call_id: 'c2', output: 'partial…', output_truncated: true }),
     ])
-    render(<MessageStream taskId="t-render" />)
+    render(<MessageStream taskId="t-render" running />)
     expect(screen.getAllByText('已截断').length).toBeGreaterThanOrEqual(1)
 
     pushMessages('t-unpaired', [
@@ -181,7 +184,7 @@ describe('MessageStream transcript rendering', () => {
       msg({ type: 'tool_result', tool: 'solo', call_id: 'cx', output: 'orphan' }),
     ])
     cleanup()
-    render(<MessageStream taskId="t-unpaired" />)
+    render(<MessageStream taskId="t-unpaired" running />)
     expect(screen.getByText('无调用')).toBeInTheDocument()
   })
 
@@ -207,7 +210,7 @@ describe('MessageStream transcript rendering', () => {
     }
     messages.push(msg({ type: 'tool_use', tool: 'read', call_id: 'c1', input: { path: '/a' } }))
     pushMessages('t-render', messages)
-    const { container } = render(<MessageStream taskId="t-render" />)
+    const { container } = render(<MessageStream taskId="t-render" running />)
 
     const rows = () => container.querySelectorAll('[data-activity]:not([data-activity="error"])')
     // Collapsed: newest 5 (i = 22..25 + the read row), the older 21 rows
@@ -248,7 +251,7 @@ describe('MessageStream transcript rendering', () => {
       messages.push(msg({ type: 'tool_use', tool: `t-${i}`, call_id: `cb${i}`, input: { path: '/a' } }))
     }
     pushMessages('t-render', messages)
-    const { container } = render(<MessageStream taskId="t-render" />)
+    const { container } = render(<MessageStream taskId="t-render" running />)
     const rows = () => [...container.querySelectorAll('[data-activity-list] > ol > [data-activity]')]
     expect(rows()).toHaveLength(ACTIVITY_WINDOW)
     expect(container.querySelector('[data-activity-list]')?.textContent).toContain(`共 ${ACTIVITY_WINDOW} 条`)
@@ -262,7 +265,7 @@ describe('MessageStream transcript rendering', () => {
       messages.push(msg({ type: 'tool_use', tool: `t-${i}`, call_id: `cb${i}`, input: { path: '/a' } }))
     }
     pushMessages('t-render', messages)
-    const { container } = render(<MessageStream taskId="t-render" />)
+    const { container } = render(<MessageStream taskId="t-render" running />)
     const rows = () => [...container.querySelectorAll('[data-activity-list] > ol > [data-activity]')]
     expect(rows()).toHaveLength(ACTIVITY_WINDOW)
     expect(rows()[0]?.textContent).toContain('t-2') // t-1 fell out of the window
@@ -282,7 +285,7 @@ describe('MessageStream transcript rendering', () => {
       msg({ type: 'user', content: 'q' }),
       msg({ type: 'thinking', content: '第一行\n第二行\n\n  第三行  ' }),
     ])
-    const { container, rerender } = render(<MessageStream taskId="t-render" />)
+    const { container, rerender } = render(<MessageStream taskId="t-render" running />)
     const summarySpan = () =>
       container.querySelector('[data-activity="thinking"]')?.querySelector('span.truncate')?.textContent ?? ''
     expect(summarySpan()).toBe('第三行')
@@ -291,7 +294,7 @@ describe('MessageStream transcript rendering', () => {
     // like ui:messages) — the same thinking activity continues and the
     // summary follows to the newest line.
     pushMessages('t-render', [msg({ type: 'thinking', content: '\n第四行' })])
-    rerender(<MessageStream taskId="t-render" />)
+    rerender(<MessageStream taskId="t-render" running />)
     expect(summarySpan()).toBe('第四行')
 
     // Expanded: the whitespace-pre-wrap body carries the FULL merged text
@@ -311,7 +314,7 @@ describe('MessageStream transcript rendering', () => {
       msg({ type: 'thinking', content: 'x'.repeat(80) }),
     ])
     cleanup()
-    const long = render(<MessageStream taskId="t-long" />)
+    const long = render(<MessageStream taskId="t-long" running />)
     const longSpan = long.container
       .querySelector('[data-activity="thinking"]')
       ?.querySelector('span.truncate')?.textContent
@@ -327,7 +330,7 @@ describe('MessageStream transcript rendering', () => {
       msg({ type: 'text', content: '最终回复' }),
       msg({ type: 'error', content: '任务执行失败' }),
     ])
-    const { container } = render(<MessageStream taskId="t-render" />)
+    const { container } = render(<MessageStream taskId="t-render" running />)
     const errorRow = container.querySelector('[data-activity="error"]')
     expect(errorRow).not.toBeNull()
     expect(errorRow?.textContent).toContain('任务执行失败')
@@ -373,7 +376,7 @@ describe('MessageStream transcript rendering', () => {
       msg({ type: 'tool_result', call_id: 'c1', output: 'ok' }),
       msg({ type: 'text', content: '正在生成' }),
     ])
-    const { container } = render(<MessageStream taskId="t-render" streaming />)
+    const { container } = render(<MessageStream taskId="t-render" streaming running />)
     const bodies = container.querySelectorAll('.markdown-body')
     expect(bodies).toHaveLength(1)
     expect(bodies[0].querySelector('.streaming-cursor')).not.toBeNull()
@@ -387,7 +390,7 @@ describe('MessageStream transcript rendering', () => {
     ])
     const { container, rerender } = render(<MessageStream taskId="t-render" />)
     expect(container.querySelectorAll('.streaming-cursor')).toHaveLength(0)
-    rerender(<MessageStream taskId="t-render" streaming />)
+    rerender(<MessageStream taskId="t-render" streaming running />)
     expect(container.querySelectorAll('.streaming-cursor')).toHaveLength(0)
 
     // A non-empty result with streaming=false → no cursor either.
@@ -410,7 +413,7 @@ describe('MessageStream transcript rendering', () => {
       msg({ type: 'tool_result', tool: 'read', call_id: 'c1', output: 'ok' }),
       msg({ type: 'text', content: '最终' }),
     ])
-    const { container } = render(<MessageStream taskId="t-render" streaming />)
+    const { container } = render(<MessageStream taskId="t-render" streaming running />)
     const bodies = container.querySelectorAll('.markdown-body')
     expect(bodies).toHaveLength(2)
     expect(container.querySelectorAll('.streaming-cursor')).toHaveLength(1)
@@ -427,7 +430,7 @@ describe('MessageStream transcript rendering', () => {
       msg({ type: 'tool_use', tool: 'read', call_id: 'c1', input: { path: '/a' } }),
     ])
     cleanup()
-    const demoted = render(<MessageStream taskId="t-demoted" streaming />).container
+    const demoted = render(<MessageStream taskId="t-demoted" streaming running />).container
     expect(demoted.querySelectorAll('.markdown-body')).toHaveLength(1)
     expect(demoted.querySelector('.markdown-body')?.textContent).toContain('将被降级')
     expect(demoted.querySelectorAll('.streaming-cursor')).toHaveLength(0)
@@ -484,7 +487,7 @@ describe('MessageStream transcript rendering', () => {
       messages.push(msg({ type: 'thinking', content: `过程 ${i}\n` }))
     }
     pushMessages('t-render', messages)
-    const { container } = render(<MessageStream taskId="t-render" />)
+    const { container } = render(<MessageStream taskId="t-render" running />)
     expect(screen.getByRole('button', { name: /加载更早的 10 轮/ })).toBeInTheDocument()
     expect(container.querySelector('[data-testid="user-bubble"]')?.textContent).toBe('第 10 问')
   })
@@ -493,7 +496,8 @@ describe('MessageStream transcript rendering', () => {
 // 12-02-streaming-status-flash: a running task whose only rows are user + a
 // legacy「running」status renders no「执行过程」rollup until the first delta
 // lands; a finished turn with the same rows keeps the block (nothing else to
-// show). The user bubble is unaffected.
+// show) — behind the round-level fold since 12-13-activity-auto-collapse. The
+// user bubble is unaffected.
 describe('MessageStream status-only trailing round', () => {
   const rows = [msg({ type: 'user', content: 'hi' }), msg({ type: 'status', content: 'running' })]
 
@@ -507,17 +511,21 @@ describe('MessageStream status-only trailing round', () => {
     expect(screen.getByTestId('user-bubble')).toHaveTextContent('hi')
   })
 
-  it('keeps the status-only rollup when the task is not running (AC2)', () => {
+  it('folds the status-only rollup of a finished task behind 执行过程 (AC2)', () => {
     pushMessages('t-render', rows)
     const { container } = render(<MessageStream taskId="t-render" running={false} />)
-    expect(container.querySelector('[data-activity-list]')?.textContent).toContain('执行过程 · 共 1 条')
+    // The finished round keeps its status row (nothing else to show), but it
+    // now sits behind the round-level fold instead of an open list.
+    expect(container.querySelector('[data-activity-fold]')?.textContent).toContain('执行过程 · 共 1 条')
+    expect(container.querySelectorAll('[data-activity]:not([data-activity="error"])')).toHaveLength(0)
+    fireEvent.click(screen.getByRole('button', { name: '展开' }))
     expect(container.querySelector('[data-activity="status"]')).not.toBeNull()
 
-    // Omitted prop = not running, same result.
+    // Omitted prop = not running, same behavior.
     pushMessages('t-omitted', rows.map((m) => ({ ...m, task_id: 't-omitted' })))
     cleanup()
     const omitted = render(<MessageStream taskId="t-omitted" />)
-    expect(omitted.container.querySelector('[data-activity-list]')?.textContent).toContain('执行过程 · 共 1 条')
+    expect(omitted.container.querySelector('[data-activity-fold]')?.textContent).toContain('执行过程 · 共 1 条')
   })
 })
 
@@ -543,7 +551,7 @@ describe('MessageStream tool grouping', () => {
       ...bash('c2', 'rg foo', 'b'),
       ...bash('c3', 'cat bar.ts', 'c'),
     ])
-    const { container } = render(<MessageStream taskId="t-render" />)
+    const { container } = render(<MessageStream taskId="t-render" running />)
     const groups = container.querySelectorAll('[data-activity="tool_group"]')
     expect(groups).toHaveLength(1)
     const group = groups[0] as HTMLElement
@@ -576,12 +584,12 @@ describe('MessageStream tool grouping', () => {
 
   it('a fully resolved group starts closed, a group with a pending member starts open (AC6)', () => {
     pushMessages('t-done', [msg({ type: 'user', content: 'q' }), ...bash('c1', 'ls', 'a'), ...bash('c2', 'pwd', '/tmp')])
-    const { container, unmount } = render(<MessageStream taskId="t-done" />)
+    const { container, unmount } = render(<MessageStream taskId="t-done" running />)
     expect(container.querySelector('[data-activity="tool_group"] > details')?.hasAttribute('open')).toBe(false)
     unmount()
 
     pushMessages('t-pending', [msg({ type: 'user', content: 'q' }), ...bash('c1', 'ls', 'a'), ...bash('c2', 'sleep 9')])
-    const second = render(<MessageStream taskId="t-pending" />)
+    const second = render(<MessageStream taskId="t-pending" running />)
     const pending = second.container.querySelector('[data-activity="tool_group"]')
     expect(pending?.querySelector(':scope > details')?.hasAttribute('open')).toBe(true)
     // Group-level badge roll-up: a member without result → 无结果 on the group row.
@@ -596,7 +604,7 @@ describe('MessageStream tool grouping', () => {
       msg({ type: 'tool_use', tool: 'bash', call_id: 'c2', input: { command: 'cat big.log' } }),
       msg({ type: 'tool_result', tool: 'bash', call_id: 'c2', output: 'partial…', output_truncated: true }),
     ])
-    const { container } = render(<MessageStream taskId="t-render" />)
+    const { container } = render(<MessageStream taskId="t-render" running />)
     expect(container.querySelector('[data-activity="tool_group"] > details > summary')?.textContent).toContain('已截断')
   })
 
@@ -606,7 +614,7 @@ describe('MessageStream tool grouping', () => {
       ...bash('c1', '', 'a'),
       ...bash('c2', '', 'b'),
     ])
-    const { container } = render(<MessageStream taskId="t-render" />)
+    const { container } = render(<MessageStream taskId="t-render" running />)
     const summary = container.querySelector('[data-activity="tool_group"] > details > summary')
     expect(summary?.textContent).toContain('×2')
     expect(summary?.textContent).not.toContain('·')
@@ -627,7 +635,7 @@ describe('MessageStream tool grouping', () => {
       messages.push(msg({ type: 'thinking', content: `想 ${i}` }), ...bash(`g${i}a`, `ls ${i}a`, 'x'), ...bash(`g${i}b`, `cat ${i}b`, 'y'))
     }
     pushMessages('t-render', messages)
-    const { container } = render(<MessageStream taskId="t-render" />)
+    const { container } = render(<MessageStream taskId="t-render" running />)
     const direct = listRows(container)
     expect(direct).toHaveLength(ACTIVITY_WINDOW)
     const header = container.querySelector('[data-activity-list]')?.textContent ?? ''
@@ -660,12 +668,222 @@ describe('MessageStream tool grouping', () => {
       messages.push(...bash(`g${i}a`, `ls ${i}a`, 'x'), ...bash(`g${i}b`, `cat ${i}b`, 'y'))
     }
     pushMessages('t-render', messages)
-    const { container } = render(<MessageStream taskId="t-render" />)
+    const { container } = render(<MessageStream taskId="t-render" running />)
     expect(container.querySelectorAll('[data-activity="tool_group"]')).toHaveLength(1)
     expect(container.querySelector('[data-activity="tool_group"] > details > summary')?.textContent).toContain('×32')
     expect(container.querySelector('[data-activity-list]')?.textContent).toContain('共 1 条')
     expect(container.querySelector('[data-activity="tool_group"] > details > summary span.truncate')?.textContent).toBe(
       'ls 1a · cat 1b · ls 2a · cat 2b · ls 3a · cat 3b · ls 4a · c…',
     )
+  })
+})
+
+// 12-13-activity-auto-collapse: a round that is no longer in flight folds its
+// WHOLE process — intermediate prose and every process stretch — into one
+//「执行过程 · 共 N 条」header; only the user bubble, the final result and the
+// error rows stay visible. Expanding replays the pre-result blocks in time
+// order with every row at once (no second window). A live trailing round keeps
+// the per-stretch newest-5 window and folds by itself when it finishes.
+describe('MessageStream finished-round fold', () => {
+  function fold(container: HTMLElement): Element | null {
+    return container.querySelector('[data-activity-fold]')
+  }
+
+  function expand(): void {
+    fireEvent.click(screen.getByRole('button', { name: '展开' }))
+  }
+
+  it('folds a finished round to its result with one 执行过程 header (AC1)', () => {
+    pushMessages('t-fold', [
+      msg({ type: 'user', content: 'q' }),
+      msg({ type: 'thinking', content: '想一想' }),
+      msg({ type: 'tool_use', tool: 'read', call_id: 'f1', input: { path: '/a' } }),
+      msg({ type: 'tool_result', tool: 'read', call_id: 'f1', output: 'ok' }),
+      msg({ type: 'text', content: '中间叙述' }),
+      msg({ type: 'tool_use', tool: 'bash', call_id: 'f2', input: { command: 'ls' } }),
+      msg({ type: 'tool_result', tool: 'bash', call_id: 'f2', output: 'a' }),
+      msg({ type: 'text', content: '最终回复' }),
+    ])
+    const { container } = render(<MessageStream taskId="t-fold" />)
+    // Only the result body stays: the intermediate prose is inside the fold.
+    const bodies = [...container.querySelectorAll('.markdown-body')]
+    expect(bodies).toHaveLength(1)
+    expect(bodies[0].textContent).toContain('最终回复')
+    // Process rows are not rendered at all while collapsed.
+    expect(container.querySelectorAll('[data-activity]:not([data-activity="error"])')).toHaveLength(0)
+    expect(container.querySelector('[data-activity-list]')).toBeNull()
+    expect(fold(container)?.textContent).toContain('执行过程 · 共 3 条')
+    expect(screen.getByRole('button', { name: '展开' })).toBeInTheDocument()
+  })
+
+  it('expands a folded round with every row and no second window (AC2)', () => {
+    const messages: Message[] = [msg({ type: 'user', content: 'q' })]
+    // 26 process rows (25 alternating steps + the read row), well above
+    // ACTIVITY_WINDOW: the round-level expansion must list all of them.
+    for (let i = 1; i <= 25; i++) {
+      messages.push(
+        i % 2 === 0
+          ? msg({ type: 'thinking', content: `步骤 ${i}` })
+          : msg({ type: 'tool_use', tool: `tool-${i}`, call_id: `cf${i}`, input: { path: '/a' } }),
+      )
+    }
+    messages.push(msg({ type: 'tool_use', tool: 'read', call_id: 'cfr', input: { path: '/a' } }))
+    pushMessages('t-fold-expand', messages)
+    const { container } = render(<MessageStream taskId="t-fold-expand" />)
+    // The absolute numbers below assume the 12-12 window; pin it here so a
+    // later window bump cannot make「26 rows > the window」untrue silently.
+    expect(ACTIVITY_WINDOW).toBe(5)
+    expect(fold(container)?.textContent).toContain('共 26 条')
+    expect(container.querySelectorAll('[data-activity-fold] [data-activity]')).toHaveLength(0)
+
+    expand()
+    expect(container.querySelectorAll('[data-activity-fold] [data-activity]')).toHaveLength(26)
+    // No second layer: the round-level expand is the whole process.
+    expect(screen.queryByRole('button', { name: '展开全部' })).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: '收起' }))
+    expect(container.querySelectorAll('[data-activity-fold] [data-activity]')).toHaveLength(0)
+  })
+
+  it('replays intermediate prose between the process rows when expanded (AC2)', () => {
+    pushMessages('t-fold-order', [
+      msg({ type: 'user', content: 'q' }),
+      msg({ type: 'text', content: 'A' }),
+      msg({ type: 'tool_use', tool: 'read', call_id: 'o1', input: { path: '/a' } }),
+      msg({ type: 'tool_result', tool: 'read', call_id: 'o1', output: 'x' }),
+      msg({ type: 'text', content: 'B' }),
+      msg({ type: 'tool_use', tool: 'bash', call_id: 'o2', input: { command: 'ls' } }),
+      msg({ type: 'tool_result', tool: 'bash', call_id: 'o2', output: 'y' }),
+      msg({ type: 'text', content: 'C' }),
+    ])
+    const { container } = render(<MessageStream taskId="t-fold-order" />)
+    expect([...container.querySelectorAll('.markdown-body')].map((b) => b.textContent)).toEqual(['C'])
+
+    expand()
+    const bodies = [...container.querySelectorAll('.markdown-body')]
+    expect(bodies.map((b) => b.textContent)).toEqual(['A', 'B', 'C'])
+    const rows = [...container.querySelectorAll('[data-activity-fold] [data-activity]')]
+    expect(rows).toHaveLength(2)
+    // Time order: body A → row 1 → body B → row 2 → body C.
+    expect(bodies[0].compareDocumentPosition(rows[0]) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0)
+    expect(rows[0].compareDocumentPosition(bodies[1]) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0)
+    expect(bodies[1].compareDocumentPosition(rows[1]) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0)
+    expect(rows[1].compareDocumentPosition(bodies[2]) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0)
+  })
+
+  it('keeps the live trailing round windowed and folds it when the task finishes (AC3)', () => {
+    const messages: Message[] = [msg({ type: 'user', content: 'q' })]
+    for (let i = 1; i <= 25; i++) {
+      messages.push(
+        i % 2 === 0
+          ? msg({ type: 'thinking', content: `步骤 ${i}` })
+          : msg({ type: 'tool_use', tool: `tool-${i}`, call_id: `cl${i}`, input: { path: '/a' } }),
+      )
+    }
+    messages.push(msg({ type: 'tool_use', tool: 'read', call_id: 'clr', input: { path: '/a' } }))
+    pushMessages('t-fold-live', messages)
+    const { container, rerender } = render(<MessageStream taskId="t-fold-live" streaming running />)
+    // The absolute numbers below assume the 12-12 window; pin it here so a
+    // later window bump cannot make the live/collapsed contrast vacuously true.
+    expect(ACTIVITY_WINDOW).toBe(5)
+    // Live: the per-stretch window, no round-level fold.
+    expect(container.querySelector('[data-activity-list]')).not.toBeNull()
+    expect(container.querySelectorAll('[data-activity-list] > ol > [data-activity]')).toHaveLength(ACTIVITY_WINDOW)
+    expect(fold(container)).toBeNull()
+
+    // The task finishes with the SAME messages: the round folds itself, with
+    // no explicit interaction.
+    rerender(<MessageStream taskId="t-fold-live" />)
+    expect(container.querySelector('[data-activity-list]')).toBeNull()
+    expect(container.querySelectorAll('[data-activity]:not([data-activity="error"])')).toHaveLength(0)
+    expect(fold(container)?.textContent).toContain('共 26 条')
+  })
+
+  it('keeps a manually expanded finished round open across new messages (AC4)', () => {
+    pushMessages('t-fold-keep', [
+      msg({ type: 'user', content: '第一问' }),
+      msg({ type: 'thinking', content: '想' }),
+      msg({ type: 'tool_use', tool: 'read', call_id: 'k1', input: { path: '/a' } }),
+      msg({ type: 'tool_result', tool: 'read', call_id: 'k1', output: 'ok' }),
+      msg({ type: 'text', content: '答一' }),
+    ])
+    const { container, rerender } = render(<MessageStream taskId="t-fold-keep" />)
+    expand()
+    expect(container.querySelectorAll('[data-activity-fold] [data-activity]')).toHaveLength(2)
+
+    pushMessages('t-fold-keep', [msg({ type: 'user', content: '第二问' }), msg({ type: 'text', content: '答二' })])
+    rerender(<MessageStream taskId="t-fold-keep" />)
+    // The first round's fold state survives the rebuild (stable round key).
+    expect(screen.getAllByTestId('user-bubble')).toHaveLength(2)
+    expect(container.querySelectorAll('[data-activity-fold] [data-activity]')).toHaveLength(2)
+  })
+
+  it('renders a block after the result in time order instead of dropping it (R1)', () => {
+    // layoutRounds only guarantees `final` is the last TEXT block: a no-tool
+    // round with text then thinking yields [text(final), activity(thinking)].
+    // The result stays visible and the trailing process block renders AFTER
+    // it — never silently disappears (review finding, 12-13).
+    pushMessages('t-fold-trailing', [
+      msg({ type: 'user', content: 'q' }),
+      msg({ type: 'text', content: '答' }),
+      msg({ type: 'thinking', content: '再想' }),
+    ])
+    const { container } = render(<MessageStream taskId="t-fold-trailing" />)
+    const bodies = [...container.querySelectorAll('.markdown-body')]
+    expect(bodies.map((b) => b.textContent)).toEqual(['答'])
+    // Nothing before the result → no fold header; the trailing thinking row
+    // keeps its own (live-style) rollup, in DOM order after the result.
+    expect(fold(container)).toBeNull()
+    const thinking = container.querySelector('[data-activity="thinking"]')
+    expect(thinking?.textContent).toContain('再想')
+    expect(bodies[0].compareDocumentPosition(thinking as Node) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0)
+  })
+
+  it('counts only the rows the fold holds when a block follows the result (R2)', () => {
+    pushMessages('t-fold-count', [
+      msg({ type: 'user', content: 'q' }),
+      msg({ type: 'thinking', content: '先想' }),
+      msg({ type: 'text', content: '答' }),
+      msg({ type: 'thinking', content: '再想' }),
+    ])
+    const { container } = render(<MessageStream taskId="t-fold-count" />)
+    // The fold holds only「先想」 — the trailing「再想」 renders on its own, so
+    // the header must NOT claim both (the earlier `segment.activities` count
+    // did).
+    expect(fold(container)?.textContent).toContain('执行过程 · 共 1 条')
+    expect(fold(container)?.textContent).not.toContain('共 2 条')
+    fireEvent.click(screen.getByRole('button', { name: '展开' }))
+    expect(container.querySelectorAll('[data-activity-fold] [data-activity]')).toHaveLength(1)
+    expect(container.querySelectorAll('[data-activity="thinking"]')).toHaveLength(2)
+  })
+
+  it('renders no fold header for a round with nothing to fold (AC5)', () => {
+    pushMessages('t-fold-pure', [
+      msg({ type: 'user', content: 'q' }),
+      msg({ type: 'text', content: '直接回答' }),
+    ])
+    const { container } = render(<MessageStream taskId="t-fold-pure" />)
+    expect(fold(container)).toBeNull()
+    expect(container.querySelectorAll('.markdown-body')).toHaveLength(1)
+  })
+
+  it('renders no fold header for a user-only round (AC5)', () => {
+    pushMessages('t-fold-user', [msg({ type: 'user', content: '只说一句' })])
+    const { container } = render(<MessageStream taskId="t-fold-user" />)
+    expect(fold(container)).toBeNull()
+    expect(screen.getByTestId('user-bubble')).toHaveTextContent('只说一句')
+  })
+
+  it('keeps error rows visible outside the fold (R7)', () => {
+    pushMessages('t-fold-err', [
+      msg({ type: 'user', content: 'q' }),
+      msg({ type: 'thinking', content: '想' }),
+      msg({ type: 'error', content: '任务执行失败' }),
+    ])
+    const { container } = render(<MessageStream taskId="t-fold-err" />)
+    const error = container.querySelector('[data-activity="error"]')
+    expect(error).not.toBeNull()
+    expect(fold(container)?.contains(error as Node)).toBe(false)
+    expect(container.querySelectorAll('[data-activity-fold] [data-activity]')).toHaveLength(0)
   })
 })

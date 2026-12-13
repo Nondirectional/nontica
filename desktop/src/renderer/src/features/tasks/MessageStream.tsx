@@ -7,19 +7,24 @@
 // a `final: false` stretch demoted by a later tool keeps its DOM node and
 // only loses the cursor. Error rows render below ALL blocks, never inside
 // the window. While the task is running the LAST round's non-empty result
-// (its final text block) shows a blinking cursor. Auto-scroll with
-// bottom-detection pause and a 50-round local window cut on round boundaries
-// preserved (11-30-activity-rollup-result-split, 12-09 blocks,
+// (its final text block) shows a blinking cursor. **A round that is no longer
+// in flight (12-13-activity-auto-collapse) is folded at ROUND level**: its
+// intermediate prose and every process stretch collapse into one
+//「执行过程 · 共 N 条」header, so only the user bubble, the final result and the
+// error rows stay visible; expanding the header replays the pre-result blocks
+// in time order with every row listed at once (no second window). Auto-scroll
+// with bottom-detection pause and a 50-round local window cut on round
+// boundaries preserved (11-30-activity-rollup-result-split, 12-09 blocks,
 // 12-09-run-load-more-count).
 
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { Button, IconAlertTriangle } from '@non/ui'
+import { Button, IconAlertTriangle, IconPipeline } from '@non/ui'
 import type { Message } from '../../../../shared/protocol'
 import { useMessages } from '../../store/hooks'
 import { Markdown } from './Markdown'
-import { ActivityRollup } from './ActivityRollup'
+import { ActivityRollup, ActivityRows } from './ActivityRollup'
 import { layoutRounds } from './round-layout'
-import type { RoundSegment, TurnRange } from './round-layout'
+import type { RoundBlock, RoundSegment, TurnRange } from './round-layout'
 import { visibleRoundSlice, roundStarts, WINDOW_STEP_ROUNDS } from './round-window'
 import { formatAbsoluteTime } from './relative-time'
 
@@ -28,9 +33,11 @@ interface MessageStreamProps {
   /** True while the task is running: the last round's result gets a cursor. */
   streaming?: boolean
   /**
-   * True while the owning task is running — hides a status-only trailing
-   * round's rollup. Distinct from `streaming`, which only draws the cursor
-   * on a non-empty result.
+   * True while the owning task is running — this is the source of the
+   * round's LIVE flag (`running === true && last round`): a live round keeps
+   * the per-stretch `ActivityRollup` window, every other round is folded to
+   * its result (12-13-activity-auto-collapse). Distinct from `streaming`,
+   * which only draws the cursor on a non-empty result.
    */
   running?: boolean
 }
@@ -41,9 +48,10 @@ interface TaskTranscriptViewProps {
   /** True while the owning task is running: the last non-empty result gets a cursor. */
   streaming?: boolean
   /**
-   * True while the owning task is running — hides a status-only trailing
-   * round's rollup. Distinct from `streaming`, which only draws the cursor
-   * on a non-empty result.
+   * True while the owning task is running — the trailing round is LIVE
+   * (per-stretch window), every other round folds to its result
+   * (12-13-activity-auto-collapse). Distinct from `streaming`, which only
+   * draws the cursor on a non-empty result.
    */
   running?: boolean
 }
@@ -96,6 +104,12 @@ function ErrorLine({ content, range }: { content: string; range: TurnRange }) {
 interface RoundSegmentViewProps {
   segment: RoundSegment
   streaming: boolean
+  /**
+   * True while this round is the in-flight trailing round of a running task.
+   * Live rounds keep the per-stretch `ActivityRollup` window; finished ones
+   * fold their whole process away (12-13-activity-auto-collapse).
+   */
+  live: boolean
 }
 
 /**
@@ -116,6 +130,44 @@ function AssistantBlock({ content, range, streaming }: { content: string; range:
 }
 
 /**
+ * One FINISHED round's process, folded to a single header. Collapsed renders
+ * only「执行过程 · 共 N 条」+ 展开; expanded replays the pre-result blocks in
+ * time order and lists every process row at once (`ActivityRows` — no header,
+ * no window, D2). Mounted only when `live` flips to false, so finishing a
+ * round mounts it collapsed — that IS the automatic fold — while a user's
+ * later expand survives stream re-renders: the component keys off the round's
+ * stable user bubble (same parent key), so its `open` state is kept.
+ * Errors stay OUTSIDE this component, always visible.
+ */
+function RoundProcessFold({ blocks, count }: { blocks: RoundBlock[]; count: number }) {
+  const [open, setOpen] = useState(false)
+  return (
+    <div className="message-item py-1" data-activity-fold>
+      <div className="flex items-center justify-between py-0.5">
+        <span className="flex items-center gap-1.5 text-[11px] font-medium text-fg-subtle">
+          <IconPipeline size={14} className="shrink-0" />
+          执行过程 · 共 {count} 条
+        </span>
+        <Button variant="ghost" size="sm" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
+          {open ? '收起' : '展开'}
+        </Button>
+      </div>
+      {open ? (
+        <div className="flex flex-col">
+          {blocks.map((block, index) =>
+            block.kind === 'activity' ? (
+              <ActivityRows key={`a-${block.activities[0]?.id ?? index}`} activities={block.activities} />
+            ) : (
+              <AssistantBlock key={`t-${block.range.firstSeq}`} content={block.content} range={block.range} streaming={false} />
+            ),
+          )}
+        </div>
+      ) : null}
+    </div>
+  )
+}
+
+/**
  * One round: user bubble → blocks in time order (process stretch →
  * ActivityRollup, text stretch → AssistantBlock) → error rows below
  * everything. React keys stay stable across layoutRounds rebuilds (which
@@ -123,22 +175,64 @@ function AssistantBlock({ content, range, streaming }: { content: string; range:
  * first activity's id, a text block on `range.firstSeq` — the only way the
  * user's manually expanded rollup rows survive the stream, and a text block
  * demoted by a new tool keeps its DOM node (same key, just `final` flipping).
+ *
+ * A LIVE round renders its blocks directly; a FINISHED one splits them at the
+ * last `final` text block: everything before it is the round's process (folded
+ * by `RoundProcessFold`), the final block is the result, always visible. A
+ * block AFTER the result is not process — layoutRounds only guarantees that
+ * `final` is the last TEXT block, and an interleaved thinking after the reply
+ * (no-tool round: text then thinking) really happens in raw data. Those
+ * trailing blocks render after the result in time order, as a windowed
+ * `ActivityRollup` / plain `AssistantBlock`, so nothing is silently dropped.
  */
-const RoundSegmentView = memo(function RoundSegmentView({ segment, streaming }: RoundSegmentViewProps) {
+const RoundSegmentView = memo(function RoundSegmentView({ segment, streaming, live }: RoundSegmentViewProps) {
+  let resultIndex = -1
+  for (let i = segment.blocks.length - 1; i >= 0; i--) {
+    const block = segment.blocks[i]
+    if (block.kind === 'text' && block.final) {
+      resultIndex = i
+      break
+    }
+  }
+  const foldable = resultIndex === -1 ? segment.blocks : segment.blocks.slice(0, resultIndex)
+  const result = resultIndex === -1 ? null : segment.blocks[resultIndex]
+  const trailing = resultIndex === -1 ? [] : segment.blocks.slice(resultIndex + 1)
+  // The header counts only what the fold actually holds (groups count as one
+  // row), not every activity of the round: a trailing block after the result
+  // renders on its own, so counting `segment.activities` here would inflate it.
+  let foldableCount = 0
+  for (const block of foldable) if (block.kind === 'activity') foldableCount += block.activities.length
+
   return (
     <div data-round className="flex flex-col gap-1">
       {segment.user !== null ? <UserBubble content={segment.user.content} range={segment.user.range} /> : null}
-      {segment.blocks.map((block, index) =>
-        block.kind === 'activity' ? (
-          <ActivityRollup key={`a-${block.activities[0]?.id ?? index}`} activities={block.activities} />
-        ) : (
-          <AssistantBlock
-            key={`t-${block.range.firstSeq}`}
-            content={block.content}
-            range={block.range}
-            streaming={streaming && block.final}
-          />
-        ),
+      {live ? (
+        segment.blocks.map((block, index) =>
+          block.kind === 'activity' ? (
+            <ActivityRollup key={`a-${block.activities[0]?.id ?? index}`} activities={block.activities} />
+          ) : (
+            <AssistantBlock
+              key={`t-${block.range.firstSeq}`}
+              content={block.content}
+              range={block.range}
+              streaming={streaming && block.final}
+            />
+          ),
+        )
+      ) : (
+        <>
+          {foldable.length > 0 ? <RoundProcessFold blocks={foldable} count={foldableCount} /> : null}
+          {result !== null && result.kind === 'text' ? (
+            <AssistantBlock key={`t-${result.range.firstSeq}`} content={result.content} range={result.range} streaming={streaming} />
+          ) : null}
+          {trailing.map((block, index) =>
+            block.kind === 'activity' ? (
+              <ActivityRollup key={`a-${block.activities[0]?.id ?? index}`} activities={block.activities} />
+            ) : (
+              <AssistantBlock key={`t-${block.range.firstSeq}`} content={block.content} range={block.range} streaming={false} />
+            ),
+          )}
+        </>
       )}
       {segment.errors.map((error) => (
         <ErrorLine key={error.id} content={error.content} range={error.range} />
@@ -147,16 +241,38 @@ const RoundSegmentView = memo(function RoundSegmentView({ segment, streaming }: 
   )
 })
 
+/**
+ * Stable React key for one round. `user.range.firstSeq` is the normal case;
+ * a leading round without a user row (legacy E4 data) falls back to its first
+ * block's identity — NOT the array index, which shifts when the 50-round
+ * window grows and would remount (and re-fold) the round.
+ */
+function roundKey(segment: RoundSegment, index: number): string | number {
+  if (segment.user !== null) return segment.user.range.firstSeq
+  const first = segment.blocks[0]
+  if (first === undefined) return `round-${index}`
+  return first.kind === 'text' ? first.range.firstSeq : (first.activities[0]?.id ?? `round-${index}`)
+}
+
 /** Render pre-laid-out rounds directly (ConversationView's queued-turn fallback). */
-export function RoundSegmentsView({ rounds, streaming }: { rounds: RoundSegment[]; streaming?: boolean }) {
+export function RoundSegmentsView({
+  rounds,
+  streaming,
+  running,
+}: {
+  rounds: RoundSegment[]
+  streaming?: boolean
+  running?: boolean
+}) {
   const lastIndex = rounds.length - 1
   return (
     <div className="flex flex-col gap-2">
       {rounds.map((segment, index) => (
         <RoundSegmentView
-          key={segment.user?.range.firstSeq ?? `round-${index}`}
+          key={roundKey(segment, index)}
           segment={segment}
           streaming={streaming === true && index === lastIndex && segment.result !== ''}
+          live={running === true && index === lastIndex}
         />
       ))}
     </div>
@@ -172,7 +288,7 @@ export function RoundSegmentsView({ rounds, streaming }: { rounds: RoundSegment[
 export const TaskTranscriptView = memo(
   function TaskTranscriptView({ messages, streaming, running }: TaskTranscriptViewProps) {
     const segments = useMemo(() => layoutRounds(messages, { running }), [messages, running])
-    return <RoundSegmentsView rounds={segments} streaming={streaming} />
+    return <RoundSegmentsView rounds={segments} streaming={streaming} running={running} />
   },
   (prev, next) => prev.messages === next.messages && prev.streaming === next.streaming && prev.running === next.running,
 )

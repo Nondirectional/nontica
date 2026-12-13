@@ -1,8 +1,11 @@
-// Activity rollup (the「执行过程」list): ONE activity block's agent process —
-// thinking, tool calls, status rows — collapsed to the newest
+// Activity rollup (the「执行过程」list) for a LIVE round: ONE activity block's
+// agent process — thinking, tool calls, status rows — collapsed to the newest
 // ACTIVITY_WINDOW rows with a count header and 展开全部 / 收起
 // (11-30-activity-rollup-result-split, R2; window 15 → 5 since
-// 12-12-activity-window-5). Each row is a per-kind icon +
+// 12-12-activity-window-5). Since 12-13-activity-auto-collapse this window is
+// only what a LIVE (in-flight) round shows: once the round ends, MessageStream
+// folds the whole round-level process away and expands it through
+// `ActivityRows` — every row at once, no header, no window (D2). Each row is a per-kind icon +
 // one-line summary and expands (Disclosure) to its full content: thinking →
 // pre-wrap full text, tool → INPUT/OUTPUT detail (JsonView / output
 // pre / 已截断 / 无结果 / 无调用 badges, migrated from the old ToolRow).
@@ -62,6 +65,22 @@ const ICONS = {
   status: IconInfo,
 } as const
 
+/**
+ * The rows themselves — no「执行过程 · 共 N 条」header, no window. The
+ * round-level fold (MessageStream) expands a FINISHED round with this, so a
+ * user who expands the round sees every process row in one step instead of a
+ * second「展开全部」layer (12-13-activity-auto-collapse, D2).
+ */
+export function ActivityRows({ activities }: { activities: Activity[] }) {
+  return (
+    <ol className="flex flex-col">
+      {activities.map((activity) => (
+        <ActivityRow key={activity.id} activity={activity} />
+      ))}
+    </ol>
+  )
+}
+
 export function ActivityRollup({ activities }: ActivityRollupProps) {
   const [expanded, setExpanded] = useState(false)
   if (activities.length === 0) return null
@@ -81,11 +100,7 @@ export function ActivityRollup({ activities }: ActivityRollupProps) {
           </Button>
         ) : null}
       </div>
-      <ol className="flex flex-col">
-        {windowed.map((activity) => (
-          <ActivityRow key={activity.id} activity={activity} />
-        ))}
-      </ol>
+      <ActivityRows activities={windowed} />
     </div>
   )
 }
