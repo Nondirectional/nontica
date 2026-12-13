@@ -3,14 +3,16 @@
 // workspace/project frames, ping/pong and server-restart reconnect.
 
 import { describe, expect, it, beforeEach, vi } from 'vitest'
-import { onRealtimeRedial, RealtimeClient, connectRealtime, requestRealtimeRedial, workspaceWsUrl, type WSClientOptions } from './ws'
-import { RealtimeStore, WORKSPACE_STORAGE_KEY, conversationUsageKey, issueUsageKey } from '../store/realtime'
+import { onRealtimeRedial, RealtimeClient, connectRealtime, requestRealtimeRedial, switchWorkspace, workspaceWsUrl, type WSClientOptions } from './ws'
+import { RealtimeStore, WORKSPACE_STORAGE_KEY, conversationUsageKey, issueUsageKey, realtimeStore } from '../store/realtime'
+import { _resetCommandRequestsForTests, COMMAND_LOADING_FALLBACK_MS, loadCommandCatalog, rememberPendingCatalog, requestCommands } from '../features/composer/command-requests'
 import {
   EventUISnapshot,
   EventUITask,
   EventUIMessages,
   EventUIComment,
   EventUIContextUsage,
+  EventUICommands,
   EventUIFollowupSuggestions,
   EventUIRuntime,
   EventUIPing,
@@ -23,7 +25,9 @@ import {
   EventUIProject,
   EventUIProjectDeleted,
   type Agent,
+  type CommandInfo,
   type Comment,
+  type Conversation,
   type Issue,
   type Project,
   type Task,
@@ -34,10 +38,15 @@ import type { HumanApi } from '../api/client'
 const WID_A = '11111111-1111-4111-8111-111111111111'
 const WID_B = '22222222-2222-4222-8222-222222222222'
 
-const { bootstrapNinoMock, setWorkspaceIdMock, getWorkspaceIdMock } = vi.hoisted(() => ({
+const { bootstrapNinoMock, setWorkspaceIdMock, getWorkspaceIdMock, refreshCommandsMock, listCommandsMock } = vi.hoisted(() => ({
   bootstrapNinoMock: vi.fn(),
   setWorkspaceIdMock: vi.fn(),
   getWorkspaceIdMock: vi.fn((): string | null => null),
+  // 默认值：202 已下发 / 从未探测过。单个用例可以 mockResolvedValue 覆盖。
+  refreshCommandsMock: vi.fn((_agentId: string, _projectId: string | null): Promise<{ request_id: string; dispatched: number }> =>
+    Promise.resolve({ request_id: 'req-1', dispatched: 1 }),
+  ),
+  listCommandsMock: vi.fn((_agentId: string, _projectId: string | null): Promise<null> => Promise.resolve(null)),
 }))
 
 // The ws client calls getApi().bootstrapNino() when a snapshot lacks the
@@ -48,6 +57,9 @@ vi.mock('../api/client', () => ({
     bootstrapNino: (input: void) => bootstrapNinoMock(input),
     getWorkspaceId: (): string | null => getWorkspaceIdMock(),
     setWorkspaceId: (id: string) => setWorkspaceIdMock(id),
+    // 斜杠命令的探测入口（12-13）：requestCommands / loadCommandCatalog 用到。
+    refreshCommands: (agentId: string, projectId: string | null) => refreshCommandsMock(agentId, projectId),
+    listCommands: (agentId: string, projectId: string | null) => listCommandsMock(agentId, projectId),
   }),
   resetApiErrorStatus: (): void => {},
 }))
@@ -111,13 +123,15 @@ function snapshotWithAgents(agents: Agent[], workspaceId = WID_A): { type: strin
   return { type: EventUISnapshot, payload: { workspace_id: workspaceId, tasks: [], runtimes: [], agents } }
 }
 
-function makeEnv(): {
+function makeEnv(existing?: RealtimeStore): {
   store: RealtimeStore
   scheduled: ScheduledCall[]
   flushTimers(): void
   opts(url: string): WSClientOptions
 } {
-  const store = new RealtimeStore()
+  // 默认一个隔离的 store；斜杠命令的测试必须传模块级 `realtimeStore`，因为
+  // features/composer/command-requests.ts 写的就是那个单例。
+  const store = existing ?? new RealtimeStore()
   const scheduled: ScheduledCall[] = []
   return {
     store,
@@ -170,6 +184,29 @@ const workspaceRow = (id: string, name = 'main'): Workspace => ({
   name,
   created_at: '2026-11-29T00:00:00Z',
   updated_at: '2026-11-29T00:00:00Z',
+})
+
+const conversationRow = (id: string, agentId: string, projectId: string | null): Conversation => ({
+  id,
+  workspace_id: WID_A,
+  project_id: projectId,
+  agent_id: agentId,
+  title: id,
+  archived: false,
+  created_at: '2026-12-13T09:00:00Z',
+  updated_at: '2026-12-13T09:00:00Z',
+})
+
+const issueRow = (id: string, projectId = 'p1'): Issue => ({
+  id,
+  workspace_id: WID_A,
+  project_id: projectId,
+  title: id,
+  description: '',
+  status: 'open',
+  cwd: '/tmp',
+  created_at: 'x',
+  updated_at: 'x',
 })
 
 const projectRow = (id: string, workspaceId = WID_A): Project => ({
@@ -570,6 +607,187 @@ describe('frames', () => {
     expect(store.getCurrentWorkspaceId()).toBeNull()
     expect(window.localStorage.getItem(WORKSPACE_STORAGE_KEY)).toBeNull()
     client.close()
+  })
+
+  // 12-13-composer-slash-commands: the command catalog frame. Same guard shape
+  // as ui:context_usage (shape first, workspace second), then the (agent,
+  // project) pair is expanded into every matching conversation key plus every
+  // (issue, agent) key.
+  it('routes a ui:commands frame to the matching conversation and issue keys (12-13)', () => {
+    const env = makeEnv()
+    const store = env.store
+    store.setCurrentWorkspace(WID_A)
+    store.upsertConversation(conversationRow('c1', 'a1', 'p1'))
+    store.upsertConversation(conversationRow('c2', 'a1', 'p2'))
+    store.upsertConversation(conversationRow('c3', 'a-other', 'p1'))
+    store.upsertConversation(conversationRow('c4', 'a1', null))
+    store.upsertIssue(issueRow('i1'))
+    const client = new RealtimeClient(env.opts(`ws://x/api/workspaces/${WID_A}/ws`))
+    client.connect()
+    const socket = FakeSocket.instances[0]
+    socket.open()
+
+    const commands: CommandInfo[] = [
+      { name: 'review', description: '审查', source: 'prompt', path: '/p/review.md', scope: 'user', origin: 'top-level' },
+      { name: 'skill:ship', source: 'skill', path: '/s/ship', scope: 'project', origin: 'top-level' },
+    ]
+    const base = {
+      workspace_id: WID_A,
+      agent_id: 'a1',
+      project_id: 'p1',
+      runtime_id: 'rt1',
+      cwd: '/repo',
+      commands,
+      pi_version: 'pi 1.2.3',
+      fetched_at: '2026-12-13T10:00:00Z',
+    }
+    socket.receive({ type: EventUICommands, payload: base })
+
+    // 对话键：(agent, project) 都对上才写。
+    expect(store.getCommandCatalog(conversationUsageKey('c1'))?.commands.map((c) => c.name)).toEqual([
+      'review',
+      'skill:ship',
+    ])
+    expect(store.getCommandCatalog(conversationUsageKey('c1'))?.piVersion).toBe('pi 1.2.3')
+    expect(store.getCommandCatalog(conversationUsageKey('c2'))).toBeNull()
+    expect(store.getCommandCatalog(conversationUsageKey('c3'))).toBeNull()
+    // issue 键按 (issue, 帧里的 agent) 写。
+    expect(store.getCommandCatalog(issueUsageKey('i1', 'a1'))?.commands).toHaveLength(2)
+
+    // 工作区层对话（没有 project_id）：只有它匹配。
+    socket.receive({ type: EventUICommands, payload: { ...base, project_id: undefined } })
+    expect(store.getCommandCatalog(conversationUsageKey('c4'))?.commands).toHaveLength(2)
+    expect(store.getCommandCatalog(conversationUsageKey('c1'))?.fetchedAt).toBe('2026-12-13T10:00:00Z')
+
+    client.close()
+  })
+
+  it('drops foreign-workspace and malformed ui:commands frames without throwing (12-13)', () => {
+    const env = makeEnv()
+    const store = env.store
+    store.setCurrentWorkspace(WID_A)
+    store.upsertConversation(conversationRow('c1', 'a1', 'p1'))
+    const client = new RealtimeClient(env.opts(`ws://x/api/workspaces/${WID_A}/ws`))
+    client.connect()
+    const socket = FakeSocket.instances[0]
+    socket.open()
+
+    const key = conversationUsageKey('c1')
+    const command: CommandInfo = {
+      name: 'review',
+      source: 'prompt',
+      path: '/p/review.md',
+      scope: 'user',
+      origin: 'top-level',
+    }
+    const valid = {
+      workspace_id: WID_A,
+      agent_id: 'a1',
+      project_id: 'p1',
+      runtime_id: 'rt1',
+      cwd: '/repo',
+      commands: [command],
+      fetched_at: '2026-12-13T10:00:00Z',
+    }
+
+    // 外来 workspace：整帧丢掉（切 workspace 时 store 已经清空）。
+    socket.receive({ type: EventUICommands, payload: { ...valid, workspace_id: WID_B } })
+    expect(store.getCommandCatalog(key)).toBeNull()
+
+    // 畸形帧：payload 不是对象 / 缺 commands / commands 不是数组 / 缺 fetched_at。
+    socket.receive({ type: EventUICommands, payload: null })
+    const { commands: _omitted, ...withoutCommands } = valid
+    socket.receive({ type: EventUICommands, payload: withoutCommands })
+    socket.receive({ type: EventUICommands, payload: { ...valid, commands: 'review' } })
+    socket.receive({ type: EventUICommands, payload: { ...valid, fetched_at: 7 } })
+    // 数组里没有一条合法命令 → 当畸形帧处理（除空数组以外）。
+    socket.receive({ type: EventUICommands, payload: { ...valid, commands: [{ name: 'x' }] } })
+    expect(store.getCommandCatalog(key)).toBeNull()
+
+    // 合法帧仍然照常写入 —— 上面的畸形帧没有把 handler 弄坏。
+    socket.receive({ type: EventUICommands, payload: valid })
+    expect(store.getCommandCatalog(key)?.commands).toHaveLength(1)
+    client.close()
+  })
+
+  it('a ui:commands frame clears the loading bit and drops the 15s fallback (12-13)', () => {
+    vi.useFakeTimers()
+    try {
+      realtimeStore.reset()
+      const env = makeEnv(realtimeStore)
+      const store = env.store
+      store.setCurrentWorkspace(WID_A)
+      store.upsertConversation(conversationRow('c1', 'a1', 'p1'))
+      const spy = vi.spyOn(store, 'setCommandLoading')
+      const key = conversationUsageKey('c1')
+      const client = new RealtimeClient(env.opts(`ws://x/api/workspaces/${WID_A}/ws`))
+      client.connect()
+      const socket = FakeSocket.instances[0]
+      socket.open()
+
+      requestCommands(key, 'a1', 'p1')
+      expect(store.getCommandCatalog(key)?.loading).toBe(true)
+      spy.mockClear()
+
+      socket.receive({
+        type: EventUICommands,
+        payload: {
+          workspace_id: WID_A,
+          agent_id: 'a1',
+          project_id: 'p1',
+          runtime_id: 'rt1',
+          cwd: '/repo',
+          commands: [],
+          fetched_at: '2026-12-13T10:00:00Z',
+        },
+      })
+      // 空数组也是一次成功的探测结果：必须落地，否则菜单永远停在「正在读取」。
+      expect(store.getCommandCatalog(key)).toMatchObject({ commands: [], loading: false })
+      const callsAfterFrame = spy.mock.calls.length
+      // 帧到达已把回落定时器清掉：再过 15s 不该还有一次 loading 写入。
+      vi.advanceTimersByTime(COMMAND_LOADING_FALLBACK_MS * 2)
+      expect(spy.mock.calls).toHaveLength(callsAfterFrame)
+      client.close()
+    } finally {
+      _resetCommandRequestsForTests()
+      vi.useRealTimers()
+    }
+  })
+
+  it('switchWorkspace clears the module-level throttle / fallback / pending state (12-13)', () => {
+    vi.useFakeTimers()
+    try {
+      realtimeStore.reset()
+      const env = makeEnv(realtimeStore)
+      const store = env.store
+      store.setCurrentWorkspace(WID_A)
+      store.upsertConversation(conversationRow('c1', 'a1', 'p1'))
+      const key = conversationUsageKey('c1')
+      const loadingSpy = vi.spyOn(store, 'setCommandLoading')
+      // 一个在途的探测 + 一份待用目录 + 一条节流记录。
+      requestCommands(key, 'a1', 'p1')
+      rememberPendingCatalog('a1', 'p1', { commands: [], fetchedAt: '2026-12-13T10:00:00Z', runtimeId: 'rt1', piVersion: '' })
+      expect(refreshCommandsMock).toHaveBeenCalledTimes(1)
+      loadingSpy.mockClear()
+
+      // 切走：store 清空，模块级状态也一起清——否则 15s 后那个在途回落定时器会在
+      // 新 workspace 的 store 里凭空写一条 loading 占位（design §6）。
+      switchWorkspace(store, WID_B)
+      expect(store.getCommandCatalog(key)).toBeNull()
+      vi.advanceTimersByTime(COMMAND_LOADING_FALLBACK_MS * 2)
+      expect(loadingSpy).not.toHaveBeenCalled()
+      expect(store.getCommandCatalog(key)).toBeNull()
+
+      // 切回来：节流记录已清，挂载会立刻重新探测；待用目录也不会从上个 workspace 漏过来。
+      switchWorkspace(store, WID_A)
+      requestCommands(key, 'a1', 'p1')
+      expect(refreshCommandsMock).toHaveBeenCalledTimes(2)
+      void loadCommandCatalog(conversationUsageKey('c9'), 'a1', 'p1')
+      expect(listCommandsMock).toHaveBeenCalledWith('a1', 'p1')
+    } finally {
+      _resetCommandRequestsForTests()
+      vi.useRealTimers()
+    }
   })
 
   it('answers ui:ping with ui:pong and ignores garbage', () => {

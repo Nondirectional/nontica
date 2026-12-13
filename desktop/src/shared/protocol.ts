@@ -313,6 +313,50 @@ export interface IssueDetail extends Issue {
   context_usage?: IssueContextUsageSample[]
 }
 
+// --- slash commands (12-13-composer-slash-commands) ----------------------------
+
+/** pi 的 command 来源。nontica 不控制这个枚举的增长（它是 pi 自己的目录约定），
+ *  所以类型里用 `| string` 兜底：daemon 原样透传 pi 的未知值，desktop 不该因为
+ *  pi 加了一个新 source 就编译失败 / 渲染报错。 */
+export type CommandSource = 'extension' | 'prompt' | 'skill'
+
+/** pi 的 command 作用域；同样以 `| string` 兜底（理由见 CommandSource）。 */
+export type CommandScope = 'user' | 'project' | 'temporary'
+
+/** pi 的 command 来源层级（top-level = 用户 / 项目直接放的，package = 随包安装的）。 */
+export type CommandOrigin = 'top-level' | 'package'
+
+/** 一条 pi command（prompt template / skill / 扩展命令）。镜像 Go 的
+ *  `protocol.CommandInfo`（design §3.1）：`name` **不含**前导 `/`，skill 的
+ *  name 是 `skill:<name>`，补全后可直接被 pi 的 `prompt` 展开。 */
+export interface CommandInfo {
+  name: string
+  /** 扩展命令可能没有描述，所以是可选的。 */
+  description?: string
+  source: CommandSource | string
+  /** `sourceInfo.path`：模板 / skill 的文件路径（UI 只用于 tooltip）。 */
+  path: string
+  scope: CommandScope | string
+  origin: CommandOrigin | string
+}
+
+/** GET /api/workspaces/{wid}/commands 的响应；`null` = 这个 agent 在这个项目下
+ *  还没有被 daemon 探测过（旧 server 则直接 404）。 */
+export type CommandsResponse = {
+  commands: CommandInfo[]
+  fetched_at: string
+  runtime_id: string
+  pi_version?: string
+  cwd: string
+} | null
+
+/** POST /api/workspaces/{wid}/commands/refresh 的响应（202，不等探测结果）：
+ *  `dispatched` = 定向 / 广播给几个在线 runtime，0 表示没有可用的 daemon。 */
+export interface RefreshCommandsResponse {
+  request_id: string
+  dispatched: number
+}
+
 // --- ws frame envelope --------------------------------------------------------
 
 export const EventUISnapshot = 'ui:snapshot'
@@ -333,6 +377,9 @@ export const EventUIFollowupSuggestions = 'ui:followup_suggestions'
 /** One stored context-window sample (12-13-context-usage-ring). Not part of
  *  ui:snapshot: REST replay carries the last stored value for the first paint. */
 export const EventUIContextUsage = 'ui:context_usage'
+/** daemon 探测到的 pi command 目录（since 12-13-composer-slash-commands）。
+ *  同样不进 ui:snapshot：首屏走 GET /commands，帧只负责刷新。 */
+export const EventUICommands = 'ui:commands'
 export const EventUIPing = 'ui:ping'
 export const EventUIPong = 'ui:pong'
 export const EventUISubscribe = 'ui:subscribe'
@@ -363,6 +410,21 @@ export interface UIContextUsagePayload {
   tokens: number | null
   context_window: number | null
   sampled_at: string
+}
+
+/** ui:commands：某个 (agent, project) 的命令目录刚被 daemon 探测完并落库。
+ *  `agent_id` + `project_id`（空 = 工作区层对话）决定它该写进哪些 store 键；
+ *  `fetched_at` 用来丢弃迟到的旧目录。 */
+export interface UICommandsPayload {
+  /** 丢弃 workspace 切换前后迟到的帧（同 ui:comment）。 */
+  workspace_id: string
+  agent_id: string
+  project_id?: string
+  runtime_id: string
+  cwd: string
+  commands: CommandInfo[]
+  pi_version?: string
+  fetched_at: string
 }
 
 /** ui:agent_deleted: drop the agent from the map. Separate from ui:agent (upsert = replace). */
@@ -481,6 +543,7 @@ export type UIServerFrame =
   | { type: typeof EventUIComment; payload: UICommentPayload }
   | { type: typeof EventUIFollowupSuggestions; payload: UIFollowupSuggestionsPayload }
   | { type: typeof EventUIContextUsage; payload: UIContextUsagePayload }
+  | { type: typeof EventUICommands; payload: UICommandsPayload }
   | { type: typeof EventUIPing; payload?: unknown }
 
 export type UIClientFrame =

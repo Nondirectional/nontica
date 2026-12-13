@@ -9,6 +9,7 @@ import type {
   Agent,
   AutoRunConfig,
   Comment,
+  CommandsResponse,
   Conversation,
   ConversationMessagesResponse,
   Issue,
@@ -16,6 +17,7 @@ import type {
   IssueStatus,
   MCPServerConfig,
   Project,
+  RefreshCommandsResponse,
   Task,
   Workspace,
 } from '../../../shared/protocol'
@@ -207,7 +209,9 @@ export class HumanApi {
     return this.workspaceId
   }
 
-  private async request<T>(path: string, init?: RequestInit): Promise<T> {
+  /** `opts.allowNullBody`：这个接口用 JSON `null` 表达「没有数据」（GET /commands
+   *  在从未探测时就是 200 + `null`），不能当成「响应为空」报错。 */
+  private async request<T>(path: string, init?: RequestInit, opts?: { allowNullBody?: boolean }): Promise<T> {
     const base = await this.baseUrl()
     const token = await this.token()
     const res = await fetch(`${base}${path}`, {
@@ -224,7 +228,7 @@ export class HumanApi {
       throw new ApiError(body?.error ?? `HTTP ${res.status}`, res.status)
     }
     recordApiStatus(null)
-    if (body === null && res.status !== 204) {
+    if (body === null && res.status !== 204 && opts?.allowNullBody !== true) {
       // 2xx (other than 204 No Content) with an unparsable / empty body: fail
       // loudly instead of handing the caller a null it dereferences
       // (`body.workspaces`).
@@ -501,6 +505,33 @@ export class HumanApi {
   async conversationMessages(conversationId: string, after?: string): Promise<ConversationMessagesResponse> {
     const query = after ? `?after=${encodeURIComponent(after)}` : ''
     return this.request<ConversationMessagesResponse>(this.wsPath(`/conversations/${conversationId}/messages${query}`))
+  }
+
+  // --- pi commands (workspace-scoped; since 12-13-composer-slash-commands) ------
+
+  /** 命令目录的缓存快照（首屏）。`null` = 这个 (agent, project) 从没被探测过；
+   *  旧 server 没有这条路由（404），调用方捕获后只显示内置命令。
+   *  `projectId` 为 null / '' = 工作区层对话，不带该查询参数。 */
+  async listCommands(agentId: string, projectId: string | null): Promise<CommandsResponse> {
+    const params = new URLSearchParams({ agent_id: agentId })
+    if (projectId !== null && projectId !== '') params.set('project_id', projectId)
+    // 200 + `null` = 从未探测过，不是错误（见 request 的 allowNullBody）。
+    return this.request<CommandsResponse>(this.wsPath(`/commands?${params.toString()}`), undefined, {
+      allowNullBody: true,
+    })
+  }
+
+  /** 让 server 去 daemon 侧重新探测（202，不等结果：结果只经 ui:commands 回来）。
+   *  `dispatched: 0` 表示当前没有在线 runtime，desktop 15s 后自行回落缓存。 */
+  async refreshCommands(agentId: string, projectId: string | null): Promise<RefreshCommandsResponse> {
+    return this.request<RefreshCommandsResponse>(this.wsPath('/commands/refresh'), {
+      method: 'POST',
+      // project_id 为空时整键省略：server 用「没有这个键」表示工作区层对话。
+      body: JSON.stringify({
+        agent_id: agentId,
+        ...(projectId !== null && projectId !== '' ? { project_id: projectId } : {}),
+      }),
+    })
   }
 }
 

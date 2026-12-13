@@ -27,6 +27,7 @@ import {
   EventUIConversation,
   EventUIComment,
   EventUIContextUsage,
+  EventUICommands,
   EventUIFollowupSuggestions,
   EventUIPing,
   EventUIPong,
@@ -35,13 +36,15 @@ import {
   type UIServerFrame,
   type UIClientFrame,
   type Comment,
+  type CommandInfo,
   type FollowupSuggestion,
 } from '../../../shared/protocol'
 import { wsUrlFor } from '../../../shared/urls'
 import { backoffDelayMs } from '../../../main/supervisor-logic'
-import type { RealtimeStore } from '../store/realtime'
+import { conversationUsageKey, issueUsageKey, type RealtimeStore } from '../store/realtime'
 import type { SupervisorStatus } from '../../../shared/types'
 import { getApi, resetApiErrorStatus } from '../api/client'
+import { clearCommandRequests, markCommandArrived, rememberPendingCatalog } from '../features/composer/command-requests'
 
 export interface WSClientOptions {
   url: string
@@ -364,6 +367,67 @@ export class RealtimeClient {
         })
         break
       }
+      case EventUICommands: {
+        // 命令目录（12-13-composer-slash-commands）：shape guard + workspace guard，
+        // 与 ui:context_usage / ui:comment 同一套规则——畸形帧不写不抛，外来
+        // workspace 的帧丢掉（切 workspace 时 store 已经清空）。
+        const payload: unknown = frame.payload
+        if (payload === null || typeof payload !== 'object') break
+        const { workspace_id, agent_id, project_id, runtime_id, cwd, commands, pi_version, fetched_at } = payload as Record<
+          string,
+          unknown
+        >
+        if (typeof workspace_id !== 'string' || workspace_id !== this.opts.store.getCurrentWorkspaceId()) break
+        if (
+          typeof agent_id !== 'string' ||
+          typeof runtime_id !== 'string' ||
+          typeof cwd !== 'string' ||
+          typeof fetched_at !== 'string'
+        ) {
+          break
+        }
+        if (agent_id === '' || fetched_at === '' || !Array.isArray(commands)) break
+        const infos = commands.filter(
+          (c): c is CommandInfo =>
+            typeof c === 'object' &&
+            c !== null &&
+            typeof (c as Record<string, unknown>).name === 'string' &&
+            typeof (c as Record<string, unknown>).path === 'string' &&
+            typeof (c as Record<string, unknown>).source === 'string' &&
+            typeof (c as Record<string, unknown>).scope === 'string' &&
+            typeof (c as Record<string, unknown>).origin === 'string',
+        )
+        // 一个合法项也没有的帧丢掉，除非帧里本来就是 `[]`（机器上没有任何自定义
+        // 命令）——后者必须落地，否则菜单会一直停在「正在读取」。
+        if (commands.length > 0 && infos.length === 0) break
+        const catalog = {
+          commands: infos,
+          fetchedAt: fetched_at,
+          runtimeId: runtime_id,
+          piVersion: typeof pi_version === 'string' ? pi_version : '',
+        }
+        const projectKey = typeof project_id === 'string' && project_id !== '' ? project_id : null
+        // 帧可能先于列表到达（对话 / issue 行还没载入）：按 agent+project 记一份
+        // 待用目录，首屏 loadCommandCatalog 在 store 没命中时取用。
+        rememberPendingCatalog(agent_id, projectKey, catalog)
+        const keys = new Set<string>()
+        // 对话键：一个对话 = 一个 pi 会话 = 一条命令目录，过滤条件与 server 侧的
+        // (agent_id, project_id) 一致。
+        for (const conversation of this.opts.store.getConversations()) {
+          if (conversation.agent_id !== agent_id) continue
+          if ((conversation.project_id ?? null) !== projectKey) continue
+          keys.add(conversationUsageKey(conversation.id))
+        }
+        // issue 键：一个 issue 的 pi 会话按 agent 分，所以每个 issue 都写
+        // (issue, 帧里的 agent)。写的范围比当下需要的宽一点是故意的：
+        // IssueDetail 的 composer agent 随时可能切换。
+        for (const issue of this.opts.store.getIssues()) keys.add(issueUsageKey(issue.id, agent_id))
+        for (const key of keys) {
+          this.opts.store.setCommandCatalog(key, catalog)
+          markCommandArrived(key)
+        }
+        break
+      }
       case EventUIPing:
         this.send({ type: EventUIPong })
         break
@@ -512,6 +576,9 @@ export function switchWorkspace(store: RealtimeStore, workspaceId: string): Real
   // setCurrentWorkspace owns persistence (bare key + per-server key), so the
   // '' case clears both slots for the current server scope.
   store.setCurrentWorkspace(workspaceId)
+  // 节流表 / 15s 回落定时器 / 待用目录是 store 之外、与 workspace 绑定的
+  // 模块级状态，store 清 commandsByKey 时它们也要一起清（design §6）。
+  clearCommandRequests()
   const api = getApi()
   api.setWorkspaceId(workspaceId)
   // App owns the client lifecycle; it reacts to the store bump through its

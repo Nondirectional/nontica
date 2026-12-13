@@ -4,6 +4,8 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
   RealtimeStore,
+  conversationUsageKey,
+  issueUsageKey,
   mergeComments,
   mergeMessages,
   sortComments,
@@ -17,7 +19,20 @@ import {
 import { isFollowupPending } from './hooks'
 import { RealtimeClient } from '../realtime/ws'
 import { EventUIConversation, EventUITask } from '../../../shared/protocol'
-import type { Agent, AutoRunConfig, Comment, Conversation, FollowupSuggestion, Issue, Message, Project, Runtime, Task, Workspace } from '../../../shared/protocol'
+import type {
+  Agent,
+  AutoRunConfig,
+  CommandInfo,
+  Comment,
+  Conversation,
+  FollowupSuggestion,
+  Issue,
+  Message,
+  Project,
+  Runtime,
+  Task,
+  Workspace,
+} from '../../../shared/protocol'
 
 const WID_A = '11111111-1111-4111-8111-111111111111'
 const WID_B = '22222222-2222-4222-8222-222222222222'
@@ -1080,5 +1095,104 @@ describe('archive: store rules (12-02-archive-bulk)', () => {
     expect(store.getConversationsRevision()).toBe(before + 2)
     store.setConversations([conversation('c2')])
     expect(store.getConversationsRevision()).toBe(before + 3)
+  })
+})
+
+// 12-13-composer-slash-commands: the daemon-probed command catalog lives in its
+// own per-session map, keyed exactly like the context-usage samples. The merge
+// rule differs from tsks' idempotent upsert: an OLDER fetched_at is dropped
+// (a delayed REST response must not overwrite a fresher frame), an equal one
+// still writes.
+describe('command catalog (12-13)', () => {
+  const cmd = (name: string): CommandInfo => ({
+    name,
+    description: '',
+    source: 'prompt',
+    path: `/p/${name}.md`,
+    scope: 'user',
+    origin: 'top-level',
+  })
+
+  function catalog(name: string, fetchedAt: string): { commands: CommandInfo[]; fetchedAt: string; runtimeId: string; piVersion: string } {
+    return { commands: [cmd(name)], fetchedAt, runtimeId: 'rt1', piVersion: 'pi-1' }
+  }
+
+  it('stores a catalog under the session key and clears loading on write', () => {
+    const store = new RealtimeStore()
+    store.setCurrentWorkspace(WID_A)
+    const key = conversationUsageKey('c1')
+    store.setCommandLoading(key, true)
+    store.setCommandCatalog(key, catalog('review', '2026-12-13T10:00:00Z'))
+    const stored = store.getCommandCatalog(key)
+    expect(stored?.commands.map((c) => c.name)).toEqual(['review'])
+    expect(stored?.fetchedAt).toBe('2026-12-13T10:00:00Z')
+    expect(stored?.runtimeId).toBe('rt1')
+    expect(stored?.piVersion).toBe('pi-1')
+    expect(stored?.loading).toBe(false)
+  })
+
+  it('drops an older fetched_at and lets an equal one overwrite', () => {
+    const store = new RealtimeStore()
+    store.setCurrentWorkspace(WID_A)
+    const key = issueUsageKey('i1', 'a1')
+    store.setCommandCatalog(key, catalog('new', '2026-12-13T10:00:05Z'))
+    store.setCommandCatalog(key, catalog('old', '2026-12-13T10:00:01Z'))
+    expect(store.getCommandCatalog(key)?.commands.map((c) => c.name)).toEqual(['new'])
+    // 同一戳（同一秒的两次探测）仍然覆盖：没有更新的信息，但也不该被卡住。
+    store.setCommandCatalog(key, catalog('same', '2026-12-13T10:00:05Z'))
+    expect(store.getCommandCatalog(key)?.commands.map((c) => c.name)).toEqual(['same'])
+  })
+
+  it('creates a placeholder when only the loading bit is known', () => {
+    const store = new RealtimeStore()
+    store.setCurrentWorkspace(WID_A)
+    const key = conversationUsageKey('c1')
+    expect(store.getCommandCatalog(key)).toBeNull()
+    store.setCommandLoading(key, true)
+    // 占位记录：fetchAt 为空 = 「探测过但还没有结果」，菜单据此显示「正在读取」。
+    expect(store.getCommandCatalog(key)).toMatchObject({ commands: [], fetchedAt: '', loading: true })
+    store.setCommandLoading(key, false)
+    expect(store.getCommandCatalog(key)?.loading).toBe(false)
+  })
+
+  it('returns a stable reference until the commands revision moves', () => {
+    const store = new RealtimeStore()
+    store.setCurrentWorkspace(WID_A)
+    const key = conversationUsageKey('c1')
+    store.setCommandCatalog(key, catalog('review', '2026-12-13T10:00:00Z'))
+    const first = store.getCommandCatalog(key)
+    // 无关更新不重算（引用稳定 = useSyncExternalStore 不会无限重渲染）。
+    store.upsertTask(task({ id: 't1' }))
+    expect(store.getCommandCatalog(key)).toBe(first)
+    store.setCommandCatalog(key, catalog('ship', '2026-12-13T10:00:09Z'))
+    expect(store.getCommandCatalog(key)).not.toBe(first)
+    expect(store.getCommandCatalog(conversationUsageKey('c9'))).toBeNull()
+  })
+
+  it('clears the map on a workspace switch but survives a snapshot', () => {
+    const store = new RealtimeStore()
+    store.setCurrentWorkspace(WID_A)
+    const key = conversationUsageKey('c1')
+    store.setCommandCatalog(key, catalog('review', '2026-12-13T10:00:00Z'))
+    store.applySnapshot({ workspace_id: WID_A, tasks: [], runtimes: [], agents: [] })
+    // ui:snapshot 不含目录：重连对账不能把它抹掉。
+    expect(store.getCommandCatalog(key)?.commands).toHaveLength(1)
+    store.setCurrentWorkspace(WID_B)
+    expect(store.getCommandCatalog(key)).toBeNull()
+  })
+
+  it('drops a catalog whose conversation / issue was deleted', () => {
+    const store = new RealtimeStore()
+    store.setCurrentWorkspace(WID_A)
+    store.upsertProject(project('p1'))
+    store.upsertConversation(conversation('c1'))
+    store.upsertIssue(issue('i1'))
+    const conversationKey = conversationUsageKey('c1')
+    const issueKey = issueUsageKey('i1', 'a1')
+    store.setCommandCatalog(conversationKey, catalog('review', '2026-12-13T10:00:00Z'))
+    store.setCommandCatalog(issueKey, catalog('review', '2026-12-13T10:00:00Z'))
+    store.removeProject('p1')
+    expect(store.getCommandCatalog(conversationKey)).toBeNull()
+    expect(store.getCommandCatalog(issueKey)).toBeNull()
   })
 })

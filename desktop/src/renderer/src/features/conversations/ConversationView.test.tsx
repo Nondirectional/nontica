@@ -8,6 +8,7 @@ import { TooltipProvider } from '@non/ui'
 import { ApiError } from '../../api/client'
 import { ConversationView } from './ConversationView'
 import { conversationUsageKey, realtimeStore } from '../../store/realtime'
+import { _resetCommandRequestsForTests } from '../composer/command-requests'
 import type { Agent, Conversation, ConversationMessagesResponse, Message, Task } from '../../../../shared/protocol'
 
 const { api, toast } = vi.hoisted(() => ({
@@ -16,6 +17,9 @@ const { api, toast } = vi.hoisted(() => ({
     sendMessage: vi.fn(),
     cancelTask: vi.fn().mockResolvedValue(undefined),
     listConversations: vi.fn().mockResolvedValue([]),
+    // 斜杠命令（12-13）：首屏读缓存 + 发起探测。默认「从未探测过」。
+    listCommands: vi.fn().mockResolvedValue(null),
+    refreshCommands: vi.fn().mockResolvedValue({ request_id: 'r', dispatched: 0 }),
   },
   toast: { error: vi.fn(), success: vi.fn(), info: vi.fn(), warning: vi.fn() },
 }))
@@ -132,6 +136,7 @@ describe('ConversationView', () => {
     Object.defineProperty(window.HTMLElement.prototype, 'scrollTo', { value: vi.fn(), configurable: true })
     realtimeStore.reset()
     realtimeStore.setCurrentWorkspace(WID)
+    _resetCommandRequestsForTests()
     vi.clearAllMocks()
     api.conversationMessages.mockResolvedValue(replay)
   })
@@ -547,5 +552,87 @@ describe('ConversationView', () => {
       expect(ring.getAttribute('data-percent')).toBe('')
       expect(ring.textContent).toBe('–')
     })
+  })
+})
+
+// 12-13-composer-slash-commands：斜杠命令菜单的 wiring 边。spec 明文要求这条
+// 边有跨组件测试（component-guidelines §斜杠命令菜单）：输入 `/` → 菜单弹出 →
+// **Enter 只补全不发送** → 再按 Enter 才发送。纯函数与菜单组件的单测都覆盖不到
+// 「capture 抢在 kit 的 onKeyDown 之前」这一点——只有真渲染 ChatComposer 才能验。
+describe('ConversationView 斜杠命令菜单（12-13）', () => {
+  const catalog = {
+    commands: [
+      { name: 'review', description: '审查代码', source: 'prompt', path: '/p/review.md', scope: 'user', origin: 'top-level' },
+      { name: 'skill:ship', description: '', source: 'skill', path: '/s/ship', scope: 'user', origin: 'top-level' },
+    ],
+    fetchedAt: '2026-12-13T10:00:00Z',
+    runtimeId: 'rt1',
+    piVersion: 'pi 1.2.3',
+  }
+
+  /** 受控 textarea 换值后光标在末尾；keyUp 让 hook 读到 selectionStart。 */
+  function typeInto(textbox: HTMLElement, text: string): void {
+    fireEvent.change(textbox, { target: { value: text } })
+    ;(textbox as HTMLTextAreaElement).setSelectionRange(text.length, text.length)
+    fireEvent.keyUp(textbox, { key: text.slice(-1) })
+  }
+
+  beforeEach(() => {
+    // 目录直接写进 store（等价于 ui:commands 帧 / REST 首屏落库）。
+    realtimeStore.setCommandCatalog(conversationUsageKey('c1'), catalog)
+  })
+  afterEach(() => cleanup())
+
+  it('opens on a leading slash, completes on Enter without sending, sends on the next Enter', async () => {
+    const sendMock = api.sendMessage.mockResolvedValue({})
+    render(<ConversationView conversation={conversation('c1')} />)
+    await screen.findByText('你好')
+    const textbox = screen.getByPlaceholderText('给 Agent 发消息')
+
+    typeInto(textbox, '/')
+    const listbox = await screen.findByRole('listbox', { name: '命令' })
+    expect(listbox).toBeInTheDocument()
+    expect(screen.getByTestId('command-item-review')).toBeInTheDocument()
+    // 对话页没有 /note（内置命令只在 issue 页出现）。
+    expect(screen.queryByTestId('command-item-note')).toBeNull()
+
+    // Enter 落在第一条：只补全，绝不发送。
+    fireEvent.keyDown(textbox, { key: 'Enter' })
+    expect(sendMock).not.toHaveBeenCalled()
+    await waitFor(() => expect(textbox).toHaveValue('/review '))
+    // 菜单随之关闭，光标落在尾空格之后。
+    expect(screen.queryByRole('listbox')).toBeNull()
+    await waitFor(() => expect((textbox as HTMLTextAreaElement).selectionStart).toBe(8))
+
+    // 第二次 Enter 才真正发送，prompt 以 `/review` 开头（kit trim 掉尾空格）。
+    fireEvent.keyDown(textbox, { key: 'Enter' })
+    await waitFor(() => expect(sendMock).toHaveBeenCalledWith('c1', { prompt: '/review' }))
+  })
+
+  it('does not open for a slash in the middle of a line', async () => {
+    render(<ConversationView conversation={conversation('c1')} />)
+    await screen.findByText('你好')
+    const textbox = screen.getByPlaceholderText('给 Agent 发消息')
+    typeInto(textbox, '路径 /Users/x')
+    expect(screen.queryByRole('listbox')).toBeNull()
+  })
+
+  it('closes on Escape and leaves the focus in the textarea', async () => {
+    render(<ConversationView conversation={conversation('c1')} />)
+    await screen.findByText('你好')
+    const textbox = screen.getByPlaceholderText('给 Agent 发消息')
+    textbox.focus()
+    typeInto(textbox, '/rev')
+    await screen.findByRole('listbox', { name: '命令' })
+
+    fireEvent.keyDown(textbox, { key: 'Escape' })
+    expect(screen.queryByRole('listbox')).toBeNull()
+    expect(document.activeElement).toBe(textbox)
+    // 同一个片段不再自动弹回来（Esc 是明确的「别烦我」）。
+    fireEvent.keyUp(textbox, { key: 'v' })
+    expect(screen.queryByRole('listbox')).toBeNull()
+    // 片段一变（继续打字）就重新弹。
+    typeInto(textbox, '/revi')
+    expect(await screen.findByRole('listbox', { name: '命令' })).toBeInTheDocument()
   })
 })

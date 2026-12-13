@@ -23,6 +23,9 @@ const { api, toastError, subscribeSpy } = vi.hoisted(() => ({
     createComment: vi.fn(),
     updateIssue: vi.fn(),
     cancelTask: vi.fn(),
+    // 斜杠命令（12-13）：首屏读缓存 + 发起探测。默认「从未探测过」。
+    listCommands: vi.fn().mockResolvedValue(null),
+    refreshCommands: vi.fn().mockResolvedValue({ request_id: 'r', dispatched: 0 }),
   },
   toastError: vi.fn(),
   subscribeSpy: vi.fn(),
@@ -917,5 +920,46 @@ describe('IssueDetail 上下文圆环', () => {
     const ring = screen.getByTestId('context-ring')
     expect(ring.getAttribute('data-percent')).toBe('')
     expect(ring.textContent).toBe('–')
+  })
+})
+
+// 12-13-composer-slash-commands：issue 页的 wiring。`/` 的第一项必须是内置
+// `/note`（它有服务端语义：body 原样交给服务端、剥前缀、不触发 run），补全后
+// `issue-note-hint` 才出现，第二次 Enter 才真的 createComment。
+describe('IssueDetail 斜杠命令菜单（12-13）', () => {
+  /** 受控 textarea 换值后光标在末尾；keyUp 让 hook 读到 selectionStart。 */
+  function typeInto(textbox: HTMLElement, text: string): void {
+    fireEvent.change(textbox, { target: { value: text } })
+    ;(textbox as HTMLTextAreaElement).setSelectionRange(text.length, text.length)
+    fireEvent.keyUp(textbox, { key: text.slice(-1) })
+  }
+
+  it('lists /note first, completes without sending, and sends only on the second Enter', async () => {
+    renderDetail()
+    await screen.findByTestId('comment-row-c-member')
+    const textbox = screen.getByPlaceholderText('发言，agent 会接着推进')
+
+    typeInto(textbox, '/')
+    const listbox = await screen.findByRole('listbox', { name: '命令' })
+    expect(listbox).toBeInTheDocument()
+    // 第一项就是 /note（内置排在最前），来源标签按内置命令的 scopeLabel。
+    const options = within(listbox).getAllByRole('option')
+    expect(options[0]).toHaveAttribute('data-testid', 'command-item-note')
+    expect(options[0]?.textContent).toContain('/note')
+    expect(listbox).toHaveAttribute('aria-activedescendant', options[0]?.id)
+    // 还没补全：hint 不出现。
+    expect(screen.queryByTestId('issue-note-hint')).toBeNull()
+
+    // Enter 只补全：不 createComment，文本变 `/note `，hint 出现。
+    fireEvent.keyDown(textbox, { key: 'Enter' })
+    expect(api.createComment).not.toHaveBeenCalled()
+    await waitFor(() => expect(textbox).toHaveValue('/note '))
+    expect(screen.getByTestId('issue-note-hint').textContent).toContain('只记录不触发 run')
+    expect(screen.queryByRole('listbox')).toBeNull()
+
+    // 第二次 Enter 才发送，body 以 /note 开头（server 剥前缀后不触发 run）。
+    fireEvent.keyDown(textbox, { key: 'Enter' })
+    await waitFor(() => expect(api.createComment).toHaveBeenCalled())
+    expect(api.createComment.mock.calls[0]?.[1]).toMatchObject({ body: '/note' })
   })
 })

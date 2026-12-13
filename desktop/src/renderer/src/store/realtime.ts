@@ -6,6 +6,7 @@
 
 import type {
   Agent,
+  CommandInfo,
   Comment,
   ContextUsageSample,
   Conversation,
@@ -25,11 +26,11 @@ export type WsState = 'connecting' | 'open' | 'reconnecting'
 
 const ACTIVE_STATUSES = new Set(['dispatched', 'running'])
 
-/** Epoch milliseconds of a sample stamp; NaN sorts as「unknown」and therefore
- *  never wins over a real stamp (both comparisons are false → it is dropped
- *  only when it is not newer). */
-function sampleStampMs(sampledAt: string): number {
-  const ms = Date.parse(sampledAt)
+/** Epoch milliseconds of an RFC3339 stamp（context-usage 的 sampled_at、命令目录的
+ *  fetched_at）。无法解析的时间戳按 -Infinity 处理：它永远「不比别人新」，所以既
+ *  不会覆盖真实数据，也不会因为一条脏 stamp 把去旧逻辑整个短路。 */
+function stampMs(stamp: string): number {
+  const ms = Date.parse(stamp)
   return Number.isNaN(ms) ? Number.NEGATIVE_INFINITY : ms
 }
 
@@ -43,6 +44,22 @@ export function conversationUsageKey(conversationId: string): string {
  *  agent (issue.session_ref), so the two together identify the session. */
 export function issueUsageKey(issueId: string, agentId: string): string {
   return `issue:${issueId}:${agentId}`
+}
+
+/** 一个 (对话 / issue+agent) 键下缓存的 pi 命令目录
+ *  （12-13-composer-slash-commands）。它是一份「服务端探测结果」的镜像：
+ *  REST 首屏与 ui:commands 帧都写进来，组件按 key 取。
+ *
+ *  `fetchedAt === ''` = 还没有任何探测结果（占位记录，由 setCommandLoading 创建）；
+ *  消费者用它区分「从没读到过」（菜单显示「未能读取 pi 命令」）与「读到了但空」。 */
+export interface CommandCatalog {
+  commands: CommandInfo[]
+  /** daemon 探测完成的服务端时间戳（RFC3339）；'' = 从未探测。 */
+  fetchedAt: string
+  runtimeId: string
+  piVersion: string
+  /** 探测是否在途（由 features/composer/command-requests.ts 驱动，不是服务端数据）。 */
+  loading: boolean
 }
 
 /** True when a task should float to the top of the list. */
@@ -222,6 +239,10 @@ interface StoreShape {
    *  issueUsageKey). Not part of ui:snapshot: REST replay carries the last
    *  stored sample for the first paint and ui:context_usage keeps it live. */
   contextUsage: Map<string, ContextUsageSample>
+  /** pi 命令目录，键与 contextUsage 完全相同（同一个会话 = 同一条命令目录，
+   *  12-13-composer-slash-commands）。同样不进 ui:snapshot：首屏走 REST，
+   *  ui:commands 帧只负责刷新；探测在途的 loading 位也在里面（占位记录）。 */
+  commandsByKey: Map<string, CommandCatalog>
   selectedConversationId: string | null
   /** True once the user explicitly closed the detail pane; IssuesPage then
    *  stops falling back to the first row. Cleared by selectIssue(id)/openIssue. */
@@ -258,6 +279,7 @@ const initialState: StoreShape = {
   conversations: new Map(),
   commentsByIssue: new Map(),
   contextUsage: new Map(),
+  commandsByKey: new Map(),
   selectedConversationId: null,
   issueDetailClosed: false,
   logOpen: false,
@@ -294,6 +316,7 @@ export class RealtimeStore {
     comments: 0,
     conversation: 0,
     contextUsage: 0,
+    commands: 0,
     workspaces: 0,
     projects: 0,
     currentWorkspace: 0,
@@ -529,6 +552,7 @@ export class RealtimeStore {
       conversations: new Map(),
       commentsByIssue: new Map(),
       contextUsage: new Map(),
+      commandsByKey: new Map(),
       selectedIssueId: null,
       selectedAgentId: null,
       selectedProjectId: null,
@@ -538,7 +562,7 @@ export class RealtimeStore {
     // 选中的三个 revision 一并 bump：getSelectedAgentId / getSelectedProjectId
     // 直读 state 不走缓存，功能上任何 bump 都会让订阅者重读，但 bump 列表
     // 应如实反映「哪些东西变了」（与 removeAgent / removeProject 的先例一致）。
-    this.bump('tasks', 'task', 'messages', 'followup', 'agents', 'agentSelection', 'projectSelection', 'issues', 'conversations', 'comments', 'conversation', 'contextUsage', 'currentWorkspace', 'projects', 'workspaces')
+    this.bump('tasks', 'task', 'messages', 'followup', 'agents', 'agentSelection', 'projectSelection', 'issues', 'conversations', 'comments', 'conversation', 'contextUsage', 'commands', 'currentWorkspace', 'projects', 'workspaces')
   }
 
   /** ui:snapshot replaces the workspace-scoped maps wholesale (对账). A frame
@@ -736,7 +760,7 @@ export class RealtimeStore {
     if (!sample) return usage
     const key = conversationUsageKey(conversation.id)
     const previous = usage.get(key)
-    if (previous && sampleStampMs(previous.sampled_at) >= sampleStampMs(sample.sampled_at)) return usage
+    if (previous && stampMs(previous.sampled_at) >= stampMs(sample.sampled_at)) return usage
     const next = new Map(usage)
     next.set(key, sample)
     return next
@@ -762,7 +786,7 @@ export class RealtimeStore {
       if (!sample) continue
       const key = conversationUsageKey(c.id)
       const previous = contextUsage.get(key)
-      if (previous && sampleStampMs(previous.sampled_at) >= sampleStampMs(sample.sampled_at)) continue
+      if (previous && stampMs(previous.sampled_at) >= stampMs(sample.sampled_at)) continue
       keys.push(key)
       fresh.push(sample)
     }
@@ -832,14 +856,14 @@ export class RealtimeStore {
    *  again, but the maps follow `messagesByTask` / `commentsByIssue` on every
    *  cascade — leaving them behind is the kind of slow leak this store avoids
    *  elsewhere. */
-  private dropContextUsage(
-    usage: Map<string, ContextUsageSample>,
-    conversations: Iterable<string>,
-    issues: Iterable<string>,
-  ): Map<string, ContextUsageSample> {
-    let next = usage
-    const copy = (): Map<string, ContextUsageSample> => {
-      if (next === usage) next = new Map(usage)
+  /** 删掉与这些会话相关的按会话键缓存（contextUsage / commandsByKey 共用同一套键，
+   *  所以同一个 helper 服务两张表）：一个对话一个键，一个 issue 有「每个 agent
+   *  一个」多个键，后者只能按 `issue:<id>:` 前缀删。没有命中时返回原 map
+   *  （引用不变 = 选择器缓存不失效）。 */
+  private dropSessionKeys<V>(map: Map<string, V>, conversations: Iterable<string>, issues: Iterable<string>): Map<string, V> {
+    let next = map
+    const copy = (): Map<string, V> => {
+      if (next === map) next = new Map(map)
       return next
     }
     for (const id of conversations) copy().delete(conversationUsageKey(id))
@@ -860,7 +884,7 @@ export class RealtimeStore {
     // Compare instants, not strings: an RFC3339 stamp without a fractional
     // part ('…:01Z') sorts after '…:01.5Z' as text, which would invert a
     // microsecond-apart pair.
-    if (previous && sampleStampMs(previous.sampled_at) >= sampleStampMs(sample.sampled_at)) return
+    if (previous && stampMs(previous.sampled_at) >= stampMs(sample.sampled_at)) return
     const contextUsage = new Map(this.state.contextUsage)
     contextUsage.set(key, sample)
     this.state = { ...this.state, contextUsage }
@@ -900,6 +924,48 @@ export class RealtimeStore {
 
   getContextUsage(key: string): ContextUsageSample | null {
     return this.state.contextUsage.get(key) ?? null
+  }
+
+  // --- pi command catalog (12-13-composer-slash-commands) -----------------------
+
+  /** 写入一次探测结果（REST 首屏或 ui:commands 帧）。`fetched_at` **更旧**的丢弃
+   *  （迟到的 HTTP 响应落在更新的帧后面），相等则覆盖（同一秒内的两次探测，后者
+   *  带的是同一份 pi 版本信息，覆盖无成本）。写入即表示「不在探测中」，所以
+   *  loading 一并清除。 */
+  setCommandCatalog(
+    key: string,
+    catalog: { commands: CommandInfo[]; fetchedAt: string; runtimeId: string; piVersion: string },
+  ): void {
+    const previous = this.state.commandsByKey.get(key)
+    if (previous && stampMs(previous.fetchedAt) > stampMs(catalog.fetchedAt)) return
+    const commandsByKey = new Map(this.state.commandsByKey)
+    commandsByKey.set(key, { ...catalog, loading: false })
+    this.state = { ...this.state, commandsByKey }
+    this.bump('commands')
+  }
+
+  /** 探测在途位（由 features/composer/command-requests.ts 驱动：发起 refresh 时置
+   *  true，帧到达 / 15s 超时回落时置 false）。未知键会建一条 `fetchedAt: ''` 的占位
+   *  记录——菜单需要它才能区分「正在读取」与「读不到」。 */
+  setCommandLoading(key: string, loading: boolean): void {
+    const previous = this.state.commandsByKey.get(key)
+    if (previous !== undefined && previous.loading === loading) return
+    const commandsByKey = new Map(this.state.commandsByKey)
+    commandsByKey.set(
+      key,
+      previous !== undefined
+        ? { ...previous, loading }
+        : { commands: [], fetchedAt: '', runtimeId: '', piVersion: '', loading },
+    )
+    this.state = { ...this.state, commandsByKey }
+    this.bump('commands')
+  }
+
+  /** 一个键下的命令目录；`null` = 这个键从来没有被写过（连 loading 占位也没有）。
+   *  缓存选择器：同一个键在 `commands` revision 不变时返回**同一个对象引用**，
+   *  所以 useSyncExternalStore 不会因为无关更新重渲染。 */
+  getCommandCatalog(key: string): CommandCatalog | null {
+    return this.getSnapshot(`commands:${key}`, 'commands', () => this.state.commandsByKey.get(key) ?? null)
   }
 
   /** ui:agent_deleted: the server refused nothing and the row is gone.
@@ -945,9 +1011,10 @@ export class RealtimeStore {
         cascadedConversationIds.push(cid)
       }
     }
-    const contextUsage = this.dropContextUsage(this.state.contextUsage, cascadedConversationIds, [])
-    this.state = { ...this.state, workspaces, projects, conversations, contextUsage }
-    this.bump('workspaces', 'projects', 'conversations', 'conversation', 'contextUsage')
+    const contextUsage = this.dropSessionKeys(this.state.contextUsage, cascadedConversationIds, [])
+    const commandsByKey = this.dropSessionKeys(this.state.commandsByKey, cascadedConversationIds, [])
+    this.state = { ...this.state, workspaces, projects, conversations, contextUsage, commandsByKey }
+    this.bump('workspaces', 'projects', 'conversations', 'conversation', 'contextUsage', 'commands')
     if (this.state.currentWorkspaceId === id) this.setCurrentWorkspace('')
   }
 
@@ -992,8 +1059,9 @@ export class RealtimeStore {
         cascadedConversationIds.push(cid)
       }
     }
-    // Context-window samples of the cascaded sessions die with their rows.
-    const contextUsageCascade = this.dropContextUsage(this.state.contextUsage, cascadedConversationIds, cascadedIssueIds)
+    // Context-window samples / 命令目录 of the cascaded sessions die with their rows.
+    const contextUsageCascade = this.dropSessionKeys(this.state.contextUsage, cascadedConversationIds, cascadedIssueIds)
+    const commandsCascade = this.dropSessionKeys(this.state.commandsByKey, cascadedConversationIds, cascadedIssueIds)
     const selectedIssueId =
       this.state.selectedIssueId !== null && !issues.has(this.state.selectedIssueId) ? null : this.state.selectedIssueId
     const selectedConversationId =
@@ -1016,12 +1084,13 @@ export class RealtimeStore {
       conversations,
       commentsByIssue,
       contextUsage: contextUsageCascade,
+      commandsByKey: commandsCascade,
       ...this.dropFollowup(cascadedTaskIds),
       selectedIssueId,
       selectedConversationId,
       selectedProjectId,
     }
-    this.bump('projects', 'tasks', 'task', 'issues', 'conversations', 'comments', 'conversation', 'contextUsage', 'followup', 'projectSelection')
+    this.bump('projects', 'tasks', 'task', 'issues', 'conversations', 'comments', 'conversation', 'contextUsage', 'commands', 'followup', 'projectSelection')
   }
 
   /** Suggestions + pending skeleton of the given turns (a cascade deleted
@@ -1122,6 +1191,7 @@ export class RealtimeStore {
       comments: 0,
       conversation: 0,
       contextUsage: 0,
+      commands: 0,
       workspaces: 0,
       projects: 0,
       currentWorkspace: 0,

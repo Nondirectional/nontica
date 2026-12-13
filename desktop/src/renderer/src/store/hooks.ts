@@ -5,7 +5,7 @@ import { realtimeStore } from './realtime'
 import { getLastApiErrorStatus, subscribeApiErrors } from '../api/client'
 import type { Agent, Comment, ContextUsageSample, Conversation, FollowupSuggestion, Issue, Message, Project, Runtime, Task, Workspace } from '../../../shared/protocol'
 import { conversationUsageKey, issueUsageKey } from './realtime'
-import type { AppView, WsState } from './realtime'
+import type { AppView, CommandCatalog, WsState } from './realtime'
 
 /** Last context-window sample pi reported for this conversation's session, or
  *  null when it was never sampled (render a placeholder). Seeded by the
@@ -23,6 +23,14 @@ export function useIssueContextUsage(issueId: string | null, agentId: string | n
     issueId === null || agentId === null || agentId === ''
       ? null
       : realtimeStore.getContextUsage(issueUsageKey(issueId, agentId))
+  return useSyncExternalStore(realtimeStore.subscribe, get)
+}
+
+/** 一个 (对话 / issue+agent) 键下的 pi 命令目录（12-13-composer-slash-commands）。
+ *  null = 还没写过（连探测占位也没有）；`fetchedAt === ''` = 探测过但没结果。
+ *  选择器走 store 的缓存，同一个键在 `commands` revision 不变时返回同一引用。 */
+export function useCommandCatalog(key: string): CommandCatalog | null {
+  const get = (): CommandCatalog | null => realtimeStore.getCommandCatalog(key)
   return useSyncExternalStore(realtimeStore.subscribe, get)
 }
 

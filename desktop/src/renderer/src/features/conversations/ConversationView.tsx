@@ -20,7 +20,7 @@ import { ApiError, getApi } from '../../api/client'
 import type { Conversation, ConversationMessagesResponse, ConversationTurnMessages } from '../../../../shared/protocol'
 import { useActiveConversationTurn, useAgents, useConversationContextUsage, useMessages, useProject } from '../../store/hooks'
 import { ContextRing } from '../../components/ContextRing'
-import { realtimeStore } from '../../store/realtime'
+import { conversationUsageKey, realtimeStore } from '../../store/realtime'
 import { formatRelativeTime } from '../tasks/relative-time'
 import { taskStatusView } from '../tasks/task-status'
 import { RoundSegmentsView, TaskTranscriptView } from '../tasks/MessageStream'
@@ -28,6 +28,8 @@ import { layoutRounds, promptOnlySegment } from '../tasks/round-layout'
 import type { RoundSegment } from '../tasks/round-layout'
 import { FOLLOWUP_PENDING_MS, FollowupSuggestionsStrip } from './FollowupSuggestionsStrip'
 import { mergeTasks } from './replay-pages'
+import { ComposerCommandMenu } from '../composer/ComposerCommandMenu'
+import { useSlashCommandMenu } from '../composer/useSlashCommandMenu'
 
 interface ConversationViewProps {
   conversation: Conversation
@@ -117,6 +119,18 @@ export function ConversationView({ conversation }: ConversationViewProps) {
   }, [conversation.id, activeId])
 
   const busy = active !== null
+  // 斜杠命令（12-13-composer-slash-commands）：对话的 pi 会话 = 一个对话，
+  // 所以 key 复用 context usage 的 conversationUsageKey。对话页没有 /note
+  // （scope: 'conversation' 只给 skills / templates / 扩展命令）。
+  const slashMenu = useSlashCommandMenu({
+    value: draft,
+    scope: 'conversation',
+    busy,
+    commandKey: conversationUsageKey(conversation.id),
+    agentId: conversation.agent_id,
+    projectId: conversation.project_id,
+    onChangeText: setDraft,
+  })
 
   // Local pending seed (design §6): the turn this view was watching (the
   // previous render's active turn) is no longer active and finished as
@@ -378,16 +392,18 @@ export function ConversationView({ conversation }: ConversationViewProps) {
       ) : null}
       </div>
 
-      <div className="shrink-0 border-t border-border px-4 py-2">
+      <div className="relative shrink-0 border-t border-border px-4 py-2">
+        <ComposerCommandMenu {...slashMenu.menu} />
         <ChatComposer
           value={draft}
-          onValueChange={setDraft}
+          onValueChange={slashMenu.onChangeText}
           onSubmit={handleSend}
           busy={busy}
           onStop={handleStop}
           disabled={conversation.archived || loadError !== null}
           placeholder={conversation.archived ? '对话已归档' : '给 Agent 发消息'}
           accessory={<ContextRing sample={contextUsage} scopeLabel="本对话" />}
+          textareaProps={slashMenu.textareaProps}
         />
       </div>
     </div>

@@ -40,7 +40,7 @@ import { useConfirm, useToast } from '@non/ui'
 import type { Issue, IssueDetail as IssueDetailType, Task } from '../../../../shared/protocol'
 import { ApiError, getApi } from '../../api/client'
 import { useAgents, useIssueComments, useIssueContextUsage, useProject, useTasksRevision } from '../../store/hooks'
-import { realtimeStore } from '../../store/realtime'
+import { issueUsageKey, realtimeStore } from '../../store/realtime'
 import { isCancelRequested, taskStatusView } from '../tasks/task-status'
 import { failureReasonView } from '../tasks/failure-reason'
 import { formatRelativeTime } from '../tasks/relative-time'
@@ -49,6 +49,8 @@ import { Markdown } from '../tasks/Markdown'
 import { FloatingMenu } from '../../components/FloatingMenu'
 import { ContextRing } from '../../components/ContextRing'
 import { NO_AGENT, agentIdFromSelect } from '../agent-select'
+import { ComposerCommandMenu } from '../composer/ComposerCommandMenu'
+import { useSlashCommandMenu } from '../composer/useSlashCommandMenu'
 import { CommentTimeline } from './CommentTimeline'
 import { runBlockCancelSummary } from './RunBlock'
 import { issueActions, issueStatusView } from './issue-status'
@@ -229,6 +231,21 @@ export function IssueDetail({ issue }: IssueDetailProps) {
   const contextUsage = useIssueContextUsage(issue.id, nextAgentId || null)
   // /note prefix hint: typing it means record-only regardless of the toggle.
   const noteMode = composerText.startsWith('/note ')
+  // 斜杠命令（12-13-composer-slash-commands）。issue 的 pi 会话按 agent 分，所以
+  // key 是 (issue, 真正要跑的那个 agent)：`nextAgentId` 为空串（继承）时按调度
+  // 规则依次退到 issue 默认 agent → Nino → 空。有活跃 run 时 busy=true，扩展
+  // 命令置灰（design D8：pi 的 steer / follow_up 不接受扩展命令）。
+  const hasActiveRun = runs.some((t) => t.status === 'queued' || t.status === 'dispatched' || t.status === 'running')
+  const slashAgentId = nextAgentId || issue.default_agent_id || ninoId || ''
+  const slashMenu = useSlashCommandMenu({
+    value: composerText,
+    scope: 'issue',
+    busy: hasActiveRun || submitting,
+    commandKey: issueUsageKey(issue.id, slashAgentId),
+    agentId: slashAgentId,
+    projectId: issue.project_id ?? null,
+    onChangeText: setComposerText,
+  })
 
   const submit = (text: string): void => {
     const body = text.trim()
@@ -485,16 +502,18 @@ export function IssueDetail({ issue }: IssueDetailProps) {
             </div>
           </div>
 
-          {/* Composer: only the ChatComposer — the mode bar lives in the dock. */}
-          <div className="shrink-0 border-t border-border px-5 py-3">
+          {/* Composer: the ChatComposer (+ 斜杠命令菜单) — the mode bar lives in the dock. */}
+          <div className="relative shrink-0 border-t border-border px-5 py-3">
+            <ComposerCommandMenu {...slashMenu.menu} />
             <ChatComposer
               value={composerText}
-              onValueChange={setComposerText}
+              onValueChange={slashMenu.onChangeText}
               onSubmit={submit}
               disabled={submitting}
               placeholder="发言，agent 会接着推进"
               labels={{ send: '发送', stop: '发送中' }}
               accessory={<ContextRing sample={contextUsage} scopeLabel={composerAgentName ?? '该 agent'} />}
+              textareaProps={slashMenu.textareaProps}
             />
           </div>
         </div>

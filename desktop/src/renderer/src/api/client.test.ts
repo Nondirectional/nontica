@@ -326,6 +326,35 @@ describe('HumanApi', () => {
     await expect(api.cancelTask('t')).rejects.toMatchObject({ name: 'ApiError', status: 401 })
   })
 
+  // 12-13-composer-slash-commands: the catalog reads. `GET /commands` answers a
+  // literal JSON null when the pair was never probed — that is data ("nothing
+  // cached yet"), not the unparsable-body error every other route raises.
+  it('listCommands encodes agent_id / project_id and tolerates a null body', async () => {
+    const fetchMock = okFetch(null)
+    vi.stubGlobal('fetch', fetchMock)
+    const api = new HumanApi(() => 'http://127.0.0.1:8080', async () => null, WID)
+    await expect(api.listCommands('a1', 'p1')).resolves.toBeNull()
+    expect(fetchMock.mock.calls[0]?.[0]).toBe(
+      `http://127.0.0.1:8080/api/workspaces/${WID}/commands?agent_id=a1&project_id=p1`,
+    )
+    // 工作区层对话（project_id null）：不带该查询参数。
+    await api.listCommands('a1', null)
+    expect(fetchMock.mock.calls[1]?.[0]).toBe(`http://127.0.0.1:8080/api/workspaces/${WID}/commands?agent_id=a1`)
+  })
+
+  it('refreshCommands posts the agent / project pair and drops an empty project_id', async () => {
+    const fetchMock = okFetch({ request_id: 'r1', dispatched: 2 })
+    vi.stubGlobal('fetch', fetchMock)
+    const api = new HumanApi(() => 'http://127.0.0.1:8080', async () => null, WID)
+    await expect(api.refreshCommands('a1', 'p1')).resolves.toEqual({ request_id: 'r1', dispatched: 2 })
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit]
+    expect(url).toBe(`http://127.0.0.1:8080/api/workspaces/${WID}/commands/refresh`)
+    expect(init.method).toBe('POST')
+    expect(JSON.parse(String(init.body))).toEqual({ agent_id: 'a1', project_id: 'p1' })
+    await api.refreshCommands('a1', null)
+    expect(JSON.parse(String((fetchMock.mock.calls[1] as [string, RequestInit])[1].body))).toEqual({ agent_id: 'a1' })
+  })
+
   it('entity calls without a selected workspace fail fast without a request', async () => {
     const fetchMock = okFetch({ agents: [] })
     vi.stubGlobal('fetch', fetchMock)

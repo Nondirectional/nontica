@@ -10,7 +10,15 @@ import { realtimeStore } from '../../store/realtime'
 import type { Issue, Task } from '../../../../shared/protocol'
 
 const { api, toast } = vi.hoisted(() => ({
-  api: { getIssue: vi.fn(), createIssueRun: vi.fn(), updateIssue: vi.fn(), createIssue: vi.fn() },
+  api: {
+    getIssue: vi.fn(),
+    createIssueRun: vi.fn(),
+    updateIssue: vi.fn(),
+    createIssue: vi.fn(),
+    // 斜杠命令（12-13）：detail 内的 composer 会读缓存并发起探测。
+    listCommands: vi.fn().mockResolvedValue(null),
+    refreshCommands: vi.fn().mockResolvedValue({ request_id: 'r', dispatched: 0 }),
+  },
   // Stable object: a fresh object per render would rebuild every useCallback
   // that depends on toast and loop the effects.
   toast: { error: vi.fn(), success: vi.fn(), info: vi.fn(), warning: vi.fn() },
