@@ -95,6 +95,19 @@ type Daemon struct {
 	// keeps the shape of the loop honest).
 	runtimeSetCh chan struct{}
 
+	// commands probes pi for its command catalog (12-13-composer-slash-
+	// commands); tests inject a stub.
+	commands commandCatalogLister
+	// commandRequests queues decoded daemon:request_commands payloads for the
+	// one probe goroutine (commands.go): the WS reader only enqueues, so it
+	// never blocks on a pi process.
+	commandRequests chan protocol.DaemonRequestCommandsPayload
+	// commandMu guards commandInflight, the merge key of the probe currently
+	// running. A request for the same key is dropped: its answer is already on
+	// the way and the server broadcasts it to every requester.
+	commandMu       sync.Mutex
+	commandInflight string
+
 	// models probes pi for its available models; tests inject a stub.
 	models piModelLister
 	// modelsMu guards modelsJSON / modelsSent. modelsJSON is the last list the
@@ -138,6 +151,8 @@ func New(cfg Config, logger *slog.Logger, backend agent.Backend) *Daemon {
 		processPIDs:      make(map[string]int),
 		models:           &rpcModelProbe{logger: logger},
 		modelsCond:       make(chan struct{}, 1),
+		commands:         piCommandLister{},
+		commandRequests:  make(chan protocol.DaemonRequestCommandsPayload, commandRequestBuffer),
 	}
 	d.cfg = d.normalizedConfig()
 	return d
@@ -204,6 +219,9 @@ func (d *Daemon) Run(ctx context.Context) error {
 	d.recoverOrphans(ctx)
 
 	taskWakeups := make(chan taskWakeup, daemonClaimWakeupBuffer)
+	// Command probes are serialized in their own goroutine (commands.go); it
+	// exits with ctx, the same lifetime as the other loops.
+	go d.commandProbeLoop(ctx)
 	go d.heartbeatLoop(ctx)
 	go d.taskWakeupLoop(ctx, taskWakeups)
 	go d.reports.replayLoop(ctx, d.reports.wakeup, d.deliverTerminalReport)

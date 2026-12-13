@@ -357,6 +357,17 @@ func (d *Daemon) readTaskWakeupMessages(conn *websocket.Conn, taskWakeups chan<-
 				break
 			}
 			d.supplementSignal.Broadcast()
+		case protocol.EventDaemonRequestCommands:
+			var payload protocol.DaemonRequestCommandsPayload
+			if len(msg.Payload) > 0 {
+				if payloadErr := json.Unmarshal(msg.Payload, &payload); payloadErr != nil {
+					d.logger.Debug("command request invalid payload", "error", payloadErr)
+					continue
+				}
+			}
+			// 只入队，不在这里探测：这是 WS reader goroutine，被一个 1–20s 的
+			// pi 子进程阻塞会连带停掉心跳读取。串行探测与合并逻辑见 commands.go。
+			d.enqueueCommandRequest(payload)
 		case protocol.EventHeartbeatAck:
 			var ack protocol.DaemonHeartbeatAckPayload
 			if err := json.Unmarshal(msg.Payload, &ack); err != nil {

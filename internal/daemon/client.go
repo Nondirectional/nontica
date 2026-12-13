@@ -261,6 +261,16 @@ func (c *Client) ReportTaskMessages(ctx context.Context, taskID string, messages
 		protocol.ReportTaskMessagesRequest{Messages: messages}, nil, messageHTTPTimeout)
 }
 
+// ReportRuntimeCommands forwards the pi command catalog the daemon probed for
+// one (agent, project) configuration (12-13-composer-slash-commands).
+// Best-effort by contract: the catalog only fills the composer's
+// slash-command menu, so an older server answering 404 or a network blip is
+// dropped by the caller — it never enters the terminal-report outbox and never
+// affects a task.
+func (c *Client) ReportRuntimeCommands(ctx context.Context, req protocol.ReportRuntimeCommandsRequest) error {
+	return c.postJSONTimeout(ctx, "/api/daemon/runtime-commands", req, nil, messageHTTPTimeout)
+}
+
 // ReportTaskContextUsage forwards one context-window sample for the task's pi
 // session (12-13-context-usage-ring). Best-effort by contract: an older server
 // answers 404 and a blip fails, and both are dropped by the caller — the sample
