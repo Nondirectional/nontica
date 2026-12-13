@@ -288,3 +288,44 @@
 - 手工验收：真实 pi 跑一轮对话，比对圆环百分比与 pi TUI 同会话的上下文占用（±1%，需要显示环境）
 - 可选后续：社交/多副本下如需更强一致，可把采样上报按 task 串行化，避免 HTTP 乱序回写旧值
 - 可选后续：@non/ui 的 accessory 目前上限 32px，若要带百分比文字需再放宽插槽（kit 侧 pr 查表 + CHANGELOG）
+
+
+## Session 7: 轮次结束后整轮折叠执行过程
+<!-- nonllis:session 7 -->
+
+**Date**: 2026-12-13
+**Task**: 12-13-activity-auto-collapse
+**Branch**: `main`
+
+### Summary
+
+已完成轮的过程整体折进一行「执行过程 · 共 N 条」，默认只留 user 气泡 + 最终 result + 错误行，展开按时间顺序一次列出全部过程行；进行中的最后一轮保留逐块 5 行窗口并在结束时自动收起。
+
+### Decisions
+
+- 方案 B（用户拍板）：轮级折叠，中间叙述与过程块一起收进一个折叠区，而不是只折叠 ActivityRollup 块
+- 展开后不做二次 5 行窗口，轮级展开即全部过程行
+- 折叠态不渲染过程 DOM（省历史轮渲染），代价是过程行内部 Disclosure 状态在收起后丢失
+- result 之后的块（final 只保证是最后一个 text 块）单独按时间顺序渲染，不静默丢弃；折叠标题只数折叠区内的行
+- 无 user 前导轮的 React key 改用首块身份，避免加载更早轮次时 remount 重置折叠状态
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `199cfce` | feat(desktop): 轮次结束后整轮折叠执行过程 |
+
+### Testing
+
+- [OK] pnpm -C desktop exec tsc --noEmit
+- [OK] pnpm -C desktop test --run MessageStream ConversationView（59 例）
+- [OK] pnpm -C desktop test（925 passed / 7 skipped；唯一 error 是 ConnectionPanel 既有 unhandled rejection，基线已确认）
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- GUI 手动验证：对话页/issue RunBlock 的自动折叠与展开动画缺失是否可接受
+- 可选：折叠/展开加过渡动画；轮结束时外层滚动器是否需要 re-stick（ConversationView 的 nodeKey 未含 live 位）

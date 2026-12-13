@@ -8,7 +8,7 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-1.md`
-- **Total Sessions**: 6
+- **Total Sessions**: 7
 - **Last Active**: 2026-12-13
 <!-- @@@/auto:current-status -->
 
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-1.md` | ~290 | Active |
+| `journal-1.md` | ~332 | Active |
 <!-- @@@/auto:active-documents -->
 
 ---
@@ -29,6 +29,7 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 7 | 2026-12-13 | 轮次结束后整轮折叠执行过程 | `199cfce` | `main` |
 | 6 | 2026-12-13 | 对话/issue 输入框上下文使用率圆环 | `7dc7325` | `main` |
 | 5 | 2026-12-13 | 对话列表选中态与按项目分组 | `915f788` | `main` |
 | 4 | 2026-12-12 | 执行过程默认折叠为最新 5 条 | `d610a1d`, `a5dff97` | `main` |

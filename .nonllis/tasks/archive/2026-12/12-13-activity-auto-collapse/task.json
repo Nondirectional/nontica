@@ -1,9 +1,9 @@
 {
   "name": "12-13-activity-auto-collapse",
   "title": "轮次结束后自动折叠执行过程",
-  "status": "in_progress",
+  "status": "completed",
   "created_at": "2026-12-13",
-  "completed_at": null,
+  "completed_at": "2026-12-13",
   "branch": "main",
   "parent": null,
   "notes": ""
