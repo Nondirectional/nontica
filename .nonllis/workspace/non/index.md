@@ -8,7 +8,7 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-1.md`
-- **Total Sessions**: 8
+- **Total Sessions**: 9
 - **Last Active**: 2026-12-13
 <!-- @@@/auto:current-status -->
 
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-1.md` | ~390 | Active |
+| `journal-1.md` | ~436 | Active |
 <!-- @@@/auto:active-documents -->
 
 ---
@@ -29,6 +29,7 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 9 | 2026-12-13 | 对话页输入支持附件（图片多模态 + 文件） | `809e937f8acb74fa7962773fc39d5c7043ce9ebd` | `main` |
 | 8 | 2026-12-13 | 输入框斜杠命令：识别 / 列出 / 补全 pi command（内置 + daemon 采集） | `2ec976a`, `ccfcb54`, `3105e13`, `b21a87e`, `1656272` | `main` |
 | 7 | 2026-12-13 | 轮次结束后整轮折叠执行过程 | `199cfce` | `main` |
 | 6 | 2026-12-13 | 对话/issue 输入框上下文使用率圆环 | `7dc7325` | `main` |

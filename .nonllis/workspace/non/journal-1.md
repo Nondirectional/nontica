@@ -388,3 +388,49 @@
 - 旧 daemon + 新 server：选中对话 15s 内 loading 回落，无 error 日志
 - 可选后续：参数补全（pi `getArgumentCompletions`）、模板 `argument-hint` 展示、更多内置命令（/new、/archive）
 - 可选后续：@non/ui 的 `ChatComposer.onKeyDown` 在 spread 之后赋值，消费方无法经 `textareaProps.onKeyDown` 扩展，只有 capture 可用——可考虑在 kit 侧开放
+
+
+## Session 9: 对话页输入支持附件（图片多模态 + 文件）
+<!-- nonllis:session 9 -->
+
+**Date**: 2026-12-13
+**Task**: 12-13-conversation-attachments
+**Branch**: `main`
+
+### Summary
+
+对话页输入框可附带图片（经 pi RPC prompt 帧的 images 走 vision）与文件（落盘 <cwd>/.nontica/context/<task-id>/ 给 agent 读）；唯一契约改动 TaskContextFile.Kind，零迁移；两级落盘修复了连续两条带附件消息互相清除的问题；@non/ui 升 0.10.0 提供附件插槽与粘贴/拖放回调。
+
+### Decisions
+
+- D1 真多模态而非 context_files 降级：pi RPC prompt 帧原生支持 images
+- D7 图片落盘不存库：与文件共用一套存储/校验/回显，零迁移
+- D8 显式 kind 字段分类图片，魔数只做校验不做分类
+- D12 任务级 context_files 落到 <cwd>/.nontica/context/<task-id>/ 且不删其他任务子目录——此前 RemoveAll 整个目录，第二条带附件的消息会清掉第一条的图片
+- D9/D10 附件元数据挂 task、历史缩略图经 desktop IPC 读；实现时发现对话 turn 不在 WS 快照里，历史气泡改从 replay DTO 取
+- D3 改 @non/ui 上游（0.10.0：attachments/onPaste/onDrop/accessoryWidth）而非 nontica 侧 wrap
+- writePromptFiles 挪到 StartTask 之后以拿到 dropped；stale-claim 不碰目录的保证不变
+- piUserMessageText 只在内容为空时兜底 [图片]——落库用户行必须与 task.prompt 一致，否则合成轮与转录轮渲染不一致
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `809e937f8acb74fa7962773fc39d5c7043ce9ebd` | feat(conversations): 输入框支持附件——图片走 pi vision、文件落盘给 agent（12-13-conversation-attachments） |
+
+### Testing
+
+- [OK] Go：handler N/N+1 边界（5 MiB、8 张、32 MiB 两侧）、魔数不匹配、图片不占文件预算、replay 不含 content_base64；daemon 两级落盘真断言（兄弟子目录存活）、签名+垃圾 PNG 经 DecodeConfig 降级、尺寸上限；pi 帧按字符串断言无 images 键（逐字节）
+- [OK] TS：4 轮 mutation 验证（supportsImage 硬编码 true / catch 里 clear / 去掉 isAbsolute(cwd) / 去掉 .catch(()=>null)）全红；ConversationView 真入口 wiring 8 条（粘贴/拖放/📎/失败保留/模型不支持降级/运行中轮从 store 取附件）
+- [OK] 闸门：go build/vet/golangci-lint --new-from-rev 0 issue；DB 测试 11 包 ok、handler SKIP=0；tsc 0；vitest 1019 通过；build 产出 .cjs
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- AC12 手动验收：pnpm -C desktop dev 走一遍 AC1–AC7（粘贴截图/拖图/📎菜单/历史缩略图/放大），本机无显示环境未做
+- golangci-lint 13 个既有 issue（shadow 等，本机 v2.15.0 比上次绿灯版本更严）作为独立技术债
+- issue 评论 / steer 帧发图另开任务；IssueDetail 与 RunBlock 的 MessageStream 无附件通道
+- kit FloatingMenu 是 menuitemradio 风格被用作动作菜单，语义不精确；WorkspaceSwitcher 也在用，改公共契约需评估

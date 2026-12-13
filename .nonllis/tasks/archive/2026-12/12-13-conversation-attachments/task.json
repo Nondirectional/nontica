@@ -1,9 +1,9 @@
 {
   "name": "12-13-conversation-attachments",
   "title": "对话页输入支持附件（图片多模态 + 文件）",
-  "status": "in_progress",
+  "status": "completed",
   "created_at": "2026-12-13",
-  "completed_at": null,
+  "completed_at": "2026-12-13",
   "branch": "main",
   "parent": null,
   "notes": ""
