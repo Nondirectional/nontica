@@ -241,3 +241,50 @@
 
 - 12-12-12-11-release-auto-update 仍在 planning，prd 待用户拍板 Q-A~Q-F
 - .pi/settings.json 的删除是历史遗留工作区改动，待用户决定
+
+
+## Session 6: 对话/issue 输入框上下文使用率圆环
+<!-- nonllis:session 6 -->
+
+**Date**: 2026-12-13
+**Task**: 12-13-context-usage-ring
+**Branch**: `main`
+
+### Summary
+
+对话页与 issue 详情输入框右下角新增 pi 上下文使用率圆环：daemon 采样 get_session_stats、best-effort 上报、server 落库并广播 ui:context_usage，渲染层经 @non/ui 0.9.0 的 ChatComposer accessory 插槽展示。
+
+### Decisions
+
+- 分子/分母都取 pi 的 get_session_stats.contextUsage，不用 task.result.usage 的整轮累加值（语义不同）
+- 落点走 @non-ui 加 ChatComposer accessory 插槽（kit 0.9.0 已 push 到 origin/master 8b2ad04），不在 nontica 侧覆盖内距
+- 采样点＝首个 agent_start + 每次 turn_end；agent_settled 只 flush 在飞写入（pi 收到 settled 后 stdin 立刻关，另写会竞争）
+- 首屏走落库 + REST（Conversation 列表 DTO / IssueDetail.context_usage），不做易失的服务端内存缓存
+- issue 侧按 (issue, agent) 分开存：一个 issue 的 pi 会话是 per agent 的，切换 Agent chip 圆环跟着切
+- 上报是 best-effort：失败丢弃 + debug 日志，不进 outbox、不重试、不影响任务终态
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `7dc7325` | feat: 对话/issue 输入框上下文使用率圆环（12-13-context-usage-ring） |
+
+### Testing
+
+- [OK] go build ./... && go vet ./...（vet 0 finding）
+- [OK] DATABASE_URL=… go test -count=1 ./...（全绿；5 条新 handler 用例真实跑在 Postgres 上）
+- [OK] golangci-lint run ./...（13 issues，与 HEAD 基线逐条相同，均在未触碰文件）
+- [OK] pnpm -C desktop exec tsc --noEmit（0 error）
+- [OK] pnpm -C desktop test（914 passed / 7 skipped；Errors 1 为 ConnectionPanel 既有 unhandled rejection）
+- [OK] pnpm -C desktop build（main/preload 产出 .cjs）
+- [OK] non-ui-kit-react: pnpm test 380 passed / pnpm typecheck 通过 / commit 8b2ad04 已 push
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- 手工验收：真实 pi 跑一轮对话，比对圆环百分比与 pi TUI 同会话的上下文占用（±1%，需要显示环境）
+- 可选后续：社交/多副本下如需更强一致，可把采样上报按 task 串行化，避免 HTTP 乱序回写旧值
+- 可选后续：@non/ui 的 accessory 目前上限 32px，若要带百分比文字需再放宽插槽（kit 侧 pr 查表 + CHANGELOG）
