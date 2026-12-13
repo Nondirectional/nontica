@@ -14,11 +14,23 @@
 // identical.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { UIEvent } from 'react'
+import type { ClipboardEvent, DragEvent, UIEvent } from 'react'
 import { Badge, Button, ChatComposer, StatusDot, useStickToBottom, useToast } from '@non/ui'
 import { ApiError, getApi } from '../../api/client'
-import type { Conversation, ConversationMessagesResponse, ConversationTurnMessages } from '../../../../shared/protocol'
-import { useActiveConversationTurn, useAgents, useConversationContextUsage, useMessages, useProject } from '../../store/hooks'
+import type {
+  Conversation,
+  ConversationMessagesResponse,
+  ConversationTurnMessages,
+  TaskContextFileView,
+} from '../../../../shared/protocol'
+import {
+  useActiveConversationTurn,
+  useAgents,
+  useConversationContextUsage,
+  useMessages,
+  useProject,
+  useRuntimes,
+} from '../../store/hooks'
 import { ContextRing } from '../../components/ContextRing'
 import { conversationUsageKey, realtimeStore } from '../../store/realtime'
 import { formatRelativeTime } from '../tasks/relative-time'
@@ -26,10 +38,15 @@ import { taskStatusView } from '../tasks/task-status'
 import { RoundSegmentsView, TaskTranscriptView } from '../tasks/MessageStream'
 import { layoutRounds, promptOnlySegment } from '../tasks/round-layout'
 import type { RoundSegment } from '../tasks/round-layout'
+import { pathsFromDrop } from '../tasks/context-attachments'
 import { FOLLOWUP_PENDING_MS, FollowupSuggestionsStrip } from './FollowupSuggestionsStrip'
 import { mergeTasks } from './replay-pages'
 import { ComposerCommandMenu } from '../composer/ComposerCommandMenu'
 import { useSlashCommandMenu } from '../composer/useSlashCommandMenu'
+import { ComposerAttachButton } from './ComposerAttachButton'
+import { ComposerAttachments } from './ComposerAttachments'
+import { contextFilesFromAttachments, modelSupportsImage } from './composer-attachments'
+import { useComposerAttachments } from './useComposerAttachments'
 
 interface ConversationViewProps {
   conversation: Conversation
@@ -53,6 +70,12 @@ interface StitchedTurn {
    * row that could carry the reason. */
   error?: string | null
   failureReason?: string | null
+  /** 这一轮消息的附件（replay DTO 的 context_files）：气泡下方的缩略图 / 文件 chip。
+   *  为什么只能来自 replay：对话的 turn 是 task，但历史 task 不在 WS snapshot 里
+   *  （12-13-conversation-attachments，design §2.5）。 */
+  attachments?: TaskContextFileView[]
+  /** 这一轮的工作目录与任务 id：历史图片从 `<cwd>/.nontica/context/<taskId>/` 读。 */
+  cwd?: string
 }
 
 function errorMessage(err: unknown, fallback: string): string {
@@ -73,6 +96,16 @@ export function ConversationView({ conversation }: ConversationViewProps) {
   const contextUsage = useConversationContextUsage(conversation.id)
   const agents = useAgents()
   const project = useProject(conversation.project_id)
+  const runtimes = useRuntimes()
+  // 附件（12-13-conversation-attachments）。composer 的 cwd 与任务的 cwd 同源
+  // ——项目根目录；工作区级对话（project_id 为 null）在 desktop 侧拿不到工作区
+  // 目录，退回 ''（attachmentTargetPath 于是只保留 basename，服务端照样把文件
+  // 落到任务自己的子目录）。
+  const composerCwd = project?.root_path ?? ''
+  // 当前 agent 的模型是否吃图：未知一律允许（prd §4.3），只有 runtime 明确
+  // 上报 input 不含 image 时才降级成文件。
+  const supportsImage = modelSupportsImage(agents.find((a) => a.id === conversation.agent_id) ?? null, runtimes)
+  const files = useComposerAttachments(composerCwd, supportsImage)
   const [replay, setReplay] = useState<ConversationMessagesResponse | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [draft, setDraft] = useState('')
@@ -188,6 +221,8 @@ export function ConversationView({ conversation }: ConversationViewProps) {
           running: false,
           error: turn.error ?? null,
           failureReason: turn.failure_reason ?? null,
+          attachments: turn.context_files,
+          cwd: turn.cwd,
         })
         continue
       }
@@ -206,6 +241,8 @@ export function ConversationView({ conversation }: ConversationViewProps) {
         synthesized: null,
         streaming: false,
         running: false,
+        attachments: turn.context_files,
+        cwd: turn.cwd,
       })
     }
     // The active turn is always shown, even before the daemon reports the
@@ -235,6 +272,12 @@ export function ConversationView({ conversation }: ConversationViewProps) {
             synthesized,
             streaming: liveMessages.length > 0 && liveRounds.length > 0 && last.result !== '' && active?.status === 'running',
             running: active?.status === 'running',
+            // The live turn is not in the replay, so its attachments come from
+            // the store's Task row (sendMessage returns it with context_files;
+            // ui:task frames keep it current). Without this the chips would
+            // only appear once the turn ended and the replay refetched.
+            attachments: active?.context_files,
+            cwd: active?.cwd,
           })
         }
       }
@@ -292,10 +335,18 @@ export function ConversationView({ conversation }: ConversationViewProps) {
   const handleSend = (text: string): void => {
     if (sending || busy || conversation.archived) return
     setSending(true)
+    // 附件随消息一起提交：`context_files` 只在真的有附件时才进 body（AC8：
+    // 不带附件的请求体与改动前逐字节一致）。成功后清空，失败则保留——用户改
+    // 完 prompt 可以直接重发，不必重选文件。
+    const pending = files.attachments
     getApi()
-      .sendMessage(conversation.id, { prompt: text })
+      .sendMessage(conversation.id, {
+        prompt: text,
+        ...(pending.length > 0 ? { context_files: contextFilesFromAttachments(pending) } : {}),
+      })
       .then(() => {
         setDraft('')
+        files.clear()
         stick.stick()
       })
       .catch((err: unknown) => {
@@ -303,6 +354,30 @@ export function ConversationView({ conversation }: ConversationViewProps) {
         else toast.error(errorMessage(err, '发送失败'))
       })
       .finally(() => setSending(false))
+  }
+
+  /** 粘贴出来的文件（截图、从文件管理器复制的图片）→ 附件。剪贴板里只有文本
+   *  时**不** preventDefault：让文本正常粘贴进输入框（kit 的默认行为）。
+   *
+   *  注意截图这一步：浏览器里的截图 File 通常没有磁盘路径（
+   *  pathForDroppedFile 返回 ''），所以路径全空时要退回 main 直读剪贴板位图
+   *  —— 这才是「Ctrl+V 一张截图」真正走的路。 */
+  const handlePaste = (event: ClipboardEvent<HTMLTextAreaElement>): void => {
+    const pasted = event.clipboardData?.files
+    if (pasted === undefined || pasted.length === 0) return
+    event.preventDefault()
+    const paths = pathsFromDrop(pasted, (file: File) => window.nontica.pathForDroppedFile(file))
+    if (paths.length > 0) void files.addPaths(paths)
+    else void files.addFromClipboard()
+  }
+
+  /** 拖进来的文件（AC5）：总是 preventDefault —— 否则 Electron 会在窗口里导航
+   *  到被拖入的文件（整页白屏，用户只能重启）。没有磁盘路径的拖放（从浏览器
+   *  拖的图片）静默忽略，与 useContextAttachments 的 pathsFromDrop 同规则。 */
+  const handleDrop = (event: DragEvent<HTMLTextAreaElement>): void => {
+    event.preventDefault()
+    const paths = pathsFromDrop(event.dataTransfer?.files, (file: File) => window.nontica.pathForDroppedFile(file))
+    if (paths.length > 0) void files.addPaths(paths)
   }
 
   const handleStop = (): void => {
@@ -369,9 +444,21 @@ export function ConversationView({ conversation }: ConversationViewProps) {
                   </p>
                 ) : null}
                 {turn.synthesized !== null ? (
-                  <RoundSegmentsView rounds={turn.synthesized} />
+                  <RoundSegmentsView
+                    rounds={turn.synthesized}
+                    attachments={turn.attachments}
+                    cwd={turn.cwd}
+                    taskId={turn.taskId}
+                  />
                 ) : turn.messages.length > 0 ? (
-                  <TaskTranscriptView messages={turn.messages} streaming={turn.streaming} running={turn.running} />
+                  <TaskTranscriptView
+                    messages={turn.messages}
+                    streaming={turn.streaming}
+                    running={turn.running}
+                    attachments={turn.attachments}
+                    cwd={turn.cwd}
+                    taskId={turn.taskId}
+                  />
                 ) : null}
                 {turn.status === 'completed' ? (
                   <FollowupSuggestionsStrip taskId={turn.taskId} busy={busy} onPick={handleSend} />
@@ -402,7 +489,33 @@ export function ConversationView({ conversation }: ConversationViewProps) {
           onStop={handleStop}
           disabled={conversation.archived || loadError !== null}
           placeholder={conversation.archived ? '对话已归档' : '给 Agent 发消息'}
-          accessory={<ContextRing sample={contextUsage} scopeLabel="本对话" />}
+          // 空列表时传 undefined 而不是空元素：kit 的插槽是「falsy 不渲染」，
+          // 传一个恒真的 element 会多出一个空 wrapper（DOM 与无附件时不再一致）。
+          attachments={
+            files.attachments.length > 0 ? (
+              <ComposerAttachments attachments={files.attachments} onRemove={files.remove} />
+            ) : undefined
+          }
+          onPaste={handlePaste}
+          onDrop={handleDrop}
+          // accessory 宽度：📎 按钮（32）+ ContextRing（28）= 60，取 kit 的 64 档
+          // （右侧内距 pr-28）。DOM 顺序决定并排顺序：📎 在圆环左侧。
+          accessory={
+            <>
+              {/* mr-1: the kit's accessory slot is `flex items-center` with no
+                  gap; without it the 📎 button sits flush against the ring. */}
+              <div className="mr-1 inline-flex">
+                <ComposerAttachButton
+                  disabled={conversation.archived || loadError !== null}
+                  defaultPath={composerCwd === '' ? undefined : composerCwd}
+                  addPaths={files.addPaths}
+                  addFromClipboard={files.addFromClipboard}
+                />
+              </div>
+              <ContextRing sample={contextUsage} scopeLabel="本对话" />
+            </>
+          }
+          accessoryWidth={64}
           textareaProps={slashMenu.textareaProps}
         />
       </div>

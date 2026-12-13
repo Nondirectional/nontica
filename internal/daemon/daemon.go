@@ -731,31 +731,14 @@ func (d *Daemon) handleTask(ctx context.Context, task protocol.ClaimedTask) {
 		return
 	}
 
-	// Decided here, before the brief is written: whether the issue-tools
+	// Decided here, before anything is written: whether the issue-tools
 	// extension will be injected below (conversation turn or issue run, plus
-	// human token).
+	// human token). The task brief is built later, once the context files are
+	// on disk (see below).
 	issueToolsEnabled := (task.ConversationID != "" || task.IssueID != "") && strings.TrimSpace(d.cfg.HumanToken) != ""
-	promptFiles, err := writePromptFiles(taskLog, task, briefOptions{
-		conversation: task.ConversationID != "",
-		issue:        task.IssueID != "",
-		issueTools:   issueToolsEnabled,
-		projectless:  task.ConversationID != "" && task.ProjectID == "",
-		unattended:   task.Source == "auto",
-	})
-	if err != nil {
-		taskLog.Error("write task prompt files failed", "error", err)
-		d.reportTerminal(ctx, terminalReportKindFail, task.ID, d.interruptedFailure(
-			ctx, task.ID, taskLog,
-			"write task prompt files: "+err.Error(),
-			"agent_error",
-			workDir,
-			"",
-			"",
-		))
-		return
-	}
-	defer removePromptFiles(taskLog, promptFiles)
-
+	// Declared explicitly because the prompt-file write (which used to declare
+	// it) now happens further down, after StartTask.
+	var err error
 	// Both extensions are static files unpacked into ~/.nontica/extensions/
 	// (see extension_assets.go) and loaded with -e; what varies per run is the
 	// configuration, which reaches the module through NONTICA_* environment
@@ -874,7 +857,18 @@ func (d *Daemon) handleTask(ctx context.Context, task protocol.ClaimedTask) {
 		return
 	}
 
-	if err = writeContextFiles(taskLog, workDir, task); err != nil {
+	// Context files are materialised only after StartTask succeeded: a stale
+	// claim or a pre-start cancel must never touch the user's directory.
+	//
+	// The task brief used to be written before StartTask. It now comes after
+	// this call because the brief's "Context files" section needs the result:
+	// which images actually reach the model (they are marked as already seen)
+	// and which claimed images were downgraded to plain files (the agent has to
+	// read those itself). Both writers are still strictly pre-Execute, and a
+	// failure at either point still fails the run with agent_error before pi
+	// starts.
+	images, dropped, err := writeContextFiles(taskLog, workDir, task)
+	if err != nil {
 		taskLog.Error("write context files failed", "error", err)
 		d.reportTerminal(ctx, terminalReportKindFail, task.ID, d.interruptedFailure(
 			ctx, task.ID, taskLog,
@@ -886,6 +880,27 @@ func (d *Daemon) handleTask(ctx context.Context, task protocol.ClaimedTask) {
 		))
 		return
 	}
+
+	promptFiles, err := writePromptFiles(taskLog, task, briefOptions{
+		conversation: task.ConversationID != "",
+		issue:        task.IssueID != "",
+		issueTools:   issueToolsEnabled,
+		projectless:  task.ConversationID != "" && task.ProjectID == "",
+		unattended:   task.Source == "auto",
+	}, dropped)
+	if err != nil {
+		taskLog.Error("write task prompt files failed", "error", err)
+		d.reportTerminal(ctx, terminalReportKindFail, task.ID, d.interruptedFailure(
+			ctx, task.ID, taskLog,
+			"write task prompt files: "+err.Error(),
+			"agent_error",
+			workDir,
+			"",
+			"",
+		))
+		return
+	}
+	defer removePromptFiles(taskLog, promptFiles)
 
 	runCtx, cancelRun := context.WithCancel(ctx)
 	defer cancelRun()
@@ -904,7 +919,7 @@ func (d *Daemon) handleTask(ctx context.Context, task protocol.ClaimedTask) {
 		}
 	}
 
-	session, err := d.executeTaskAttempt(runCtx, task, workDir, sessionPath, promptFiles, mcpExtPath, issueToolPath, taskEnv)
+	session, err := d.executeTaskAttempt(runCtx, task, workDir, sessionPath, promptFiles, mcpExtPath, issueToolPath, taskEnv, images)
 	if err != nil && degradePath != "" {
 		taskLog.Warn("issue session resume failed; degrading to a fresh session file",
 			"task_id", task.ID,
@@ -913,7 +928,7 @@ func (d *Daemon) handleTask(ctx context.Context, task protocol.ClaimedTask) {
 			"error", err,
 		)
 		sessionPath = degradePath
-		session, err = d.executeTaskAttempt(runCtx, task, workDir, sessionPath, promptFiles, mcpExtPath, issueToolPath, taskEnv)
+		session, err = d.executeTaskAttempt(runCtx, task, workDir, sessionPath, promptFiles, mcpExtPath, issueToolPath, taskEnv, images)
 	}
 	if err != nil {
 		taskLog.Error("agent execute failed", "error", err)
@@ -1278,7 +1293,9 @@ func shouldInterruptTask(status *protocol.TaskStatusResponse, err error) bool {
 
 // executeTaskAttempt is one backend.Execute call for the task with a fixed
 // session path. Extracted so the session-degrade retry (design 12-03 §4.2)
-// changes only the SessionPath argument between attempts.
+// changes only the SessionPath argument between attempts. images are the
+// multimodal attachments writeContextFiles just materialised and validated;
+// the retry reuses them unchanged (the files did not move).
 func (d *Daemon) executeTaskAttempt(
 	runCtx context.Context,
 	task protocol.ClaimedTask,
@@ -1286,6 +1303,7 @@ func (d *Daemon) executeTaskAttempt(
 	promptFiles []string,
 	mcpExtPath, issueToolPath string,
 	taskEnv []string,
+	images []agent.ImageContent,
 ) (*agent.Session, error) {
 	return d.backend.Execute(runCtx, task.Prompt, agent.ExecOptions{
 		Cwd:                 workDir,
@@ -1293,6 +1311,7 @@ func (d *Daemon) executeTaskAttempt(
 		ThinkingLevel:       task.ThinkingLevel,
 		SessionPath:         sessionPath,
 		Timeout:             d.cfg.AgentTimeout,
+		Images:              images,
 		AppendSystemPrompts: promptFiles,
 		Skills:              task.AgentSkills,
 		Env:                 taskEnv,

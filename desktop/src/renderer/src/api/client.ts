@@ -19,6 +19,7 @@ import type {
   Project,
   RefreshCommandsResponse,
   Task,
+  TaskContextFileInput,
   Workspace,
 } from '../../../shared/protocol'
 import { tokenFromWsUrl } from '../../../shared/urls'
@@ -57,7 +58,9 @@ export function resetApiErrorStatus(): void {
 }
 
 export interface CreateTaskContextFile {
-  /** Relative path under <cwd>/.nontica/context/ */
+  /** Relative path under `<cwd>/.nontica/context/<task_id>/` (project-level
+   *  files land in the parent directory instead; since 12-13-attachments the
+   *  per-task sub-directory is what a task's own files use). */
   path: string
   content_base64: string
 }
@@ -492,10 +495,26 @@ export class HumanApi {
 
   /** One message = one task turn. 409 "conversation is busy" while the
    * previous turn is still queued / running. */
-  async sendMessage(conversationId: string, input: { prompt: string; model?: string; thinking_level?: string }): Promise<Task> {
+  /** POST /api/workspaces/{wid}/conversations/{id}/messages.
+   *  `context_files`(12-13-conversation-attachments): the message's attachments.
+   *  The key is omitted entirely when there are none, so a plain message's body
+   *  stays byte-identical to the pre-attachment shape (AC8) — the server treats
+   *  "absent" and "empty list" the same, but only the former is a no-change
+   *  request. */
+  async sendMessage(
+    conversationId: string,
+    input: { prompt: string; model?: string; thinking_level?: string; context_files?: TaskContextFileInput[] },
+  ): Promise<Task> {
     return this.request<Task>(this.wsPath(`/conversations/${conversationId}/messages`), {
       method: 'POST',
-      body: JSON.stringify({ prompt: input.prompt, model: input.model ?? '', thinking_level: input.thinking_level ?? '' }),
+      body: JSON.stringify({
+        prompt: input.prompt,
+        model: input.model ?? '',
+        thinking_level: input.thinking_level ?? '',
+        ...(input.context_files !== undefined && input.context_files.length > 0
+          ? { context_files: input.context_files }
+          : {}),
+      }),
     })
   }
 

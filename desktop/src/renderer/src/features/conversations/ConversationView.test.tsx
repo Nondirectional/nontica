@@ -9,9 +9,16 @@ import { ApiError } from '../../api/client'
 import { ConversationView } from './ConversationView'
 import { conversationUsageKey, realtimeStore } from '../../store/realtime'
 import { _resetCommandRequestsForTests } from '../composer/command-requests'
-import type { Agent, Conversation, ConversationMessagesResponse, Message, Task } from '../../../../shared/protocol'
+import type { Agent, Conversation, ConversationMessagesResponse, Message, Runtime, Task } from '../../../../shared/protocol'
 
-const { api, toast } = vi.hoisted(() => ({
+const { api, toast, bridge } = vi.hoisted(() => ({
+  bridge: {
+    readFileBase64: vi.fn(),
+    readClipboardImage: vi.fn(),
+    readContextImage: vi.fn(),
+    selectFiles: vi.fn(),
+    pathForDroppedFile: vi.fn(),
+  },
   api: {
     conversationMessages: vi.fn(),
     sendMessage: vi.fn(),
@@ -64,7 +71,7 @@ function msg(seq: number, type: string, content: string, taskId: string): Messag
 const replay: ConversationMessagesResponse = {
   conversation_id: 'c1',
   tasks: [
-    { task_id: 't1', status: 'completed', messages: [msg(1, 'user', '你好', 't1'), msg(2, 'text', '在的', 't1')] },
+    { task_id: 't1', status: 'completed', cwd: '/repo', messages: [msg(1, 'user', '你好', 't1'), msg(2, 'text', '在的', 't1')] },
   ],
   truncated: false,
 }
@@ -73,7 +80,7 @@ const replay: ConversationMessagesResponse = {
 // t1 is older and cut off (truncated, cursor names t1's earliest row).
 const truncatedReplay: ConversationMessagesResponse = {
   conversation_id: 'c1',
-  tasks: [{ task_id: 't2', status: 'completed', messages: [msg(1, 'user', '新问题', 't2'), msg(2, 'text', '新答案', 't2')] }],
+  tasks: [{ task_id: 't2', status: 'completed', cwd: '/repo', messages: [msg(1, 'user', '新问题', 't2'), msg(2, 'text', '新答案', 't2')] }],
   truncated: true,
   next_after: 't1:1',
 }
@@ -81,7 +88,7 @@ const truncatedReplay: ConversationMessagesResponse = {
 // The strictly-older page: the full t1 turn, nothing left above it.
 const olderPage: ConversationMessagesResponse = {
   conversation_id: 'c1',
-  tasks: [{ task_id: 't1', status: 'completed', messages: [msg(1, 'user', '你好', 't1'), msg(2, 'text', '在的', 't1')] }],
+  tasks: [{ task_id: 't1', status: 'completed', cwd: '/repo', messages: [msg(1, 'user', '你好', 't1'), msg(2, 'text', '在的', 't1')] }],
   truncated: false,
 }
 
@@ -130,6 +137,49 @@ function runningTurn(id: string, conversationId: string): Task {
   }
 }
 
+/** An agent bound to runtime r1 and a `provider/id` model selector — the two
+ * fields modelSupportsImage reads to decide whether pasted images go to the
+ * model as vision or land as plain files. */
+function agent(id: string, model: string): Agent {
+  return {
+    id,
+    workspace_id: WID,
+    name: id,
+    provider: model.split('/')[0] ?? '',
+    model,
+    runtime_id: 'r1',
+    max_concurrent_tasks: 1,
+    skills: [],
+    mcp: [],
+    mcp_enabled: false,
+    mcp_inherit_pi: false,
+    extensions_inherit_pi: false,
+    created_at: '2026-11-30T01:00:00Z',
+    updated_at: '2026-11-30T01:00:00Z',
+  }
+}
+
+function runtime(id: string, models: Array<{ model: string; provider: string; input: string[] }>): Runtime {
+  return {
+    id,
+    daemon_id: 'd1',
+    provider: 'pi',
+    status: 'online',
+    max_concurrent_tasks: 1,
+    created_at: '2026-11-30T01:00:00Z',
+    models: models.map((m) => ({
+      id: m.model,
+      name: m.model,
+      provider: m.provider,
+      api: 'openai-completions',
+      reasoning: false,
+      context_window: 128000,
+      max_tokens: 4096,
+      input: m.input,
+    })),
+  }
+}
+
 describe('ConversationView', () => {
   beforeEach(() => {
     // jsdom has no Element.scrollTo (the stick-to-bottom hook calls it).
@@ -138,6 +188,12 @@ describe('ConversationView', () => {
     realtimeStore.setCurrentWorkspace(WID)
     _resetCommandRequestsForTests()
     vi.clearAllMocks()
+    // 附件走 preload bridge（renderer 是 sandbox）；默认「什么都读不到」。
+    window.nontica = bridge as unknown as typeof window.nontica
+    bridge.pathForDroppedFile.mockReturnValue('')
+    bridge.selectFiles.mockResolvedValue([])
+    bridge.readClipboardImage.mockResolvedValue(null)
+    bridge.readContextImage.mockResolvedValue(null)
     api.conversationMessages.mockResolvedValue(replay)
   })
   afterEach(() => cleanup())
@@ -167,6 +223,7 @@ describe('ConversationView', () => {
         {
           task_id: 't1',
           status: 'completed',
+          cwd: '/repo',
           messages: [
             msg(1, 'user', '你好', 't1'),
             msg(2, 'thinking', '想一想', 't1'),
@@ -198,16 +255,17 @@ describe('ConversationView', () => {
     api.conversationMessages.mockResolvedValue({
       conversation_id: 'c1',
       tasks: [
-        { task_id: 't1', status: 'completed', messages: [msg(1, 'user', '你好', 't1'), msg(2, 'text', '在的', 't1')] },
+        { task_id: 't1', status: 'completed', cwd: '/repo', messages: [msg(1, 'user', '你好', 't1'), msg(2, 'text', '在的', 't1')] },
         {
           task_id: 't2',
           status: 'failed',
+          cwd: '/repo',
           messages: [],
           prompt: '在当前目录创建 hello.txt',
           failure_reason: 'agent_error',
           error: 'project root_path does not exist on this runtime: /tmp/nontica-e2e-cwd',
         },
-        { task_id: 't3', status: 'completed', messages: [] },
+        { task_id: 't3', status: 'completed', cwd: '/repo', messages: [] },
       ],
       truncated: false,
     } satisfies ConversationMessagesResponse)
@@ -236,6 +294,22 @@ describe('ConversationView', () => {
     expect(api.sendMessage).not.toHaveBeenCalled()
     fireEvent.click(screen.getByRole('button', { name: '停止' }))
     await waitFor(() => expect(api.cancelTask).toHaveBeenCalledWith('t2'))
+  })
+
+  it('shows the live turn\'s attachments from the store row (before the replay refetches)', async () => {
+    // The running turn is not in the replay DTO, so its chips must come from
+    // the store's Task (what sendMessage returned / ui:task keeps current).
+    // Without the store path the chips only appeared once the turn ended.
+    render(<ConversationView conversation={conversation('c1')} />)
+    await screen.findByText('你好')
+    realtimeStore.upsertTask({
+      ...runningTurn('t4', 'c1'),
+      context_files: [{ path: 'notes.txt', size: 3 }],
+    })
+    realtimeStore.appendMessages('c1', [])
+    realtimeStore.appendMessages('t4', [msg(1, 'user', '再来', 't4')])
+    expect(await screen.findByText('再来')).toBeTruthy()
+    expect(screen.getByTestId('user-attachment').getAttribute('data-path')).toBe('notes.txt')
   })
 
   it('shows the queued turn as soon as it exists, before any message row arrives', async () => {
@@ -460,7 +534,7 @@ describe('ConversationView', () => {
       expect(realtimeStore.getFollowupPending('t2')).toBeNull()
       // The turn finishes: not active any more, status completed → the view
       // refetches the replay (as before), which now carries the stored turn.
-      const finishedTurn = { task_id: 't2', status: 'completed', messages: [msg(1, 'user', '下一题', 't2'), msg(2, 'text', '答完了', 't2')] }
+      const finishedTurn = { task_id: 't2', status: 'completed', cwd: '/repo', messages: [msg(1, 'user', '下一题', 't2'), msg(2, 'text', '答完了', 't2')] }
       api.conversationMessages.mockResolvedValue({ ...replay, tasks: [...replay.tasks, finishedTurn] })
       realtimeStore.upsertTask({ ...runningTurn('t2', 'c1'), status: 'completed' })
       expect(await screen.findByText('正在生成后续提问建议…')).toBeTruthy()
@@ -492,7 +566,7 @@ describe('ConversationView', () => {
         ...replay,
         tasks: [
           { ...replay.tasks[0], followup_suggestions: suggestions },
-          { task_id: 't9', status: 'failed', messages: [msg(1, 'user', '坏问题', 't9')], followup_suggestions: suggestions },
+          { task_id: 't9', status: 'failed', cwd: '/repo', messages: [msg(1, 'user', '坏问题', 't9')], followup_suggestions: suggestions },
         ],
       })
       render(<TooltipProvider><ConversationView conversation={conversation('c1')} /></TooltipProvider>)
@@ -634,5 +708,233 @@ describe('ConversationView 斜杠命令菜单（12-13）', () => {
     // 片段一变（继续打字）就重新弹。
     typeInto(textbox, '/revi')
     expect(await screen.findByRole('listbox', { name: '命令' })).toBeInTheDocument()
+  })
+  // ---- 附件（12-13-conversation-attachments）--------------------------------
+  // 这三条是规范要求的「真入口 wiring」用例：组件级测试覆盖不到 ChatComposer 的
+  // onPaste / onDrop / attachments 插槽接线，也覆盖不到 sendMessage 的 payload。
+
+  /** 一个带文件的 paste 事件（jsdom 没有真实 ClipboardEvent，手工挂 clipboardData）。 */
+  function pasteFiles(target: HTMLElement, files: File[]): Event {
+    const event = new Event('paste', { bubbles: true, cancelable: true })
+    Object.assign(event, { clipboardData: { files } })
+    target.dispatchEvent(event)
+    return event
+  }
+
+  it('pastes a file into the composer and sends it as an image attachment', async () => {
+    const sendMock = api.sendMessage.mockResolvedValue({})
+    // 有磁盘路径的粘贴（从文件管理器复制的图片）走 readFileBase64。
+    bridge.pathForDroppedFile.mockReturnValue('/repo/shot.png')
+    bridge.readFileBase64.mockResolvedValue({ path: '/repo/shot.png', size: 4, contentBase64: 'YWJj' })
+    render(<ConversationView conversation={conversation('c1')} />)
+    await screen.findByText('你好')
+
+    const textbox = screen.getByPlaceholderText('给 Agent 发消息')
+    const event = pasteFiles(textbox, [new File(['x'], 'shot.png', { type: 'image/png' })])
+    // 有文件 → 接管粘贴（否则文字会被粘进输入框）。
+    expect(event.defaultPrevented).toBe(true)
+    expect(bridge.pathForDroppedFile).toHaveBeenCalled()
+    await waitFor(() => expect(bridge.readFileBase64).toHaveBeenCalledWith('/repo/shot.png', 5 << 20))
+
+    const chip = await screen.findByTestId('composer-attachment')
+    expect(chip.getAttribute('data-kind')).toBe('image')
+    expect(chip.getAttribute('data-path')).toBe('shot.png')
+
+    fireEvent.change(textbox, { target: { value: '这张图说明什么' } })
+    fireEvent.keyDown(textbox, { key: 'Enter' })
+    await waitFor(() =>
+      expect(sendMock).toHaveBeenCalledWith('c1', {
+        prompt: '这张图说明什么',
+        context_files: [{ path: 'shot.png', content_base64: 'YWJj', kind: 'image' }],
+      }),
+    )
+    // 发送成功 → 附件清空。
+    await waitFor(() => expect(screen.queryByTestId('composer-attachment')).toBeNull())
+  })
+
+  it('degrades pasted images to plain files when the bound model cannot see images', async () => {
+    // The supportsImage decision is made in ConversationView (agent.model →
+    // runtime.models[…].input). This wiring case is what turns red if someone
+    // hardcodes `true` there — the hook-level test alone cannot.
+    const sendMock = api.sendMessage.mockResolvedValue({})
+    realtimeStore.upsertAgent(agent('a1', 'openai/gpt-4o'))
+    realtimeStore.upsertRuntime(runtime('r1', [{ model: 'gpt-4o', provider: 'openai', input: ['text'] }]))
+    // This describe has no store reset of its own (it rides on the previous
+    // describe's last state), so the model rows are removed here rather than
+    // leaking a "no vision" verdict into the paste cases below.
+    const restoreModel = () => {
+      realtimeStore.removeAgent('a1')
+      realtimeStore.upsertRuntime(runtime('r1', []))
+    }
+    bridge.pathForDroppedFile.mockReturnValue('/repo/shot.png')
+    bridge.readFileBase64.mockResolvedValue({ path: '/repo/shot.png', size: 3, contentBase64: 'YWJj' })
+    try {
+      render(<ConversationView conversation={conversation('c1')} />)
+      await screen.findByText('你好')
+
+      const textbox = screen.getByPlaceholderText('给 Agent 发消息')
+      pasteFiles(textbox, [new File(['x'], 'shot.png', { type: 'image/png' })])
+      const chip = await screen.findByTestId('composer-attachment')
+      expect(chip.getAttribute('data-kind')).toBe('file')
+      await waitFor(() => expect(toast.warning).toHaveBeenCalledWith('当前模型不支持图片，图片将作为文件附带'))
+
+      fireEvent.change(textbox, { target: { value: '看看' } })
+      fireEvent.keyDown(textbox, { key: 'Enter' })
+      await waitFor(() =>
+        expect(sendMock).toHaveBeenCalledWith('c1', {
+          prompt: '看看',
+          // No `kind` — it goes as a plain context file, so the prompt frame
+          // carries no images for a text-only model.
+          context_files: [{ path: 'shot.png', content_base64: 'YWJj' }],
+        }),
+      )
+    } finally {
+      restoreModel()
+    }
+  })
+
+  it('keeps the attachments when the send fails so the user can resend', async () => {
+    // Failed sends must not drop what the user picked — the only place the
+    // list is cleared is the success path.
+    api.sendMessage.mockRejectedValue(new ApiError('boom', 500))
+    bridge.pathForDroppedFile.mockReturnValue('/repo/shot.png')
+    bridge.readFileBase64.mockResolvedValue({ path: '/repo/shot.png', size: 3, contentBase64: 'YWJj' })
+    render(<ConversationView conversation={conversation('c1')} />)
+    await screen.findByText('你好')
+    const textbox = screen.getByPlaceholderText('给 Agent 发消息')
+    pasteFiles(textbox, [new File(['x'], 'shot.png', { type: 'image/png' })])
+    expect(await screen.findByTestId('composer-attachment')).toBeTruthy()
+
+    fireEvent.change(textbox, { target: { value: '再试' } })
+    fireEvent.keyDown(textbox, { key: 'Enter' })
+    await waitFor(() => expect(api.sendMessage).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(toast.error).toHaveBeenCalled())
+    expect(screen.getByTestId('composer-attachment').getAttribute('data-path')).toBe('shot.png')
+  })
+
+  it('falls back to the main-process clipboard read when the pasted file has no path', async () => {
+    // 截图（⌘⇧4 之类）粘出来的是没有磁盘路径的 File —— 只有 main 能读剪贴板位图。
+    bridge.pathForDroppedFile.mockReturnValue('')
+    bridge.readClipboardImage.mockResolvedValue({ contentBase64: 'YWJj', mime: 'image/png' })
+    render(<ConversationView conversation={conversation('c1')} />)
+    await screen.findByText('你好')
+
+    const event = pasteFiles(screen.getByPlaceholderText('给 Agent 发消息'), [
+      new File(['x'], 'image.png', { type: 'image/png' }),
+    ])
+    expect(event.defaultPrevented).toBe(true)
+    await waitFor(() => expect(bridge.readClipboardImage).toHaveBeenCalled())
+    const chip = await screen.findByTestId('composer-attachment')
+    expect(chip.getAttribute('data-kind')).toBe('image')
+    expect(chip.getAttribute('data-path')).toMatch(/^clipboard-\d{8}-\d{6}\.png$/)
+    // 没有走文件读取。
+    expect(bridge.readFileBase64).not.toHaveBeenCalled()
+  })
+
+  it('leaves a text-only paste to the composer (no preventDefault, no attachment)', async () => {
+    render(<ConversationView conversation={conversation('c1')} />)
+    await screen.findByText('你好')
+    const event = pasteFiles(screen.getByPlaceholderText('给 Agent 发消息'), [])
+    expect(event.defaultPrevented).toBe(false)
+    expect(bridge.readFileBase64).not.toHaveBeenCalled()
+    expect(bridge.readClipboardImage).not.toHaveBeenCalled()
+  })
+
+  it('drops a dragged file onto the textarea into the composer', async () => {
+    bridge.pathForDroppedFile.mockReturnValue('/repo/notes.md')
+    bridge.readFileBase64.mockResolvedValue({ path: '/repo/notes.md', size: 3, contentBase64: 'YWJj' })
+    render(<ConversationView conversation={conversation('c1')} />)
+    await screen.findByText('你好')
+    const textbox = screen.getByPlaceholderText('给 Agent 发消息')
+    const event = new Event('drop', { bubbles: true, cancelable: true })
+    Object.assign(event, { dataTransfer: { files: [new File(['x'], 'notes.md', { type: 'text/markdown' })] } })
+    textbox.dispatchEvent(event)
+    // 总是 preventDefault：否则 Electron 会导航到被拖入的文件。
+    expect(event.defaultPrevented).toBe(true)
+    await waitFor(() => expect(bridge.readFileBase64).toHaveBeenCalledWith('/repo/notes.md'))
+    const chip = await screen.findByTestId('composer-attachment')
+    expect(chip.getAttribute('data-kind')).toBe('file')
+  })
+
+  it('adds images through the 📎 menu with the image file filter', async () => {
+    // 菜单 → 文件选择框 → addPaths 的接线：filters 传错（或干脆不传）会让
+    // 「选择图片」变成「选择任意文件」，而图片通道是 5 MiB——这类接线只有真
+    // 渲染 ChatComposer 才能锁住。
+    realtimeStore.upsertProject({
+      id: 'p1',
+      workspace_id: WID,
+      name: 'repo',
+      root_path: '/repo',
+      instruction: '',
+      created_at: '2026-11-30T01:00:00Z',
+      updated_at: '2026-11-30T01:00:00Z',
+    })
+    bridge.selectFiles.mockResolvedValue(['/repo/shot.png'])
+    bridge.readFileBase64.mockResolvedValue({ path: '/repo/shot.png', size: 4, contentBase64: 'YWJj' })
+    render(<ConversationView conversation={conversation('c1')} />)
+    await screen.findByText('你好')
+
+    fireEvent.click(screen.getByTestId('composer-attach'))
+    fireEvent.click(await screen.findByRole('menuitemradio', { name: '选择图片…' }))
+    await waitFor(() => expect(bridge.selectFiles).toHaveBeenCalledWith('/repo', [{ name: '图片', extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif'] }]))
+    const chip = await screen.findByTestId('composer-attachment')
+    expect(chip.getAttribute('data-kind')).toBe('image')
+    expect(chip.getAttribute('data-path')).toBe('shot.png')
+  })
+
+  it('shows attachments on a synthesized turn too (failed before its first row)', async () => {
+    // AC3 的后半条：早退失败的 turn 没有 message 行，气泡是从 task.prompt 合成的，
+    // 附件照样要显示——合成轮走的是另一条渲染分支（promptOnlySegment）。
+    api.conversationMessages.mockResolvedValue({
+      conversation_id: 'c1',
+      tasks: [
+        {
+          task_id: 't9',
+          status: 'failed',
+          cwd: '/repo',
+          messages: [],
+          prompt: '看这张图',
+          error: 'boom',
+          context_files: [{ path: 'notes.txt', size: 3 }],
+        },
+      ],
+      truncated: false,
+    } satisfies ConversationMessagesResponse)
+    render(<ConversationView conversation={conversation('c1')} />)
+    expect(await screen.findByText('看这张图')).toBeTruthy()
+    expect(screen.getByTestId('user-attachment').getAttribute('data-path')).toBe('notes.txt')
+  })
+
+  it('shows a replayed turn\'s attachments under the user bubble', async () => {
+    api.conversationMessages.mockResolvedValue({
+      conversation_id: 'c1',
+      tasks: [
+        {
+          task_id: 't1',
+          status: 'completed',
+          cwd: '/repo',
+          messages: [msg(1, 'user', '看图', 't1'), msg(2, 'text', '看完了', 't1')],
+          context_files: [
+            { path: 'shot.png', size: 4, kind: 'image' },
+            { path: 'notes.md', size: 1536 },
+          ],
+        },
+      ],
+      truncated: false,
+    } satisfies ConversationMessagesResponse)
+    render(<ConversationView conversation={conversation('c1')} />)
+    expect(await screen.findByText('看完了')).toBeTruthy()
+    // 文件 chip 直接渲染；图片要先经 IPC 读本机文件（一次微任务），所以等到
+    // 两个 chip 都在再断言 —— 只等文本会出现「图片还在 pending」的竞态。
+    await waitFor(() => expect(screen.getAllByTestId('user-attachment')).toHaveLength(2))
+    const chips = screen.getAllByTestId('user-attachment')
+    expect(chips.map((c) => c.getAttribute('data-path'))).toEqual(['shot.png', 'notes.md'])
+    expect(chips[1].getAttribute('data-kind')).toBe('file')
+    expect(chips[1].textContent).toContain('notes.md')
+    expect(chips[1].textContent).toContain('1.5 KiB')
+    expect(bridge.readContextImage).toHaveBeenCalledWith({ cwd: '/repo', taskId: 't1', path: 'shot.png' })
+    // 读不到内容（本机没有这个文件）→ 图片退化成文件 chip，而不是一个破图。
+    await waitFor(() => expect(chips[0].getAttribute('data-kind')).toBe('file'))
+    expect(chips[0].getAttribute('data-fallback')).toBe('true')
   })
 })

@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"net/http"
@@ -1543,4 +1544,89 @@ func TestConversationTitleConvergesAfterFirstTurnFails(t *testing.T) {
 	if row.Title != "首轮" {
 		t.Fatalf("convergence must keep the fallback title, got %q", row.Title)
 	}
+}
+
+// TestSendMessageCarriesContextFiles pins the conversation send route's
+// attachment support (12-13-conversation-attachments R1): the turn stores the
+// files with their kind, the response stays the metadata-only view, and the
+// daemon claim carries the content so the run can materialise it. A bad
+// attachment is rejected before the conversation row is locked, so the next
+// send is not a phantom 409.
+func TestSendMessageCarriesContextFiles(t *testing.T) {
+	pool := newTestPool(t)
+	_, q, router := newUIHandler(t, pool, &fakeNotifier{})
+	env := seedEnv(t, q, 4, 4)
+	conv := newConversation(t, router, env, "")
+
+	img := base64.StdEncoding.EncodeToString(pngBytes(64))
+	body := fmt.Sprintf(`{"prompt":"看看这张图","context_files":[`+
+		`{"path":"shot.png","content_base64":%q,"kind":"image"},`+
+		`{"path":"notes.md","content_base64":"aGVsbG8="}]}`, img)
+	rec := postJSON(t, router, wsPrefix(env)+"/conversations/"+conv.ID+"/messages", body)
+	requireStatus(t, rec, http.StatusCreated)
+	if raw := rec.Body.String(); strings.Contains(raw, "content_base64") {
+		t.Fatalf("send response leaks content_base64: %s", raw)
+	}
+	task := decodeBody[taskResponse](t, rec)
+	if len(task.ContextFiles) != 2 {
+		t.Fatalf("context_files = %+v", task.ContextFiles)
+	}
+	if got := task.ContextFiles[0]; got.Path != "shot.png" || got.Kind != "image" || got.Size != 64 {
+		t.Fatalf("image view = %+v, want {shot.png 64 image}", got)
+	}
+	if got := task.ContextFiles[1]; got.Path != "notes.md" || got.Kind != "" {
+		t.Fatalf("file view = %+v, want {notes.md 5 }", got)
+	}
+	// The prompt itself is untouched: attachments never leak into task.prompt.
+	if task.Prompt != "看看这张图" {
+		t.Fatalf("prompt = %q", task.Prompt)
+	}
+
+	// The claim hands the daemon path + content + kind.
+	claimed := claimOne(t, router, seededDaemonID(context.Background(), t, q, env.RuntimeID), env.RuntimeID)
+	if len(claimed.Tasks) != 1 || len(claimed.Tasks[0].ContextFiles) != 2 {
+		t.Fatalf("claimed = %+v", claimed.Tasks)
+	}
+	if got := claimed.Tasks[0].ContextFiles[0]; got.Kind != "image" || got.ContentBase64 != img {
+		t.Fatalf("claimed image = %+v", got)
+	}
+
+	finishTurn(t, q, router, env, task.ID)
+
+	// The replay DTO carries the same content-free view plus cwd (since
+	// 12-13-conversation-attachments D9/D10): conversation tasks are not in the
+	// WS snapshot, so this is where a historical turn's bubble gets its
+	// attachments and the directory to read thumbnails from.
+	rec = getJSON(t, router, wsPrefix(env)+"/conversations/"+conv.ID+"/messages")
+	requireStatus(t, rec, http.StatusOK)
+	if raw := rec.Body.String(); strings.Contains(raw, "content_base64") {
+		t.Fatalf("replay leaks content_base64: %s", raw)
+	}
+	replay := decodeBody[conversationMessagesResponse](t, rec)
+	if len(replay.Tasks) != 1 {
+		t.Fatalf("replay tasks = %d, want 1", len(replay.Tasks))
+	}
+	turn := replay.Tasks[0]
+	if turn.Cwd == "" {
+		t.Fatalf("replay turn cwd is empty")
+	}
+	if len(turn.ContextFiles) != 2 || turn.ContextFiles[0].Path != "shot.png" || turn.ContextFiles[0].Kind != "image" || turn.ContextFiles[0].Size != 64 {
+		t.Fatalf("replay context_files = %+v", turn.ContextFiles)
+	}
+
+	// A rejected attachment must not leave the conversation busy.
+	rec = postJSON(t, router, wsPrefix(env)+"/conversations/"+conv.ID+"/messages",
+		`{"prompt":"x","context_files":[{"path":"a.txt","content_base64":"YQ==","kind":"gif"}]}`)
+	requireStatus(t, rec, http.StatusBadRequest)
+	if got := rec.Body.String(); !strings.Contains(got, "kind") {
+		t.Fatalf("invalid kind body = %s", got)
+	}
+	// An over-cap image is rejected too (the body limit is no longer 1 MiB).
+	tooBig := base64.StdEncoding.EncodeToString(pngBytes(maxContextImageBytes + 1))
+	rec = postJSON(t, router, wsPrefix(env)+"/conversations/"+conv.ID+"/messages",
+		fmt.Sprintf(`{"prompt":"x","context_files":[{"path":"big.png","content_base64":%q,"kind":"image"}]}`, tooBig))
+	requireStatus(t, rec, http.StatusBadRequest)
+
+	rec = postJSON(t, router, wsPrefix(env)+"/conversations/"+conv.ID+"/messages", `{"prompt":"plain"}`)
+	requireStatus(t, rec, http.StatusCreated)
 }

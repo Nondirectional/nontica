@@ -146,10 +146,25 @@ export interface Runtime {
   models?: RuntimeModel[]
 }
 
-/** A task-level context file as echoed by the API: path under <cwd>/.nontica/context/ and decoded size. */
+/** A task-level context file as echoed by the API: path under
+ * `<cwd>/.nontica/context/<task_id>/` and decoded size. Content never leaves
+ * the server (desktop reads thumbnails back through its own IPC). */
 export interface TaskContextFileView {
   path: string
   size: number
+  /** `image` for a multimodal attachment (sent to the model as vision); absent
+   * for a plain file. Mirrors Go `taskContextFileView.Kind` (omitempty). */
+  kind?: 'image' | 'file'
+}
+
+/** One attachment as sent to the server: `{path, content_base64, kind?}`
+ * (mirrors Go `protocol.TaskContextFile`). `kind: 'image'` makes the daemon
+ * forward the bytes to pi as a multimodal image in addition to writing the
+ * file. Limits live on the server (5 MiB / image, 8 images, 1 MiB / file). */
+export interface TaskContextFileInput {
+  path: string
+  content_base64: string
+  kind?: 'image'
 }
 
 export interface Task {
@@ -164,7 +179,7 @@ export interface Task {
   status: string
   priority: number
   prompt: string
-  cwd: string
+  cwd?: string
   model?: string | null
   thinking_level?: string | null
   session_id?: string | null
@@ -272,7 +287,7 @@ export interface Issue {
    *  / PATCH bodies → treated as false by consumers). */
   auto_run?: boolean
   default_agent_id?: string | null
-  cwd: string
+  cwd?: string
   context_files?: TaskContextFileView[]
   created_at: string
   updated_at: string
@@ -347,7 +362,7 @@ export type CommandsResponse = {
   fetched_at: string
   runtime_id: string
   pi_version?: string
-  cwd: string
+  cwd?: string
 } | null
 
 /** POST /api/workspaces/{wid}/commands/refresh 的响应（202，不等探测结果）：
@@ -421,7 +436,7 @@ export interface UICommandsPayload {
   agent_id: string
   project_id?: string
   runtime_id: string
-  cwd: string
+  cwd?: string
   commands: CommandInfo[]
   pi_version?: string
   fetched_at: string
@@ -504,6 +519,17 @@ export interface ConversationTurnMessages {
   prompt?: string
   failure_reason?: string
   error?: string
+  /** This turn's attachments as the content-free view (since
+   * 12-13-conversation-attachments): conversation tasks are not in the WS
+   * snapshot, so the replay is where a historical turn's user bubble learns
+   * its thumbnails / file chips. Absent when the turn had none. */
+  context_files?: TaskContextFileView[]
+  /** The turn's working directory; the desktop reads historical image
+   * thumbnails from `<cwd>/.nontica/context/<task_id>/<path>`. Optional on the
+   * TS side although a current server always sends it: an older server's
+   * replay has no such field, and consumers treat a missing cwd as "no
+   * thumbnails" (the image degrades to a file chip) rather than as an error. */
+  cwd?: string
   /** Stored suggestions of this turn; omitted when it has none (never
    * generated OR generated-empty) — a missing field means nothing to show. */
   followup_suggestions?: FollowupSuggestion[]

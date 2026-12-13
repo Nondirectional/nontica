@@ -3,8 +3,17 @@
 // ipcRenderer or Node.
 
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
+import type { FileFilter } from 'electron'
 
-import type { SupervisorStatus, PublicDesktopConfig, DesktopConfigPatch, LogLine, ReadFileResult, ResolvedTheme } from '../shared/types'
+import type {
+  SupervisorStatus,
+  PublicDesktopConfig,
+  DesktopConfigPatch,
+  LogLine,
+  ReadFileResult,
+  ImageContentResult,
+  ResolvedTheme,
+} from '../shared/types'
 
 export interface NonticaBridge {
   getStatus(): Promise<SupervisorStatus>
@@ -12,8 +21,20 @@ export interface NonticaBridge {
   restart(): Promise<void>
   quit(): void
   selectDirectory(defaultPath?: string): Promise<string | null>
-  selectFiles(defaultPath?: string): Promise<string[]>
-  readFileBase64(path: string): Promise<ReadFileResult>
+  /** Multi-file picker. `filters` (12-13-conversation-attachments) narrows it
+   *  to image extensions for the composer's「选择图片」; omit for any file. */
+  selectFiles(defaultPath?: string, filters?: FileFilter[]): Promise<string[]>
+  /** Read one file as base64. `maxBytes` defaults to 1 MiB; the composer
+   *  passes MAX_IMAGE_BYTES (5 MiB) for image attachments. */
+  readFileBase64(path: string, maxBytes?: number): Promise<ReadFileResult>
+  /** The clipboard's bitmap as base64 PNG (12-13-conversation-attachments);
+   *  null when the clipboard holds no image. The renderer is sandboxed and
+   *  cannot reach `clipboard`, so this is the only way to paste a screenshot. */
+  readClipboardImage(): Promise<ImageContentResult | null>
+  /** Read one historical attachment image: `<cwd>/.nontica/context/<taskId>/<path>`.
+   *  null when the file is gone (the bubble degrades to a file chip); a path
+   *  that escapes the task directory is rejected by main. */
+  readContextImage(args: { cwd: string; taskId: string; path: string }): Promise<ImageContentResult | null>
   /** Absolute path of a File object received in a drag-and-drop handler.
    *  Electron ≥ 32 removed File.path; webUtils.getPathForFile is the only
    *  way, and it is only reachable from the preload context. */
@@ -43,8 +64,12 @@ const bridge: NonticaBridge = {
     void ipcRenderer.invoke('nontica:quit')
   },
   selectDirectory: (defaultPath?: string) => ipcRenderer.invoke('nontica:selectDirectory', defaultPath),
-  selectFiles: (defaultPath?: string) => ipcRenderer.invoke('nontica:selectFiles', defaultPath),
-  readFileBase64: (path: string) => ipcRenderer.invoke('nontica:readFileBase64', path),
+  selectFiles: (defaultPath?: string, filters?: FileFilter[]) =>
+    ipcRenderer.invoke('nontica:selectFiles', defaultPath, filters),
+  readFileBase64: (path: string, maxBytes?: number) => ipcRenderer.invoke('nontica:readFileBase64', path, maxBytes),
+  readClipboardImage: () => ipcRenderer.invoke('nontica:readClipboardImage'),
+  readContextImage: (args: { cwd: string; taskId: string; path: string }) =>
+    ipcRenderer.invoke('nontica:readContextImage', args),
   pathForDroppedFile: (file: File) => {
     try {
       return webUtils.getPathForFile(file)

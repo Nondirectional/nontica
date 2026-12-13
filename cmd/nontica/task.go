@@ -174,7 +174,7 @@ func newTaskCreateCmd() *cobra.Command {
 	cmd.Flags().StringVar(&model, "model", "", "model override")
 	cmd.Flags().StringVar(&thinking, "thinking", "", "thinking level override")
 	cmd.Flags().Int32Var(&priority, "priority", 0, "task priority")
-	cmd.Flags().StringArrayVar(&contextPaths, "context", nil, "context file attached to the task, relative to the project's root_path (repeatable; written to <root_path>/.nontica/context/ before the agent starts)")
+	cmd.Flags().StringArrayVar(&contextPaths, "context", nil, "context file attached to the task, relative to the project's root_path (repeatable; written to <root_path>/.nontica/context/<task-id>/ before the agent starts)")
 	return cmd
 }
 
@@ -192,9 +192,13 @@ func humanBytes(n int) string {
 
 // readContextFiles loads each --context path (resolved against cwd) and
 // returns the wire shape for context_files. Paths are sent relative to cwd so
-// the daemon can place them under <cwd>/.nontica/context/ with the same
-// layout; a path outside cwd is sent with its base name only. Failures are
+// the daemon can place them under <cwd>/.nontica/context/<task-id>/ with the
+// same layout; a path outside cwd is sent with its base name only. Failures are
 // reported before any request is made so a bad path never creates a task.
+//
+// The CLI sends no `kind`: every --context file is a plain file the agent
+// reads. Images that reach the model as multimodal input are a conversation
+// (desktop) feature for now.
 func readContextFiles(cwd string, paths []string) ([]map[string]string, error) {
 	files := make([]map[string]string, 0, len(paths))
 	for _, p := range paths {

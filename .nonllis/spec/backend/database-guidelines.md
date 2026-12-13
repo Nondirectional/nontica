@@ -18,6 +18,15 @@ Generated code lives in `pkg/db/generated/` and is **committed**. Run `make sqlc
 
 ---
 
+### `task.context_files` 的 `kind`（since 12-13-conversation-attachments）
+
+- JSONB 里的每个条目是 `{path, content_base64, kind?}`；`kind` 为 `"image"` 表示该条目同时作为多模态图片送给模型，空或 `"file"` 是普通文件。
+- **不需要迁移**：老行的 JSON 没有这个键，Go 反序列化零值是 `""`，语义等于普通文件。读路径（`decodeContextFiles` / `contextFileViews`）对 `""` 与 `"file"` 一视同仁；写路径存原值（`omitempty`，所以客户端发 `""` 时键不会落库）。
+- handler 只接受 `""` / `"file"` / `"image"`，其他值 400 —— 这张列不接受任意字符串。
+- `CreateRetryTask` 用 `INSERT … SELECT parent.context_files` 复制整列，`kind` 随之复制，无需额外处理。
+- 新字段进这一列时记住：它是**回显给客户端的视图来源**（`taskContextFileView` 只出 `{path, size, kind}`，内容永不出服务端），所以任何新增字段都要同步 `contextFileViews` 与 `desktop/src/shared/protocol.ts` 的 `TaskContextFileView`。
+
+---
 ## Migrations
 
 - File naming: `NNN_short_name.up.sql` + matching `.down.sql`. Applied so far: `001_init`, `002_agent_capabilities` (adds `agent.instruction / skills / mcp / mcp_enabled`), `008_workspace_project` (workspace / project two-level entities; see the FK note below), `011_agent_extensions_inherit_pi` (adds `agent.extensions_inherit_pi`; `012_followup_suggestions` (adds `agent.followup_suggestions BOOLEAN NOT NULL DEFAULT false`, and `task.followup_suggestions JSONB` + `task.followup_suggestions_at TIMESTAMPTZ`; NULL vs `[]` on the JSONB column is the distinction "never generated" vs "generated, nothing suggested"), `013_task_archive` (adds `task.archived_at TIMESTAMPTZ` + index `task_archived_idx ON task (workspace_id, archived_at DESC)`; see §Archive layer below), `014_idle_auto_run` (adds `issue.auto_run BOOLEAN NOT NULL DEFAULT false` + `workspace.auto_run_config JSONB NOT NULL DEFAULT '{}'`, and rebuilds `task_source_check` to allow `'auto'` next to api/cli; the down migration **refuses** while any `task.source='auto'` row exists — terminal rows included, the CHECK validates the whole table — with `cannot roll back 014: auto-run tasks exist; delete them first`; see the idle auto-run block in §Issue layer below), `016_issue_cancelled` (since 12-04-row-hover-archive-cancel-button; rebuilds `issue_status_check` — the anonymous column CHECK from `004_issue`, which PG names `{table}_{column}_check`, same rebuild-with-default-name precedent as 014's `task_source_check` — to allow `'cancelled'` next to the four lifecycle values; the down migration first `UPDATE issue SET status='open' WHERE status='cancelled'` then restores the 4-value CHECK, so it never refuses and stays reversible; no queries touched, so no sqlc regen), `019_workspace_tool_model` (adds `workspace.tool_model TEXT` — one `provider/id` utility-model selector per workspace, NULL = unconfigured; behaviour-preserving upgrade, no row rewritten) and `020_conversation_title_state` (adds `conversation.title_state TEXT NOT NULL DEFAULT 'user'` + `conversation_title_state_check`; see §Conversation title provenance below).

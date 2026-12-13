@@ -40,6 +40,47 @@ describe('HumanApi', () => {
     expect(body).not.toHaveProperty('cwd')
   })
 
+  // 12-13-conversation-attachments AC8: 不带附件的消息，请求体与改动前逐字节一致
+  // （老服务器不认识 context_files，也不该因为多一个空数组键而行为不同）。
+  it('omits context_files entirely when a conversation message has no attachments', async () => {
+    const fetchMock = okFetch({ id: 'task-1' })
+    vi.stubGlobal('fetch', fetchMock)
+    const api = new HumanApi(() => 'http://127.0.0.1:8080', async () => null, WID)
+    await api.sendMessage('c1', { prompt: 'hi' })
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit]
+    expect(url).toBe(`http://127.0.0.1:8080/api/workspaces/${WID}/conversations/c1/messages`)
+    expect(init.method).toBe('POST')
+    expect(String(init.body)).toBe(JSON.stringify({ prompt: 'hi', model: '', thinking_level: '' }))
+    // 空列表同样不传键（「有值才进 body」）。
+    await api.sendMessage('c1', { prompt: 'hi', context_files: [] })
+    expect(JSON.parse(String((fetchMock.mock.calls[1] as [string, RequestInit])[1].body))).not.toHaveProperty(
+      'context_files',
+    )
+  })
+
+  it('sends context_files (with the image kind) when a message carries attachments', async () => {
+    const fetchMock = okFetch({ id: 'task-1' })
+    vi.stubGlobal('fetch', fetchMock)
+    const api = new HumanApi(() => 'http://127.0.0.1:8080', async () => null, WID)
+    await api.sendMessage('c1', {
+      prompt: '看图',
+      context_files: [
+        { path: 'shot.png', content_base64: 'YWJj', kind: 'image' },
+        { path: 'notes.md', content_base64: 'ZGVm' },
+      ],
+    })
+    const body = JSON.parse(String((fetchMock.mock.calls[0] as [string, RequestInit])[1].body)) as Record<string, unknown>
+    expect(body).toMatchObject({
+      prompt: '看图',
+      model: '',
+      thinking_level: '',
+      context_files: [
+        { path: 'shot.png', content_base64: 'YWJj', kind: 'image' },
+        { path: 'notes.md', content_base64: 'ZGVm' },
+      ],
+    })
+  })
+
   it('workspace CRUD hits the unscoped /api/workspaces endpoints', async () => {
     const fetchMock = okFetch({ id: 'ws-1', name: 'main', created_at: 'x', updated_at: 'y' })
     vi.stubGlobal('fetch', fetchMock)

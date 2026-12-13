@@ -20,6 +20,30 @@
 - **不要在 nontica 侧绕过它**（wrap 一层 `relative` + 自己 `absolute`，或用 `textareaProps.style.paddingRight` 硬撑内距）：`cn()` 是纯 join、kit 明文禁止消费者覆盖内距，这种写法会成为永久例外，且 `IssueDetail.test.tsx` 的 `composerArea.childElementCount === 1` 结构断言会被 wrapper 打破。要新插槽就改 kit 仓库 + bump commit pin（pin 流程见 `frontend/quality-guidelines.md` §Build & packaging gotchas 3）。
 - 现成用法：`components/ContextRing.tsx`（28px SVG 环 + 圆心整数百分比，`data-testid="context-ring"`、未知值 `data-percent=""`）；对话页 `ConversationView` 传 `scopeLabel="本对话"`，issue 页 `IssueDetail` 传当前 composer agent 名（环跟着 Agent chip 切换）。
 
+## `ChatComposer` 的附件能力（kit 0.10.0，since 12-13-conversation-attachments）
+
+kit 0.10.0 给 `ChatComposer` 加了 4 个可选 prop，全部向后兼容（不传时 DOM / 类名 / 行为与 0.9.0 逐字一致）：
+
+| prop | 语义 | 陷阱 |
+|---|---|---|
+| `attachments?: ReactNode` | 渲染在 `relative` 容器**第一个子节点**、textarea 之前，正常流撑高外层 | **falsy 才不渲染**。传一个永远 truthy 的空 fragment 会留下一个空 wrapper，改变容器子节点数（`IssueDetail.test.tsx` 有 `composerArea.childElementCount === 1` 这类结构断言）。判空后再传：`attachments={list.length > 0 ? <Chips/> : undefined}` |
+| `onPaste?` / `onDrop?` | 透传到原生 textarea；与 `textareaProps.onPaste` 同名属性**都调用、显式 prop 先** | 消费方自己决定 `preventDefault()`。纯文本粘贴**不要** preventDefault，否则文字进不了输入框 |
+| `accessoryWidth?: number` | accessory 存在时右内距 = `48 + width`；`32/64/96` 走 Tailwind 字面量（`pr-20/28/36`），其他值走内联 `paddingRight` | 默认 32。**放入比 32px 宽的内容就必须传**，否则文字被压住。对话页放了 📎（32）+ ContextRing（28），传 `64` |
+
+- **不要**为了塞附件去 wrap `ChatComposer`、或通过 `textareaProps.style.paddingRight` 改内距（§accessory 的禁令同样适用）。kit 缺的能力就去 kit 仓库加 prop + bump pin。
+- `onPaste` 只读 `.files` 是够的：Chromium 对粘贴位图同时填 `items` 与 `files`。`files` 为空 → 交回 kit（普通文本粘贴）。有文件但 `pathForDroppedFile` 全空（截图没有磁盘路径）→ 退到 `readClipboardImage()`。
+- 附件 chip 条是 **nontica 业务组件**（`features/conversations/ComposerAttachments.tsx`），不是 kit 的：缩略图格式（≤256px JPEG data URL）、上限、降级规则都是业务决策。kit 只提供插槽。
+
+## 历史消息里的附件（since 12-13-conversation-attachments）
+
+- **对话 turn 的 task 不在 WS 快照里**（`ui_ws.go` 快照带 `hide_conversations: true`，注释明说 conversation turns 走自己的端点）。所以历史气泡的附件**只能**从 replay DTO 取：`ConversationTurnMessages.context_files` + `.cwd`。不要写"从 store 的 task 按 taskId 取"——那个 task 根本不在 store 里。
+- 运行中的那一轮不在 replay 里，它的附件从 store 的 `Task` 取（`active?.context_files` / `active?.cwd`）；两处都要接线，否则「发送后到本轮结束前」气泡下方是空的。
+- 一个 turn = 一个 task，所以附件按 turn 挂在 `StitchedTurn` 上、经 `RoundSegmentsView` 透传到 `UserBubble`，**不改 `Message` / `task_message` 契约**。合成轮（queued / 早退失败）与真转录轮走同一个 `RoundSegmentsView`，所以一条接线覆盖两条路径。
+- 回显视图只有 `{path, size, kind}`，内容不出服务端。缩略图经 `window.nontica.readContextImage({cwd, taskId, path})` 从 `<cwd>/.nontica/context/<taskId>/<path>` 读，读不到（文件被清 / 旧 server 无 `cwd`）→ 退化成文件 chip（`data-fallback="true"`），不报错。
+- 缩略图 hook 是**三态**（`string | null | undefined` = 读取中 / 读不到 / data URL），不是两态：读取中要渲染同尺寸占位，否则气泡高度会跳。
+- CSP 只允许 `data:`，不允许 `blob:`（`main/csp.ts`）：缩略图用 `canvas.toDataURL`，不要 `toBlob` + `URL.createObjectURL`。
+- **原图不进 DOM**：composer 的 `contentBase64` 只进 payload，预览用缩略图；气泡要显示原图时在用户点击后按需读（`loadContextImageOriginal`）。
+
 ## 斜杠命令菜单（`features/composer/`，since 12-13-composer-slash-commands）
 
 - **触发只有行首**（prd D2）：`features/composer/slash-commands.ts` 的 `parseSlashCommand(value, caret)` 只在「从本行行首到 `/` 之间只有空格 / Tab」且光标落在片段内（`start < caret <= end`）时命中。行中的 `/` 是普通文本——否则输入 `路径 /Users/x` 就弹菜单。这个判定、过滤 / 排序（内置 → prompt → skill → 扩展，去重时内置优先）、`applyCompletion`（补 `/name ` 并把光标放在尾空格后）全是纯函数，**不要在 JSX 里重写一遍**。

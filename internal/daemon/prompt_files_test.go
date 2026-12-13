@@ -13,7 +13,7 @@ import (
 func TestWritePromptFilesWithoutInstruction(t *testing.T) {
 	task := protocol.ClaimedTask{ID: "task-1", Prompt: "write a haiku"}
 
-	files, err := writePromptFiles(slog.Default(), task, briefOptions{})
+	files, err := writePromptFiles(slog.Default(), task, briefOptions{}, nil)
 	if err != nil {
 		t.Fatalf("writePromptFiles: %v", err)
 	}
@@ -53,7 +53,7 @@ func TestWritePromptFilesWithInstruction(t *testing.T) {
 		AgentInstruction: "Always answer in Chinese.",
 	}
 
-	files, err := writePromptFiles(slog.Default(), task, briefOptions{})
+	files, err := writePromptFiles(slog.Default(), task, briefOptions{}, nil)
 	if err != nil {
 		t.Fatalf("writePromptFiles: %v", err)
 	}
@@ -105,7 +105,7 @@ func TestWritePromptFilesProjectInstructionAfterAgent(t *testing.T) {
 		AgentInstruction:   "agent rules",
 		ProjectInstruction: "project rules",
 	}
-	files, err := writePromptFiles(slog.Default(), task, briefOptions{})
+	files, err := writePromptFiles(slog.Default(), task, briefOptions{}, nil)
 	if err != nil {
 		t.Fatalf("writePromptFiles: %v", err)
 	}
@@ -126,7 +126,7 @@ func TestWritePromptFilesProjectInstructionAfterAgent(t *testing.T) {
 	}
 
 	// Project-only (no agent instruction) is still appended after the brief.
-	files, err = writePromptFiles(slog.Default(), protocol.ClaimedTask{Prompt: "p", ProjectInstruction: "only project"}, briefOptions{})
+	files, err = writePromptFiles(slog.Default(), protocol.ClaimedTask{Prompt: "p", ProjectInstruction: "only project"}, briefOptions{}, nil)
 	if err != nil {
 		t.Fatalf("writePromptFiles(project only): %v", err)
 	}
@@ -139,7 +139,7 @@ func TestWritePromptFilesProjectInstructionAfterAgent(t *testing.T) {
 func TestWritePromptFilesConversationBrief(t *testing.T) {
 	task := protocol.ClaimedTask{ID: "turn-1", Prompt: "这个模块是做什么的", ConversationID: "conv-1"}
 	read := func(opts briefOptions) string {
-		files, err := writePromptFiles(slog.Default(), task, opts)
+		files, err := writePromptFiles(slog.Default(), task, opts, nil)
 		if err != nil {
 			t.Fatalf("writePromptFiles: %v", err)
 		}
@@ -183,7 +183,7 @@ func TestWritePromptFilesConversationBrief(t *testing.T) {
 func TestWritePromptFilesProjectlessBrief(t *testing.T) {
 	task := protocol.ClaimedTask{ID: "turn-1", Prompt: "帮我建个项目", ConversationID: "conv-1"}
 	read := func(opts briefOptions) string {
-		files, err := writePromptFiles(slog.Default(), task, opts)
+		files, err := writePromptFiles(slog.Default(), task, opts, nil)
 		if err != nil {
 			t.Fatalf("writePromptFiles: %v", err)
 		}

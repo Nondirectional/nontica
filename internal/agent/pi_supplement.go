@@ -92,6 +92,15 @@ func piQueueAdditions(prev, next []string) []string {
 
 // piUserMessageText mirrors Pi's own steering dequeue key: text parts joined
 // without a separator. Content may be a plain string.
+//
+// Image parts are not rendered (12-13-conversation-attachments): the user
+// bubble shows them from the task's context_files view, and the prompt text
+// must stay byte-identical to task.prompt so the synthesized (queued / failed-
+// before-start) bubble and the real transcript row render the same. But pi
+// echoes the user message it started processing back through message_start,
+// so a turn whose content is ONLY images (empty prompt) would yield "" — the
+// task_message insert does NULLIF(content,”) and the user bubble would
+// vanish. For that one case the content falls back to "[图片]".
 func piUserMessageText(raw json.RawMessage) string {
 	var text string
 	if json.Unmarshal(raw, &text) == nil {
@@ -105,10 +114,17 @@ func piUserMessageText(raw json.RawMessage) string {
 		return ""
 	}
 	var b strings.Builder
+	sawImage := false
 	for _, part := range parts {
-		if part.Type == "text" {
+		switch part.Type {
+		case "text":
 			b.WriteString(part.Text)
+		case "image":
+			sawImage = true
 		}
+	}
+	if b.Len() == 0 && sawImage {
+		return "[图片]"
 	}
 	return b.String()
 }

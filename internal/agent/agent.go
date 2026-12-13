@@ -87,6 +87,17 @@ type Result struct {
 	FailureReason string
 }
 
+// ImageContent is one image handed to the model as a multimodal content
+// block. The shape mirrors pi's own ImageContent (the RPC `prompt` command's
+// images[] entry) so the daemon can pass it through unchanged: internal/agent
+// deliberately imports nothing else from this repository, so the mapping from
+// protocol.TaskContextFile (kind=image) happens in internal/daemon.
+type ImageContent struct {
+	Type     string `json:"type"`     // always "image"
+	Data     string `json:"data"`     // base64 of the raw bytes, no data: URL prefix
+	MimeType string `json:"mimeType"` // image/png, image/jpeg, image/webp or image/gif
+}
+
 // ExecOptions configures a single execution.
 type ExecOptions struct {
 	Cwd           string
@@ -102,6 +113,13 @@ type ExecOptions struct {
 	// EnableTaskSupplement is kept for interface parity. The MVP always runs
 	// Pi in RPC mode, so supplements are always available.
 	EnableTaskSupplement bool
+	// Images are sent to the model as multimodal blocks alongside the prompt
+	// (12-13-conversation-attachments). They ride only the initial `prompt`
+	// frame: steering a running turn with an image is not supported by the
+	// conversation UI (it refuses to send while a turn is active), so
+	// supplement frames never carry images. Empty means no `images` key at
+	// all in the frame, exactly like before this field existed.
+	Images []ImageContent
 	// AppendSystemPrompts lists text files appended to Pi's system prompt
 	// via --append-system-prompt, in order. Files are owned by the caller
 	// and must be removed by it after the run.

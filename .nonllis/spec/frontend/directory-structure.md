@@ -67,10 +67,24 @@ webPreferences: { preload, contextIsolation: true, nodeIntegration: false, sandb
 | `nontica:getConfig` / `nontica:saveConfig` | invoke | `PublicDesktopConfig` / `DesktopConfigPatch` → `PublicDesktopConfig \| null` |
 | `nontica:readLog` | invoke | `tail` → `LogLine[]` |
 | `nontica:selectDirectory` | invoke | `defaultPath?` → `string \| null` |
-| `nontica:selectFiles` | invoke | `defaultPath?` → `string[]`（取消 → `[]`） |
-| `nontica:readFileBase64` | invoke | `path` → `ReadFileResult{path,size,contentBase64}`；> 1 MiB / 非文件 / 不可读 → reject（文案原样透到渲染端） |
+| `nontica:selectFiles` | invoke | `defaultPath?`, `filters?: FileFilter[]` → `string[]`（取消 → `[]`） |
+| `nontica:readFileBase64` | invoke | `path`, `maxBytes?` → `ReadFileResult{path,size,contentBase64}`；超上限 / 非文件 / 不可读 → reject（文案原样透到渲染端） |
+| `nontica:readClipboardImage` | invoke | — → `ImageContentResult{contentBase64,mime} \| null`（剪贴板没有位图 → `null`） |
+| `nontica:readContextImage` | invoke | `{cwd, taskId, path}` → `ImageContentResult \| null`；文件不存在 → `null`，路径逃逸 / 非法 taskId / 超上限 → reject |
 | `nontica:restart` / `nontica:quit` | invoke | — |
 | `nontica:setTheme` | invoke | `'light' \| 'dark'` → `void`；非 mac 调 `win.setTitleBarOverlay(overlayOptions(theme))`，其他输入静默忽略（12-05-integrated-titlebar） |
+
+### Renderer-supplied sizes and paths are untrusted
+
+- **`readFileBase64`'s `maxBytes` is clamped in main**, not trusted: `Math.min(requested, MAX_IMAGE_BYTES)` with `MAX_CONTEXT_FILE_BYTES` as the default for a missing/invalid argument (same shape as `readLog`'s `tail` clamp). The renderer only ever asks for the two caps, but a compromised renderer must not be able to read an arbitrary-size file through this channel. The error text names the cap actually enforced (`humanByteCap` in `shared/types.ts`) — do not hardcode "1 MiB" in the message.
+- **`readContextImage` resolves through `resolveContextImagePath` (`main/context-image.ts`)**, a pure function with its own test — never inline the path check in the handler. It requires: an **absolute** `cwd` (a relative one would resolve against main's own cwd, which is nowhere the task ran), a bare-UUID `taskId` (case-insensitive), a non-absolute `path` with no `..` segment (both separators checked, for Windows-shaped input), and a final `target.startsWith(root + path.sep)` — the separator matters, or `/root/task1` would match `/root/task10/…`.
+- `readContextImage` returns `null` (not an error) when the file simply is not there: the working directory may have been cleaned since the turn ran, and the bubble degrades to a file chip rather than showing a failure. Errors are reserved for inputs that must never be honoured.
+
+### Reading the clipboard image (Electron 45)
+
+- **`clipboard.readImage()` does not exist in Electron 45** (it is the old synchronous shape; the docs no longer list it). The module is now W3C-shaped and async: `clipboard.read()` → `ClipboardItem[]`, then `item.types` / `item.getType(type)` → `Blob`.
+- The working shape: iterate the items, pick the first `type` starting with `image/`, `getType` it, require `data instanceof Blob` (a non-image type can hand back a `ClipboardBookmark`), then `nativeImage.createFromBuffer(Buffer.from(await data.arrayBuffer()))`; `image.isEmpty()` means the platform handed us an undecodable blob — try the next item. Always return PNG (`image.toPNG()`), whatever the source MIME was.
+- Chromium's `paste` event fills both `.items` and `.files` for a pasted bitmap, so the composer only reads `.files` and falls back to this IPC when `webUtils.getPathForFile` returns `''` (a screenshot has no file on disk). Keep the 📎 menu's「粘贴剪贴板图片」as the manual path — it is the only route if a platform ever differs.
 
 ## File locations (runtime)
 

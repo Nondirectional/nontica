@@ -18,8 +18,8 @@
 // 12-09-run-load-more-count).
 
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { Button, IconAlertTriangle, IconPipeline } from '@non/ui'
-import type { Message } from '../../../../shared/protocol'
+import { AppDialog, Button, IconAlertTriangle, IconFileText, IconPipeline } from '@non/ui'
+import type { Message, TaskContextFileView } from '../../../../shared/protocol'
 import { useMessages } from '../../store/hooks'
 import { Markdown } from './Markdown'
 import { ActivityRollup, ActivityRows } from './ActivityRollup'
@@ -27,6 +27,9 @@ import { layoutRounds } from './round-layout'
 import type { RoundBlock, RoundSegment, TurnRange } from './round-layout'
 import { visibleRoundSlice, roundStarts, WINDOW_STEP_ROUNDS } from './round-window'
 import { formatAbsoluteTime } from './relative-time'
+import { attachmentName } from './context-attachments'
+import { formatBytes } from './usage-summary'
+import { loadContextImageOriginal, useContextImageThumbnail } from './useContextImageThumbnail'
 
 interface MessageStreamProps {
   taskId: string
@@ -54,6 +57,10 @@ interface TaskTranscriptViewProps {
    * draws the cursor on a non-empty result.
    */
   running?: boolean
+  /** 用户气泡的附件与历史图片的读取来源（12-13-conversation-attachments）。 */
+  attachments?: TaskContextFileView[]
+  cwd?: string
+  taskId?: string
 }
 
 /** `seq 7` for a single message, `seq 7–12` for a merged block (hover layer). */
@@ -69,7 +76,22 @@ function hoverStamp(range: TurnRange): string {
   return `${time}${seqLabel(range)}`
 }
 
-function UserBubble({ content, range }: { content: string; range: TurnRange }) {
+function UserBubble({
+  content,
+  range,
+  attachments,
+  cwd,
+  taskId,
+}: {
+  content: string
+  range: TurnRange
+  /** 这一轮消息附带的文件 / 图片（replay DTO 的 context_files）。 */
+  attachments?: TaskContextFileView[]
+  /** 图片字节的来源目录（turn 的 cwd）；为空时图片退化成文件 chip。 */
+  cwd?: string
+  /** 落盘子目录名（`<cwd>/.nontica/context/<taskId>/`）。 */
+  taskId?: string
+}) {
   return (
     <div className="message-item group flex justify-end py-1.5" data-turn="user">
       <div className="flex max-w-[80%] flex-col items-end">
@@ -79,10 +101,122 @@ function UserBubble({ content, range }: { content: string; range: TurnRange }) {
         >
           {content}
         </div>
+        <UserAttachments attachments={attachments} cwd={cwd} taskId={taskId} />
         <div className="mt-0.5 text-[10px] text-fg-subtle opacity-0 transition-opacity group-hover:opacity-100">
           {hoverStamp(range)}
         </div>
       </div>
+    </div>
+  )
+}
+
+/** 一份附件的文件 chip（普通文件，以及读不到内容时降级的图片）。 */
+function UserFileChip({ path, size, fallback }: { path: string; size: number; fallback?: boolean }) {
+  return (
+    <span
+      className="inline-flex items-center gap-1 rounded-md border border-border bg-surface px-2 py-1"
+      data-testid="user-attachment"
+      data-kind="file"
+      data-path={path}
+      data-fallback={fallback === true ? 'true' : undefined}
+      title={path}
+    >
+      <IconFileText size={12} className="shrink-0 text-fg-muted" />
+      <span className="max-w-[10rem] truncate text-xs text-fg">{attachmentName(path)}</span>
+      <span className="shrink-0 text-[10px] text-fg-subtle">{formatBytes(size)}</span>
+    </span>
+  )
+}
+
+/**
+ * 一张历史图片：先读本机文件 → canvas 缩成缩略图（useContextImageThumbnail），
+ * 点击用 AppDialog 放大。放大时才按需再读一次原图（`loadContextImageOriginal`）
+ * ——缩略图只有 256px，放大看细节必然糊；而原图最多 5 MiB，只有用户明确点开的
+ * 那一张才配进 DOM。原图还没回来 / 读不到时对话框先显示缩略图。
+ * 读不到（文件被删、cwd 换了机器、内容不是图片）退化成带 data-fallback 的文件
+ * chip —— 宁可显示一个文件名，也不要留一个破图或让气泡整行消失。
+ */
+function ContextImageThumb({ path, size, cwd, taskId }: { path: string; size: number; cwd: string; taskId: string }) {
+  const thumbnail = useContextImageThumbnail(cwd, taskId, path)
+  const [open, setOpen] = useState(false)
+  const [original, setOriginal] = useState<string | null>(null)
+  const openDialog = (): void => {
+    setOpen(true)
+    if (original !== null) return
+    void loadContextImageOriginal(cwd, taskId, path).then((url) => {
+      // 对话框可能已经关了；用函数式更新，不读闭包里的 open。
+      if (url !== null) setOriginal(url)
+    })
+  }
+  if (thumbnail === undefined) {
+    // 读取中：占位方块，尺寸与缩略图一致，避免气泡高度跳动。
+    return (
+      <span
+        className="size-16 animate-pulse rounded-md border border-border bg-surface-hover"
+        data-testid="user-attachment-pending"
+        data-path={path}
+      />
+    )
+  }
+  if (thumbnail === null) {
+    return <UserFileChip path={path} size={size} fallback />
+  }
+  return (
+    <>
+      <button
+        type="button"
+        aria-label={`查看图片 ${path}`}
+        onClick={openDialog}
+        className="cursor-pointer rounded-md transition-opacity hover:opacity-80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-soft"
+        data-testid="user-attachment"
+        data-kind="image"
+        data-path={path}
+      >
+        <img src={thumbnail} alt={attachmentName(path)} className="size-16 rounded-md border border-border object-cover" />
+      </button>
+      <AppDialog open={open} onOpenChange={setOpen} title={attachmentName(path)} width="xl">
+        <img
+          src={original ?? thumbnail}
+          alt={attachmentName(path)}
+          className="mx-auto max-h-[70vh] max-w-full rounded-md object-contain"
+        />
+      </AppDialog>
+    </>
+  )
+}
+
+/**
+ * 用户气泡下方的附件行（12-13-conversation-attachments）：图片缩略图 + 文件 chip，
+ * 右对齐。服务端只回显 `{path,size,kind}`，图片内容靠本机 IPC 读回（D10）。
+ * `attachments` 为空（绝大多数消息）时不渲染任何东西。
+ */
+function UserAttachments({
+  attachments,
+  cwd,
+  taskId,
+}: {
+  attachments?: TaskContextFileView[]
+  cwd?: string
+  taskId?: string
+}) {
+  if (attachments === undefined || attachments.length === 0) return null
+  const imageCwd = cwd ?? ''
+  const imageTaskId = taskId ?? ''
+  return (
+    <div className="mt-1 flex flex-wrap items-center justify-end gap-1" data-testid="user-attachments">
+      {attachments.map((attachment) =>
+        attachment.kind === 'image' ? (
+          <ContextImageThumb
+            key={attachment.path}
+            path={attachment.path}
+            size={attachment.size}
+            cwd={imageCwd}
+            taskId={imageTaskId}
+          />
+        ) : (
+          <UserFileChip key={attachment.path} path={attachment.path} size={attachment.size} />
+        ),
+      )}
     </div>
   )
 }
@@ -110,6 +244,11 @@ interface RoundSegmentViewProps {
    * fold their whole process away (12-13-activity-auto-collapse).
    */
   live: boolean
+  /** 用户气泡的附件（本轮消息的 context_files）；不传则气泡不变。 */
+  attachments?: TaskContextFileView[]
+  /** 历史图片缩略图的读取目录 / 子目录（turn 的 cwd 与 task id）。 */
+  cwd?: string
+  taskId?: string
 }
 
 /**
@@ -185,7 +324,14 @@ function RoundProcessFold({ blocks, count }: { blocks: RoundBlock[]; count: numb
  * trailing blocks render after the result in time order, as a windowed
  * `ActivityRollup` / plain `AssistantBlock`, so nothing is silently dropped.
  */
-const RoundSegmentView = memo(function RoundSegmentView({ segment, streaming, live }: RoundSegmentViewProps) {
+const RoundSegmentView = memo(function RoundSegmentView({
+  segment,
+  streaming,
+  live,
+  attachments,
+  cwd,
+  taskId,
+}: RoundSegmentViewProps) {
   let resultIndex = -1
   for (let i = segment.blocks.length - 1; i >= 0; i--) {
     const block = segment.blocks[i]
@@ -205,7 +351,15 @@ const RoundSegmentView = memo(function RoundSegmentView({ segment, streaming, li
 
   return (
     <div data-round className="flex flex-col gap-1">
-      {segment.user !== null ? <UserBubble content={segment.user.content} range={segment.user.range} /> : null}
+      {segment.user !== null ? (
+        <UserBubble
+          content={segment.user.content}
+          range={segment.user.range}
+          attachments={attachments}
+          cwd={cwd}
+          taskId={taskId}
+        />
+      ) : null}
       {live ? (
         segment.blocks.map((block, index) =>
           block.kind === 'activity' ? (
@@ -254,15 +408,25 @@ function roundKey(segment: RoundSegment, index: number): string | number {
   return first.kind === 'text' ? first.range.firstSeq : (first.activities[0]?.id ?? `round-${index}`)
 }
 
-/** Render pre-laid-out rounds directly (ConversationView's queued-turn fallback). */
+/** Render pre-laid-out rounds directly (ConversationView's queued-turn fallback).
+ *  `attachments` / `cwd` / `taskId` 都是可选的：不传时用户气泡与以前逐字一致
+ *  （Issue 时间线的 RunBlock、合成轮等调用方不用改）。 */
 export function RoundSegmentsView({
   rounds,
   streaming,
   running,
+  attachments,
+  cwd,
+  taskId,
 }: {
   rounds: RoundSegment[]
   streaming?: boolean
   running?: boolean
+  /** 本轮消息的附件（replay DTO 的 context_files），渲染在用户气泡下方。 */
+  attachments?: TaskContextFileView[]
+  /** 历史图片缩略图的读取来源：turn 的 cwd + task id。 */
+  cwd?: string
+  taskId?: string
 }) {
   const lastIndex = rounds.length - 1
   return (
@@ -273,6 +437,9 @@ export function RoundSegmentsView({
           segment={segment}
           streaming={streaming === true && index === lastIndex && segment.result !== ''}
           live={running === true && index === lastIndex}
+          attachments={attachments}
+          cwd={cwd}
+          taskId={taskId}
         />
       ))}
     </div>
@@ -286,11 +453,28 @@ export function RoundSegmentsView({
  * messages array, everything else skips the re-render.
  */
 export const TaskTranscriptView = memo(
-  function TaskTranscriptView({ messages, streaming, running }: TaskTranscriptViewProps) {
+  function TaskTranscriptView({ messages, streaming, running, attachments, cwd, taskId }: TaskTranscriptViewProps) {
     const segments = useMemo(() => layoutRounds(messages, { running }), [messages, running])
-    return <RoundSegmentsView rounds={segments} streaming={streaming} running={running} />
+    return (
+      <RoundSegmentsView
+        rounds={segments}
+        streaming={streaming}
+        running={running}
+        attachments={attachments}
+        cwd={cwd}
+        taskId={taskId}
+      />
+    )
   },
-  (prev, next) => prev.messages === next.messages && prev.streaming === next.streaming && prev.running === next.running,
+  (prev, next) =>
+    prev.messages === next.messages &&
+    prev.streaming === next.streaming &&
+    prev.running === next.running &&
+    // 附件数组来自 replay DTO 的引用（store 缓存），引用比对就够；漏掉这行会让
+    // 「附件晚一轮到达」（replay 重取）永远不重渲染。
+    prev.attachments === next.attachments &&
+    prev.cwd === next.cwd &&
+    prev.taskId === next.taskId,
 )
 
 const BOTTOM_THRESHOLD_PX = 80

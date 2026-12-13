@@ -25,6 +25,15 @@ func mustJSON(v any) string {
 	return string(b)
 }
 
+// pngBytes returns n bytes that http.DetectContentType accepts as image/png.
+// The 8-byte signature is all the sniffer looks at, so the rest is padding —
+// it exists only to make the byte count large enough for the size caps.
+func pngBytes(n int) []byte {
+	out := make([]byte, n)
+	copy(out, []byte("\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"))
+	return out
+}
+
 // createWithContextFiles posts a task with the given context_files JSON and
 // returns the recorder.
 func createWithContextFiles(t *testing.T, env testEnv, router http.Handler, agentID pgtype.UUID, files string) *httptest.ResponseRecorder {
@@ -268,5 +277,168 @@ func TestClaimCarriesProjectFields(t *testing.T) {
 	var second protocol.ClaimTasksResponse
 	if err := json.NewDecoder(rec.Body).Decode(&second); err != nil {
 		t.Fatalf("decode second claim: %v", err)
+	}
+}
+
+// imageFile builds one context_files entry of kind=image from raw bytes.
+func imageFile(path string, raw []byte) map[string]string {
+	return map[string]string{
+		"path":           path,
+		"content_base64": base64.StdEncoding.EncodeToString(raw),
+		"kind":           "image",
+	}
+}
+
+// TestCreateTaskContextFileImageKind pins the wire round-trip of the new
+// `kind` field (12-13-conversation-attachments R1/AC1/AC9): the response view
+// and GET carry `{path, size, kind}` only, and the daemon claim carries the
+// content plus the kind so it can materialise the file and hand it to the
+// model as an image.
+func TestCreateTaskContextFileImageKind(t *testing.T) {
+	pool := newTestPool(t)
+	_, q, router := newUIHandler(t, pool, &fakeNotifier{})
+	env := seedEnv(t, q, 4, 4)
+	ctx := context.Background()
+	daemonID := seededDaemonID(ctx, t, q, env.RuntimeID)
+
+	files := []map[string]string{
+		imageFile("shot.png", pngBytes(64)),
+		{"path": "notes.md", "content_base64": base64.StdEncoding.EncodeToString([]byte("hello"))},
+	}
+	rec := createWithContextFiles(t, env, router, env.Agent.ID, mustJSON(files))
+	requireStatus(t, rec, http.StatusCreated)
+	if raw := rec.Body.String(); strings.Contains(raw, "content_base64") {
+		t.Fatalf("create response leaks content_base64: %s", raw)
+	}
+	created := decodeBody[taskResponse](t, rec)
+	if len(created.ContextFiles) != 2 {
+		t.Fatalf("context_files view = %+v", created.ContextFiles)
+	}
+	if got := created.ContextFiles[0]; got.Path != "shot.png" || got.Size != 64 || got.Kind != "image" {
+		t.Fatalf("image view = %+v, want {shot.png 64 image}", got)
+	}
+	// A plain file keeps an empty kind: old rows never carried the key, so ""
+	// must stay the "file" value all the way through.
+	if got := created.ContextFiles[1]; got.Path != "notes.md" || got.Size != 5 || got.Kind != "" {
+		t.Fatalf("file view = %+v, want {notes.md 5 }", got)
+	}
+
+	rec = getJSON(t, router, wsPrefix(env)+"/tasks/"+created.ID)
+	requireStatus(t, rec, http.StatusOK)
+	if raw := rec.Body.String(); strings.Contains(raw, "content_base64") {
+		t.Fatalf("GET leaks content_base64: %s", raw)
+	}
+	view := decodeBody[taskResponse](t, rec)
+	if len(view.ContextFiles) != 2 || view.ContextFiles[0].Kind != "image" || view.ContextFiles[1].Kind != "" {
+		t.Fatalf("GET context_files = %+v", view.ContextFiles)
+	}
+
+	claimed := claimOne(t, router, daemonID, env.RuntimeID)
+	if len(claimed.Tasks) != 1 || len(claimed.Tasks[0].ContextFiles) != 2 {
+		t.Fatalf("claimed = %+v", claimed.Tasks)
+	}
+	if got := claimed.Tasks[0].ContextFiles[0]; got.Kind != "image" || got.ContentBase64 != files[0]["content_base64"] {
+		t.Fatalf("claimed image = %+v, want the content and kind preserved", got)
+	}
+}
+
+// TestCreateTaskContextFileImageValidation pins the image rules from design
+// §2.2: a supported kind value, magic-byte sniffing (never the extension), the
+// 5 MiB per-image cap, the 8-image cap and the 32 MiB image total. AC6 wants
+// the server to answer 4xx for exactly what the client refuses.
+func TestCreateTaskContextFileImageValidation(t *testing.T) {
+	pool := newTestPool(t)
+	_, q, router := newUIHandler(t, pool, &fakeNotifier{})
+	env := seedEnv(t, q, 4, 4)
+
+	post := func(files []map[string]string) *httptest.ResponseRecorder {
+		t.Helper()
+		return createWithContextFiles(t, env, router, env.Agent.ID, mustJSON(files))
+	}
+
+	// Unknown kind → 400 rather than storing an arbitrary string.
+	rec := post([]map[string]string{{
+		"path": "a.txt", "content_base64": base64.StdEncoding.EncodeToString([]byte("a")), "kind": "gif",
+	}})
+	requireStatus(t, rec, http.StatusBadRequest)
+	if body := rec.Body.String(); !strings.Contains(body, "kind") || !strings.Contains(body, "not supported") {
+		t.Fatalf("unknown kind body = %s", body)
+	}
+
+	// Declared as image, but the bytes are text → 400 naming what was sniffed.
+	rec = post([]map[string]string{imageFile("notes.png", []byte("plain text, not an image"))})
+	requireStatus(t, rec, http.StatusBadRequest)
+	if body := rec.Body.String(); !strings.Contains(body, "declared as image") || !strings.Contains(body, "text/plain") {
+		t.Fatalf("text-as-image body = %s", body)
+	}
+
+	// Exactly at the per-image cap is accepted…
+	rec = post([]map[string]string{imageFile("cap.png", pngBytes(maxContextImageBytes))})
+	requireStatus(t, rec, http.StatusCreated)
+	// …one decoded byte more is rejected (the cap is on decoded bytes).
+	rec = post([]map[string]string{imageFile("over.png", pngBytes(maxContextImageBytes+1))})
+	requireStatus(t, rec, http.StatusBadRequest)
+	if body := rec.Body.String(); !strings.Contains(body, "max") || !strings.Contains(body, "image") {
+		t.Fatalf("oversize image body = %s", body)
+	}
+
+	// Eight images fit…
+	eight := make([]map[string]string, maxContextImagesPerTask)
+	for i := range eight {
+		eight[i] = imageFile(fmt.Sprintf("s%d.png", i), pngBytes(32))
+	}
+	rec = post(eight)
+	requireStatus(t, rec, http.StatusCreated)
+	// …nine do not, even though the 20-entry overall cap allows it.
+	nine := append(eight, imageFile("s8.png", pngBytes(32)))
+	rec = post(nine)
+	requireStatus(t, rec, http.StatusBadRequest)
+	if body := rec.Body.String(); !strings.Contains(body, "too many image") {
+		t.Fatalf("too-many-images body = %s", body)
+	}
+
+	// The image budget is separate from the plain-file budget and is bounded
+	// too: six images at the per-image cap (30 MiB) plus a 2 MiB one are exactly
+	// 32 MiB (the N side) and fit; seven at the cap are 35 MiB and do not.
+	// Both sides are needed — a single over-cap fixture cannot tell > from >=.
+	atTotal := make([]map[string]string, 0, 7)
+	for i := 0; i < 6; i++ {
+		atTotal = append(atTotal, imageFile(fmt.Sprintf("t%d.png", i), pngBytes(maxContextImageBytes)))
+	}
+	atTotal = append(atTotal, imageFile("t6.png", pngBytes(2<<20)))
+	rec = post(atTotal)
+	requireStatus(t, rec, http.StatusCreated)
+	big := make([]map[string]string, 7)
+	for i := range big {
+		big[i] = imageFile(fmt.Sprintf("b%d.png", i), pngBytes(maxContextImageBytes))
+	}
+	rec = post(big)
+	requireStatus(t, rec, http.StatusBadRequest)
+	if body := rec.Body.String(); !strings.Contains(body, "image total") {
+		t.Fatalf("image-total body = %s", body)
+	}
+}
+
+// TestCreateTaskContextFilesImageNotInFileBudget pins design §2.2: images are
+// counted against the 20-entry limit but not against the 8 MiB plain-file
+// budget, so a full 8 MiB of documents plus a screenshot is still accepted.
+func TestCreateTaskContextFilesImageNotInFileBudget(t *testing.T) {
+	pool := newTestPool(t)
+	_, q, router := newUIHandler(t, pool, &fakeNotifier{})
+	env := seedEnv(t, q, 4, 4)
+
+	files := make([]map[string]string, 0, 9)
+	for i := 0; i < 8; i++ {
+		files = append(files, map[string]string{
+			"path":           fmt.Sprintf("f%d.bin", i),
+			"content_base64": base64.StdEncoding.EncodeToString(make([]byte, maxContextFileBytes)),
+		})
+	}
+	files = append(files, imageFile("shot.png", pngBytes(64)))
+	rec := createWithContextFiles(t, env, router, env.Agent.ID, mustJSON(files))
+	requireStatus(t, rec, http.StatusCreated)
+	created := decodeBody[taskResponse](t, rec)
+	if len(created.ContextFiles) != 9 || created.ContextFiles[8].Kind != "image" {
+		t.Fatalf("context_files view = %+v", created.ContextFiles)
 	}
 }

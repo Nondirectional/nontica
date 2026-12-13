@@ -10,7 +10,7 @@ function msg(taskId: string, seq: number): Message {
 }
 
 function turn(taskId: string, seqs: number[], status = 'completed'): ConversationTurnMessages {
-  return { task_id: taskId, status, messages: seqs.map((s) => msg(taskId, s)) }
+  return { task_id: taskId, status, cwd: '/repo', messages: seqs.map((s) => msg(taskId, s)) }
 }
 
 describe('mergeMessages', () => {

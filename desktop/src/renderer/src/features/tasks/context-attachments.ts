@@ -1,14 +1,16 @@
 // Pure helpers for the dialogs' "context files" attachments. No JSX.
 //
 // A ContextAttachment is a file the user picked (absolute sourcePath on this
-// machine) plus the relative `path` the server will store it under
-// (<cwd>/.nontica/context/<path>) and its decoded size. The base64 body is
-// kept by the dialog in a side map (never re-read from disk at submit time).
+// machine) plus the relative `path` the server will store it under and its
+// decoded size. Task-level files land in `<cwd>/.nontica/context/<task-id>/`
+// (project-level ones stay in `<cwd>/.nontica/context/`, since 12-13); the base64
+// body is kept by the dialog in a side map (never re-read from disk at submit).
 
 export interface ContextAttachment {
   /** Absolute path on this machine (what readFileBase64 was called with). */
   sourcePath: string
-  /** Relative path sent to the server; lands under <cwd>/.nontica/context/. */
+  /** Relative path sent to the server; lands under `<cwd>/.nontica/context/<task-id>/`
+   *  (project-level files: `<cwd>/.nontica/context/`). */
   path: string
   /** Decoded size in bytes. */
   size: number
@@ -28,6 +30,12 @@ function toPosix(p: string): string {
 function basename(p: string): string {
   const idx = Math.max(p.lastIndexOf('/'), p.lastIndexOf('\\'))
   return idx === -1 ? p : p.slice(idx + 1)
+}
+
+/** 附件 chip 上显示的文件名（相对 path 的最后一段）。对话页的 composer chip
+ *  与历史气泡 chip 都用它，保证两处显示同一个名字。 */
+export function attachmentName(p: string): string {
+  return basename(p)
 }
 
 /** Strips a trailing separator so "/a/b/" and "/a/b" compare the same. */

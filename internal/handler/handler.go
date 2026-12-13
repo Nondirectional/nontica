@@ -123,9 +123,12 @@ func writeError(w http.ResponseWriter, status int, message string) {
 // their handler.
 const maxRequestBodyBytes = 1 << 20
 
-// maxCreateTaskBodyBytes bounds POST /api/tasks: the prompt plus up to
-// maxContextFilesTotal of base64 context files (4/3 inflation) with headroom.
-const maxCreateTaskBodyBytes = maxContextFilesTotal*2 + (1 << 20)
+// maxCreateTaskBodyBytes bounds POST /api/tasks and the conversation send
+// route: the prompt plus up to maxContextImagesTotal + maxContextFilesTotal of
+// decoded attachments. base64 inflates by 4/3, doubling each budget leaves
+// headroom for the prompt, the JSON envelope and a slightly larger image than
+// the cap (the handler still answers 400 on the decoded sizes).
+const maxCreateTaskBodyBytes = maxContextImagesTotal*2 + maxContextFilesTotal*2 + (1 << 20)
 
 func decodeJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
 	return decodeJSONLimit(w, r, dst, maxRequestBodyBytes)
@@ -384,10 +387,14 @@ func newRuntimeResponse(rt db.AgentRuntime) runtimeResponse {
 }
 
 // taskContextFileView is the response shape of one attached context file:
-// path and decoded size only, never the content.
+// path, decoded size and kind only, never the content. Kind lets the client
+// tell a thumbnail from a file chip without re-sniffing the bytes.
 type taskContextFileView struct {
 	Path string `json:"path"`
 	Size int    `json:"size"`
+	// Kind is "image" for a multimodal attachment; empty for a plain file
+	// (old rows never carried the key, so "" is the common value).
+	Kind string `json:"kind,omitempty"`
 }
 
 type taskResponse struct {
@@ -493,7 +500,7 @@ func contextFileViews(files []protocol.TaskContextFile) []taskContextFileView {
 		if raw, err := base64.StdEncoding.DecodeString(f.ContentBase64); err == nil {
 			size = len(raw)
 		}
-		out = append(out, taskContextFileView{Path: f.Path, Size: size})
+		out = append(out, taskContextFileView{Path: f.Path, Size: size, Kind: f.Kind})
 	}
 	return out
 }

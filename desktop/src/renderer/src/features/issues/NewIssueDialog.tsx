@@ -212,7 +212,7 @@ export function NewIssueDialog({ open, onOpenChange }: NewIssueDialogProps) {
           <FormField
             label="上下文文件"
             htmlFor="new-issue-context-files"
-            hint="run 开始前写入 <cwd>/.nontica/context/；单个 ≤ 1 MiB，最多 20 个"
+            hint="run 开始前写入 <cwd>/.nontica/context/<run-id>/；单个 ≤ 1 MiB，最多 20 个"
           >
             <div
               data-testid="new-issue-dropzone"

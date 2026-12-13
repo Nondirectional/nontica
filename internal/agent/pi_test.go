@@ -216,6 +216,38 @@ func TestPiUserMessageReported(t *testing.T) {
 		}
 	})
 
+	t.Run("image part is dropped, text stays byte-identical to the prompt", func(t *testing.T) {
+		// 12-13-conversation-attachments: the bubble draws images from the
+		// task's context_files view, so the transcript row must carry exactly
+		// the prompt text — the same string the synthesized (queued / failed-
+		// before-start) bubble renders from task.prompt. A "[图片]" suffix here
+		// would make the two paths disagree.
+		var evt piStreamEvent
+		line := []byte(`{"type":"message_start","message":{"role":"user","content":[{"type":"text","text":"look at this"},{"type":"image","data":"AAAA","mimeType":"image/png"}]}}`)
+		if err := json.Unmarshal(line, &evt); err != nil {
+			t.Fatal(err)
+		}
+		msg, ok := userMessageFromStart(evt.Message)
+		if !ok {
+			t.Fatal("user message_start did not produce a message")
+		}
+		if msg.Content != "look at this" {
+			t.Fatalf("content = %q, want the prompt text only", msg.Content)
+		}
+	})
+
+	t.Run("image-only content is not empty", func(t *testing.T) {
+		// An empty prompt with only images must still produce a row (NULLIF
+		// would drop an empty one): the one case that falls back to "[图片]".
+		if got := piUserMessageText(json.RawMessage(`[{"type":"image","data":"AAAA","mimeType":"image/png"}]`)); got != "[图片]" {
+			t.Fatalf("piUserMessageText = %q, want [图片]", got)
+		}
+		// And only when there is no text at all.
+		if got := piUserMessageText(json.RawMessage(`[{"type":"text","text":" "},{"type":"image","data":"AAAA"}]`)); got != " " {
+			t.Fatalf("piUserMessageText = %q, want the raw text (even blank)", got)
+		}
+	})
+
 	t.Run("assistant message_start produces nothing", func(t *testing.T) {
 		var evt piStreamEvent
 		line := []byte(`{"type":"message_start","message":{"role":"assistant","content":"should not surface"}}`)
@@ -667,6 +699,73 @@ func TestPiExecuteEnvIsolation(t *testing.T) {
 		if strings.Contains(childEnv, leaked) {
 			t.Fatalf("daemon-owned %q leaked into child env:\n%s", leaked, childEnv)
 		}
+	}
+}
+
+// TestPiPromptFrameCarriesImages pins the shape of the initial `prompt` frame
+// (12-13-conversation-attachments): images ride it as pi's own ImageContent
+// array, and a text-only turn sends no `images` key at all — the frame pi
+// receives for a plain message must stay exactly what it was before.
+func TestPiPromptFrameCarriesImages(t *testing.T) {
+	cases := []struct {
+		name   string
+		images []ImageContent
+	}{
+		{"no images", nil},
+		{"one image", []ImageContent{{Type: "image", Data: "aGVsbG8=", MimeType: "image/png"}}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			dump := filepath.Join(dir, "frame.json")
+			script := filepath.Join(dir, "fake-pi.sh")
+			// Dump the first stdin line (the prompt frame) and exit; the backend
+			// then reports a failed run, which this test does not look at.
+			fake := "#!/bin/sh\nIFS= read -r line\nprintf '%s' \"$line\" > " + dump + "\nexit 0\n"
+			if err := os.WriteFile(script, []byte(fake), 0o755); err != nil {
+				t.Fatal(err)
+			}
+
+			sess, err := NewPiBackend().Execute(context.Background(), "hi", ExecOptions{
+				ExecutablePath: script,
+				Timeout:        10 * time.Second,
+				Images:         tc.images,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for range sess.Messages {
+			}
+			<-sess.Result
+
+			raw, err := os.ReadFile(dump)
+			if err != nil {
+				t.Fatalf("fake pi did not dump the prompt frame: %v", err)
+			}
+			var frame map[string]any
+			if err := json.Unmarshal(raw, &frame); err != nil {
+				t.Fatalf("prompt frame is not JSON: %v (%s)", err, raw)
+			}
+			if frame["id"] != "initial-prompt" || frame["type"] != "prompt" || frame["message"] != "hi" {
+				t.Fatalf("frame = %v", frame)
+			}
+
+			images, hasImages := frame["images"]
+			if len(tc.images) == 0 {
+				if hasImages || strings.Contains(string(raw), `"images"`) {
+					t.Fatalf("a text-only turn must not carry images: %s", raw)
+				}
+				return
+			}
+			list, ok := images.([]any)
+			if !ok || len(list) != len(tc.images) {
+				t.Fatalf("images = %v, want %d entries", images, len(tc.images))
+			}
+			got, _ := list[0].(map[string]any)
+			if got["type"] != "image" || got["data"] != tc.images[0].Data || got["mimeType"] != tc.images[0].MimeType {
+				t.Fatalf("images[0] = %v, want pi's {type,data,mimeType} shape", got)
+			}
+		})
 	}
 }
 

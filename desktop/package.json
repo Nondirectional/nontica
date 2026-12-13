@@ -17,7 +17,7 @@
     "test:watch": "vitest"
   },
   "dependencies": {
-    "@non/ui": "github:Nondirectional/non-ui-kit#8b2ad04ff73fe4b043bd9c5dbd8e9ad40439c984",
+    "@non/ui": "github:Nondirectional/non-ui-kit#e3e547c1e847cea032c0bab05b688a551b7ea203",
     "@radix-ui/react-context-menu": "^2.4.1",
     "@shikijs/engine-javascript": "4.6.0",
     "@shikijs/langs": "4.6.0",

@@ -16,7 +16,7 @@ import (
 func TestTaskBriefUnattendedForAutoSource(t *testing.T) {
 	autoTask := protocol.ClaimedTask{ID: "auto-1", Source: "auto", Prompt: "polish the docs"}
 
-	files, err := writePromptFiles(slog.Default(), autoTask, briefOptions{unattended: true})
+	files, err := writePromptFiles(slog.Default(), autoTask, briefOptions{unattended: true}, nil)
 	if err != nil {
 		t.Fatalf("writePromptFiles: %v", err)
 	}
@@ -60,7 +60,7 @@ func TestTaskBriefHumanSourcesNeverUnattended(t *testing.T) {
 		{"conversation", protocol.ClaimedTask{ID: "t-conv", ConversationID: "c-1", Prompt: "x"}, briefOptions{conversation: true, unattended: true}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			files, err := writePromptFiles(slog.Default(), tt.task, tt.opts)
+			files, err := writePromptFiles(slog.Default(), tt.task, tt.opts, nil)
 			if err != nil {
 				t.Fatalf("writePromptFiles: %v", err)
 			}
@@ -84,7 +84,7 @@ func TestTaskBriefHumanSourcesNeverUnattended(t *testing.T) {
 func TestIssueBriefNeverScheduledHeader(t *testing.T) {
 	task := protocol.ClaimedTask{ID: "run-1", Prompt: "修复这个 bug", IssueID: "is-9"}
 	read := func(opts briefOptions) string {
-		files, err := writePromptFiles(slog.Default(), task, opts)
+		files, err := writePromptFiles(slog.Default(), task, opts, nil)
 		if err != nil {
 			t.Fatalf("writePromptFiles: %v", err)
 		}

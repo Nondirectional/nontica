@@ -423,9 +423,20 @@ func (b *piBackend) Execute(ctx context.Context, prompt string, opts ExecOptions
 	// Write concurrently with stdout consumption. A large prompt can fill the
 	// stdin pipe while the child fills stdout; serialising those operations can
 	// deadlock both processes. RPC keeps stdin open until agent_settled.
+	//
+	// The frame is a struct rather than map[string]string so the optional
+	// images[] array has a typed home (12-13-conversation-attachments);
+	// `omitempty` keeps a text-only turn free of the key, so pi sees the same
+	// command it always has.
+	promptCommand := promptFrame{
+		ID:      "initial-prompt",
+		Type:    "prompt",
+		Message: prompt,
+		Images:  opts.Images,
+	}
 	writeErrCh := make(chan error, 1)
 	go func() {
-		err := supplements.write(processCtx, map[string]string{"id": "initial-prompt", "type": "prompt", "message": prompt})
+		err := supplements.write(processCtx, promptCommand)
 		if err != nil {
 			cancelProcess()
 		}
@@ -907,6 +918,19 @@ func runPiIdleWatchdog(ctx context.Context, window time.Duration, lastActivity *
 }
 
 // ── Pi event types ──
+
+// promptFrame is the RPC command that starts a turn: the initial prompt plus
+// (since 12-13-conversation-attachments) any images the user attached, which
+// pi forwards to the provider as multimodal content blocks. The `images` key
+// is omitted when there are none, and the field order matches the alphabetical
+// key order the former map[string]string] produced (id/message/type), so a
+// text-only turn sends byte-for-byte the command it always did.
+type promptFrame struct {
+	ID      string         `json:"id"`
+	Message string         `json:"message"`
+	Type    string         `json:"type"`
+	Images  []ImageContent `json:"images,omitempty"`
+}
 
 // piStreamEvent is the union of fields we consume from Pi's JSONL event
 // stream. Fields that can be either string or object across event types

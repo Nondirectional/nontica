@@ -161,7 +161,7 @@ func TestExecuteTaskAttemptWiresContextUsage(t *testing.T) {
 	d.client = NewClient(cfg, "d1", http.DefaultClient)
 
 	task := protocol.ClaimedTask{ID: "t1", ConversationID: "c1", AgentID: "a1", WorkspaceID: "w1"}
-	session, err := d.executeTaskAttempt(context.Background(), task, t.TempDir(), "", nil, "", "", nil)
+	session, err := d.executeTaskAttempt(context.Background(), task, t.TempDir(), "", nil, "", "", nil, nil)
 	if err != nil {
 		t.Fatalf("executeTaskAttempt: %v", err)
 	}

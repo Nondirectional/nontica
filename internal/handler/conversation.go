@@ -87,6 +87,12 @@ type sendMessageRequest struct {
 	Prompt        string `json:"prompt"`
 	Model         string `json:"model"`
 	ThinkingLevel string `json:"thinking_level"`
+	// ContextFiles are attachments for this turn (12-13-conversation-attachments):
+	// images travel as `kind: "image"` and reach the model as multimodal
+	// blocks, plain files are only written to disk for the agent to read. Same
+	// shape and caps as task creation; omitted entirely by clients that do not
+	// support attachments, which keeps the request byte-identical to before.
+	ContextFiles []protocol.TaskContextFile `json:"context_files"`
 }
 
 // conversationTaskMessages is one task's slice of the replay.
@@ -102,6 +108,16 @@ type conversationTaskMessages struct {
 	Prompt        string `json:"prompt"`
 	FailureReason string `json:"failure_reason,omitempty"`
 	Error         string `json:"error,omitempty"`
+	// ContextFiles (since 12-13-conversation-attachments): the turn's attachments
+	// as {path, size, kind} — the same content-free view as taskResponse, so the
+	// user bubble can draw thumbnails / file chips. Conversation tasks are not
+	// part of the WS snapshot (PRD D10), so this DTO is the only place the view
+	// can learn them for a historical turn. Omitted when the task has none.
+	ContextFiles []taskContextFileView `json:"context_files,omitempty"`
+	// Cwd is the task's working directory; the desktop reads historical image
+	// thumbnails from <cwd>/.nontica/context/<task_id>/<path> (D10). It is
+	// already public on taskResponse and the conversation DTO.
+	Cwd string `json:"cwd"`
 	// FollowupSuggestions is the list stored for a completed turn (NULL = never
 	// generated, omitted; [] = generated-empty, also omitted by omitempty).
 	FollowupSuggestions []protocol.FollowupSuggestion `json:"followup_suggestions,omitempty"`
@@ -478,12 +494,19 @@ func (h *Handler) SendMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req sendMessageRequest
-	if !decodeJSON(w, r, &req) {
+	if !decodeJSONLimit(w, r, &req, maxCreateTaskBodyBytes) {
 		return
 	}
 	prompt := strings.TrimSpace(req.Prompt)
 	if prompt == "" {
 		writeError(w, http.StatusBadRequest, "prompt is required")
+		return
+	}
+	// Attachments are validated before the transaction opens: a bad upload must
+	// not lock the conversation row or leave a half-created turn behind.
+	contextFiles, _, err := validateContextFiles(req.ContextFiles)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 
@@ -562,6 +585,7 @@ func (h *Handler) SendMessage(w http.ResponseWriter, r *http.Request) {
 		Cwd:            cwd,
 		Model:          pgtype.Text{String: req.Model, Valid: req.Model != ""},
 		ThinkingLevel:  pgtype.Text{String: req.ThinkingLevel, Valid: req.ThinkingLevel != ""},
+		ContextFiles:   encodeContextFiles(contextFiles),
 		ProjectID:      conv.ProjectID,
 		WorkspaceID:    conv.WorkspaceID,
 		ConversationID: conv.ID,
@@ -731,6 +755,8 @@ func (h *Handler) ConversationMessages(w http.ResponseWriter, r *http.Request) {
 			Prompt:              buf[i].task.Prompt,
 			FailureReason:       buf[i].task.FailureReason.String,
 			Error:               buf[i].task.Error.String,
+			ContextFiles:        contextFileViews(decodeContextFiles(buf[i].task.ContextFiles)),
+			Cwd:                 buf[i].task.Cwd,
 			FollowupSuggestions: decodeFollowupSuggestions(buf[i].task),
 		})
 	}

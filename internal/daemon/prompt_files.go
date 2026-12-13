@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"encoding/base64"
 	"fmt"
 	"log/slog"
 	"os"
@@ -78,16 +79,20 @@ type briefOptions struct {
 // created directory is removed before returning the error. logger should
 // already carry task_id / runtime_id so a cleanup failure is attributable.
 //
+// dropped comes from writeContextFiles: the task-level entries that claimed to
+// be images but did not sniff as one, i.e. the ones the model can NOT see and
+// the agent must read itself. nil is treated as "nothing was dropped".
+//
 // The caller owns the returned paths and must call removePromptFiles when the
 // task is done.
-func writePromptFiles(logger *slog.Logger, task protocol.ClaimedTask, opts briefOptions) ([]string, error) {
+func writePromptFiles(logger *slog.Logger, task protocol.ClaimedTask, opts briefOptions, dropped map[string]bool) ([]string, error) {
 	dir, err := os.MkdirTemp("", "nontica-prompt-")
 	if err != nil {
 		return nil, fmt.Errorf("create prompt temp dir: %w", err)
 	}
 
 	files := []string{filepath.Join(dir, "brief.md")}
-	brief := taskBrief(task, opts) + taskContextFilesSection(task) + "\n\n## Task\n\n" + task.Prompt + "\n"
+	brief := taskBrief(task, opts) + taskContextFilesSection(task, dropped) + "\n\n## Task\n\n" + task.Prompt + "\n"
 	if err := writeFile0600(files[0], brief); err != nil {
 		cleanupTempPromptDir(logger, dir)
 		return nil, err
@@ -156,13 +161,20 @@ func taskBrief(task protocol.ClaimedTask, opts briefOptions) string {
 }
 
 // taskContextFilesSection renders the brief section that lists the task's
-// context files by absolute path. The daemon materialised them under
-// <cwd>/.nontica/context before pi started; the brief only needs to tell the
-// agent where they are. Project-level files (since 11-29-workspace-project)
-// come first and are tagged "(project)"; task-level files are tagged
-// "(task)" and win when both carry the same path (mergeContextFiles). Empty
-// when neither level carries files.
-func taskContextFilesSection(task protocol.ClaimedTask) string {
+// context files by absolute path. The daemon materialised them before pi
+// started; the brief only needs to tell the agent where they are.
+//
+// Layout since 12-13-conversation-attachments: project-level files (an
+// "environment", tagged "project") live in the context root, task-level ones
+// (this turn's attachments, tagged "task") in a per-task subdirectory.
+//
+// Each line carries a human-readable size so the model can judge whether to
+// open a file at all, and an image that was successfully handed to it as a
+// multimodal block is marked as already seen — re-reading it with `read`
+// would burn context for nothing. dropped holds the entries that claimed to be
+// images but failed the daemon's re-check: they are plain files now, so they
+// get no such mark. Empty when neither level carries files.
+func taskContextFilesSection(task protocol.ClaimedTask, dropped map[string]bool) string {
 	if len(task.ContextFiles) == 0 && len(task.ProjectContextFiles) == 0 {
 		return ""
 	}
@@ -170,12 +182,40 @@ func taskContextFilesSection(task protocol.ClaimedTask) string {
 	b.WriteString("\n\n## Context files\n\n")
 	b.WriteString("The following reference files were attached to this task and written under this directory. Read them when relevant; do not modify or delete them.\n")
 	for _, f := range task.ProjectContextFiles {
-		b.WriteString("- " + filepath.Join(task.Cwd, contextDirName, f.Path) + " (project)\n")
+		b.WriteString("- " + filepath.Join(task.Cwd, contextDirName, f.Path) +
+			" (project, " + contextFileSize(f) + ")\n")
 	}
+	taskDir := filepath.Join(task.Cwd, contextDirName, contextTaskDirName(task.ID))
 	for _, f := range task.ContextFiles {
-		b.WriteString("- " + filepath.Join(task.Cwd, contextDirName, f.Path) + " (task)\n")
+		line := "- " + filepath.Join(taskDir, f.Path) + " (task, " + contextFileSize(f)
+		if f.Kind == "image" && !dropped[f.Path] {
+			line += ", image — already provided to you visually, do not read it again"
+		}
+		b.WriteString(line + ")\n")
 	}
 	return b.String()
+}
+
+// contextFileSize renders the size of an attached file from its base64 body.
+// base64.StdEncoding.DecodedLen is exact to within two bytes per entry (it does
+// not subtract padding), which is far below the precision the brief prints —
+// decoding the whole body just to print a number would waste the claim's
+// memory.
+func contextFileSize(f protocol.TaskContextFile) string {
+	return humanBytes(int64(base64.StdEncoding.DecodedLen(len(f.ContentBase64))))
+}
+
+// humanBytes renders a byte count the way the CLI does (cmd/nontica/task.go),
+// so the brief and `task get` agree on what a file weighs.
+func humanBytes(n int64) string {
+	switch {
+	case n < 1024:
+		return fmt.Sprintf("%d B", n)
+	case n < 1024*1024:
+		return fmt.Sprintf("%.1f KiB", float64(n)/1024)
+	default:
+		return fmt.Sprintf("%.1f MiB", float64(n)/(1024*1024))
+	}
 }
 
 // cleanupTempPromptDir removes a half-written prompt temp dir. Cleanup is

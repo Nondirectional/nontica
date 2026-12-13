@@ -107,12 +107,37 @@ export interface DesktopConfigPatch {
  * it before reading so an oversized file never enters renderer memory. */
 export const MAX_CONTEXT_FILE_BYTES = 1 << 20
 
+/** Upper bound on one multimodal image attachment, decoded. Mirrors the
+ * server's maxContextImageBytes (internal/handler/task_context_files.go):
+ * an image is both a context file and a pi vision part, so it gets its own,
+ * bigger cap. Passed as `maxBytes` to readFileBase64 when the picked file is
+ * an image (12-13-conversation-attachments). */
+export const MAX_IMAGE_BYTES = 5 << 20
+
+/** "1 MiB" / "5 MiB" / "512 KiB" … for the readFileBase64 size error. The
+ * renderer only ever asks for the two caps above, but main clamps whatever
+ * it is asked for, so the message names the cap actually enforced. */
+export function humanByteCap(bytes: number): string {
+  if (bytes >= 1 << 20 && bytes % (1 << 20) === 0) return `${bytes >> 20} MiB`
+  if (bytes >= 1 << 10 && bytes % (1 << 10) === 0) return `${bytes >> 10} KiB`
+  return `${bytes} B`
+}
+
 /** Result of readFileBase64: the absolute path read, its size in bytes and
  * the whole content as base64 (what POST /api/tasks context_files takes). */
 export interface ReadFileResult {
   path: string
   size: number
   contentBase64: string
+}
+
+/** Result of readClipboardImage / readContextImage: image bytes as base64
+ * plus their mime type. `mime` is `image/png` for clipboard bitmaps (the
+ * conversion target) and `''` for readContextImage, where the renderer only
+ * ever re-encodes the bytes through a canvas and never needs the type. */
+export interface ImageContentResult {
+  contentBase64: string
+  mime: string
 }
 
 /** One tail line of ~/.nontica/desktop.log. */

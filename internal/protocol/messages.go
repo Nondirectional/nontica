@@ -263,11 +263,19 @@ type ClaimTasksResponse struct {
 }
 
 // TaskContextFile is one reference file attached to a task. Path is relative
-// to the task's context directory (<cwd>/.nontica/context/); the daemon
-// materialises Content there before starting the agent.
+// to the task's context directory (<cwd>/.nontica/context/<task-id>/); the
+// daemon materialises Content there before starting the agent.
 type TaskContextFile struct {
 	Path          string `json:"path"`
 	ContentBase64 string `json:"content_base64"`
+	// Kind selects how the file reaches the model. "image" means the daemon
+	// also hands the bytes to the model as a multimodal image block (vision);
+	// empty or "file" means it is only a file on disk the agent may read.
+	// Stored rows without the key decode to the zero value, i.e. a plain file,
+	// so no migration is needed. The MIME type is deliberately NOT stored: it
+	// is derived from the magic bytes by the server (validation) and again by
+	// the daemon (it does not trust the wire shape).
+	Kind string `json:"kind,omitempty"`
 }
 
 // MCPServerConfig is one entry of an agent's MCP server list. The wire and
@@ -347,11 +355,14 @@ type ClaimedTask struct {
 	// ProjectInstruction is the project's instruction, appended after
 	// AgentInstruction. Empty when the project has none.
 	ProjectInstruction string `json:"project_instruction,omitempty"`
-	// ContextFiles are materialised under <cwd>/.nontica/context/ before the
-	// agent starts. Empty when the task carries none.
+	// ContextFiles are materialised under <cwd>/.nontica/context/<task-id>/
+	// before the agent starts. Empty when the task carries none. Entries with
+	// Kind == "image" are additionally handed to the model as images.
 	ContextFiles []TaskContextFile `json:"context_files,omitempty"`
-	// ProjectContextFiles are merged with ContextFiles (task-level wins on
-	// the same path) before they are materialised under <cwd>/.nontica/context/.
+	// ProjectContextFiles are written under <cwd>/.nontica/context/ (the root,
+	// not a task subdirectory) next to the task-level ones; a task-level file
+	// with the same path no longer replaces them, each level has its own
+	// directory. They are never sent to the model as images.
 	ProjectContextFiles []TaskContextFile `json:"project_context_files,omitempty"`
 	// AgentSkills are extra skill paths handed to pi as --skill <path>. They
 	// add to the auto-discovered user and repo skills; empty when the agent
