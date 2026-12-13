@@ -329,3 +329,62 @@
 
 - GUI 手动验证：对话页/issue RunBlock 的自动折叠与展开动画缺失是否可接受
 - 可选：折叠/展开加过渡动画；轮结束时外层滚动器是否需要 re-stick（ConversationView 的 nodeKey 未含 live 位）
+
+
+## Session 8: 输入框斜杠命令：识别 / 列出 / 补全 pi command（内置 + daemon 采集）
+<!-- nonllis:session 8 -->
+
+**Date**: 2026-12-13
+**Task**: 输入框斜杠命令：识别 / 列出 / 补全 pi command（内置 + daemon 采集）
+**Branch**: `main`
+
+### Summary
+
+对话页与 issue 页输入框行首 `/` 弹出命令菜单（↑↓ / Tab / Enter 补全、Esc 关闭），目录 = 内置 `/note` ∪ daemon 用与真跑任务相同 argv 起短命 pi 探测 `get_commands` 得到的 templates / skills / 扩展命令；server 落 `runtime_commands` 表缓存并广播 `ui:commands`，desktop REST 首屏 + 帧合并。pi 的 RPC `prompt` 本身会展开 `/template`，执行侧零改动。
+
+### Decisions
+
+- D1 完整版（desktop 补全 + daemon 采集 + server 缓存/广播）；仅行首 `/` 触发，行中 `/` 是普通文本
+- 目录必须由 daemon 探测：prompt 模板 / skills / 扩展命令只存在于 runtime 机器，`agent.skills` 存的是 runtime 绝对路径，desktop 推不出名字。否决「desktop 读本地文件」（远程模式失效）与「任务跑过一轮才上报」（新对话首条消息就用不了）
+- 探测 argv 走 `buildPiArgs`（非 `pi_models.go` 的硬编码），否则列表会少 skills / 扩展命令；只去掉不影响目录的 session / prompt 文件 / model / thinking
+- `refresh` 返回 202 不等结果，目录只经 `ui:commands` 回来；daemon 侧串行探测 + 同键合并，不并发起 pi
+- Enter 截获用 `textareaProps.onKeyDownCapture` 的 `preventDefault + stopPropagation`（capture 先于 kit 的 bubble `onKeyDown`，`@non/ui` 不改）；Esc 两个 prevent 都不做（Radix DismissableLayer 规则）。mutation 验证：只 `preventDefault` 不够，kit 照样 submit
+- 扩展命令列出但 busy 时置灰（pi 的 steer 不接受扩展命令）；`/note` 内置优先于同名 pi 模板
+- runtime 无 workspace 归属（W3），所以未绑定 / 离线 agent 的刷新只能广播全部在线 daemon——design 原文「本 workspace」是错误前提，已修正；代价是每台在线机器一个 1–3s 探测，5 分钟节流
+- `internal/agent` 返回自有 `CommandInfo`、daemon 适配成 `protocol.CommandInfo`：规范「agent 零 repo import」包括 protocol，worker 按我给的违反禁令的签名实现，review 前已修正
+- 不抬 `NONTICA_MIN_DAEMON_VERSION`：渐进增强，旧 daemon 表现为 15s 后回落缓存 / 内置命令
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `2ec976a` | feat(server): 缓存并广播 pi 命令目录（输入框斜杠命令，后端） |
+| `ccfcb54` | feat(daemon): 用与真跑任务相同的 argv 探测 pi 命令目录 |
+| `3105e13` | feat(desktop): 输入框行首 `/` 列出并补全 pi 命令 |
+| `b21a87e` | docs(spec): 沉淀斜杠命令任务学到的四条契约 |
+| `1656272` | chore(nonllis): 12-13-composer-slash-commands 任务产物（prd / design） |
+
+### Testing
+
+- [OK] go build ./... && go vet ./...（通过）
+- [OK] golangci-lint run ./...：13 issues，与基线逐文件一致，新增 0
+- [OK] DATABASE_URL=… go test -race -count=1 -p 1 ./...：全包 ok，`--- FAIL/SKIP` 0 行（DB 用例真跑）
+- [OK] handler 6 个新 DB 用例 --- PASS：RoundTrip（含 NULL project 去重 count 断言）/ RejectsForeignRuntime / Validation / ListCommandsValidation / RefreshCommandsDispatches / NotifyCommandsFrameShape（真实 hub 解 wire 字节）
+- [OK] 迁移 022 down → up 往返验证；make sqlc 无 diff
+- [OK] pnpm -C desktop exec tsc --noEmit：0 error
+- [OK] pnpm -C desktop test：72 files / 973 passed / 7 skipped；Errors 1 为 ConnectionPanel 既有 unhandled rejection
+- [OK] pnpm -C desktop build：main/preload 产出 .cjs
+- [OK] wiring：对话页「Enter 只补全不发送 → 再 Enter 才发送」、对话页无 /note、行中 / 不弹、Esc 焦点留在 textarea；issue 页「第一项 /note → Enter 不 createComment、value 变 `/note `、hint 出现 → 再 Enter 才发」
+- [OK] reviewer 修复的 wiring：切 workspace 清模块级状态（注掉 clearCommandRequests 即红）
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- GUI 手工验收（无显示环境，未做）：真实 pi 跑一轮，`~/.pi/agent/prompts/review.md` 出现在菜单且来源标「用户」；仓库 `.pi/prompts` 标「项目」；agent skills 以 `/skill:<name>` 出现；补全后发送，daemon 日志可见模板展开
+- 停掉 daemon 后菜单显示上次缓存 +「上次读取 n 分钟前」；点「刷新命令」daemon 恢复后 15s 内刷新
+- 旧 daemon + 新 server：选中对话 15s 内 loading 回落，无 error 日志
+- 可选后续：参数补全（pi `getArgumentCompletions`）、模板 `argument-hint` 展示、更多内置命令（/new、/archive）
+- 可选后续：@non/ui 的 `ChatComposer.onKeyDown` 在 spread 之后赋值，消费方无法经 `textareaProps.onKeyDown` 扩展，只有 capture 可用——可考虑在 kit 侧开放

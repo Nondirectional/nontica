@@ -1,9 +1,9 @@
 {
   "name": "12-13-composer-slash-commands",
   "title": "输入框斜杠命令：识别 / 列出 / 补全 pi command（内置 + daemon 采集）",
-  "status": "in_progress",
+  "status": "completed",
   "created_at": "2026-12-13",
-  "completed_at": null,
+  "completed_at": "2026-12-13",
   "branch": "main",
   "parent": null,
   "notes": ""
