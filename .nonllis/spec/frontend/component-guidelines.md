@@ -20,6 +20,14 @@
 - **不要在 nontica 侧绕过它**（wrap 一层 `relative` + 自己 `absolute`，或用 `textareaProps.style.paddingRight` 硬撑内距）：`cn()` 是纯 join、kit 明文禁止消费者覆盖内距，这种写法会成为永久例外，且 `IssueDetail.test.tsx` 的 `composerArea.childElementCount === 1` 结构断言会被 wrapper 打破。要新插槽就改 kit 仓库 + bump commit pin（pin 流程见 `frontend/quality-guidelines.md` §Build & packaging gotchas 3）。
 - 现成用法：`components/ContextRing.tsx`（28px SVG 环 + 圆心整数百分比，`data-testid="context-ring"`、未知值 `data-percent=""`）；对话页 `ConversationView` 传 `scopeLabel="本对话"`，issue 页 `IssueDetail` 传当前 composer agent 名（环跟着 Agent chip 切换）。
 
+## 斜杠命令菜单（`features/composer/`，since 12-13-composer-slash-commands）
+
+- **触发只有行首**（prd D2）：`features/composer/slash-commands.ts` 的 `parseSlashCommand(value, caret)` 只在「从本行行首到 `/` 之间只有空格 / Tab」且光标落在片段内（`start < caret <= end`）时命中。行中的 `/` 是普通文本——否则输入 `路径 /Users/x` 就弹菜单。这个判定、过滤 / 排序（内置 → prompt → skill → 扩展，去重时内置优先）、`applyCompletion`（补 `/name ` 并把光标放在尾空格后）全是纯函数，**不要在 JSX 里重写一遍**。
+- **Enter / Tab / ↑↓ 在 `onKeyDownCapture` 里截获**，Escape **不** `stopPropagation()`、也不 `preventDefault()`：`@non/ui` 的 `ChatComposer` 把 `textareaProps` 经 `Textarea` 的 `...rest` 透传到**同一个** `<textarea>`，kit 自己的 `handleKeyDown`（Enter → `onSubmit`）挂在 bubble 阶段。React 合成事件 capture 先于 bubble，所以 `preventDefault() + stopPropagation()` 是「菜单开着时 Enter 只补全、不发送」的唯一机制；删掉任何一个，`ConversationView` / `IssueDetail` 的 wiring 用例立刻变红（已做 mutation 验证）。Escape 只关菜单，让 Radix 的 DismissableLayer（document capture）继续拿得到这个键——理由与 §`FloatingMenu` 完全相同。菜单组件自己**不挂**任何 `window` / `document` 监听。
+- **`@non/ui` 不改**：需要的两个扩展点（`accessory` 插槽、`textareaProps` 透传）kit 已经给了。菜单渲染在 composer 外层容器的 `relative` 里，`absolute bottom-full` 向上弹（同 `components/FloatingMenu.tsx` 的方向），不用 Radix、不用 portal，最多 `max-h-64 overflow-y-auto`。**不要**为了定位去 wrap 输入框或改 kit 的内距（§accessory 那一节的禁令同样适用）。
+- 高亮 / 打开状态由 `useSlashCommandMenu` 持有（`activeIndex` 跟查询词绑定，查询一变回到第一行；Esc 用 `dismissedKey = start:end:query` 记住「这个片段别再弹」，片段一变立刻恢复）。菜单组件是**纯展示 + 回调**（不碰 store / api），所以它的契约测试不需要任何 mock；而「输入 `/` → Enter 不发送」这条边必须在 `ConversationView.test.tsx` 与 `IssueDetail.test.tsx` 里各有一条真渲染 `ChatComposer` 的 wiring 用例——组件级测试覆盖不到 prop 接线（quality-guidelines §Testing rules）。`IssueDetail` 的 `/note` 用例还要锁住「补全后 `issue-note-hint` 出现、body 以 `/note` 开头」（服务端剥前缀 = 不触发 run）。
+- 命令目录的 store 侧规则见 `state-management.md` §Command catalog；探测 / 节流 / 15 s 回落住在 `features/composer/command-requests.ts`。
+
 ## Where components live
 
 | Kind | Location | Examples |

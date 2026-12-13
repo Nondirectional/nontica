@@ -72,6 +72,28 @@ nontica 的 daemon→server 上报有两条完全不同的可靠性契约，先�
 
 判断依据：丢掉这条数据会不会影响任务状态机或审计？会 → 终态；只会让 UI 少一次刷新 → 装饰性。写反了会得到两种坏结果之一：把装饰数据塞进 outbox（重放风暴 / 脏 outbox），或把终态当装饰（静默丢任务）。配套要求：装饰性上报的回调不能跑在 stdout reader 这种不能被阻塞的 goroutine 上（`internal/agent/pi.go` 必须 `go func()` 派发）。
 
+### Mistake 1c: 「REST 首屏 + 帧推送」的数据，配套的模块级状态没有随 workspace 一起清
+
+当一份数据同时有「REST 读首屏」和「WS 帧更新」两个来源时（`context_usage`、命令目录），往往还需要第三块东西：**不在 store 里的协调状态**——节流表、「帧还没到」的回落定时器、帧先于列表到达时的暂存表。它们是模块级的（不是服务端数据，不该进 store），但它们的**生命周期必须和 store 里那张 map 完全一致**：`setCurrentWorkspace` / `reset` 清 map 时，这些也要清。
+
+为什么容易漏：store 清自己的字段很自然；模块级状态在另一个文件里，`setCurrentWorkspace` 不知道它，而那个模块又 import 了 store（反向 import 会成环）。12-13-composer-slash-commands 的第一版就只清了 store 那一半：切走后一个在途的 15 s 回落定时器在新 workspace 的 store 里凭空写了一条 `loading` 占位，切回来 5 分钟内的探测被旧节流记录压掉——两个症状都不在 store 层，单看任何一边都测不出来。
+
+做法：找到**唯一切换入口**（`realtime/ws.ts` 的 `switchWorkspace`——它本来就是「store + HTTP client 一起切」的那个点），在那里调用模块导出的 `clear*()`；store 不得反向 import `features/*`。测试必须跨过这条边：在切换前种一个在途定时器 / 一条节流记录，切换后断言它们不再起作用（`realtime/ws.test.ts`「switchWorkspace clears the module-level …」）。
+
+```ts
+// WRONG: 只清 store 那一半，模块级状态跨 workspace 存活
+// store/realtime.ts
+setCurrentWorkspace(id) { this.commandsByKey = new Map() }
+
+// CORRECT: 切换入口同时清配对的模块级状态
+// realtime/ws.ts
+export function switchWorkspace(store, id) {
+  clearCommandRequests()   // 节流表 / 回落定时器 / 暂存目录
+  store.setCurrentWorkspace(id)
+  getApi().setWorkspaceId(id)
+}
+```
+
 ### Mistake 2: Scattered Validation
 
 **Bad**: Validating the same thing in multiple layers

@@ -31,6 +31,16 @@ pkg/db/
 
 - **`cmd/*` is thin.** A `cmd` file parses flags, builds the collaborators, and calls into `internal/*`. No business logic, no SQL. `cmd/nontica/daemon_autostart*.go` is the one place that talks to the OS service manager (systemd / launchd / XDG) — `internal/daemon` never knows how it was launched.
 - **Dependency direction:** `handler → service → db`; `daemonws` / `uiws` must not import `handler` (inject `HeartbeatHandler` / `SnapshotFunc` instead); `internal/agent` imports nothing else from the repo.
+  - **That includes `internal/protocol`.** When the agent package must hand a pi answer to the daemon, it declares the type in its **own** vocabulary and the daemon's adapter produces the `protocol.*` wire shape — never loosen the import rule for a signature's sake (12-13-composer-slash-commands: the first dispatch brief asked for `agent.ListCommands` to return `[]protocol.CommandInfo`, which silently broke this rule; caught in review and rewritten). Two instances to copy from: `pi_models.go` `piRPCModel.toRuntimeModel() → protocol.RuntimeModel` and `daemon/commands.go` `piCommandLister.ListCommands` mapping `agent.CommandInfo → protocol.CommandInfo`. The pi-side camelCase decoding struct (`piRPCModel` / `piRPCCommand`) always lives in the **same** package as the mapping so a golden fixture can pin both ends.
+
+```go
+// WRONG: internal/agent imports the wire package to save an adapter.
+func ListCommands(ctx context.Context, exe string, opts ExecOptions) ([]protocol.CommandInfo, error)
+
+// CORRECT: agent owns its type; the daemon adapter owns the wire shape.
+//   internal/agent:   type CommandInfo struct { Name, Description, Source, Path, Scope, Origin string }
+//   internal/daemon:  func (piCommandLister) ListCommands(...) ([]protocol.CommandInfo, error) { … c → protocol.CommandInfo{…} }
+```
 - **Per-GOOS code goes in `_<os>.go` files with a `//go:build` line as the first line**, and an `_<other>.go` for everything else (`internal/agent/pi_cleanup_{linux,other}.go`, `cmd/nontica/daemon_autostart_{linux,darwin,other}.go`). Pure helpers that only *format* platform artifacts (e.g. `daemon_autostart_plist.go`) live in a **tag-free** file so their tests run on Linux.
 
 ## Platform seams (the pattern for OS-integrating code)
