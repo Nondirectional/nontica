@@ -18,7 +18,8 @@ import type { UIEvent } from 'react'
 import { Badge, Button, ChatComposer, StatusDot, useStickToBottom, useToast } from '@non/ui'
 import { ApiError, getApi } from '../../api/client'
 import type { Conversation, ConversationMessagesResponse, ConversationTurnMessages } from '../../../../shared/protocol'
-import { useActiveConversationTurn, useAgents, useMessages, useProject } from '../../store/hooks'
+import { useActiveConversationTurn, useAgents, useConversationContextUsage, useMessages, useProject } from '../../store/hooks'
+import { ContextRing } from '../../components/ContextRing'
 import { realtimeStore } from '../../store/realtime'
 import { formatRelativeTime } from '../tasks/relative-time'
 import { taskStatusView } from '../tasks/task-status'
@@ -64,6 +65,10 @@ const BOTTOM_FOLLOW_THRESHOLD_PX = 80
 export function ConversationView({ conversation }: ConversationViewProps) {
   const toast = useToast()
   const active = useActiveConversationTurn(conversation.id)
+  // Context-window gauge (12-13-context-usage-ring): pi's own get_session_stats
+  // value, stored server-side, seeded by the conversation DTO and kept live by
+  // ui:context_usage. null → the ring draws its empty track.
+  const contextUsage = useConversationContextUsage(conversation.id)
   const agents = useAgents()
   const project = useProject(conversation.project_id)
   const [replay, setReplay] = useState<ConversationMessagesResponse | null>(null)
@@ -382,6 +387,7 @@ export function ConversationView({ conversation }: ConversationViewProps) {
           onStop={handleStop}
           disabled={conversation.archived || loadError !== null}
           placeholder={conversation.archived ? '对话已归档' : '给 Agent 发消息'}
+          accessory={<ContextRing sample={contextUsage} scopeLabel="本对话" />}
         />
       </div>
     </div>

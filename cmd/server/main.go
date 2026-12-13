@@ -268,6 +268,9 @@ func router(h *handler.Handler, cfg config.Config) http.Handler {
 		r.Get("/tasks/{id}/followup_context", h.FollowupContext)
 		r.Post("/tasks/{id}/followup_suggestions", h.ReportFollowupSuggestions)
 		r.Post("/tasks/{id}/conversation_title", h.ReportConversationTitle)
+		// Context-window samples for the composer ring. Best-effort: the daemon
+		// drops any error, so an older server answering 404 only means「no ring」.
+		r.Post("/tasks/{id}/context_usage", h.ReportTaskContextUsage)
 		r.Post("/tasks/{id}/fail", h.FailTask)
 		r.Post("/tasks/{id}/cancel-ack", h.AckTaskCancelled)
 		r.Post("/tasks/{id}/supplements/claim", h.ClaimTaskSupplements)

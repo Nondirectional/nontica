@@ -45,15 +45,18 @@ type AgentRuntime struct {
 }
 
 type Conversation struct {
-	ID          pgtype.UUID
-	WorkspaceID pgtype.UUID
-	ProjectID   pgtype.UUID
-	AgentID     pgtype.UUID
-	Title       string
-	ArchivedAt  pgtype.Timestamptz
-	CreatedAt   pgtype.Timestamptz
-	UpdatedAt   pgtype.Timestamptz
-	TitleState  string
+	ID               pgtype.UUID
+	WorkspaceID      pgtype.UUID
+	ProjectID        pgtype.UUID
+	AgentID          pgtype.UUID
+	Title            string
+	ArchivedAt       pgtype.Timestamptz
+	CreatedAt        pgtype.Timestamptz
+	UpdatedAt        pgtype.Timestamptz
+	TitleState       string
+	ContextTokens    pgtype.Int8
+	ContextWindow    pgtype.Int8
+	ContextSampledAt pgtype.Timestamptz
 }
 
 type Issue struct {
@@ -84,6 +87,14 @@ type IssueComment struct {
 	Dispatch      string
 	ParentID      pgtype.UUID
 	CreatedAt     pgtype.Timestamptz
+}
+
+type IssueContextUsage struct {
+	IssueID          pgtype.UUID
+	AgentID          pgtype.UUID
+	ContextTokens    pgtype.Int8
+	ContextWindow    pgtype.Int8
+	ContextSampledAt pgtype.Timestamptz
 }
 
 type Project struct {

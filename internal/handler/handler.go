@@ -210,6 +210,23 @@ func instructionPtr(t pgtype.Text) *string {
 	return &t.String
 }
 
+// int8Ptr narrows a nullable BIGINT to the JSON shape (*int64 / null).
+func int8Ptr(v pgtype.Int8) *int64 {
+	if !v.Valid {
+		return nil
+	}
+	out := v.Int64
+	return &out
+}
+
+// int8Value widens an optional JSON number to the query parameter type.
+func int8Value(v *int64) pgtype.Int8 {
+	if v == nil {
+		return pgtype.Int8{}
+	}
+	return pgtype.Int8{Int64: *v, Valid: true}
+}
+
 func timestamp(t pgtype.Timestamptz) string {
 	if !t.Valid {
 		return ""

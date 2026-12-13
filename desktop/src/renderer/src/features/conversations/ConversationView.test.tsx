@@ -3,11 +3,11 @@
 // toast; a running turn shows the status and the stop button.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { TooltipProvider } from '@non/ui'
 import { ApiError } from '../../api/client'
 import { ConversationView } from './ConversationView'
-import { realtimeStore } from '../../store/realtime'
+import { conversationUsageKey, realtimeStore } from '../../store/realtime'
 import type { Agent, Conversation, ConversationMessagesResponse, Message, Task } from '../../../../shared/protocol'
 
 const { api, toast } = vi.hoisted(() => ({
@@ -460,6 +460,58 @@ describe('ConversationView', () => {
       await screen.findByText('坏问题')
       expect(document.querySelectorAll('[data-followup-suggestions]').length).toBe(1)
       expect(screen.getAllByText('接下来可以问').length).toBe(1)
+    })
+  })
+
+  // 12-13-context-usage-ring：输入框右下角的上下文使用率圆环。样本来自
+  // conversation DTO（REST 首屏就带）与 ui:context_usage 帧，两者都折进 store
+  // 的同一张 map，视图只按 conversation.id 读它。
+  describe('上下文圆环', () => {
+    it('对话行带 context_usage 时，composer 里出现圆环并显示该百分比', async () => {
+      realtimeStore.upsertConversation({
+        ...conversation('c1'),
+        context_usage: { tokens: 6200, context_window: 10000, sampled_at: '2026-12-13T10:00:00Z' },
+      })
+      render(<ConversationView conversation={conversation('c1')} />)
+      await screen.findByText('你好')
+      const ring = screen.getByTestId('context-ring')
+      expect(ring.getAttribute('data-percent')).toBe('62')
+      // 无障碍名带上作用域，读屏时能分清「本对话」而不是某个 issue。
+      expect(ring.getAttribute('aria-label')).toContain('本对话上下文已用 62%')
+    })
+
+    it('store 收到新样本后圆环跟着更新；压缩后的 null 样本回落到占位', async () => {
+      render(<ConversationView conversation={conversation('c1')} />)
+      await screen.findByText('你好')
+      expect(screen.getByTestId('context-ring').getAttribute('data-percent')).toBe('')
+
+      // 与 realtime/ws.ts 的帧分支同一条 store 路径（帧本身在 ws.test.ts 里钉住）。
+      act(() => {
+        realtimeStore.upsertContextUsage(conversationUsageKey('c1'), {
+          tokens: 6200,
+          context_window: 10000,
+          sampled_at: '2026-12-13T10:00:01Z',
+        })
+      })
+      await waitFor(() => expect(screen.getByTestId('context-ring').getAttribute('data-percent')).toBe('62'))
+
+      // 压缩后 pi 报 tokens=null：必须退回占位，而不是继续显示 62%。
+      act(() => {
+        realtimeStore.upsertContextUsage(conversationUsageKey('c1'), {
+          tokens: null,
+          context_window: 10000,
+          sampled_at: '2026-12-13T10:00:02Z',
+        })
+      })
+      await waitFor(() => expect(screen.getByTestId('context-ring').getAttribute('data-percent')).toBe(''))
+    })
+
+    it('没有样本时圆环仍在，但 data-percent 为空串（占位而不是 0%）', async () => {
+      render(<ConversationView conversation={conversation('c1')} />)
+      await screen.findByText('你好')
+      const ring = screen.getByTestId('context-ring')
+      expect(ring.getAttribute('data-percent')).toBe('')
+      expect(ring.textContent).toBe('–')
     })
   })
 })

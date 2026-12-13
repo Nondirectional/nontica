@@ -1283,8 +1283,31 @@ func (d *Daemon) executeTaskAttempt(
 		InheritPiMCP:        task.AgentMCPInheritPi,
 		InheritPiExtensions: task.AgentExtensionsInheritPi,
 		ExecutablePath:      d.cfg.PiExecutable,
-		Logger:              d.logger.With("task_id", task.ID, "runtime_id", task.RuntimeID),
+		// The backend calls this on its stdout reader goroutine, so the HTTP
+		// report lives in its own goroutine: nothing on that reader may block.
+		OnContextUsage: func(usage agent.ContextUsage) {
+			go d.reportContextUsage(runCtx, task, usage)
+		},
+		Logger: d.logger.With("task_id", task.ID, "runtime_id", task.RuntimeID),
 	})
+}
+
+// reportContextUsage forwards one context-window sample to the server
+// (12-13-context-usage-ring). Deliberately best-effort: the sample only updates
+// a UI gauge, so an older server (404 on the route) or a transient failure is
+// logged at debug level and dropped — no retry, no outbox, no effect on the
+// run's terminal verdict. WithoutCancel keeps the report usable after the run
+// context is cancelled (the sample of a cancelled run is still the truth).
+func (d *Daemon) reportContextUsage(runCtx context.Context, task protocol.ClaimedTask, usage agent.ContextUsage) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(runCtx), messageHTTPTimeout)
+	defer cancel()
+	err := d.client.ReportTaskContextUsage(ctx, task.ID, protocol.ReportTaskContextUsageRequest{
+		Tokens:        usage.Tokens,
+		ContextWindow: usage.Window,
+	})
+	if err != nil {
+		d.logger.Debug("report context usage failed", "task_id", task.ID, "error", err)
+	}
 }
 
 // issueDegradeSessionPath renders the fresh session file an issue run falls

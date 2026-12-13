@@ -14,7 +14,7 @@ import (
 const archiveConversation = `-- name: ArchiveConversation :one
 UPDATE conversation SET archived_at = now(), updated_at = now()
 WHERE id = $1 AND archived_at IS NULL
-RETURNING id, workspace_id, project_id, agent_id, title, archived_at, created_at, updated_at, title_state
+RETURNING id, workspace_id, project_id, agent_id, title, archived_at, created_at, updated_at, title_state, context_tokens, context_window, context_sampled_at
 `
 
 // Soft delete: the row and the task transcripts stay readable through the API.
@@ -31,6 +31,9 @@ func (q *Queries) ArchiveConversation(ctx context.Context, id pgtype.UUID) (Conv
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.TitleState,
+		&i.ContextTokens,
+		&i.ContextWindow,
+		&i.ContextSampledAt,
 	)
 	return i, err
 }
@@ -69,7 +72,7 @@ const createConversation = `-- name: CreateConversation :one
 
 INSERT INTO conversation (workspace_id, project_id, agent_id, title)
 VALUES ($1, $2, $3, $4)
-RETURNING id, workspace_id, project_id, agent_id, title, archived_at, created_at, updated_at, title_state
+RETURNING id, workspace_id, project_id, agent_id, title, archived_at, created_at, updated_at, title_state, context_tokens, context_window, context_sampled_at
 `
 
 type CreateConversationParams struct {
@@ -102,12 +105,15 @@ func (q *Queries) CreateConversation(ctx context.Context, arg CreateConversation
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.TitleState,
+		&i.ContextTokens,
+		&i.ContextWindow,
+		&i.ContextSampledAt,
 	)
 	return i, err
 }
 
 const getConversation = `-- name: GetConversation :one
-SELECT id, workspace_id, project_id, agent_id, title, archived_at, created_at, updated_at, title_state FROM conversation WHERE id = $1
+SELECT id, workspace_id, project_id, agent_id, title, archived_at, created_at, updated_at, title_state, context_tokens, context_window, context_sampled_at FROM conversation WHERE id = $1
 `
 
 func (q *Queries) GetConversation(ctx context.Context, id pgtype.UUID) (Conversation, error) {
@@ -123,12 +129,15 @@ func (q *Queries) GetConversation(ctx context.Context, id pgtype.UUID) (Conversa
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.TitleState,
+		&i.ContextTokens,
+		&i.ContextWindow,
+		&i.ContextSampledAt,
 	)
 	return i, err
 }
 
 const getConversationForUpdate = `-- name: GetConversationForUpdate :one
-SELECT id, workspace_id, project_id, agent_id, title, archived_at, created_at, updated_at, title_state FROM conversation WHERE id = $1 AND workspace_id = $2 FOR UPDATE
+SELECT id, workspace_id, project_id, agent_id, title, archived_at, created_at, updated_at, title_state, context_tokens, context_window, context_sampled_at FROM conversation WHERE id = $1 AND workspace_id = $2 FOR UPDATE
 `
 
 type GetConversationForUpdateParams struct {
@@ -152,12 +161,15 @@ func (q *Queries) GetConversationForUpdate(ctx context.Context, arg GetConversat
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.TitleState,
+		&i.ContextTokens,
+		&i.ContextWindow,
+		&i.ContextSampledAt,
 	)
 	return i, err
 }
 
 const getConversationInWorkspace = `-- name: GetConversationInWorkspace :one
-SELECT id, workspace_id, project_id, agent_id, title, archived_at, created_at, updated_at, title_state FROM conversation WHERE id = $1 AND workspace_id = $2
+SELECT id, workspace_id, project_id, agent_id, title, archived_at, created_at, updated_at, title_state, context_tokens, context_window, context_sampled_at FROM conversation WHERE id = $1 AND workspace_id = $2
 `
 
 type GetConversationInWorkspaceParams struct {
@@ -180,6 +192,9 @@ func (q *Queries) GetConversationInWorkspace(ctx context.Context, arg GetConvers
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.TitleState,
+		&i.ContextTokens,
+		&i.ContextWindow,
+		&i.ContextSampledAt,
 	)
 	return i, err
 }
@@ -323,7 +338,7 @@ func (q *Queries) ListConversationTasksDesc(ctx context.Context, conversationID 
 }
 
 const listConversations = `-- name: ListConversations :many
-SELECT id, workspace_id, project_id, agent_id, title, archived_at, created_at, updated_at, title_state FROM conversation
+SELECT id, workspace_id, project_id, agent_id, title, archived_at, created_at, updated_at, title_state, context_tokens, context_window, context_sampled_at FROM conversation
 WHERE workspace_id = $1
   AND (($2::boolean IS NULL AND archived_at IS NULL)
        OR ($2::boolean IS NOT NULL AND (archived_at IS NOT NULL) = $2::boolean))
@@ -371,6 +386,9 @@ func (q *Queries) ListConversations(ctx context.Context, arg ListConversationsPa
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.TitleState,
+			&i.ContextTokens,
+			&i.ContextWindow,
+			&i.ContextSampledAt,
 		); err != nil {
 			return nil, err
 		}
@@ -383,7 +401,7 @@ func (q *Queries) ListConversations(ctx context.Context, arg ListConversationsPa
 }
 
 const listConversationsTitlePending = `-- name: ListConversationsTitlePending :many
-SELECT id, workspace_id, project_id, agent_id, title, archived_at, created_at, updated_at, title_state FROM conversation
+SELECT id, workspace_id, project_id, agent_id, title, archived_at, created_at, updated_at, title_state, context_tokens, context_window, context_sampled_at FROM conversation
 WHERE id = ANY($1::uuid[]) AND title_state = 'pending'
 `
 
@@ -408,6 +426,9 @@ func (q *Queries) ListConversationsTitlePending(ctx context.Context, ids []pgtyp
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.TitleState,
+			&i.ContextTokens,
+			&i.ContextWindow,
+			&i.ContextSampledAt,
 		); err != nil {
 			return nil, err
 		}
@@ -455,7 +476,7 @@ func (q *Queries) ListFirstTaskIDsByConversation(ctx context.Context, ids []pgty
 const restoreConversation = `-- name: RestoreConversation :one
 UPDATE conversation SET archived_at = NULL, updated_at = now()
 WHERE id = $1 AND archived_at IS NOT NULL
-RETURNING id, workspace_id, project_id, agent_id, title, archived_at, created_at, updated_at, title_state
+RETURNING id, workspace_id, project_id, agent_id, title, archived_at, created_at, updated_at, title_state, context_tokens, context_window, context_sampled_at
 `
 
 // Un-archives only an archived row; a never-archived conversation matches zero
@@ -474,6 +495,9 @@ func (q *Queries) RestoreConversation(ctx context.Context, id pgtype.UUID) (Conv
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.TitleState,
+		&i.ContextTokens,
+		&i.ContextWindow,
+		&i.ContextSampledAt,
 	)
 	return i, err
 }
@@ -481,7 +505,7 @@ func (q *Queries) RestoreConversation(ctx context.Context, id pgtype.UUID) (Conv
 const setConversationGeneratedTitle = `-- name: SetConversationGeneratedTitle :one
 UPDATE conversation SET title = $1, title_state = 'auto', updated_at = now()
 WHERE id = $2 AND title_state = 'pending'
-RETURNING id, workspace_id, project_id, agent_id, title, archived_at, created_at, updated_at, title_state
+RETURNING id, workspace_id, project_id, agent_id, title, archived_at, created_at, updated_at, title_state, context_tokens, context_window, context_sampled_at
 `
 
 type SetConversationGeneratedTitleParams struct {
@@ -505,6 +529,9 @@ func (q *Queries) SetConversationGeneratedTitle(ctx context.Context, arg SetConv
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.TitleState,
+		&i.ContextTokens,
+		&i.ContextWindow,
+		&i.ContextSampledAt,
 	)
 	return i, err
 }
@@ -512,7 +539,7 @@ func (q *Queries) SetConversationGeneratedTitle(ctx context.Context, arg SetConv
 const setConversationPendingTitle = `-- name: SetConversationPendingTitle :one
 UPDATE conversation SET title = $1, title_state = 'pending', updated_at = now()
 WHERE id = $2
-RETURNING id, workspace_id, project_id, agent_id, title, archived_at, created_at, updated_at, title_state
+RETURNING id, workspace_id, project_id, agent_id, title, archived_at, created_at, updated_at, title_state, context_tokens, context_window, context_sampled_at
 `
 
 type SetConversationPendingTitleParams struct {
@@ -537,6 +564,9 @@ func (q *Queries) SetConversationPendingTitle(ctx context.Context, arg SetConver
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.TitleState,
+		&i.ContextTokens,
+		&i.ContextWindow,
+		&i.ContextSampledAt,
 	)
 	return i, err
 }
@@ -544,7 +574,7 @@ func (q *Queries) SetConversationPendingTitle(ctx context.Context, arg SetConver
 const setConversationTitleStateUser = `-- name: SetConversationTitleStateUser :one
 UPDATE conversation SET title_state = 'user'
 WHERE id = $1 AND title_state = 'pending'
-RETURNING id, workspace_id, project_id, agent_id, title, archived_at, created_at, updated_at, title_state
+RETURNING id, workspace_id, project_id, agent_id, title, archived_at, created_at, updated_at, title_state, context_tokens, context_window, context_sampled_at
 `
 
 // Converge a pending title when the first turn ended without completing
@@ -565,6 +595,9 @@ func (q *Queries) SetConversationTitleStateUser(ctx context.Context, id pgtype.U
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.TitleState,
+		&i.ContextTokens,
+		&i.ContextWindow,
+		&i.ContextSampledAt,
 	)
 	return i, err
 }
@@ -583,10 +616,50 @@ func (q *Queries) TouchConversation(ctx context.Context, id pgtype.UUID) (int64,
 	return result.RowsAffected(), nil
 }
 
+const updateConversationContextUsage = `-- name: UpdateConversationContextUsage :one
+UPDATE conversation
+SET context_tokens = $1::bigint,
+    context_window = $2::bigint,
+    context_sampled_at = now()
+WHERE id = $3
+RETURNING id, workspace_id, project_id, agent_id, title, archived_at, created_at, updated_at, title_state, context_tokens, context_window, context_sampled_at
+`
+
+type UpdateConversationContextUsageParams struct {
+	ContextTokens pgtype.Int8
+	ContextWindow pgtype.Int8
+	ID            pgtype.UUID
+}
+
+// One context-window sample for a conversation (12-13-context-usage-ring).
+// The daemon asks pi for get_session_stats while a run is alive and reports the
+// contextUsage block here. NULL tokens/window is a real value — pi reports null
+// right after compaction until a fresh assistant response lands — so the sample
+// overwrites whatever was there and the stamp always advances with now().
+func (q *Queries) UpdateConversationContextUsage(ctx context.Context, arg UpdateConversationContextUsageParams) (Conversation, error) {
+	row := q.db.QueryRow(ctx, updateConversationContextUsage, arg.ContextTokens, arg.ContextWindow, arg.ID)
+	var i Conversation
+	err := row.Scan(
+		&i.ID,
+		&i.WorkspaceID,
+		&i.ProjectID,
+		&i.AgentID,
+		&i.Title,
+		&i.ArchivedAt,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.TitleState,
+		&i.ContextTokens,
+		&i.ContextWindow,
+		&i.ContextSampledAt,
+	)
+	return i, err
+}
+
 const updateConversationTitle = `-- name: UpdateConversationTitle :one
 UPDATE conversation SET title = $1, title_state = 'user', updated_at = now()
 WHERE id = $2
-RETURNING id, workspace_id, project_id, agent_id, title, archived_at, created_at, updated_at, title_state
+RETURNING id, workspace_id, project_id, agent_id, title, archived_at, created_at, updated_at, title_state, context_tokens, context_window, context_sampled_at
 `
 
 type UpdateConversationTitleParams struct {
@@ -609,6 +682,9 @@ func (q *Queries) UpdateConversationTitle(ctx context.Context, arg UpdateConvers
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.TitleState,
+		&i.ContextTokens,
+		&i.ContextWindow,
+		&i.ContextSampledAt,
 	)
 	return i, err
 }

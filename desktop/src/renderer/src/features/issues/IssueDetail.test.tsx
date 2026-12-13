@@ -861,3 +861,61 @@ describe('runDuration / runsUsageTotal', () => {
     expect(runsUsageTotal([withUsage, run({ id: 'none' })])).toBe('1.5k tokens')
   })
 })
+
+// 12-13-context-usage-ring：issue 的 pi 会话按 (issue, agent) 区分，圆环跟着
+// composer 当前选中的 agent 走（composerAgentId → issue 默认 agent → 首个 run）。
+describe('IssueDetail 上下文圆环', () => {
+  it('按当前 agent 显示百分比，切换 Agent chip 后切到另一个 agent 的样本', async () => {
+    realtimeStore.upsertAgent({ ...agent, id: 'a2', name: 'reviewer' })
+    api.getIssue.mockResolvedValue({
+      ...issue(),
+      comments: [],
+      runs: [run({ id: 'r1' })],
+      context_usage: [
+        { agent_id: 'a1', tokens: 600, context_window: 1000, sampled_at: '2026-12-13T10:00:01Z' },
+        { agent_id: 'a2', tokens: 300, context_window: 1000, sampled_at: '2026-12-13T10:00:01Z' },
+      ],
+    })
+    renderDetail({ default_agent_id: 'a1' })
+    await screen.findByTestId('issue-run-r1')
+    // 默认 agent a1 的样本：600 / 1000 = 60%。
+    expect(screen.getByTestId('context-ring').getAttribute('data-percent')).toBe('60')
+
+    fireEvent.click(screen.getByRole('combobox', { name: 'Agent' }))
+    fireEvent.click(
+      within(screen.getByRole('menu', { name: '选择 Agent' })).getByRole('menuitemradio', { name: 'reviewer' }),
+    )
+    // a2 的样本：300 / 1000 = 30%，圆环必须跟着选中 agent 切。
+    await waitFor(() => expect(screen.getByTestId('context-ring').getAttribute('data-percent')).toBe('30'))
+  })
+
+  it('「仅记录」评论不改变圆环值（没有 run，也就没有新采样）', async () => {
+    api.getIssue.mockResolvedValue({
+      ...issue(),
+      comments: [],
+      runs: [run({ id: 'r1' })],
+      context_usage: [{ agent_id: 'a1', tokens: 600, context_window: 1000, sampled_at: '2026-12-13T10:00:01Z' }],
+    })
+    renderDetail({ default_agent_id: 'a1' })
+    await screen.findByTestId('issue-run-r1')
+    expect(screen.getByTestId('context-ring').getAttribute('data-percent')).toBe('60')
+
+    fireEvent.click(screen.getByTestId('issue-notify-only'))
+    const textarea = screen.getByPlaceholderText('发言，agent 会接着推进')
+    fireEvent.change(textarea, { target: { value: '只留个记录' } })
+    fireEvent.click(screen.getByRole('button', { name: '发送' }))
+    await waitFor(() => expect(api.createComment).toHaveBeenCalled())
+
+    // 仅记录不触发 run：没有新的采样，环必须停在 60%（而不是被清成占位或 0%）。
+    expect(screen.getByTestId('context-ring').getAttribute('data-percent')).toBe('60')
+  })
+
+  it('该 agent 没有样本时圆环显示占位（data-percent 空串），不是 0%', async () => {
+    api.getIssue.mockResolvedValue({ ...issue(), comments: [], runs: [run({ id: 'r1' })] })
+    renderDetail({ default_agent_id: 'a1' })
+    await screen.findByTestId('issue-run-r1')
+    const ring = screen.getByTestId('context-ring')
+    expect(ring.getAttribute('data-percent')).toBe('')
+    expect(ring.textContent).toBe('–')
+  })
+})

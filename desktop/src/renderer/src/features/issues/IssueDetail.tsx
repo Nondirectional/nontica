@@ -39,7 +39,7 @@ import {
 import { useConfirm, useToast } from '@non/ui'
 import type { Issue, IssueDetail as IssueDetailType, Task } from '../../../../shared/protocol'
 import { ApiError, getApi } from '../../api/client'
-import { useAgents, useIssueComments, useProject, useTasksRevision } from '../../store/hooks'
+import { useAgents, useIssueComments, useIssueContextUsage, useProject, useTasksRevision } from '../../store/hooks'
 import { realtimeStore } from '../../store/realtime'
 import { isCancelRequested, taskStatusView } from '../tasks/task-status'
 import { failureReasonView } from '../tasks/failure-reason'
@@ -47,6 +47,7 @@ import { formatRelativeTime } from '../tasks/relative-time'
 import { formatBytes, formatTokens, parseUsage, usageTotal } from '../tasks/usage-summary'
 import { Markdown } from '../tasks/Markdown'
 import { FloatingMenu } from '../../components/FloatingMenu'
+import { ContextRing } from '../../components/ContextRing'
 import { NO_AGENT, agentIdFromSelect } from '../agent-select'
 import { CommentTimeline } from './CommentTimeline'
 import { runBlockCancelSummary } from './RunBlock'
@@ -161,6 +162,10 @@ export function IssueDetail({ issue }: IssueDetailProps) {
       .then((detail: IssueDetailType) => {
         if (seq !== requestSeq.current || issueIdRef.current !== id) return
         setRuns(detail.runs ?? [])
+        // Context-window samples per agent (12-13-context-usage-ring): merged
+        // by sampled_at, so a ui:context_usage frame that landed while this
+        // request was in flight stays the newer value.
+        realtimeStore.setIssueContextUsage(id, detail.context_usage)
         // MERGE into the store, never replace: ui:comment frames that
         // arrived while this request was in flight are the fresher rows and
         // must survive the load (design §6 race note).
@@ -219,6 +224,9 @@ export function IssueDetail({ issue }: IssueDetailProps) {
   // Default agent for the next run: the issue's default, else the agent of
   // the latest run, else '' (scheduler picks).
   const nextAgentId = composerAgentId || issue.default_agent_id || runs[0]?.agent_id || ''
+  // An issue's pi session is per (issue, agent), so the gauge follows the agent
+  // the composer targets — switching the Agent chip switches the ring.
+  const contextUsage = useIssueContextUsage(issue.id, nextAgentId || null)
   // /note prefix hint: typing it means record-only regardless of the toggle.
   const noteMode = composerText.startsWith('/note ')
 
@@ -486,6 +494,7 @@ export function IssueDetail({ issue }: IssueDetailProps) {
               disabled={submitting}
               placeholder="发言，agent 会接着推进"
               labels={{ send: '发送', stop: '发送中' }}
+              accessory={<ContextRing sample={contextUsage} scopeLabel={composerAgentName ?? '该 agent'} />}
             />
           </div>
         </div>

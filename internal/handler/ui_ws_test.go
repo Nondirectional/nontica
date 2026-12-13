@@ -61,7 +61,15 @@ type fakeNotifier struct {
 	conversations          []conversationResponse
 	followupCalls          []followupCall
 	comments               []commentCall
+	contextUsages          []contextUsageCall
 	supplementHints        []string
+}
+
+// contextUsageCall records one NotifyContextUsage push
+// (12-13-context-usage-ring): the routing workspace and the sample frame.
+type contextUsageCall struct {
+	workspaceID string
+	payload     protocol.UIContextUsagePayload
 }
 
 // commentCall records one NotifyIssueComment push (12-03-issue-as-thread).
@@ -166,6 +174,19 @@ func (f *fakeNotifier) NotifyFollowupSuggestions(workspaceID, taskID string, sug
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.followupCalls = append(f.followupCalls, followupCall{workspaceID, taskID, suggestions})
+}
+
+func (f *fakeNotifier) NotifyContextUsage(workspaceID string, payload protocol.UIContextUsagePayload) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.contextUsages = append(f.contextUsages, contextUsageCall{workspaceID, payload})
+}
+
+// contextUsageCallsSnapshot returns the recorded NotifyContextUsage pushes.
+func (f *fakeNotifier) contextUsageCallsSnapshot() []contextUsageCall {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]contextUsageCall(nil), f.contextUsages...)
 }
 
 func (f *fakeNotifier) NotifyIssueComment(workspaceID, issueID string, comment commentResponse) {
@@ -367,6 +388,7 @@ func newUIHandler(t *testing.T, pool *pgxpool.Pool, notifier *fakeNotifier) (*Ha
 	r.Get("/api/daemon/tasks/{id}/followup_context", h.FollowupContext)
 	r.Post("/api/daemon/tasks/{id}/followup_suggestions", h.ReportFollowupSuggestions)
 	r.Post("/api/daemon/tasks/{id}/conversation_title", h.ReportConversationTitle)
+	r.Post("/api/daemon/tasks/{id}/context_usage", h.ReportTaskContextUsage)
 	r.Post("/api/daemon/tasks/{id}/cancel-ack", h.AckTaskCancelled)
 	r.Post("/api/daemon/tasks/{id}/supplements/claim", h.ClaimTaskSupplements)
 	r.Post("/api/daemon/tasks/claim", h.ClaimTasks)

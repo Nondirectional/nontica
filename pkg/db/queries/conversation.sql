@@ -137,3 +137,16 @@ SELECT EXISTS (
     SELECT 1 FROM task
     WHERE conversation_id = @conversation_id AND status IN ('queued', 'dispatched', 'running')
 ) AS has_active;
+
+-- name: UpdateConversationContextUsage :one
+-- One context-window sample for a conversation (12-13-context-usage-ring).
+-- The daemon asks pi for get_session_stats while a run is alive and reports the
+-- contextUsage block here. NULL tokens/window is a real value — pi reports null
+-- right after compaction until a fresh assistant response lands — so the sample
+-- overwrites whatever was there and the stamp always advances with now().
+UPDATE conversation
+SET context_tokens = sqlc.narg('context_tokens')::bigint,
+    context_window = sqlc.narg('context_window')::bigint,
+    context_sampled_at = now()
+WHERE id = @id
+RETURNING *;

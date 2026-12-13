@@ -63,6 +63,15 @@ For each boundary:
 
 The Go side owns the frame, the TS side owns the mirror, and **nothing compiles them together**. A payload emitted as the bare DTO while the client reads `payload.<entity>` is exactly a format-A-vs-format-B bug that type-checks on both sides. Real case (12-08): `HubNotifier.NotifyConversationUpserted` broadcast the raw `conversationResponse` while `shared/protocol.ts` declared `UIConversationPayload{conversation}` — the store's `upsertConversation(undefined)` threw inside the ws client's `handleFrame`, the error vanished (no listener), and the UI silently needed a refresh. Guards: every `ui:*` frame gets (1) a payload struct in `internal/protocol/messages.go`, (2) the HubNotifier wrapping it, (3) the mirror in `shared/protocol.ts`, (4) one hub-level frame test that dials a real hub and decodes the wire bytes. Fake-notifier tests assert Go structs and cannot catch this.
 
+### Mistake 1b: 新的 daemon → server 上报路由没先说清「best-effort 还是终态」
+
+nontica 的 daemon→server 上报有两条完全不同的可靠性契约，先选一条再动手：
+
+- **终态**（complete / fail / cancel-ack）：进 `~/.nontica/workspaces/.pending-terminal-reports/` outbox，必须送达、可重放、`IsPermanent` 语义与 426 闸门按 `backend/quality-guidelines.md` §Errors 办。
+- **装饰性/可丢**（如 `POST /tasks/{id}/context_usage` 的上下文采样、`conversation_title`、`followup_suggestions`）：一次失败即丢 + 限流/debug 日志，不重试、不进 outbox、绝不改变任务终态；老 server 的 404 就是「本版本没有这个功能」，不是错误。
+
+判断依据：丢掉这条数据会不会影响任务状态机或审计？会 → 终态；只会让 UI 少一次刷新 → 装饰性。写反了会得到两种坏结果之一：把装饰数据塞进 outbox（重放风暴 / 脏 outbox），或把终态当装饰（静默丢任务）。配套要求：装饰性上报的回调不能跑在 stdout reader 这种不能被阻塞的 goroutine 上（`internal/agent/pi.go` 必须 `go func()` 派发）。
+
 ### Mistake 2: Scattered Validation
 
 **Bad**: Validating the same thing in multiple layers

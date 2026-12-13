@@ -308,11 +308,29 @@ func (h *Handler) GetIssue(w http.ResponseWriter, r *http.Request) {
 	for _, c := range comments {
 		commentViews = append(commentViews, newCommentResponse(c))
 	}
+	// Context-window samples per agent (12-13-context-usage-ring): an issue's pi
+	// session is per (issue, agent), so the composer ring shows the sample of the
+	// agent it currently targets. Rows are omitted until an agent's first run.
+	usageRows, err := h.DB.ListIssueContextUsage(r.Context(), id)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to load context usage")
+		return
+	}
+	usageViews := make([]issueContextUsageSample, 0, len(usageRows))
+	for _, u := range usageRows {
+		usageViews = append(usageViews, issueContextUsageSample{
+			AgentID:       uuidString(u.AgentID),
+			Tokens:        int8Ptr(u.ContextTokens),
+			ContextWindow: int8Ptr(u.ContextWindow),
+			SampledAt:     timestamp(u.ContextSampledAt),
+		})
+	}
 	writeJSON(w, http.StatusOK, struct {
 		issueResponse
-		Runs     []taskResponse    `json:"runs"`
-		Comments []commentResponse `json:"comments"`
-	}{newIssueResponse(issue), runViews, commentViews})
+		Runs         []taskResponse            `json:"runs"`
+		Comments     []commentResponse         `json:"comments"`
+		ContextUsage []issueContextUsageSample `json:"context_usage,omitempty"`
+	}{newIssueResponse(issue), runViews, commentViews, usageViews})
 }
 
 // UpdateIssue handles PATCH /api/workspaces/{workspace_id}/issues/{id}.

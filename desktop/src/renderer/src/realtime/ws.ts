@@ -26,6 +26,7 @@ import {
   EventUIProjectDeleted,
   EventUIConversation,
   EventUIComment,
+  EventUIContextUsage,
   EventUIFollowupSuggestions,
   EventUIPing,
   EventUIPong,
@@ -332,6 +333,35 @@ export class RealtimeClient {
               typeof s === 'object' && s !== null && typeof s.label === 'string' && typeof s.prompt === 'string',
           ),
         )
+        break
+      }
+      case EventUIContextUsage: {
+        // Shape guard + workspace guard, same rule as ui:comment: a malformed
+        // or foreign sample must not touch the store (a switch resets it).
+        const payload: unknown = frame.payload
+        if (payload === null || typeof payload !== 'object') break
+        const { workspace_id, conversation_id, issue_id, agent_id, task_id, tokens, context_window, sampled_at } =
+          payload as Record<string, unknown>
+        if (typeof workspace_id !== 'string' || workspace_id !== this.opts.store.getCurrentWorkspaceId()) break
+        if (typeof task_id !== 'string' || typeof sampled_at !== 'string') break
+        // Empty ids are refused: they would store a 'conversation:' / 'issue:x:'
+        // key that no component ever reads.
+        const hasConversation = typeof conversation_id === 'string' && conversation_id !== ''
+        const hasIssueAgent =
+          typeof issue_id === 'string' && issue_id !== '' && typeof agent_id === 'string' && agent_id !== ''
+        if (!hasConversation && !hasIssueAgent) break
+        if (!(tokens === null || typeof tokens === 'number')) break
+        if (!(context_window === null || typeof context_window === 'number')) break
+        this.opts.store.upsertContextUsageFrame({
+          workspace_id,
+          conversation_id: typeof conversation_id === 'string' ? conversation_id : undefined,
+          issue_id: typeof issue_id === 'string' ? issue_id : undefined,
+          agent_id: typeof agent_id === 'string' ? agent_id : undefined,
+          task_id,
+          tokens,
+          context_window,
+          sampled_at,
+        })
         break
       }
       case EventUIPing:

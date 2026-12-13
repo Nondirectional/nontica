@@ -7,13 +7,16 @@
 import type {
   Agent,
   Comment,
+  ContextUsageSample,
   Conversation,
   FollowupSuggestion,
   Issue,
+  IssueContextUsageSample,
   Message,
   Project,
   Runtime,
   Task,
+  UIContextUsagePayload,
   Workspace,
 } from '../../../shared/protocol'
 import { normaliseAutoRunConfig } from '../lib/autoRun'
@@ -21,6 +24,26 @@ import { normaliseAutoRunConfig } from '../lib/autoRun'
 export type WsState = 'connecting' | 'open' | 'reconnecting'
 
 const ACTIVE_STATUSES = new Set(['dispatched', 'running'])
+
+/** Epoch milliseconds of a sample stamp; NaN sorts as「unknown」and therefore
+ *  never wins over a real stamp (both comparisons are false → it is dropped
+ *  only when it is not newer). */
+function sampleStampMs(sampledAt: string): number {
+  const ms = Date.parse(sampledAt)
+  return Number.isNaN(ms) ? Number.NEGATIVE_INFINITY : ms
+}
+
+/** Store key of a conversation's context-window sample: a conversation owns
+ *  exactly one pi session (conversation-<id>.jsonl). */
+export function conversationUsageKey(conversationId: string): string {
+  return `conversation:${conversationId}`
+}
+
+/** Store key of an issue's sample for one agent: an issue's pi sessions are per
+ *  agent (issue.session_ref), so the two together identify the session. */
+export function issueUsageKey(issueId: string, agentId: string): string {
+  return `issue:${issueId}:${agentId}`
+}
 
 /** True when a task should float to the top of the list. */
 export function isTaskActive(t: Task): boolean {
@@ -195,6 +218,10 @@ interface StoreShape {
    * merged). Workspace-scoped through the issue; not part of ui:snapshot, so
    * a workspace switch clears it (12-03-issue-as-thread). */
   commentsByIssue: Map<string, Comment[]>
+  /** Stored context-window samples by key (see conversationUsageKey /
+   *  issueUsageKey). Not part of ui:snapshot: REST replay carries the last
+   *  stored sample for the first paint and ui:context_usage keeps it live. */
+  contextUsage: Map<string, ContextUsageSample>
   selectedConversationId: string | null
   /** True once the user explicitly closed the detail pane; IssuesPage then
    *  stops falling back to the first row. Cleared by selectIssue(id)/openIssue. */
@@ -230,6 +257,7 @@ const initialState: StoreShape = {
   selectedProjectId: null,
   conversations: new Map(),
   commentsByIssue: new Map(),
+  contextUsage: new Map(),
   selectedConversationId: null,
   issueDetailClosed: false,
   logOpen: false,
@@ -265,6 +293,7 @@ export class RealtimeStore {
     conversations: 0,
     comments: 0,
     conversation: 0,
+    contextUsage: 0,
     workspaces: 0,
     projects: 0,
     currentWorkspace: 0,
@@ -499,6 +528,7 @@ export class RealtimeStore {
       projects: new Map(this.state.projects),
       conversations: new Map(),
       commentsByIssue: new Map(),
+      contextUsage: new Map(),
       selectedIssueId: null,
       selectedAgentId: null,
       selectedProjectId: null,
@@ -508,7 +538,7 @@ export class RealtimeStore {
     // 选中的三个 revision 一并 bump：getSelectedAgentId / getSelectedProjectId
     // 直读 state 不走缓存，功能上任何 bump 都会让订阅者重读，但 bump 列表
     // 应如实反映「哪些东西变了」（与 removeAgent / removeProject 的先例一致）。
-    this.bump('tasks', 'task', 'messages', 'followup', 'agents', 'agentSelection', 'projectSelection', 'issues', 'conversations', 'comments', 'conversation', 'currentWorkspace', 'projects', 'workspaces')
+    this.bump('tasks', 'task', 'messages', 'followup', 'agents', 'agentSelection', 'projectSelection', 'issues', 'conversations', 'comments', 'conversation', 'contextUsage', 'currentWorkspace', 'projects', 'workspaces')
   }
 
   /** ui:snapshot replaces the workspace-scoped maps wholesale (对账). A frame
@@ -690,8 +720,26 @@ export class RealtimeStore {
     if (conversation.workspace_id !== this.state.currentWorkspaceId) return
     const conversations = new Map(this.state.conversations)
     conversations.set(conversation.id, conversation)
-    this.state = { ...this.state, conversations }
-    this.bump('conversations', 'conversation')
+    const contextUsage = this.withConversationSample(this.state.contextUsage, conversation)
+    this.state = { ...this.state, conversations, contextUsage }
+    this.bump('conversations', 'conversation', 'contextUsage')
+  }
+
+  /** A conversation DTO carries its last stored sample; fold it into the
+   *  contextUsage map so the composer ring has a value on first paint. Returns
+   *  the map itself when nothing changed (identity keeps the selector stable). */
+  private withConversationSample(
+    usage: Map<string, ContextUsageSample>,
+    conversation: Conversation,
+  ): Map<string, ContextUsageSample> {
+    const sample = conversation.context_usage
+    if (!sample) return usage
+    const key = conversationUsageKey(conversation.id)
+    const previous = usage.get(key)
+    if (previous && sampleStampMs(previous.sampled_at) >= sampleStampMs(sample.sampled_at)) return usage
+    const next = new Map(usage)
+    next.set(key, sample)
+    return next
   }
 
   /** Replace the whole list from GET /conversations (the view's initial
@@ -704,8 +752,27 @@ export class RealtimeStore {
     for (const [id, c] of this.state.conversations) {
       if (c.workspace_id === wid && c.archived && !next.has(id)) next.set(id, c)
     }
-    this.state = { ...this.state, conversations: next }
-    this.bump('conversations', 'conversation')
+    // One copy for the whole page, not one per row: a list refresh carries a
+    // sample for every conversation.
+    let contextUsage = this.state.contextUsage
+    const fresh: ContextUsageSample[] = []
+    const keys: string[] = []
+    for (const c of next.values()) {
+      const sample = c.context_usage
+      if (!sample) continue
+      const key = conversationUsageKey(c.id)
+      const previous = contextUsage.get(key)
+      if (previous && sampleStampMs(previous.sampled_at) >= sampleStampMs(sample.sampled_at)) continue
+      keys.push(key)
+      fresh.push(sample)
+    }
+    if (fresh.length > 0) {
+      const copy = new Map(contextUsage)
+      for (let i = 0; i < keys.length; i++) copy.set(keys[i], fresh[i])
+      contextUsage = copy
+    }
+    this.state = { ...this.state, conversations: next, contextUsage }
+    this.bump('conversations', 'conversation', 'contextUsage')
   }
 
   /** ui:conversation with archived=true routes here (realtime/ws.ts mirrors
@@ -758,6 +825,83 @@ export class RealtimeStore {
     this.bump('comments')
   }
 
+  // --- context-window usage (12-13-context-usage-ring) --------------------------
+
+  /** Cascade helper: drop the samples whose session row was deleted with a
+   *  project / workspace (12-13). Keys of deleted rows would never be read
+   *  again, but the maps follow `messagesByTask` / `commentsByIssue` on every
+   *  cascade — leaving them behind is the kind of slow leak this store avoids
+   *  elsewhere. */
+  private dropContextUsage(
+    usage: Map<string, ContextUsageSample>,
+    conversations: Iterable<string>,
+    issues: Iterable<string>,
+  ): Map<string, ContextUsageSample> {
+    let next = usage
+    const copy = (): Map<string, ContextUsageSample> => {
+      if (next === usage) next = new Map(usage)
+      return next
+    }
+    for (const id of conversations) copy().delete(conversationUsageKey(id))
+    for (const id of issues) {
+      const prefix = `issue:${id}:`
+      for (const key of [...copy().keys()]) if (key.startsWith(prefix)) copy().delete(key)
+    }
+    return next
+  }
+
+  /** Store one sample, ignoring one that is older than what we already hold
+   *  (a delayed HTTP response landing after a fresher frame). A sample whose
+   *  tokens are null still overwrites: pi reports null right after compaction,
+   *  and the previous number is then simply wrong — the ring must fall back to
+   *  its placeholder instead of showing a context size that no longer exists. */
+  upsertContextUsage(key: string, sample: ContextUsageSample): void {
+    const previous = this.state.contextUsage.get(key)
+    // Compare instants, not strings: an RFC3339 stamp without a fractional
+    // part ('…:01Z') sorts after '…:01.5Z' as text, which would invert a
+    // microsecond-apart pair.
+    if (previous && sampleStampMs(previous.sampled_at) >= sampleStampMs(sample.sampled_at)) return
+    const contextUsage = new Map(this.state.contextUsage)
+    contextUsage.set(key, sample)
+    this.state = { ...this.state, contextUsage }
+    this.bump('contextUsage')
+  }
+
+  /** ui:context_usage frame: a conversation sample (one pi session per
+   *  conversation) or an (issue, agent) one (an issue's sessions are per
+   *  agent). The frame layer owns the workspace guard, like comments. */
+  upsertContextUsageFrame(payload: UIContextUsagePayload): void {
+    const sample: ContextUsageSample = {
+      tokens: payload.tokens ?? null,
+      context_window: payload.context_window ?? null,
+      sampled_at: payload.sampled_at,
+    }
+    if (payload.conversation_id) {
+      this.upsertContextUsage(conversationUsageKey(payload.conversation_id), sample)
+      return
+    }
+    if (payload.issue_id && payload.agent_id) {
+      this.upsertContextUsage(issueUsageKey(payload.issue_id, payload.agent_id), sample)
+    }
+  }
+
+  /** Seed from GET /issues/{id}: every agent's last stored sample. Merged by
+   *  sampled_at, so a ui:context_usage frame that arrived while the request was
+   *  in flight wins. */
+  setIssueContextUsage(issueId: string, samples: readonly IssueContextUsageSample[] | undefined): void {
+    for (const sample of samples ?? []) {
+      this.upsertContextUsage(issueUsageKey(issueId, sample.agent_id), {
+        tokens: sample.tokens ?? null,
+        context_window: sample.context_window ?? null,
+        sampled_at: sample.sampled_at,
+      })
+    }
+  }
+
+  getContextUsage(key: string): ContextUsageSample | null {
+    return this.state.contextUsage.get(key) ?? null
+  }
+
   /** ui:agent_deleted: the server refused nothing and the row is gone.
    *  A selection pointing at the removed row is cleared (same rule as
    *  removeIssue) so the page's fallback picks the first row again. */
@@ -794,9 +938,16 @@ export class RealtimeStore {
     const projects = new Map(this.state.projects)
     for (const [pid, p] of projects) if (p.workspace_id === id) projects.delete(pid)
     const conversations = new Map(this.state.conversations)
-    for (const [cid, c] of conversations) if (c.workspace_id === id) conversations.delete(cid)
-    this.state = { ...this.state, workspaces, projects, conversations }
-    this.bump('workspaces', 'projects', 'conversations', 'conversation')
+    const cascadedConversationIds: string[] = []
+    for (const [cid, c] of conversations) {
+      if (c.workspace_id === id) {
+        conversations.delete(cid)
+        cascadedConversationIds.push(cid)
+      }
+    }
+    const contextUsage = this.dropContextUsage(this.state.contextUsage, cascadedConversationIds, [])
+    this.state = { ...this.state, workspaces, projects, conversations, contextUsage }
+    this.bump('workspaces', 'projects', 'conversations', 'conversation', 'contextUsage')
     if (this.state.currentWorkspaceId === id) this.setCurrentWorkspace('')
   }
 
@@ -834,7 +985,15 @@ export class RealtimeStore {
       }
     }
     const conversations = new Map(this.state.conversations)
-    for (const [cid, c] of conversations) if (c.project_id === id) conversations.delete(cid)
+    const cascadedConversationIds: string[] = []
+    for (const [cid, c] of conversations) {
+      if (c.project_id === id) {
+        conversations.delete(cid)
+        cascadedConversationIds.push(cid)
+      }
+    }
+    // Context-window samples of the cascaded sessions die with their rows.
+    const contextUsageCascade = this.dropContextUsage(this.state.contextUsage, cascadedConversationIds, cascadedIssueIds)
     const selectedIssueId =
       this.state.selectedIssueId !== null && !issues.has(this.state.selectedIssueId) ? null : this.state.selectedIssueId
     const selectedConversationId =
@@ -856,12 +1015,13 @@ export class RealtimeStore {
       issues,
       conversations,
       commentsByIssue,
+      contextUsage: contextUsageCascade,
       ...this.dropFollowup(cascadedTaskIds),
       selectedIssueId,
       selectedConversationId,
       selectedProjectId,
     }
-    this.bump('projects', 'tasks', 'task', 'issues', 'conversations', 'comments', 'conversation', 'followup', 'projectSelection')
+    this.bump('projects', 'tasks', 'task', 'issues', 'conversations', 'comments', 'conversation', 'contextUsage', 'followup', 'projectSelection')
   }
 
   /** Suggestions + pending skeleton of the given turns (a cascade deleted
@@ -961,6 +1121,7 @@ export class RealtimeStore {
       conversations: 0,
       comments: 0,
       conversation: 0,
+      contextUsage: 0,
       workspaces: 0,
       projects: 0,
       currentWorkspace: 0,

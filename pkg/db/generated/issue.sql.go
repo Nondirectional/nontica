@@ -237,6 +237,38 @@ func (q *Queries) LatestTerminalRun(ctx context.Context, issueID pgtype.UUID) (s
 	return status, err
 }
 
+const listIssueContextUsage = `-- name: ListIssueContextUsage :many
+SELECT issue_id, agent_id, context_tokens, context_window, context_sampled_at FROM issue_context_usage WHERE issue_id = $1 ORDER BY agent_id
+`
+
+// Every agent's latest sample for one issue; the renderer picks the row for the
+// agent the composer currently targets.
+func (q *Queries) ListIssueContextUsage(ctx context.Context, issueID pgtype.UUID) ([]IssueContextUsage, error) {
+	rows, err := q.db.Query(ctx, listIssueContextUsage, issueID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []IssueContextUsage{}
+	for rows.Next() {
+		var i IssueContextUsage
+		if err := rows.Scan(
+			&i.IssueID,
+			&i.AgentID,
+			&i.ContextTokens,
+			&i.ContextWindow,
+			&i.ContextSampledAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listIssues = `-- name: ListIssues :many
 SELECT id, title, description, status, default_agent_id, cwd, context_files, created_at, updated_at, project_id, workspace_id, auto_run, session_ref FROM issue
 WHERE workspace_id = $1
@@ -498,4 +530,44 @@ func (q *Queries) UpdateIssueStatusIfCurrent(ctx context.Context, arg UpdateIssu
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const upsertIssueContextUsage = `-- name: UpsertIssueContextUsage :one
+INSERT INTO issue_context_usage (issue_id, agent_id, context_tokens, context_window, context_sampled_at)
+VALUES ($1, $2, $3::bigint, $4::bigint, now())
+ON CONFLICT (issue_id, agent_id) DO UPDATE
+SET context_tokens = EXCLUDED.context_tokens,
+    context_window = EXCLUDED.context_window,
+    context_sampled_at = EXCLUDED.context_sampled_at
+RETURNING issue_id, agent_id, context_tokens, context_window, context_sampled_at
+`
+
+type UpsertIssueContextUsageParams struct {
+	IssueID       pgtype.UUID
+	AgentID       pgtype.UUID
+	ContextTokens pgtype.Int8
+	ContextWindow pgtype.Int8
+}
+
+// One context-window sample for an (issue, agent) pair (12-13-context-usage-
+// ring): an issue's pi session is per agent (issue.session_ref), so the ring on
+// the issue page shows the selected agent's own session. NULL tokens/window is
+// a real value (pi reports null right after compaction) and overwrites the old
+// one; a later sample of any age simply wins because the stamp is now().
+func (q *Queries) UpsertIssueContextUsage(ctx context.Context, arg UpsertIssueContextUsageParams) (IssueContextUsage, error) {
+	row := q.db.QueryRow(ctx, upsertIssueContextUsage,
+		arg.IssueID,
+		arg.AgentID,
+		arg.ContextTokens,
+		arg.ContextWindow,
+	)
+	var i IssueContextUsage
+	err := row.Scan(
+		&i.IssueID,
+		&i.AgentID,
+		&i.ContextTokens,
+		&i.ContextWindow,
+		&i.ContextSampledAt,
+	)
+	return i, err
 }

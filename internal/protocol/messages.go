@@ -49,6 +49,11 @@ const (
 	// EventUIFollowupSuggestions pushes the list generated for one completed
 	// conversation turn (12-01-chat-followup-suggestions).
 	EventUIFollowupSuggestions = "ui:followup_suggestions"
+	// EventUIContextUsage pushes one stored context-window sample
+	// (12-13-context-usage-ring): the composer ring in a conversation or on an
+	// issue reads it. Not part of ui:snapshot; REST replay carries the last
+	// stored value for the first paint.
+	EventUIContextUsage = "ui:context_usage"
 	// EventUIComment pushes one issue timeline comment (12-03-issue-as-thread):
 	// a member comment (with its dispatch result), an agent run result, a
 	// system run_error / run_cancelled, or a status_change row. Comments are
@@ -574,4 +579,44 @@ type AgentDeletedPayload struct {
 // IssueDeletedPayload tells the UI to drop an issue from its store.
 type IssueDeletedPayload struct {
 	ID string `json:"id"`
+}
+
+// ReportTaskContextUsageRequest is one context-window sample for the task's
+// session (12-13-context-usage-ring): pi's own
+// get_session_stats.data.contextUsage, forwarded while the run is alive.
+//
+// Tokens and ContextWindow are pointers on purpose. pi reports both as null
+// immediately after compaction until a fresh assistant response lands, and that
+// null must overwrite the previous sample — otherwise the UI keeps showing a
+// context size that no longer exists. An absent field and a null field mean the
+// same thing here.
+type ReportTaskContextUsageRequest struct {
+	Tokens        *int64 `json:"tokens"`
+	ContextWindow *int64 `json:"context_window"`
+}
+
+// UIContextUsagePayload is the ui:context_usage frame: the stored sample for
+// either a conversation (one pi session per conversation) or an (issue, agent)
+// pair (an issue's sessions are per agent). Percent is deliberately absent —
+// the renderer derives it from the two numbers so every surface rounds alike.
+type UIContextUsagePayload struct {
+	// WorkspaceID lets the hub route the frame and the renderer drop one that
+	// arrives around a workspace switch, the same guard ui:comment uses.
+	WorkspaceID    string `json:"workspace_id"`
+	ConversationID string `json:"conversation_id,omitempty"`
+	IssueID        string `json:"issue_id,omitempty"`
+	AgentID        string `json:"agent_id,omitempty"`
+	TaskID         string `json:"task_id"`
+	Tokens         *int64 `json:"tokens"`
+	ContextWindow  *int64 `json:"context_window"`
+	// SampledAt is the server-side stamp taken when the sample was stored, not
+	// the daemon's clock: the renderer compares it to drop out-of-order frames.
+	SampledAt string `json:"sampled_at"`
+}
+
+// ReportContextUsageResponse answers a context-window sample. Stored is false
+// for a task that has no composer surface (a plain task), which is accepted and
+// dropped rather than rejected.
+type ReportContextUsageResponse struct {
+	Stored bool `json:"stored"`
 }

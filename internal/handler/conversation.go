@@ -47,18 +47,24 @@ type conversationResponse struct {
 	Archived  bool   `json:"archived"`
 	CreatedAt string `json:"created_at"`
 	UpdatedAt string `json:"updated_at"`
+	// ContextUsage is the last context-window sample pi reported for this
+	// conversation's session (12-13-context-usage-ring); omitted until the
+	// first sample. A conversation is idle between turns and its context does
+	// not change then, so the stored value is the current one, not a stale one.
+	ContextUsage *contextUsageSample `json:"context_usage,omitempty"`
 }
 
 func newConversationResponse(c db.Conversation) conversationResponse {
 	return conversationResponse{
-		ID:          uuidString(c.ID),
-		WorkspaceID: uuidString(c.WorkspaceID),
-		ProjectID:   uuidPtr(c.ProjectID),
-		AgentID:     uuidString(c.AgentID),
-		Title:       c.Title,
-		Archived:    c.ArchivedAt.Valid,
-		CreatedAt:   timestamp(c.CreatedAt),
-		UpdatedAt:   timestamp(c.UpdatedAt),
+		ID:           uuidString(c.ID),
+		WorkspaceID:  uuidString(c.WorkspaceID),
+		ProjectID:    uuidPtr(c.ProjectID),
+		AgentID:      uuidString(c.AgentID),
+		Title:        c.Title,
+		Archived:     c.ArchivedAt.Valid,
+		CreatedAt:    timestamp(c.CreatedAt),
+		UpdatedAt:    timestamp(c.UpdatedAt),
+		ContextUsage: newContextUsageSample(c),
 	}
 }
 

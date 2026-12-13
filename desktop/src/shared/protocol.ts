@@ -213,6 +213,28 @@ export interface Conversation {
   archived: boolean
   created_at: string
   updated_at: string
+  /** Last context-window sample pi reported for this conversation's session
+   *  (12-13-context-usage-ring); omitted until the first sample. A conversation
+   *  is idle between turns and its context does not change then, so this is the
+   *  current value, not a stale one. */
+  context_usage?: ContextUsageSample
+}
+
+/** One stored context-window sample for the composer ring. `tokens` and
+ *  `context_window` are null while pi cannot answer (right after compaction,
+ *  until a fresh assistant response lands) — render a placeholder, never 0%.
+ *  `sampled_at` orders samples: a frame older than what the store holds is
+ *  dropped. Percent is derived client-side so every surface rounds alike. */
+export interface ContextUsageSample {
+  tokens: number | null
+  context_window: number | null
+  sampled_at: string
+}
+
+/** One agent's sample inside the issue detail (an issue's pi session is per
+ *  (issue, agent), so the ring shows the agent the composer targets). */
+export interface IssueContextUsageSample extends ContextUsageSample {
+  agent_id: string
 }
 
 export interface Message {
@@ -286,6 +308,9 @@ export interface IssueDetail extends Issue {
   runs: Task[]
   /** Absent from servers older than 12-03; consumers treat it as []. */
   comments?: Comment[]
+  /** Per-agent context-window samples (12-13-context-usage-ring); absent from
+   *  servers older than 021 and empty until an agent's first run. */
+  context_usage?: IssueContextUsageSample[]
 }
 
 // --- ws frame envelope --------------------------------------------------------
@@ -305,6 +330,9 @@ export const EventUIProjectDeleted = 'ui:project_deleted'
 export const EventUIConversation = 'ui:conversation'
 export const EventUIComment = 'ui:comment'
 export const EventUIFollowupSuggestions = 'ui:followup_suggestions'
+/** One stored context-window sample (12-13-context-usage-ring). Not part of
+ *  ui:snapshot: REST replay carries the last stored value for the first paint. */
+export const EventUIContextUsage = 'ui:context_usage'
 export const EventUIPing = 'ui:ping'
 export const EventUIPong = 'ui:pong'
 export const EventUISubscribe = 'ui:subscribe'
@@ -319,6 +347,22 @@ export interface UISnapshotPayload {
   issues?: Issue[]
   /** Workspace's projects; absent from servers older than 008_workspace_project. */
   projects?: Project[]
+}
+
+/** ui:context_usage: one stored sample for a conversation (conversation_id) or
+ *  for an (issue, agent) pair (issue_id + agent_id). `tokens` /
+ *  `context_window` are null while pi cannot answer; `sampled_at` is the
+ *  server-side stamp and orders samples. */
+export interface UIContextUsagePayload {
+  /** Drops a frame that arrives around a workspace switch (same guard as ui:comment). */
+  workspace_id: string
+  conversation_id?: string
+  issue_id?: string
+  agent_id?: string
+  task_id: string
+  tokens: number | null
+  context_window: number | null
+  sampled_at: string
 }
 
 /** ui:agent_deleted: drop the agent from the map. Separate from ui:agent (upsert = replace). */
@@ -436,6 +480,7 @@ export type UIServerFrame =
   | { type: typeof EventUIConversation; payload: UIConversationPayload }
   | { type: typeof EventUIComment; payload: UICommentPayload }
   | { type: typeof EventUIFollowupSuggestions; payload: UIFollowupSuggestionsPayload }
+  | { type: typeof EventUIContextUsage; payload: UIContextUsagePayload }
   | { type: typeof EventUIPing; payload?: unknown }
 
 export type UIClientFrame =

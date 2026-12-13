@@ -4,12 +4,13 @@
 
 import { describe, expect, it, beforeEach, vi } from 'vitest'
 import { onRealtimeRedial, RealtimeClient, connectRealtime, requestRealtimeRedial, workspaceWsUrl, type WSClientOptions } from './ws'
-import { RealtimeStore, WORKSPACE_STORAGE_KEY } from '../store/realtime'
+import { RealtimeStore, WORKSPACE_STORAGE_KEY, conversationUsageKey, issueUsageKey } from '../store/realtime'
 import {
   EventUISnapshot,
   EventUITask,
   EventUIMessages,
   EventUIComment,
+  EventUIContextUsage,
   EventUIFollowupSuggestions,
   EventUIRuntime,
   EventUIPing,
@@ -443,6 +444,63 @@ describe('frames', () => {
     socket.receive({ type: EventUIComment, payload: { workspace_id: WID_A, issue_id: 'i1' } })
     socket.receive({ type: EventUIComment, payload: { workspace_id: WID_A, issue_id: 'i1', comment: { nope: 1 } } })
     expect(store.getIssueComments('i1')).toHaveLength(1)
+  })
+
+  // 12-13-context-usage-ring: the gauge's live channel. Same guards as
+  // ui:comment (shape + workspace), plus the two key shapes it may carry.
+  it('routes a ui:context_usage frame to the store, drops foreign workspaces and malformed ones (12-13)', () => {
+    const env = makeEnv()
+    const store = env.store
+    store.setCurrentWorkspace(WID_A)
+    const client = new RealtimeClient(env.opts(`ws://x/api/workspaces/${WID_A}/ws`))
+    client.connect()
+    const socket = FakeSocket.instances[0]
+    socket.open()
+
+    const base = {
+      workspace_id: WID_A,
+      task_id: 't1',
+      tokens: 6200,
+      context_window: 10000,
+      sampled_at: '2026-12-13T10:00:01Z',
+    }
+
+    // Conversation sample.
+    socket.receive({ type: EventUIContextUsage, payload: { ...base, conversation_id: 'c1' } })
+    expect(store.getContextUsage(conversationUsageKey('c1'))).toEqual({
+      tokens: 6200,
+      context_window: 10000,
+      sampled_at: '2026-12-13T10:00:01Z',
+    })
+
+    // (issue, agent) sample.
+    socket.receive({ type: EventUIContextUsage, payload: { ...base, issue_id: 'i1', agent_id: 'a1' } })
+    expect(store.getContextUsage(issueUsageKey('i1', 'a1'))?.tokens).toBe(6200)
+
+    // Foreign workspace → dropped (a workspace switch resets the map).
+    socket.receive({
+      type: EventUIContextUsage,
+      payload: { ...base, workspace_id: WID_B, conversation_id: 'c1', tokens: 1 },
+    })
+    expect(store.getContextUsage(conversationUsageKey('c1'))?.tokens).toBe(6200)
+
+    // Malformed payloads must not throw nor write anything.
+    socket.receive({ type: EventUIContextUsage, payload: null })
+    // 缺 sampled_at：没有排序依据，无法与已有样本比较新旧。
+    socket.receive({
+      type: EventUIContextUsage,
+      payload: { ...base, conversation_id: 'c2', sampled_at: undefined },
+    })
+    // 既无 conversation_id 又缺 agent_id：没有可写的键。
+    socket.receive({ type: EventUIContextUsage, payload: { ...base, issue_id: 'i1' } })
+    expect(store.getContextUsage(conversationUsageKey('c2'))).toBeNull()
+    expect(store.getContextUsage(issueUsageKey('i1', ''))).toBeNull()
+    // tokens / context_window 必须是 number|null（undefined 不可）。
+    socket.receive({
+      type: EventUIContextUsage,
+      payload: { ...base, conversation_id: 'c3', tokens: 'lots' },
+    })
+    expect(store.getContextUsage(conversationUsageKey('c3'))).toBeNull()
   })
 
   it('routes ui:issue / ui:issue_deleted frames to the store', () => {

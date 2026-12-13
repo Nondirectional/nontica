@@ -669,3 +669,153 @@ func TestPiExecuteEnvIsolation(t *testing.T) {
 		}
 	}
 }
+
+// TestPiContextUsageSampling pins the context-window sampling chain
+// (12-13-context-usage-ring) against a fake pi binary: the backend asks for
+// get_session_stats once the session exists and once per settled assistant
+// turn, decodes data.contextUsage, and forwards nulls unchanged — a
+// post-compaction sample must be delivered as「unknown」, not dropped.
+func TestPiContextUsageSampling(t *testing.T) {
+	script := filepath.Join(t.TempDir(), "fake-pi.sh")
+	const fake = `#!/bin/sh
+printf '{"type":"agent_start"}\n'
+n=0
+while IFS= read -r line; do
+  case "$line" in
+    *get_session_stats*)
+      n=$((n+1))
+      if [ "$n" -ge 2 ]; then
+        # Post-compaction sample: tokens/percent unknown until the next
+        # assistant response, context window still known.
+        printf '{"type":"response","command":"get_session_stats","success":true,"data":{"contextUsage":{"tokens":null,"contextWindow":200000,"percent":null}}}\n'
+        printf '{"type":"agent_end"}\n'
+        printf '{"type":"agent_settled"}\n'
+        exit 0
+      fi
+      printf '{"type":"response","command":"get_session_stats","success":true,"data":{"contextUsage":{"tokens":60000,"contextWindow":200000,"percent":30}}}\n'
+      ;;
+    *prompt*)
+      printf '{"type":"turn_end","message":{"role":"assistant","model":"m","usage":{"input":10,"output":5}}}\n'
+      ;;
+  esac
+done
+`
+	if err := os.WriteFile(script, []byte(fake), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	samples := make(chan ContextUsage, 8)
+	sess, err := NewPiBackend().Execute(context.Background(), "hi", ExecOptions{
+		ExecutablePath: script,
+		Timeout:        20 * time.Second,
+		OnContextUsage: func(u ContextUsage) { samples <- u },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range sess.Messages {
+	}
+	<-sess.Result
+	close(samples)
+
+	var got []ContextUsage
+	for s := range samples {
+		got = append(got, s)
+	}
+	if len(got) != 2 {
+		t.Fatalf("samples = %d (%+v), want 1 pre-turn sample + 1 post-compaction sample", len(got), got)
+	}
+	if got[0].Tokens == nil || *got[0].Tokens != 60000 || got[0].Window == nil || *got[0].Window != 200000 {
+		t.Fatalf("first sample = %+v, want tokens=60000 window=200000", got[0])
+	}
+	if got[1].Tokens != nil || got[1].Window == nil || *got[1].Window != 200000 {
+		t.Fatalf("second sample = %+v, want tokens=nil window=200000 (post-compaction)", got[1])
+	}
+}
+
+// TestDecodePiContextUsage pins the decode contract: an absent contextUsage
+// block means「nothing to report」(no model known), while a block with null
+// tokens is a real sample that must overwrite the previous one.
+func TestDecodePiContextUsage(t *testing.T) {
+	t.Run("value", func(t *testing.T) {
+		got, ok := decodePiContextUsage(json.RawMessage(`{"contextUsage":{"tokens":60000,"contextWindow":200000,"percent":30}}`))
+		if !ok || got.Tokens == nil || *got.Tokens != 60000 || got.Window == nil || *got.Window != 200000 {
+			t.Fatalf("got %+v ok=%v", got, ok)
+		}
+	})
+	t.Run("nulls after compaction", func(t *testing.T) {
+		got, ok := decodePiContextUsage(json.RawMessage(`{"contextUsage":{"tokens":null,"contextWindow":200000,"percent":null}}`))
+		if !ok || got.Tokens != nil || got.Window == nil || *got.Window != 200000 {
+			t.Fatalf("got %+v ok=%v", got, ok)
+		}
+	})
+	t.Run("no contextUsage block", func(t *testing.T) {
+		if _, ok := decodePiContextUsage(json.RawMessage(`{"tokens":{"input":1}}`)); ok {
+			t.Fatal("a response without contextUsage must not report a sample")
+		}
+		if _, ok := decodePiContextUsage(nil); ok {
+			t.Fatal("an empty payload must not report a sample")
+		}
+	})
+}
+
+// TestPiContextSampleSurvivesSettledBurst pins the race the settled flush
+// closes (12-13-context-usage-ring): pi can emit turn_end → agent_end →
+// agent_settled in one burst, and the loop closes stdin as soon as it sees
+// settled — so the last turn_end's get_session_stats write must be flushed
+// before that close, or the UI stays one turn behind forever.
+func TestPiContextSampleSurvivesSettledBurst(t *testing.T) {
+	script := filepath.Join(t.TempDir(), "fake-pi.sh")
+	const fake = `#!/bin/sh
+printf '{"type":"agent_start"}\n'
+n=0
+while IFS= read -r line; do
+  case "$line" in
+    *prompt*)
+      # No pause: the whole tail of the run arrives in one burst, exactly like
+      # a fast tool-less turn.
+      printf '{"type":"turn_end","message":{"role":"assistant","model":"m","usage":{"input":10,"output":5}}}\n'
+      printf '{"type":"agent_end"}\n'
+      printf '{"type":"agent_settled"}\n'
+      ;;
+    *get_session_stats*)
+      n=$((n+1))
+      printf '{"type":"response","command":"get_session_stats","success":true,"data":{"contextUsage":{"tokens":1000,"contextWindow":200000,"percent":1}}}\n'
+      printf '{"type":"response","command":"noop_%s","success":true}\n' "$n"
+      ;;
+  esac
+done
+`
+	if err := os.WriteFile(script, []byte(fake), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	samples := make(chan ContextUsage, 8)
+	sess, err := NewPiBackend().Execute(context.Background(), "hi", ExecOptions{
+		ExecutablePath: script,
+		Timeout:        20 * time.Second,
+		OnContextUsage: func(u ContextUsage) { samples <- u },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range sess.Messages {
+	}
+	<-sess.Result
+	close(samples)
+
+	var got []ContextUsage
+	for s := range samples {
+		got = append(got, s)
+	}
+	// Start sample + the burst's turn_end sample. Losing the second one is the
+	// regression: it means the settled path closed stdin before the write.
+	if len(got) != 2 {
+		t.Fatalf("samples = %d, want the start sample and the burst turn_end sample", len(got))
+	}
+	for _, s := range got {
+		if s.Tokens == nil || *s.Tokens != 1000 {
+			t.Fatalf("sample = %+v, want tokens=1000", s)
+		}
+	}
+}

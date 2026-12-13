@@ -261,6 +261,15 @@ func (c *Client) ReportTaskMessages(ctx context.Context, taskID string, messages
 		protocol.ReportTaskMessagesRequest{Messages: messages}, nil, messageHTTPTimeout)
 }
 
+// ReportTaskContextUsage forwards one context-window sample for the task's pi
+// session (12-13-context-usage-ring). Best-effort by contract: an older server
+// answers 404 and a blip fails, and both are dropped by the caller — the sample
+// only decorates the composer ring, so it must never enter the terminal-report
+// outbox or affect a run's verdict.
+func (c *Client) ReportTaskContextUsage(ctx context.Context, taskID string, req protocol.ReportTaskContextUsageRequest) error {
+	return c.postJSONTimeout(ctx, "/api/daemon/tasks/"+url.PathEscape(taskID)+"/context_usage", req, nil, messageHTTPTimeout)
+}
+
 // ClaimSupplements claims pending steering messages for a task.
 func (c *Client) ClaimSupplements(ctx context.Context, taskID string) ([]protocol.Supplement, error) {
 	var out protocol.SupplementsResponse

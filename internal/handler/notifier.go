@@ -41,6 +41,7 @@ type Notifier interface {
 	NotifyIssueComment(workspaceID, issueID string, comment commentResponse)
 	NotifyConversationUpserted(workspaceID string, c conversationResponse)
 	NotifyFollowupSuggestions(workspaceID, taskID string, suggestions []protocol.FollowupSuggestion)
+	NotifyContextUsage(workspaceID string, payload protocol.UIContextUsagePayload)
 	NotifyWorkspaceUpserted(ws workspaceResponse)
 	NotifyWorkspaceDeleted(id string)
 	NotifyProjectUpserted(p projectResponse)
@@ -67,6 +68,8 @@ func (noopNotifier) NotifyProjectUpserted(projectResponse)                   {}
 func (noopNotifier) NotifyProjectDeleted(string, string)                     {}
 func (noopNotifier) NotifyFollowupSuggestions(string, string, []protocol.FollowupSuggestion) {
 }
+
+func (noopNotifier) NotifyContextUsage(string, protocol.UIContextUsagePayload) {}
 
 func orNoop(n Notifier) Notifier {
 	if n == nil {
@@ -389,6 +392,19 @@ func (n *HubNotifier) NotifyFollowupSuggestions(workspaceID, taskID string, sugg
 		TaskID:              taskID,
 		FollowupSuggestions: suggestions,
 	}); ok {
+		n.ui.BroadcastToWorkspace(workspaceID, frame)
+	}
+}
+
+// NotifyContextUsage pushes one stored context-window sample to the owning
+// workspace (12-13-context-usage-ring). Percent is not part of the frame: the
+// renderer derives it from tokens / context_window so every surface rounds the
+// same way.
+func (n *HubNotifier) NotifyContextUsage(workspaceID string, payload protocol.UIContextUsagePayload) {
+	if n.ui == nil {
+		return
+	}
+	if frame, ok := uiFrame(protocol.EventUIContextUsage, payload); ok {
 		n.ui.BroadcastToWorkspace(workspaceID, frame)
 	}
 }

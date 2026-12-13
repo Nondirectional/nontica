@@ -3,8 +3,28 @@
 import { useEffect, useState, useSyncExternalStore } from 'react'
 import { realtimeStore } from './realtime'
 import { getLastApiErrorStatus, subscribeApiErrors } from '../api/client'
-import type { Agent, Comment, Conversation, FollowupSuggestion, Issue, Message, Project, Runtime, Task, Workspace } from '../../../shared/protocol'
+import type { Agent, Comment, ContextUsageSample, Conversation, FollowupSuggestion, Issue, Message, Project, Runtime, Task, Workspace } from '../../../shared/protocol'
+import { conversationUsageKey, issueUsageKey } from './realtime'
 import type { AppView, WsState } from './realtime'
+
+/** Last context-window sample pi reported for this conversation's session, or
+ *  null when it was never sampled (render a placeholder). Seeded by the
+ *  conversation DTO (REST first paint) and kept live by ui:context_usage. */
+export function useConversationContextUsage(conversationId: string | null): ContextUsageSample | null {
+  const get = (): ContextUsageSample | null =>
+    conversationId === null ? null : realtimeStore.getContextUsage(conversationUsageKey(conversationId))
+  return useSyncExternalStore(realtimeStore.subscribe, get)
+}
+
+/** Last context-window sample for an (issue, agent) session. An issue's pi
+ *  sessions are per agent, so the ring follows the agent the composer targets. */
+export function useIssueContextUsage(issueId: string | null, agentId: string | null): ContextUsageSample | null {
+  const get = (): ContextUsageSample | null =>
+    issueId === null || agentId === null || agentId === ''
+      ? null
+      : realtimeStore.getContextUsage(issueUsageKey(issueId, agentId))
+  return useSyncExternalStore(realtimeStore.subscribe, get)
+}
 
 export function useTasks(): Task[] {
   return useSyncExternalStore(realtimeStore.subscribe, realtimeStore.getTasks)

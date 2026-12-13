@@ -111,3 +111,22 @@ SELECT session_ref FROM issue WHERE id = @issue_id;
 UPDATE issue
 SET session_ref = jsonb_set(session_ref, ARRAY[@agent_id::text], to_jsonb(@filename::text))
 WHERE id = @issue_id;
+
+-- name: UpsertIssueContextUsage :one
+-- One context-window sample for an (issue, agent) pair (12-13-context-usage-
+-- ring): an issue's pi session is per agent (issue.session_ref), so the ring on
+-- the issue page shows the selected agent's own session. NULL tokens/window is
+-- a real value (pi reports null right after compaction) and overwrites the old
+-- one; a later sample of any age simply wins because the stamp is now().
+INSERT INTO issue_context_usage (issue_id, agent_id, context_tokens, context_window, context_sampled_at)
+VALUES (@issue_id, @agent_id, sqlc.narg('context_tokens')::bigint, sqlc.narg('context_window')::bigint, now())
+ON CONFLICT (issue_id, agent_id) DO UPDATE
+SET context_tokens = EXCLUDED.context_tokens,
+    context_window = EXCLUDED.context_window,
+    context_sampled_at = EXCLUDED.context_sampled_at
+RETURNING *;
+
+-- name: ListIssueContextUsage :many
+-- Every agent's latest sample for one issue; the renderer picks the row for the
+-- agent the composer currently targets.
+SELECT * FROM issue_context_usage WHERE issue_id = @issue_id ORDER BY agent_id;

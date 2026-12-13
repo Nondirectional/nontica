@@ -37,6 +37,11 @@ const (
 	piExitPipeDrainGrace = 250 * time.Millisecond
 	// piTerminateGrace is the SIGTERM-to-SIGKILL window during cancellation.
 	piTerminateGrace = 2 * time.Second
+	// piContextSampleFlushGrace bounds how long the settled path waits for an
+	// in-flight get_session_stats write before closing stdin (12-13-context-
+	// usage-ring). The write itself is ~40 bytes, so this only fires when the
+	// child has stopped consuming stdin entirely.
+	piContextSampleFlushGrace = 250 * time.Millisecond
 	// defaultPiIdleWatchdog is the no-message safety net. It matches multica's
 	// daemon default and is far below any reasonable task runtime.
 	defaultPiIdleWatchdog = 2 * time.Hour
@@ -367,6 +372,46 @@ func (b *piBackend) Execute(ctx context.Context, prompt string, opts ExecOptions
 		cancelProcess()
 	})
 
+	// Context sampling (12-13-context-usage-ring): pi owns the only correct
+	// answer to "how full is the context window" (get_session_stats →
+	// contextUsage, which accounts for compaction and trailing messages). Ask
+	// once the session is restored and after every assistant turn; the answer
+	// arrives as a `response` event and is handed to OnContextUsage.
+	//
+	// The write runs on its own goroutine: the stdout reader must never block on
+	// a stdin pipe that a child blocked on a full stdout buffer cannot drain.
+	// sampleWG tracks those writes so the settled path can flush them before it
+	// closes stdin (see below).
+	var sampleWG sync.WaitGroup
+	requestContextSample := func() {
+		if opts.OnContextUsage == nil {
+			return
+		}
+		sampleWG.Add(1)
+		go func() {
+			defer sampleWG.Done()
+			if err := supplements.write(processCtx, map[string]string{"type": "get_session_stats"}); err != nil {
+				logger.Debug("context usage sample request failed", "error", err)
+			}
+		}()
+	}
+	// flushContextSamples waits (bounded) for in-flight sample writes. Without
+	// it the last turn_end's request can lose a race with closeStdin: pi emits
+	// turn_end / agent_end / agent_settled in one burst, the isSettled branch
+	// below closes stdin microseconds later, and pi exits on EOF — the final
+	// sample would never be asked for, leaving the UI one turn behind.
+	flushContextSamples := func(wait time.Duration) {
+		done := make(chan struct{})
+		go func() {
+			sampleWG.Wait()
+			close(done)
+		}()
+		select {
+		case <-done:
+		case <-time.After(wait):
+		}
+	}
+
 	lastActivity := new(atomic.Int64)
 	lastActivity.Store(int64(awakeNow()))
 	idleWindow := opts.IdleWatchdogTimeout
@@ -458,6 +503,11 @@ func (b *piBackend) Execute(ctx context.Context, prompt string, opts ExecOptions
 				closeStdin()
 			}
 			if supplements.isSettled() {
+				// Let an in-flight context sample reach pi before stdin closes:
+				// 40 bytes are already inside the pipe buffer, and pi answers
+				// while it still drains stdout. Bounded so a pathological child
+				// that stopped reading stdin cannot wedge the reader here.
+				flushContextSamples(piContextSampleFlushGrace)
 				supplements.stop()
 				closeStdin()
 			}
@@ -466,6 +516,10 @@ func (b *piBackend) Execute(ctx context.Context, prompt string, opts ExecOptions
 
 			switch evt.Type {
 			case "agent_settled":
+				// No context sample here on purpose: the loop closes stdin as soon as
+				// pi reports settled (the isSettled block above), so a late write
+				// would race the close. The final turn_end already carries the final
+				// estimate — there is nothing settled would add.
 				if evt.Aborted && finalStatus == StatusCompleted {
 					finalStatus = StatusAborted
 					finalError = "pi execution aborted"
@@ -477,6 +531,9 @@ func (b *piBackend) Execute(ctx context.Context, prompt string, opts ExecOptions
 				// lastActivity.Store above), so it never depended on a forwarded row,
 				// and a status row here rendered as a meaningless「执行过程 · 共 1 条 /
 				// running」block in every tool-less turn (12-02-drop-running-status-row).
+				// It is however the first point where pi has the session loaded, so
+				// it is where the run's initial context sample is taken.
+				requestContextSample()
 
 			case "message_start":
 				// Report the text Pi actually started processing as a user row so
@@ -584,6 +641,9 @@ func (b *piBackend) Execute(ctx context.Context, prompt string, opts ExecOptions
 					// even if a future Pi version omits the expected turn_start.
 					turnErrors.clear()
 				}
+				// turn_end is the only boundary where an assistant message has
+				// landed, so the context estimate is stable here (12-13).
+				requestContextSample()
 
 			case "agent_end":
 				// agent_end closes the run, and its last assistant message holds
@@ -600,6 +660,16 @@ func (b *piBackend) Execute(ctx context.Context, prompt string, opts ExecOptions
 					runError = "pi ended the run with an error"
 				}
 				turnErrors.record(runError)
+
+			case "response":
+				// get_session_stats answers as {type:"response", command:...}; the
+				// prompt/steer replies are matched by id in piSupplementSession,
+				// so the command name is enough to tell this one apart.
+				if evt.Command == "get_session_stats" && evt.Success && opts.OnContextUsage != nil {
+					if sampled, ok := decodePiContextUsage(evt.Data); ok {
+						opts.OnContextUsage(sampled)
+					}
+				}
 
 			case "error":
 				errText := decodePiString(evt.Message)
@@ -865,6 +935,10 @@ type piStreamEvent struct {
 	// auto_retry_end
 	Success    bool   `json:"success,omitempty"`
 	FinalError string `json:"finalError,omitempty"`
+
+	// response: get_session_stats (12-13). Data is the command's payload.
+	Command string          `json:"command,omitempty"`
+	Data    json.RawMessage `json:"data,omitempty"`
 }
 
 type piAssistantMessageEvent struct {
@@ -892,6 +966,32 @@ type piUsage struct {
 	CacheRead   int64 `json:"cacheRead"`
 	CacheWrite  int64 `json:"cacheWrite"`
 	TotalTokens int64 `json:"totalTokens"`
+}
+
+// piContextUsage is the contextUsage block of a get_session_stats response.
+// Tokens and percent are null right after compaction until a fresh assistant
+// response lands; ContextWindow is absent when no model is known.
+type piContextUsage struct {
+	Tokens        *int64   `json:"tokens"`
+	ContextWindow *int64   `json:"contextWindow"`
+	Percent       *float64 `json:"percent"`
+}
+
+// decodePiContextUsage extracts the contextUsage block from a
+// get_session_stats response. ok is false when the response carries no
+// contextUsage at all (no model or no context window known): there is then
+// nothing to report, and the UI keeps whatever it had.
+func decodePiContextUsage(raw json.RawMessage) (ContextUsage, bool) {
+	if len(raw) == 0 {
+		return ContextUsage{}, false
+	}
+	var data struct {
+		ContextUsage *piContextUsage `json:"contextUsage"`
+	}
+	if err := json.Unmarshal(raw, &data); err != nil || data.ContextUsage == nil {
+		return ContextUsage{}, false
+	}
+	return ContextUsage{Tokens: data.ContextUsage.Tokens, Window: data.ContextUsage.ContextWindow}, true
 }
 
 func decodePiMessage(raw json.RawMessage) *piMessage {

@@ -63,6 +63,15 @@ type TokenUsage struct {
 	CacheWrite int64
 }
 
+// ContextUsage is pi's own estimate of how full the session's context window
+// currently is — get_session_stats → data.contextUsage. Tokens / Window are nil
+// when pi reported them null: right after compaction, until a fresh assistant
+// response provides valid usage data.
+type ContextUsage struct {
+	Tokens *int64
+	Window *int64
+}
+
 // Result is the final outcome of one execution.
 type Result struct {
 	Status     Status
@@ -135,6 +144,12 @@ type ExecOptions struct {
 	InheritPiExtensions bool
 	// ExecutablePath overrides the pi binary. Empty means "pi" from PATH.
 	ExecutablePath string
+	// OnContextUsage, when set, receives pi's context-window estimate for the
+	// running session (get_session_stats). Called at most a few times per run:
+	// once after the session is restored, then after every assistant turn, on
+	// the stdout reader goroutine — implementations must not block it.
+	// Nil means "do not sample".
+	OnContextUsage func(ContextUsage)
 	Logger         *slog.Logger
 }
 
