@@ -231,6 +231,12 @@ func router(h *handler.Handler, cfg config.Config) http.Handler {
 			r.Post("/conversations/{id}/restore", h.RestoreConversation)
 			r.Post("/conversations/{id}/messages", h.SendMessage)
 			r.Get("/conversations/{id}/messages", h.ConversationMessages)
+
+			// Composer slash-command catalog (12-13-composer-slash-commands):
+			// GET reads the cached copy, POST …/refresh asks a daemon to probe
+			// and answers 202 (the catalog arrives as ui:commands).
+			r.Get("/commands", h.ListCommands)
+			r.Post("/commands/refresh", h.RefreshCommands)
 		})
 
 		// Tombstones for the pre-workspace routes (AC10). The CORS catch-all
@@ -271,6 +277,10 @@ func router(h *handler.Handler, cfg config.Config) http.Handler {
 		// Context-window samples for the composer ring. Best-effort: the daemon
 		// drops any error, so an older server answering 404 only means「no ring」.
 		r.Post("/tasks/{id}/context_usage", h.ReportTaskContextUsage)
+		// pi command catalog probed on the daemon machine. Decorative: the
+		// daemon drops any error, and an older server answering 404 only means
+		//「this server has no slash-command menu」.
+		r.Post("/runtime-commands", h.ReportRuntimeCommands)
 		r.Post("/tasks/{id}/fail", h.FailTask)
 		r.Post("/tasks/{id}/cancel-ack", h.AckTaskCancelled)
 		r.Post("/tasks/{id}/supplements/claim", h.ClaimTaskSupplements)

@@ -93,6 +93,38 @@ func (q *Queries) ListAgentRuntimes(ctx context.Context) ([]AgentRuntime, error)
 	return items, nil
 }
 
+const listLatestRuntimeCommands = `-- name: ListLatestRuntimeCommands :one
+SELECT runtime_id, agent_id, project_id, cwd, commands, pi_version, fetched_at FROM runtime_commands
+WHERE agent_id = $1
+  AND project_id IS NOT DISTINCT FROM $2::uuid
+ORDER BY fetched_at DESC, runtime_id
+LIMIT 1
+`
+
+type ListLatestRuntimeCommandsParams struct {
+	AgentID   pgtype.UUID
+	ProjectID pgtype.UUID
+}
+
+// The newest cached catalog for one agent in one project scope; a NULL
+// project_id means the workspace-level conversation. cwd is not filtered here:
+// when a project's root_path changed, the newest probe (new cwd) wins and the
+// old row stays behind as a harmless cache entry that the runtime FK clears.
+func (q *Queries) ListLatestRuntimeCommands(ctx context.Context, arg ListLatestRuntimeCommandsParams) (RuntimeCommand, error) {
+	row := q.db.QueryRow(ctx, listLatestRuntimeCommands, arg.AgentID, arg.ProjectID)
+	var i RuntimeCommand
+	err := row.Scan(
+		&i.RuntimeID,
+		&i.AgentID,
+		&i.ProjectID,
+		&i.Cwd,
+		&i.Commands,
+		&i.PiVersion,
+		&i.FetchedAt,
+	)
+	return i, err
+}
+
 const listRuntimesByDaemon = `-- name: ListRuntimesByDaemon :many
 SELECT id, daemon_id, provider, device_name, cli_version, status, last_seen_at, max_concurrent_tasks, created_at, models, daemon_version FROM agent_runtime WHERE daemon_id = $1 ORDER BY created_at ASC
 `
@@ -275,6 +307,53 @@ func (q *Queries) UpsertAgentRuntime(ctx context.Context, arg UpsertAgentRuntime
 		&i.CreatedAt,
 		&i.Models,
 		&i.DaemonVersion,
+	)
+	return i, err
+}
+
+const upsertRuntimeCommands = `-- name: UpsertRuntimeCommands :one
+INSERT INTO runtime_commands (runtime_id, agent_id, project_id, cwd, commands, pi_version)
+VALUES ($1, $2, $3::uuid, $4, $5::jsonb, $6)
+ON CONFLICT (runtime_id, agent_id, project_id, cwd) DO UPDATE
+SET commands = EXCLUDED.commands,
+    pi_version = EXCLUDED.pi_version,
+    fetched_at = now()
+RETURNING runtime_id, agent_id, project_id, cwd, commands, pi_version, fetched_at
+`
+
+type UpsertRuntimeCommandsParams struct {
+	RuntimeID pgtype.UUID
+	AgentID   pgtype.UUID
+	ProjectID pgtype.UUID
+	Cwd       string
+	Commands  []byte
+	PiVersion string
+}
+
+// One probe answer for a (runtime, agent, project, cwd) key
+// (12-13-composer-slash-commands). runtime_commands_key is UNIQUE NULLS NOT
+// DISTINCT, so a NULL project_id (workspace-level conversation) collides with
+// itself and repeated probes rewrite one row instead of piling up. fetched_at
+// is now() on purpose: the server owns frame ordering, the daemon's clock must
+// never decide which catalog is newer.
+func (q *Queries) UpsertRuntimeCommands(ctx context.Context, arg UpsertRuntimeCommandsParams) (RuntimeCommand, error) {
+	row := q.db.QueryRow(ctx, upsertRuntimeCommands,
+		arg.RuntimeID,
+		arg.AgentID,
+		arg.ProjectID,
+		arg.Cwd,
+		arg.Commands,
+		arg.PiVersion,
+	)
+	var i RuntimeCommand
+	err := row.Scan(
+		&i.RuntimeID,
+		&i.AgentID,
+		&i.ProjectID,
+		&i.Cwd,
+		&i.Commands,
+		&i.PiVersion,
+		&i.FetchedAt,
 	)
 	return i, err
 }

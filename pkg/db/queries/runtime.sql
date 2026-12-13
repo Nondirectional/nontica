@@ -59,3 +59,29 @@ SELECT pg_advisory_xact_lock(
 -- Test teardown only (agent_runtime has no FK to workspace); keyed by daemon_id
 -- so a seeded runtime never outlives the test that created it.
 DELETE FROM agent_runtime WHERE daemon_id = $1;
+
+-- name: UpsertRuntimeCommands :one
+-- One probe answer for a (runtime, agent, project, cwd) key
+-- (12-13-composer-slash-commands). runtime_commands_key is UNIQUE NULLS NOT
+-- DISTINCT, so a NULL project_id (workspace-level conversation) collides with
+-- itself and repeated probes rewrite one row instead of piling up. fetched_at
+-- is now() on purpose: the server owns frame ordering, the daemon's clock must
+-- never decide which catalog is newer.
+INSERT INTO runtime_commands (runtime_id, agent_id, project_id, cwd, commands, pi_version)
+VALUES (@runtime_id, @agent_id, sqlc.narg('project_id')::uuid, @cwd, @commands::jsonb, @pi_version)
+ON CONFLICT (runtime_id, agent_id, project_id, cwd) DO UPDATE
+SET commands = EXCLUDED.commands,
+    pi_version = EXCLUDED.pi_version,
+    fetched_at = now()
+RETURNING *;
+
+-- name: ListLatestRuntimeCommands :one
+-- The newest cached catalog for one agent in one project scope; a NULL
+-- project_id means the workspace-level conversation. cwd is not filtered here:
+-- when a project's root_path changed, the newest probe (new cwd) wins and the
+-- old row stays behind as a harmless cache entry that the runtime FK clears.
+SELECT * FROM runtime_commands
+WHERE agent_id = @agent_id
+  AND project_id IS NOT DISTINCT FROM sqlc.narg('project_id')::uuid
+ORDER BY fetched_at DESC, runtime_id
+LIMIT 1;

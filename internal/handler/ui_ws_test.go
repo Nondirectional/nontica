@@ -62,7 +62,24 @@ type fakeNotifier struct {
 	followupCalls          []followupCall
 	comments               []commentCall
 	contextUsages          []contextUsageCall
+	commandRequests        []commandRequestCall
+	commandPushes          []commandPushCall
 	supplementHints        []string
+}
+
+// commandRequestCall records one RequestCommands push (12-13-composer-slash-
+// commands): the runtime the request was routed to ("" = broadcast) and the
+// agent snapshot that travelled with it.
+type commandRequestCall struct {
+	runtimeID string
+	payload   protocol.DaemonRequestCommandsPayload
+}
+
+// commandPushCall records one NotifyCommands frame: the routing workspace and
+// the catalog payload.
+type commandPushCall struct {
+	workspaceID string
+	payload     protocol.UICommandsPayload
 }
 
 // contextUsageCall records one NotifyContextUsage push
@@ -143,6 +160,30 @@ func (f *fakeNotifier) NotifyIssueDeleted(workspaceID, id string) {
 	defer f.mu.Unlock()
 	f.deletedIssues = append(f.deletedIssues, id)
 }
+func (f *fakeNotifier) RequestCommands(runtimeID string, payload protocol.DaemonRequestCommandsPayload) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.commandRequests = append(f.commandRequests, commandRequestCall{runtimeID: runtimeID, payload: payload})
+}
+
+func (f *fakeNotifier) NotifyCommands(workspaceID string, payload protocol.UICommandsPayload) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.commandPushes = append(f.commandPushes, commandPushCall{workspaceID: workspaceID, payload: payload})
+}
+
+func (f *fakeNotifier) commandRequestsSnapshot() []commandRequestCall {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]commandRequestCall(nil), f.commandRequests...)
+}
+
+func (f *fakeNotifier) commandPushesSnapshot() []commandPushCall {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]commandPushCall(nil), f.commandPushes...)
+}
+
 func (f *fakeNotifier) NotifyWorkspaceUpserted(ws workspaceResponse) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -382,6 +423,8 @@ func newUIHandler(t *testing.T, pool *pgxpool.Pool, notifier *fakeNotifier) (*Ha
 		r.Post("/conversations/{id}/restore", h.RestoreConversation)
 		r.Post("/conversations/{id}/messages", h.SendMessage)
 		r.Get("/conversations/{id}/messages", h.ConversationMessages)
+		r.Get("/commands", h.ListCommands)
+		r.Post("/commands/refresh", h.RefreshCommands)
 	})
 	r.Post("/api/daemon/tasks/{id}/start", h.StartTask)
 	r.Post("/api/daemon/tasks/{id}/complete", h.CompleteTask)
@@ -389,6 +432,7 @@ func newUIHandler(t *testing.T, pool *pgxpool.Pool, notifier *fakeNotifier) (*Ha
 	r.Post("/api/daemon/tasks/{id}/followup_suggestions", h.ReportFollowupSuggestions)
 	r.Post("/api/daemon/tasks/{id}/conversation_title", h.ReportConversationTitle)
 	r.Post("/api/daemon/tasks/{id}/context_usage", h.ReportTaskContextUsage)
+	r.Post("/api/daemon/runtime-commands", h.ReportRuntimeCommands)
 	r.Post("/api/daemon/tasks/{id}/cancel-ack", h.AckTaskCancelled)
 	r.Post("/api/daemon/tasks/{id}/supplements/claim", h.ClaimTaskSupplements)
 	r.Post("/api/daemon/tasks/claim", h.ClaimTasks)

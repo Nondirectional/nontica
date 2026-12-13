@@ -24,6 +24,12 @@ const (
 	EventTaskSupplementAvailable = "daemon:task_supplement_available"
 	EventHeartbeat               = "daemon:heartbeat"
 	EventHeartbeatAck            = "daemon:heartbeat_ack"
+	// EventDaemonRequestCommands asks a daemon to probe pi for the command
+	// catalog that is visible under one (agent, project) configuration
+	// (12-13-composer-slash-commands). The catalog lives on the daemon machine
+	// only, so the server can never enumerate it itself; the answer arrives
+	// over HTTP at POST /api/daemon/runtime-commands.
+	EventDaemonRequestCommands = "daemon:request_commands"
 )
 
 // Human-facing event types (server → UI). The "ui:" prefix keeps the
@@ -60,6 +66,11 @@ const (
 	// not in ui:snapshot; the desktop loads them per issue over REST and
 	// merges these frames in.
 	EventUIComment = "ui:comment"
+	// EventUICommands pushes the pi command catalog the daemon just probed for
+	// one (agent, project) pair (12-13-composer-slash-commands): the composer's
+	// slash-command menu reads it live and GET …/commands replays the stored
+	// copy for the first paint. Not part of ui:snapshot.
+	EventUICommands = "ui:commands"
 )
 
 // ServerCapabilityRPCV1 marks a server that understands the RPC-style daemon
@@ -619,4 +630,98 @@ type UIContextUsagePayload struct {
 // dropped rather than rejected.
 type ReportContextUsageResponse struct {
 	Stored bool `json:"stored"`
+}
+
+// Command catalog (12-13-composer-slash-commands).
+//
+// A pi command is what the composer may complete with a leading `/`: a prompt
+// template, a skill (`skill:<name>`) or an extension command. The list depends
+// on the runtime user's pi config, the trusted project directory and the
+// agent's skills / extension switches, i.e. only the daemon can produce it.
+// The server stores the last probe result per (runtime, agent, project, cwd)
+// and broadcasts it; the desktop never reads local files.
+
+// CommandInfo is one entry of the catalog. Source and Scope carry pi's own
+// values verbatim (extension / prompt / skill, user / project / temporary):
+// they are an external enum nontica does not own, so a value pi adds later
+// must reach the client unchanged instead of failing a decoder.
+type CommandInfo struct {
+	// Name has no leading slash; a skill is "skill:<name>" and a duplicated
+	// extension command arrives as pi names it ("review:1").
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+	Source      string `json:"source"`
+	// Path is where the command came from (a .md template, a skill dir, an
+	// extension module).
+	Path  string `json:"path"`
+	Scope string `json:"scope"`
+	// Origin distinguishes a top-level command from one shipped inside a
+	// package (pi's sourceInfo.origin).
+	Origin string `json:"origin"`
+}
+
+// CommandAgentSnapshot is the agent configuration the server hands the daemon
+// with a command request. It travels in the frame instead of being re-read by
+// the daemon (the probe must not depend on a second read endpoint), the same
+// way ClaimedTask carries the agent's skills / MCP switches.
+type CommandAgentSnapshot struct {
+	Skills              []string          `json:"skills"`
+	ExtensionsInheritPi bool              `json:"extensions_inherit_pi"`
+	MCPEnabled          bool              `json:"mcp_enabled"`
+	MCPServers          []MCPServerConfig `json:"mcp_servers,omitempty"`
+	MCPInheritPi        bool              `json:"mcp_inherit_pi"`
+}
+
+// DaemonRequestCommandsPayload is the daemon:request_commands frame: "probe pi
+// under this configuration and report the catalog". An empty RuntimeID means
+// any online runtime of the receiving daemon may answer (the agent is unbound
+// or its runtime is offline); the payload is otherwise identical.
+type DaemonRequestCommandsPayload struct {
+	RequestID string `json:"request_id"`
+	// RuntimeID is the runtime the caller targeted; empty = any.
+	RuntimeID string               `json:"runtime_id"`
+	AgentID   string               `json:"agent_id"`
+	ProjectID string               `json:"project_id,omitempty"`
+	Cwd       string               `json:"cwd"`
+	Agent     CommandAgentSnapshot `json:"agent"`
+}
+
+// ReportRuntimeCommandsRequest is the daemon's answer: the catalog pi reported
+// for one probe. Decorative by contract — a failed POST is logged and dropped,
+// never retried, never queued in the terminal-report outbox. FetchedAt is
+// deliberately absent: the server stamps the row, the daemon's clock must not
+// order frames.
+//
+// DaemonID identifies the reporter and is required: the static daemon token is
+// server-wide, so the runtime ownership check needs the daemon that claims it
+// (same convention as RecoverOrphansRequest / ClaimTasksRequest).
+type ReportRuntimeCommandsRequest struct {
+	DaemonID  string `json:"daemon_id"`
+	RequestID string `json:"request_id"`
+	RuntimeID string `json:"runtime_id"`
+	AgentID   string `json:"agent_id"`
+	ProjectID string `json:"project_id,omitempty"`
+	Cwd       string `json:"cwd"`
+	// Commands is the full catalog; an empty list is a real answer ("this
+	// machine has no commands"), not the absence of one.
+	Commands []CommandInfo `json:"commands"`
+	// PiVersion is the version of the pi that produced the list, so the UI can
+	// tell a stale catalog from a fresh one after an upgrade.
+	PiVersion string `json:"pi_version,omitempty"`
+}
+
+// UICommandsPayload is the ui:commands frame: the stored catalog for one
+// (agent, project) pair. WorkspaceID routes the frame and lets the renderer
+// drop one that arrives around a workspace switch.
+type UICommandsPayload struct {
+	WorkspaceID string        `json:"workspace_id"`
+	AgentID     string        `json:"agent_id"`
+	ProjectID   string        `json:"project_id,omitempty"`
+	RuntimeID   string        `json:"runtime_id"`
+	Cwd         string        `json:"cwd"`
+	Commands    []CommandInfo `json:"commands"`
+	PiVersion   string        `json:"pi_version,omitempty"`
+	// FetchedAt is the server-side stored stamp (RFC3339): the renderer keeps
+	// the newer catalog when two frames race.
+	FetchedAt string `json:"fetched_at"`
 }

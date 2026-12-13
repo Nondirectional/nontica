@@ -109,6 +109,16 @@ type Project struct {
 	UpdatedAt      pgtype.Timestamptz
 }
 
+type RuntimeCommand struct {
+	RuntimeID pgtype.UUID
+	AgentID   pgtype.UUID
+	ProjectID pgtype.UUID
+	Cwd       string
+	Commands  []byte
+	PiVersion string
+	FetchedAt pgtype.Timestamptz
+}
+
 type Task struct {
 	ID                    pgtype.UUID
 	AgentID               pgtype.UUID

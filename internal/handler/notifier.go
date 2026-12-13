@@ -30,6 +30,10 @@ type Notifier interface {
 	NotifyTaskAvailable(runtimeID, taskID string)
 	NotifyTaskCancelled(taskID, runtimeID string)
 	NotifyTaskSupplement(taskID, runtimeID string)
+	// RequestCommands asks a daemon to probe pi's command catalog
+	// (12-13-composer-slash-commands). An empty runtimeID means "any online
+	// daemon": the agent is unbound or its runtime is offline.
+	RequestCommands(runtimeID string, payload protocol.DaemonRequestCommandsPayload)
 
 	NotifyTaskUpserted(workspaceID string, task taskResponse)
 	NotifyTaskMessages(workspaceID, taskID string, msgs []messageResponse)
@@ -42,6 +46,9 @@ type Notifier interface {
 	NotifyConversationUpserted(workspaceID string, c conversationResponse)
 	NotifyFollowupSuggestions(workspaceID, taskID string, suggestions []protocol.FollowupSuggestion)
 	NotifyContextUsage(workspaceID string, payload protocol.UIContextUsagePayload)
+	// NotifyCommands broadcasts the stored pi command catalog for one
+	// (agent, project) pair.
+	NotifyCommands(workspaceID string, payload protocol.UICommandsPayload)
 	NotifyWorkspaceUpserted(ws workspaceResponse)
 	NotifyWorkspaceDeleted(id string)
 	NotifyProjectUpserted(p projectResponse)
@@ -70,6 +77,9 @@ func (noopNotifier) NotifyFollowupSuggestions(string, string, []protocol.Followu
 }
 
 func (noopNotifier) NotifyContextUsage(string, protocol.UIContextUsagePayload) {}
+
+func (noopNotifier) RequestCommands(string, protocol.DaemonRequestCommandsPayload) {}
+func (noopNotifier) NotifyCommands(string, protocol.UICommandsPayload)             {}
 
 func orNoop(n Notifier) Notifier {
 	if n == nil {
@@ -287,6 +297,17 @@ func (n *HubNotifier) NotifyTaskSupplement(taskID, runtimeID string) {
 	}
 }
 
+// RequestCommands asks the daemon watching runtimeID (every connected daemon
+// when runtimeID is empty) to probe its command catalog. Best-effort: the
+// datagram is a hint, and the desktop falls back to its cached catalog when no
+// answer arrives.
+func (n *HubNotifier) RequestCommands(runtimeID string, payload protocol.DaemonRequestCommandsPayload) {
+	if n.daemon == nil {
+		return
+	}
+	n.daemon.NotifyRequestCommands(runtimeID, payload)
+}
+
 func (n *HubNotifier) NotifyTaskUpserted(workspaceID string, task taskResponse) {
 	if n.ui == nil {
 		return
@@ -405,6 +426,19 @@ func (n *HubNotifier) NotifyContextUsage(workspaceID string, payload protocol.UI
 		return
 	}
 	if frame, ok := uiFrame(protocol.EventUIContextUsage, payload); ok {
+		n.ui.BroadcastToWorkspace(workspaceID, frame)
+	}
+}
+
+// NotifyCommands pushes one stored command catalog to the owning workspace
+// (12-13-composer-slash-commands). The payload is the protocol envelope struct,
+// never the bare REST DTO: shared/protocol.ts mirrors it field by field and
+// TestNotifyCommandsFrameShape pins the wire shape.
+func (n *HubNotifier) NotifyCommands(workspaceID string, payload protocol.UICommandsPayload) {
+	if n.ui == nil {
+		return
+	}
+	if frame, ok := uiFrame(protocol.EventUICommands, payload); ok {
 		n.ui.BroadcastToWorkspace(workspaceID, frame)
 	}
 }

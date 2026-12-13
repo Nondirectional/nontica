@@ -284,3 +284,48 @@ type pipeAddr struct{}
 
 func (pipeAddr) Network() string { return "pipe" }
 func (pipeAddr) String() string  { return "pipe" }
+
+// TestNotifyRequestCommandsRoutesAndBroadcasts pins the daemon-side routing of
+// 12-13-composer-slash-commands: a refresh aimed at one runtime reaches only the
+// daemon watching it, while an empty runtime id (agent unbound / runtime
+// offline) reaches every connected daemon so any of them can answer.
+func TestNotifyRequestCommandsRoutesAndBroadcasts(t *testing.T) {
+	hub, srv := newTestHub(t)
+
+	c1 := dial(t, srv, "a")
+	c2 := dial(t, srv, "b")
+	waitForClientCount(t, hub, 2)
+
+	decodeRequest := func(msg protocol.Message) protocol.DaemonRequestCommandsPayload {
+		t.Helper()
+		if msg.Type != protocol.EventDaemonRequestCommands {
+			t.Fatalf("frame type = %q, want %q", msg.Type, protocol.EventDaemonRequestCommands)
+		}
+		var payload protocol.DaemonRequestCommandsPayload
+		if err := json.Unmarshal(msg.Payload, &payload); err != nil {
+			t.Fatalf("unmarshal request payload: %v", err)
+		}
+		return payload
+	}
+
+	hub.NotifyRequestCommands("a", protocol.DaemonRequestCommandsPayload{
+		RequestID: "r1",
+		RuntimeID: "a",
+		AgentID:   "agent-1",
+		Cwd:       "/repo",
+		Agent:     protocol.CommandAgentSnapshot{Skills: []string{"/skills/a"}},
+	})
+	if got := decodeRequest(readFrame(t, c1)); got.RequestID != "r1" || got.AgentID != "agent-1" || got.Cwd != "/repo" {
+		t.Fatalf("client1 payload = %+v", got)
+	}
+
+	// Empty runtime id = broadcast; reading both frames also proves r1 never
+	// reached client2.
+	hub.NotifyRequestCommands("", protocol.DaemonRequestCommandsPayload{RequestID: "r2", AgentID: "agent-2"})
+	if got := decodeRequest(readFrame(t, c1)); got.RequestID != "r2" {
+		t.Fatalf("client1 broadcast payload = %+v", got)
+	}
+	if got := decodeRequest(readFrame(t, c2)); got.RequestID != "r2" {
+		t.Fatalf("client2 broadcast payload = %+v (r1 leaked to the wrong runtime?)", got)
+	}
+}

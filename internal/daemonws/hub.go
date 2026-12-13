@@ -177,7 +177,7 @@ func (h *Hub) HandleWebSocket(w http.ResponseWriter, r *http.Request, identity C
 // NotifyTaskAvailable sends a best-effort wake-up to daemons watching
 // runtimeID. An empty runtimeID broadcasts to every connected daemon.
 func (h *Hub) NotifyTaskAvailable(runtimeID, taskID string) {
-	h.notifyTask(protocol.EventTaskAvailable, runtimeID, protocol.TaskAvailablePayload{
+	h.notifyEvent(protocol.EventTaskAvailable, runtimeID, protocol.TaskAvailablePayload{
 		RuntimeID: runtimeID,
 		TaskID:    taskID,
 	})
@@ -185,7 +185,7 @@ func (h *Hub) NotifyTaskAvailable(runtimeID, taskID string) {
 
 // NotifyTaskCancelled tells the daemon running taskID to interrupt it.
 func (h *Hub) NotifyTaskCancelled(taskID, runtimeID string) {
-	h.notifyTask(protocol.EventTaskCancelled, runtimeID, protocol.TaskCancelledPayload{
+	h.notifyEvent(protocol.EventTaskCancelled, runtimeID, protocol.TaskCancelledPayload{
 		TaskID: taskID,
 	})
 }
@@ -193,12 +193,23 @@ func (h *Hub) NotifyTaskCancelled(taskID, runtimeID string) {
 // NotifyTaskSupplement tells the daemon running taskID that a steering message
 // is waiting to be claimed.
 func (h *Hub) NotifyTaskSupplement(taskID, runtimeID string) {
-	h.notifyTask(protocol.EventTaskSupplementAvailable, runtimeID, protocol.TaskSupplementAvailablePayload{
+	h.notifyEvent(protocol.EventTaskSupplementAvailable, runtimeID, protocol.TaskSupplementAvailablePayload{
 		TaskID: taskID,
 	})
 }
 
-func (h *Hub) notifyTask(eventType, runtimeID string, payload any) {
+// NotifyRequestCommands asks the daemon watching runtimeID to probe pi for its
+// command catalog (12-13-composer-slash-commands). An empty runtimeID
+// broadcasts to every connected daemon, which is how a refresh reaches an agent
+// whose runtime is unbound or offline. The answer comes back over HTTP, never
+// on this socket — the channel stays a hint channel.
+func (h *Hub) NotifyRequestCommands(runtimeID string, payload protocol.DaemonRequestCommandsPayload) {
+	h.notifyEvent(protocol.EventDaemonRequestCommands, runtimeID, payload)
+}
+
+// notifyEvent marshals payload into a daemon:* frame and queues it for the
+// clients watching runtimeID (every client when runtimeID is empty).
+func (h *Hub) notifyEvent(eventType, runtimeID string, payload any) {
 	if h == nil {
 		return
 	}
