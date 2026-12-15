@@ -345,6 +345,11 @@ describe('ConversationView', () => {
   // behavior — scrolling away pauses following; the floating「回到底部」
   // button restores it. jsdom has no layout, so the scroller's metrics are
   // stubbed and the scroll event is dispatched manually.
+  // Since 12-15-fix-jump-to-bottom the button restores the follow by writing
+  // scrollTop DIRECTLY (no smooth scroll): the old `stick.stick()` animated
+  // there, and the scroll events it emits mid-flight flipped the hook's stuck
+  // flag back to false (button re-appeared) while the animated target went
+  // stale under streaming — so one click often did not reach the bottom.
   it('stops auto-scrolling while the user is scrolled up, and the floating button restores it', async () => {
     render(<ConversationView conversation={conversation('c1')} />)
     await screen.findByText('你好')
@@ -356,12 +361,22 @@ describe('ConversationView', () => {
     Object.defineProperty(scroller, 'clientHeight', { configurable: true, get: () => 200 })
     const scrollTo = vi.fn()
     Object.defineProperty(scroller, 'scrollTo', { configurable: true, value: scrollTo })
+    // scrollTop must be WRITABLE like in a browser (the fix assigns it); jsdom
+    // leaves it 0, so back it with a variable the test can read back.
+    let scrollTop = 300
+    Object.defineProperty(scroller, 'scrollTop', {
+      configurable: true,
+      get: () => scrollTop,
+      set: (v: number) => {
+        scrollTop = v
+      },
+    })
 
     // Scrolled 500px up: the scroll handler must mark it detached. jsdom
     // does not emit a scroll event on scrollTop changes, so drive it via
     // fireEvent (raw dispatchEvent does not reach React's onScroll).
-    Object.defineProperty(scroller, 'scrollTop', { configurable: true, get: () => 300 })
     fireEvent.scroll(scroller)
+    expect(screen.getByRole('button', { name: '回到底部' })).toBeTruthy()
 
     // New content arrives while detached: the layout effect must NOT stick.
     realtimeStore.upsertTask(runningTurn('t2', 'c1'))
@@ -370,8 +385,22 @@ describe('ConversationView', () => {
     expect(scrollTo).not.toHaveBeenCalled()
     expect(screen.getByRole('button', { name: '回到底部' })).toBeTruthy()
 
+    // Click 回到底部: the container is placed at the bottom synchronously
+    // (scrollTop === scrollHeight, the browser clamps to the real max), the
+    // button goes away, and the follow is restored: the next structural
+    // change re-sticks through the hook's layout effect.
     fireEvent.click(screen.getByRole('button', { name: '回到底部' }))
-    expect(scrollTo).toHaveBeenCalledWith({ top: scrollHeight, behavior: 'smooth' })
+    expect(scroller.scrollTop).toBe(scrollHeight)
+    expect(screen.queryByRole('button', { name: '回到底部' })).toBeNull()
+
+    // The follow must be RESTORED, not just the button hidden: count from
+    // here (the click itself calls stick() once) — the next structural change
+    // must re-stick through the hook's layout effect, which only fires while
+    // its private stuckRef is true.
+    const callsAfterClick = scrollTo.mock.calls.length
+    realtimeStore.appendMessages('t2', [msg(2, 'text', '收到', 't2')])
+    await screen.findByText('收到')
+    expect(scrollTo.mock.calls.length).toBeGreaterThan(callsAfterClick)
   })
 
   it('keeps following while the user stays near the bottom', async () => {

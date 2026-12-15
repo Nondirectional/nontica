@@ -1,0 +1,19 @@
+{
+  "name": "12-15-fix-jump-to-bottom",
+  "title": "对话页「回到底部」一次点击即到底（去掉平滑滚动）",
+  "status": "in_progress",
+  "created_at": "2026-12-15",
+  "completed_at": null,
+  "branch": "main",
+  "parent": null,
+  "notes": "",
+  "tier": "normal",
+  "tier_base": "normal",
+  "commit_plan": {
+    "commits": 2,
+    "shape": [
+      "work",
+      "extra"
+    ]
+  }
+}

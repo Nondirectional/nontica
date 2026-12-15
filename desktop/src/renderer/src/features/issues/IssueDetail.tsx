@@ -46,6 +46,7 @@ import { failureReasonView } from '../tasks/failure-reason'
 import { formatRelativeTime } from '../tasks/relative-time'
 import { formatBytes, formatTokens, parseUsage, usageTotal } from '../tasks/usage-summary'
 import { Markdown } from '../tasks/Markdown'
+import { jumpScrollToBottom } from '../tasks/scroll-to-bottom'
 import { FloatingMenu } from '../../components/FloatingMenu'
 import { ContextRing } from '../../components/ContextRing'
 import { NO_AGENT, agentIdFromSelect } from '../agent-select'
@@ -139,7 +140,8 @@ export function IssueDetail({ issue }: IssueDetailProps) {
     setStuck(stick.isStuck())
   }
   const jumpToBottom = (): void => {
-    stick.stick()
+    // 瞬时到底 + 置 hook 的 stuckRef，与 ConversationView 同一手法（见 scroll-to-bottom.ts）。
+    jumpScrollToBottom(stick.containerRef.current, stick.stick)
     setStuck(true)
   }
 

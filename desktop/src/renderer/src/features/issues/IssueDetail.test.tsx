@@ -748,6 +748,11 @@ describe('对话优先布局', () => {
   // comment sticks while at the bottom; scrolled-up pauses the follow and
   // shows 回到底部; clicking it scrolls to the bottom and restores the
   // follow; sending a comment re-sticks.
+  // Since 12-15-fix-jump-to-bottom 回到底部 / submit write scrollTop DIRECTLY
+  // instead of the hook's smooth `stick()`: the animation's mid-flight scroll
+  // events flipped the hook's stuck flag back to false (button re-appeared)
+  // while its target went stale under streaming, so one click did not reach
+  // the bottom. scrollTop is therefore stubbed WRITABLE, as in a browser.
   it('timeline sticks to the bottom, pauses when scrolled up, and 回到底部 / sending restore it (AC7)', async () => {
     renderDetail({ default_agent_id: 'a1' })
     await screen.findByTestId('issue-run-r1')
@@ -758,6 +763,14 @@ describe('对话优先布局', () => {
     Object.defineProperty(scroller, 'clientHeight', { configurable: true, get: () => 200 })
     const scrollTo = vi.fn()
     Object.defineProperty(scroller, 'scrollTo', { configurable: true, value: scrollTo })
+    let scrollTop = 800
+    Object.defineProperty(scroller, 'scrollTop', {
+      configurable: true,
+      get: () => scrollTop,
+      set: (v: number) => {
+        scrollTop = v
+      },
+    })
 
     // At the bottom: a new comment arrival sticks (layout effect scrollTo).
     realtimeStore.upsertComment('i1', comment({ id: 'c-live', body: '新评论到达', created_at: '2026-11-28T10:05:00Z' }))
@@ -766,7 +779,7 @@ describe('对话优先布局', () => {
     expect(screen.queryByRole('button', { name: '回到底部' })).toBeNull()
 
     // Scroll 300px up (< 1000 - 200 - 80): detached → button appears.
-    Object.defineProperty(scroller, 'scrollTop', { configurable: true, get: () => 300 })
+    scrollTop = 300
     fireEvent.scroll(scroller)
     expect(screen.getByRole('button', { name: '回到底部' })).toBeTruthy()
 
@@ -777,13 +790,21 @@ describe('对话优先布局', () => {
     expect(scrollTo.mock.calls.length).toBe(callsBefore)
     expect(screen.getByRole('button', { name: '回到底部' })).toBeTruthy()
 
-    // Click 回到底部: scrollTo(bottom, smooth) and the button disappears.
+    // Click 回到底部: placed at the bottom synchronously (scrollTop ===
+    // scrollHeight, clamped to the real max in a browser), button disappears.
     fireEvent.click(screen.getByRole('button', { name: '回到底部' }))
-    expect(scrollTo).toHaveBeenLastCalledWith({ top: scrollHeight, behavior: 'smooth' })
+    expect(scroller.scrollTop).toBe(scrollHeight)
     expect(screen.queryByRole('button', { name: '回到底部' })).toBeNull()
 
+    // The follow is restored, not just the button hidden: the next structural
+    // change re-sticks through the hook's layout effect (private stuckRef true).
+    const callsAfterClick = scrollTo.mock.calls.length
+    realtimeStore.upsertComment('i1', comment({ id: 'c-live-3', body: '回底后的评论', created_at: '2026-11-28T10:06:30Z' }))
+    await screen.findByText('回底后的评论')
+    expect(scrollTo.mock.calls.length).toBeGreaterThan(callsAfterClick)
+
     // Sending a comment (from any scroll state) forces the follow again.
-    Object.defineProperty(scroller, 'scrollTop', { configurable: true, get: () => 300 })
+    scrollTop = 300
     fireEvent.scroll(scroller)
     expect(screen.getByRole('button', { name: '回到底部' })).toBeTruthy()
     const callsBeforeSend = scrollTo.mock.calls.length
@@ -794,8 +815,9 @@ describe('对话优先布局', () => {
       expect(api.createComment).toHaveBeenCalledWith('i1', { body: '贴底发言', agent_id: 'a1' })
     })
     // submit() calls jumpToBottom() before the request goes out.
+    expect(scroller.scrollTop).toBe(scrollHeight)
     expect(scrollTo.mock.calls.length).toBeGreaterThan(callsBeforeSend)
-    expect(scrollTo).toHaveBeenLastCalledWith({ top: scrollHeight, behavior: 'smooth' })
+    expect(screen.queryByRole('button', { name: '回到底部' })).toBeNull()
   })
 
   // AC8 (new): structural classes — scroller scrolls with pb-14 in a relative

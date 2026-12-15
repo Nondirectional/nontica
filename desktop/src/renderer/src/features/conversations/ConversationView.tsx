@@ -36,6 +36,7 @@ import { conversationUsageKey, realtimeStore } from '../../store/realtime'
 import { formatRelativeTime } from '../tasks/relative-time'
 import { taskStatusView } from '../tasks/task-status'
 import { RoundSegmentsView, TaskTranscriptView } from '../tasks/MessageStream'
+import { jumpScrollToBottom } from '../tasks/scroll-to-bottom'
 import { layoutRounds, promptOnlySegment } from '../tasks/round-layout'
 import type { RoundSegment } from '../tasks/round-layout'
 import { pathsFromDrop } from '../tasks/context-attachments'
@@ -326,8 +327,12 @@ export function ConversationView({ conversation }: ConversationViewProps) {
     stick.onScroll(event)
     setStuck(stick.isStuck())
   }
+  // 恢复跟随 = 瞬时到底 + 置 hook 的 stuckRef（不走 hook 单独的 smooth `stick()`：动画
+  // 中途的 scroll 事件会把 stuck 翻回 false 让按钮回闪，且目标高度在流式中会过期；
+  // 但也不能只赋 scrollTop —— 容器已在底时不产生 scroll 事件，stuckRef 会留在 false。
+  // 见 scroll-to-bottom.ts。
   const jumpToBottom = (): void => {
-    stick.stick()
+    jumpScrollToBottom(stick.containerRef.current, stick.stick)
     setStuck(true)
   }
 
@@ -347,7 +352,7 @@ export function ConversationView({ conversation }: ConversationViewProps) {
       .then(() => {
         setDraft('')
         files.clear()
-        stick.stick()
+        jumpToBottom()
       })
       .catch((err: unknown) => {
         if (err instanceof ApiError && err.status === 409) toast.warning('上一条消息还在处理，请等它结束')
