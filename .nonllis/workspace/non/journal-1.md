@@ -434,3 +434,45 @@
 - golangci-lint 13 个既有 issue（shadow 等，本机 v2.15.0 比上次绿灯版本更严）作为独立技术债
 - issue 评论 / steer 帧发图另开任务；IssueDetail 与 RunBlock 的 MessageStream 无附件通道
 - kit FloatingMenu 是 menuitemradio 风格被用作动作菜单，语义不精确；WorkspaceSwitcher 也在用，改公共契约需评估
+
+
+## Session 10: 回到底部一次点击即到底（去掉平滑滚动）
+<!-- nonllis:session 10 -->
+
+**Date**: 2026-12-15
+**Task**: 12-15-fix-jump-to-bottom
+**Branch**: `main`
+
+### Summary
+
+对话页 / issue 时间线「回到底部」要点两三次的根因是 kit useStickToBottom 的 smooth stick()：动画帧的 scroll 事件把 stuck 翻回 false、目标高度在流式中过期。改为先瞬时写 scrollTop = scrollHeight 再调 stick() 置 ref；两页四处调用统一走新 helper jumpScrollToBottom；不动 kit。
+
+### Decisions
+
+- 方案 A（用户拍板）：消费侧改瞬时到底，不保留平滑动画，不动 kit / @non/ui pin
+- jumpScrollToBottom 必须同时写 scrollTop 和调 stick()：前者保证一次到底且无动画帧，后者置私有 stuckRef（容器已在底时 scroll 事件不派发，ref 会留在 false）
+- helper 放 features/tasks/scroll-to-bottom.ts：该目录已是 issues / conversations 共享的 run 展示层，两页已从此 import relative-time / task-status
+- start 时 commits 填了 2 是填错（commit_plan 不含收尾提交），archive 用 confirmCommits 接受实际 1 笔
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `f4446a4` | feat(desktop): 回到底部一次点击即到底——瞬时写 scrollTop 并恢复跟随（12-15-fix-jump-to-bottom） |
+
+### Testing
+
+- [OK] tsc --noEmit：0 错误
+- [OK] vitest 全量：77 文件 1019 通过 / 7 skipped（gated）；1 unhandled 为 spec 登记的既有 ConnectionPanel 问题
+- [OK] ConversationView.test / IssueDetail.test 回到底部用例：scrollTop 桩改可写，断言 scrollTop === scrollHeight + 点击后结构变化再贴底（按 scrollTo 调用数对比）
+- [OK] 变异验证：撤回 scrollTop 写入 → 2 用例红；去掉 stick() → 2 用例红
+- [OK] 未派 reviewer：五条阈值均不命中（单层、无不变量、无新接口、diff 85 行、有新测试），主模型逐行复核 diff
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- 真实浏览器（Electron dev）里手动验一次：流式输出中从滚远状态点回到底部，按钮一次消失不回闪——jsdom 无真实滚动，单测只能验 scrollTop 写入与 ref 恢复
+- spec 已列的后续项：抽取共用「回到底部」按钮组件（两页重复）
