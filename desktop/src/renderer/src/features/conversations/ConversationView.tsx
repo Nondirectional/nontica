@@ -13,7 +13,7 @@
 // rollup-result-split) so the conversation pane and the task detail look
 // identical.
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ClipboardEvent, DragEvent, UIEvent } from 'react'
 import { Badge, Button, ChatComposer, StatusDot, useStickToBottom, useToast } from '@non/ui'
 import { ApiError, getApi } from '../../api/client'
@@ -336,6 +336,19 @@ export function ConversationView({ conversation }: ConversationViewProps) {
     setStuck(true)
   }
 
+  // 切换会话首屏瞬时贴底：ConversationView 按 conversation.id 重新挂载
+  //（ConversationsPage），首屏 replay 落地渲染出 transcript 时，hook 的自动
+  // re-stick 走 smooth 滚动 —— 从顶部滚到底部的途中每个 scroll 事件都会把私有
+  // stuckRef 判回 false，目标高度也早在异步排版完成前过期（与 12-15 同一根因）。
+  // 所以 replay 首次落地时瞬时写 scrollTop 再调 stick() 恢复跟随态；后续的结构性
+  // re-stick 仍交给 hook。
+  const initialPinRef = useRef(false)
+  useLayoutEffect(() => {
+    if (initialPinRef.current || replay === null) return
+    initialPinRef.current = true
+    jumpScrollToBottom(stick.containerRef.current, stick.stick)
+    setStuck(true)
+  }, [replay, stick])
 
   const handleSend = (text: string): void => {
     if (sending || busy || conversation.archived) return

@@ -1,5 +1,6 @@
 /**
- * 让 kit `useStickToBottom` 的滚动容器**瞬时**到底并恢复跟随态，供「回到底部」按钮与发送消息时调用。
+ * 让 kit `useStickToBottom` 的滚动容器**瞬时**到底并恢复跟随态，供「回到底部」按钮、
+ * 发送消息与切换会话首屏 replay 落地时调用。
  *
  * 为什么不直接用 hook 的 `stick()`（它走 `scrollTo({behavior:'smooth'})`）：
  * 1. 平滑动画的每一帧都触发 `scroll` 事件，前几帧距底仍 > 阈值，hook 的 `onScroll` 会把

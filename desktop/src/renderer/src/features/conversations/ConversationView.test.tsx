@@ -424,6 +424,69 @@ describe('ConversationView', () => {
     expect(screen.queryByRole('button', { name: '回到底部' })).toBeNull()
   })
 
+  // 切换会话（keyed remount）：首屏 replay 落地必须瞬时贴底并恢复跟随态。
+  // 切会话时 hook 的自动 re-stick 是 smooth 滚动，途中离底很远的 scroll 事件会
+  // 把私有 stuckRef 判回 false；这里先制造这一帧（模拟平滑滚动途中），再验证
+  // replay 落地后 scrollTop 被瞬时写到 scrollHeight、按钮收回、下一次结构性
+  // 变化仍继续贴底。
+  it('pins to the bottom immediately when switching conversations, then keeps following', async () => {
+    let resolveC2!: (value: ConversationMessagesResponse) => void
+    const c2Promise = new Promise<ConversationMessagesResponse>((resolve) => {
+      resolveC2 = resolve
+    })
+    api.conversationMessages.mockReset()
+    api.conversationMessages.mockImplementation((id: string) => (id === 'c2' ? c2Promise : Promise.resolve(replay)))
+    const { rerender } = render(<ConversationView key="c1" conversation={conversation('c1')} />)
+    await screen.findByText('你好')
+
+    rerender(<ConversationView key="c2" conversation={conversation('c2')} />)
+    const scroller = screen.getByTestId('conversation-view').querySelector<HTMLDivElement>('div.overflow-y-auto')
+    if (scroller === null) throw new Error('scroll container not found')
+    const scrollHeight = 1000
+    Object.defineProperty(scroller, 'scrollHeight', { configurable: true, get: () => scrollHeight })
+    Object.defineProperty(scroller, 'clientHeight', { configurable: true, get: () => 200 })
+    let scrollTop = 0
+    Object.defineProperty(scroller, 'scrollTop', {
+      configurable: true,
+      get: () => scrollTop,
+      set: (v: number) => {
+        scrollTop = v
+      },
+    })
+    const scrollTo = vi.fn()
+    Object.defineProperty(scroller, 'scrollTo', { configurable: true, value: scrollTo })
+
+    // 模拟平滑滚动途中的一帧：离底 800px，hook 把跟随态判回 false。
+    fireEvent.scroll(scroller)
+    expect(screen.getByRole('button', { name: '回到底部' })).toBeTruthy()
+
+    await act(async () => {
+      resolveC2({
+        conversation_id: 'c2',
+        tasks: [
+          {
+            task_id: 't2',
+            status: 'completed',
+            cwd: '/repo',
+            messages: [msg(1, 'user', '第二条', 't2'), msg(2, 'text', '答二', 't2')],
+          },
+        ],
+        truncated: false,
+      })
+    })
+    expect(await screen.findByText('第二条')).toBeTruthy()
+    expect(scrollTop).toBe(scrollHeight)
+    expect(screen.queryByRole('button', { name: '回到底部' })).toBeNull()
+
+    // The follow must be RESTORED, not just the position written: the next
+    // structural change re-sticks through the hook's layout effect.
+    const callsAfterPin = scrollTo.mock.calls.length
+    realtimeStore.upsertTask(runningTurn('t3', 'c2'))
+    realtimeStore.appendMessages('t3', [msg(1, 'user', '再来', 't3')])
+    await screen.findByText('再来')
+    expect(scrollTo.mock.calls.length).toBeGreaterThan(callsAfterPin)
+  })
+
   it('renders no shortcut hint under the composer', async () => {
     render(<ConversationView conversation={conversation('c1')} />)
     await screen.findByTestId('conversation-view')
