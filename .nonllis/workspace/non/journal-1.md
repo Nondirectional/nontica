@@ -476,3 +476,42 @@
 
 - 真实浏览器（Electron dev）里手动验一次：流式输出中从滚远状态点回到底部，按钮一次消失不回闪——jsdom 无真实滚动，单测只能验 scrollTop 写入与 ref 恢复
 - spec 已列的后续项：抽取共用「回到底部」按钮组件（两页重复）
+
+
+## Session 11: 切换会话首屏自动瞬时滚动到底部
+<!-- nonllis:session 11 -->
+
+**Date**: 2026-12-16
+**Task**: 12-16-switch-conversation-scroll-bottom
+**Branch**: `main`
+
+### Summary
+
+切换会话（ConversationView keyed remount）首屏 replay 落地时，在 layout effect 里复用 jumpScrollToBottom 瞬时写 scrollTop 并 setStuck(true) 恢复跟随，避免 hook 自动 re-stick 的 smooth 滚动在长对话中被中途 scroll 事件把 stuck 判回 false / 目标高度过期；补回归用例（先模拟中途帧，再断言瞬时贴底、按钮收回、后续结构变化继续跟随）并更新 spec。
+
+### Decisions
+
+- 不改 @non/ui 的 useStickToBottom（跨仓、也不改 issue 页）：在 ConversationView 首屏 replay 落地处调用现有 jumpScrollToBottom 补瞬时贴底并恢复 stuck
+- 只在 replay 首次落地贴底一次（ref 守卫，后续 refetch 不重复）；live 更新仍沿用 hook 的结构性 re-stick
+- 逐行复核 diff：仅 useLayoutEffect 首次贴底 + setStuck(true)，无多余改动；回归用例先注入 stuckRef=false 的中间帧，删掉贴底或删掉 stick() 均会变红
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `ffef86a` | fix(conversations): 切换会话首屏瞬时贴底——replay 落地即滚动到底部（12-16-switch-conversation-scroll-bottom） |
+
+### Testing
+
+- [OK] pnpm -C desktop exec vitest run src/renderer/src/features/conversations/ConversationView.test.tsx → 36 passed；变异验证（禁用首屏贴底）→ 新用例失败
+- [OK] pnpm -C desktop exec tsc --noEmit → 0 errors
+- [OK] pnpm -C desktop test → 1020 passed / 7 skipped，仅既有 ConnectionPanel 未处理 rejection（非回归）
+- [OK] pnpm -C desktop build → out/main/index.cjs + out/preload/index.cjs 生成
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- 如需真机确认，可在 Electron dev 中长对话间切换观察首屏瞬时到底且无「回到底部」闪出
