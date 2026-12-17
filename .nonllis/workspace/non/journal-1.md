@@ -551,3 +551,42 @@
 ### Status
 
 [OK] **Completed**
+
+
+## Session 13: Codex 1/7 · 多运行时注册、模型隔离与任务调度
+<!-- nonllis:session 13 -->
+
+**Date**: 2026-12-17
+**Task**: 12-17-codex-01-routing
+**Branch**: `main`
+
+### Summary
+
+完成 P1 多引擎路由，以模拟 Codex 后端验证注册、目录确认、共享槽位和混合版本兼容性。
+
+### Decisions
+
+- 旧配置和缺省协议沿用 Pi。Codex 注册与领取均需 codex-app-server-v1，自动任务在 P7 之前跳过，生产适配器留给 P2。
+- 迁移 023 固定任务引擎和 Codex 有效模型，重试继承。模型目录未确认时暂停 Codex 领取，启动前再次校验，失配沿用 runtime_recovery 重试预算。
+- dispatch: worker=4(~2–9m/人，另有原线程修复) reviewer=2(~2m/人，含复审)。Gibbs 负责数据库，Noether 负责 Agent 与自动调度，Nietzsche 负责配置与命令，Anscombe 负责模型探测。Hypatia 和 Harvey 独立只读复审均 PASS。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `fa58ccf25fe76bcad40a8609f6c976cc3dcbed6e` | feat(runtime): 按引擎隔离注册、模型上报与任务调度 |
+
+### Testing
+
+- [OK] 1.1–1.3 独立 PostgreSQL 17 实测 022 存量行回填 Pi、纯 Pi 回滚、Codex 历史任务/Agent/runtime 分别拒绝降级。make sqlc 重跑校验生成文件无漂移。handler、service 竞态测试均实际执行。
+- [OK] 1.4–1.5 模拟单引擎及共存、503 与目录失效、重注册、轮转、旧端拒领。WS 动态重订阅复测 20 轮。基线 3d5590b 与新 server/daemon 二进制双向混跑，模拟 Pi 任务均完成，旧端未领高优先级 Codex。
+- [OK] go build ./...、go vet ./...、git diff --check 通过。go test -race -count=1 -v ./... 共 399 个顶层 PASS，仅可选 TestPiExecuteIntegration 跳过。golangci-lint 增量 0，全仓 13 条与基线逐字一致。
+- [OK] 归档后已核对父子关系和 58 处本地文档链接。
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- P2 计划接入真实 Codex App Server，验证单次执行、权限与进程清理。尚未启动。
