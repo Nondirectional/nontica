@@ -18,6 +18,12 @@ import (
 	"nontica/internal/protocol"
 )
 
+func setTitleModels(d *Daemon, raw string) {
+	cache := newRuntimeModels()
+	cache.json = []byte(raw)
+	d.installRuntime(Runtime{Provider: protocol.ProviderPi, ID: "title-pi", models: cache})
+}
+
 func titleTask(toolModel, conversationID string) protocol.ClaimedTask {
 	return protocol.ClaimedTask{
 		ID: "abc", Cwd: "", Prompt: "帮我修一下登录页的验证码超时问题",
@@ -31,7 +37,7 @@ func TestConversationTitleHappyPath(t *testing.T) {
 	server := &followupServer{}
 	d := newFollowupTestDaemon(t, backend, server)
 	// The probe result is the source of truth for D3.
-	d.modelsJSON = []byte(`[{"id":"tiny-model","provider":"fake","name":"Tiny","context_window":1000}]`)
+	setTitleModels(d, `[{"id":"tiny-model","provider":"fake","name":"Tiny","context_window":1000}]`)
 	task := titleTask("fake/tiny-model", "cv-1")
 	task.Cwd = t.TempDir()
 	runTurnAndFollowup(t, d, task)
@@ -82,7 +88,7 @@ func TestConversationTitleUnavailableModelSkips(t *testing.T) {
 	server := &followupServer{}
 	d := newFollowupTestDaemon(t, backend, server)
 	// The configured tool model is not in this runtime's list (D3).
-	d.modelsJSON = []byte(`[{"id":"some-other-model","provider":"fake"}]`)
+	setTitleModels(d, `[{"id":"some-other-model","provider":"fake"}]`)
 	task := titleTask("fake/tiny-model", "cv-1")
 	task.Cwd = t.TempDir()
 	runTurnAndFollowup(t, d, task)
@@ -105,7 +111,7 @@ func TestConversationTitleSkippedWhenTurnNotCompleted(t *testing.T) {
 	backend := &followupBackend{turnErr: errors.New("pi exploded")}
 	server := &followupServer{}
 	d := newFollowupTestDaemon(t, backend, server)
-	d.modelsJSON = []byte(`[{"id":"tiny-model","provider":"fake"}]`)
+	setTitleModels(d, `[{"id":"tiny-model","provider":"fake"}]`)
 	task := titleTask("fake/tiny-model", "cv-1")
 	task.Cwd = t.TempDir()
 	runTurnAndFollowup(t, d, task)
@@ -157,7 +163,7 @@ func TestDaemonHasModel(t *testing.T) {
 	if available, probed := d.hasModel("fake/tiny-model"); available || probed {
 		t.Fatalf("before the first probe: available=%v probed=%v, want false/false", available, probed)
 	}
-	d.modelsJSON = []byte(`[{"id":"tiny-model","provider":"fake"}]`)
+	setTitleModels(d, `[{"id":"tiny-model","provider":"fake"}]`)
 	if available, probed := d.hasModel("fake/tiny-model"); !available || !probed {
 		t.Fatalf("probed selector: available=%v probed=%v, want true/true", available, probed)
 	}
@@ -167,7 +173,7 @@ func TestDaemonHasModel(t *testing.T) {
 	if available, probed := d.hasModel(""); available || probed {
 		t.Fatalf("empty selector: available=%v probed=%v, want false/false", available, probed)
 	}
-	d.modelsJSON = []byte(`not json`)
+	setTitleModels(d, `not json`)
 	if available, probed := d.hasModel("fake/tiny-model"); available || probed {
 		t.Fatalf("undecodable probe: available=%v probed=%v, want false/false", available, probed)
 	}
@@ -200,7 +206,7 @@ func TestConversationTitleSkipsWhenRunNotCompleted(t *testing.T) {
 	backend := &followupBackend{followupOutput: "半截输出", helperStatus: agent.StatusFailed}
 	server := &followupServer{}
 	d := newFollowupTestDaemon(t, backend, server)
-	d.modelsJSON = []byte(`[{"id":"tiny-model","provider":"fake"}]`)
+	setTitleModels(d, `[{"id":"tiny-model","provider":"fake"}]`)
 	task := titleTask("fake/tiny-model", "cv-1")
 	task.Cwd = t.TempDir()
 	runTurnAndFollowup(t, d, task)
@@ -223,7 +229,7 @@ func TestConversationTitleSkipsEmptyOutput(t *testing.T) {
 	backend := &followupBackend{followupOutput: "   \n  "}
 	server := &followupServer{}
 	d := newFollowupTestDaemon(t, backend, server)
-	d.modelsJSON = []byte(`[{"id":"tiny-model","provider":"fake"}]`)
+	setTitleModels(d, `[{"id":"tiny-model","provider":"fake"}]`)
 	task := titleTask("fake/tiny-model", "cv-1")
 	task.Cwd = t.TempDir()
 	runTurnAndFollowup(t, d, task)
@@ -240,7 +246,7 @@ func TestConversationTitleReportRefusedIsDropped(t *testing.T) {
 	backend := &followupBackend{followupOutput: "修复登录"}
 	server := &followupServer{titleStatus: 409}
 	d := newFollowupTestDaemon(t, backend, server)
-	d.modelsJSON = []byte(`[{"id":"tiny-model","provider":"fake"}]`)
+	setTitleModels(d, `[{"id":"tiny-model","provider":"fake"}]`)
 	task := titleTask("fake/tiny-model", "cv-1")
 	task.Cwd = t.TempDir()
 	// The 409 must be swallowed: no retry, no panic, the turn is untouched.
@@ -255,7 +261,7 @@ func TestHelperRunsAreSequentialTitleFirst(t *testing.T) {
 	backend := &followupBackend{followupOutput: "修复登录"}
 	server := &followupServer{excerpt: "### 用户\nhello"}
 	d := newFollowupTestDaemon(t, backend, server)
-	d.modelsJSON = []byte(`[{"id":"tiny-model","provider":"fake"}]`)
+	setTitleModels(d, `[{"id":"tiny-model","provider":"fake"}]`)
 	task := titleTask("fake/tiny-model", "cv-1")
 	task.AgentFollowupSuggestions = true
 	task.Cwd = t.TempDir()

@@ -10,8 +10,29 @@
 -- fills both. The consistency trigger task_project_workspace_check rejects a
 -- mismatched pair at the DB level. conversation_id is set only for chat turns
 -- (since 009); task_conversation_project_check rejects a cross-project link.
-INSERT INTO task (agent_id, source, priority, prompt, cwd, model, thinking_level, context_files, issue_id, project_id, workspace_id, conversation_id)
-VALUES (@agent_id, @source, @priority, @prompt, @cwd, @model, @thinking_level, sqlc.narg('context_files'), sqlc.narg('issue_id'), sqlc.narg('project_id'), @workspace_id, sqlc.narg('conversation_id'))
+-- provider comes from the agent snapshot at enqueue time; callers never pass
+-- it, and CreateRetryTask copies it from the parent row. For Codex, the
+-- effective model is also frozen here: an explicit request wins, otherwise
+-- the agent's current model is used; NULL stays NULL. Pi keeps its original
+-- model value so loose CLI selectors are not normalised.
+INSERT INTO task (agent_id, provider, source, priority, prompt, cwd, model, thinking_level, context_files, issue_id, project_id, workspace_id, conversation_id)
+VALUES (@agent_id,
+       (SELECT a.provider FROM agent a WHERE a.id = @agent_id::uuid),
+       @source::text,
+       @priority::int4,
+       @prompt::text,
+       @cwd::text,
+       COALESCE(
+           sqlc.narg('model')::text,
+           (SELECT a.model FROM agent a WHERE a.id = @agent_id::uuid AND a.provider = 'codex')
+       ),
+       sqlc.narg('thinking_level')::text,
+       sqlc.narg('context_files')::jsonb,
+       sqlc.narg('issue_id')::uuid,
+       sqlc.narg('project_id')::uuid,
+       @workspace_id::uuid,
+       sqlc.narg('conversation_id')::uuid
+)
 RETURNING *;
 
 -- name: GetTask :one
@@ -69,6 +90,14 @@ RETURNING *;
 -- dispatched_at is the claim generation: StartTaskForClaim / CompleteTask /
 -- FailTask all compare it before transitioning so a stale handler cannot
 -- overwrite a newer claim.
+--
+-- The task's provider is frozen at enqueue time and must match the runtime's.
+-- Codex additionally needs a reported model list and rejects idle auto runs.
+-- Its effective model was frozen at enqueue time, so claim only reads t.model;
+-- a later agent model change cannot reroute an already queued task. Any
+-- reported non-blank id works when the task carries no model.
+-- Pi keeps the original claim contract: provider match plus the existing
+-- binding, online, freshness and capacity checks, with no model filtering.
 UPDATE task
 SET status = 'dispatched',
     runtime_id = @runtime_id,
@@ -84,6 +113,20 @@ WHERE id = (
           WHERE a.id = t.agent_id
             -- An unbound agent may run on any online runtime.
             AND (a.runtime_id IS NULL OR a.runtime_id = @runtime_id::uuid)
+            AND t.provider = r.provider
+            AND (t.provider <> 'codex' OR (
+                t.source <> 'auto'
+                AND EXISTS (
+                    SELECT 1
+                    FROM jsonb_array_elements(r.models) AS model(value)
+                    WHERE value->>'id' IS NOT NULL
+                      AND btrim(value->>'id') <> ''
+                      AND (
+                          t.model IS NULL
+                          OR value->>'id' = t.model
+                      )
+                )
+            ))
             AND r.status = 'online'
             AND r.last_seen_at >= now() - make_interval(secs => @stale_secs::double precision)
             AND (
@@ -189,12 +232,12 @@ RETURNING *;
 -- retry still shows which comment it answers and its terminal comment still
 -- rolls up to the right place.
 INSERT INTO task (
-    agent_id, runtime_id, source, status, priority, prompt, cwd,
+    agent_id, provider, runtime_id, source, status, priority, prompt, cwd,
     model, thinking_level, attempt, max_attempts, parent_task_id, context_files, issue_id,
     project_id, workspace_id, conversation_id, trigger_comment_id, coalesced_comment_ids
 )
 SELECT
-    parent.agent_id, NULL, parent.source, 'queued', parent.priority, parent.prompt, parent.cwd,
+    parent.agent_id, parent.provider, NULL, parent.source, 'queued', parent.priority, parent.prompt, parent.cwd,
     parent.model, parent.thinking_level, parent.attempt + 1, parent.max_attempts, parent.id,
     parent.context_files, parent.issue_id, parent.project_id, parent.workspace_id, parent.conversation_id,
     parent.trigger_comment_id, parent.coalesced_comment_ids

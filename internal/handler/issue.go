@@ -17,6 +17,11 @@ import (
 	db "nontica/pkg/db/generated"
 )
 
+// errAutoRunCodexDisabled is returned inside the enqueue transaction after
+// the single agent resolution and before any scheduler-owned write.
+// Unattended Codex runs open in P7.
+var errAutoRunCodexDisabled = errors.New("auto-run is disabled for Codex before P7")
+
 // Issue endpoints (11-28-issue-layer). An issue is the human-facing unit of
 // work; each run under it is an ordinary task whose issue_id points back here.
 // Issue status is advanced by the system (service/issue.go) as runs start and
@@ -600,12 +605,44 @@ func (h *Handler) enqueueIssueRun(ctx context.Context, ws db.Workspace, issue db
 	if err != nil {
 		return db.Task{}, err
 	}
-
+	if params.Source == taskSourceAuto && agent.Provider == protocol.ProviderCodex {
+		return db.Task{}, errAutoRunCodexDisabled
+	}
+	// Scheduler runs need a first member comment as their prompt and trigger.
+	// Fetch it in the same transaction as the task: a Codex issue has already
+	// returned above, so this write is only reached for an eligible run and
+	// races with manual comments resolve against the same transaction.
+	triggerCommentID := params.TriggerCommentID
+	prompt := params.Prompt
+	if params.Source == taskSourceAuto && !triggerCommentID.Valid {
+		first, firstErr := q.GetFirstMemberComment(ctx, issue.ID)
+		if firstErr != nil && !errors.Is(firstErr, pgx.ErrNoRows) {
+			return db.Task{}, fmt.Errorf("issue first comment: %w", firstErr)
+		}
+		prompt = strings.TrimSpace(first.Body)
+		if firstErr != nil || prompt == "" {
+			prompt = issue.Title
+			if desc := strings.TrimSpace(issue.Description); desc != "" {
+				prompt += "\n\n" + desc
+			}
+			first, firstErr = q.InsertIssueComment(ctx, db.InsertIssueCommentParams{
+				IssueID:    issue.ID,
+				AuthorType: service.CommentAuthorMember,
+				Type:       service.CommentTypeComment,
+				Body:       prompt,
+				Dispatch:   service.CommentDispatchNone,
+			})
+			if firstErr != nil {
+				return db.Task{}, fmt.Errorf("issue first comment insert: %w", firstErr)
+			}
+		}
+		triggerCommentID = first.ID
+	}
 	task, err := q.CreateTask(ctx, db.CreateTaskParams{
 		AgentID:       agent.ID,
 		Source:        params.Source,
 		Priority:      params.Priority,
-		Prompt:        params.Prompt,
+		Prompt:        prompt,
 		Cwd:           issue.Cwd,
 		ProjectID:     issue.ProjectID,
 		WorkspaceID:   issue.WorkspaceID,
@@ -617,11 +654,11 @@ func (h *Handler) enqueueIssueRun(ctx context.Context, ws db.Workspace, issue db
 	if err != nil {
 		return db.Task{}, fmt.Errorf("create task: %w", err)
 	}
-	if params.TriggerCommentID.Valid {
-		if err = q.SetTaskTriggerComment(ctx, db.SetTaskTriggerCommentParams{ID: task.ID, CommentID: params.TriggerCommentID}); err != nil {
+	if triggerCommentID.Valid {
+		if err = q.SetTaskTriggerComment(ctx, db.SetTaskTriggerCommentParams{ID: task.ID, CommentID: triggerCommentID}); err != nil {
 			return db.Task{}, fmt.Errorf("link trigger comment: %w", err)
 		}
-		task.TriggerCommentID = params.TriggerCommentID
+		task.TriggerCommentID = triggerCommentID
 	}
 	advanced := false
 	if params.AdvanceIssue {

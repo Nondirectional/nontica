@@ -164,8 +164,18 @@ type TaskSupplementAvailablePayload struct {
 	TaskID string `json:"task_id"`
 }
 
-// RuntimeModel is one model a runtime's pi reports through the RPC
-// get_available_models command. The selector handed to pi is Provider + "/" + ID.
+// Execution providers are distinct from model vendors (RuntimeModel.Provider).
+const (
+	ProviderPi      = "pi"
+	ProviderCodex   = "codex"
+	CapabilityCodex = "codex-app-server-v1"
+)
+
+func ValidProvider(provider string) bool {
+	return provider == ProviderPi || provider == ProviderCodex
+}
+
+// RuntimeModel is a model reported by one execution runtime.
 type RuntimeModel struct {
 	ID            string   `json:"id"`
 	Name          string   `json:"name"`
@@ -180,13 +190,22 @@ type RuntimeModel struct {
 // Selector is the pi --model value for this model.
 func (m RuntimeModel) Selector() string { return m.Provider + "/" + m.ID }
 
+// SelectorFor returns the identifier accepted by the execution engine.
+func (m RuntimeModel) SelectorFor(provider string) string {
+	if provider == ProviderCodex {
+		return m.ID
+	}
+	return m.Selector()
+}
+
 // DaemonHeartbeatRequestPayload is sent over the WS heartbeat frame and the
 // HTTP heartbeat. Only the HTTP path fills Models.
 type DaemonHeartbeatRequestPayload struct {
 	RuntimeID string `json:"runtime_id"`
-	// Models is the runtime's current pi model list, sent only when it changed
-	// since the last accepted heartbeat. Empty = unchanged.
-	Models []RuntimeModel `json:"models,omitempty"`
+	// ModelsChanged distinguishes an explicit clear from an omitted list.
+	// Older senders report only non-empty changes without this flag.
+	ModelsChanged bool           `json:"models_changed,omitempty"`
+	Models        []RuntimeModel `json:"models,omitempty"`
 }
 
 // DaemonHeartbeatAckPayload is the reply to a daemon heartbeat. CancelTaskIDs
@@ -210,7 +229,7 @@ type DaemonHeartbeatAckPayload struct {
 type DaemonRegisterRequest struct {
 	DaemonID   string `json:"daemon_id"`
 	DeviceName string `json:"device_name"`
-	// CLIVersion is the pi version (probed via `pi --version`), stored in
+	// CLIVersion is the runtime executable version, stored in
 	// agent_runtime.cli_version. It is NOT the nontica daemon version.
 	CLIVersion string `json:"cli_version"`
 	// DaemonVersion is the nontica daemon build version (internal/version),
@@ -222,9 +241,10 @@ type DaemonRegisterRequest struct {
 
 // DaemonRegisterRuntime describes one provider runtime owned by a daemon.
 type DaemonRegisterRuntime struct {
-	Provider           string `json:"provider"`
-	CLIVersion         string `json:"cli_version,omitempty"`
-	MaxConcurrentTasks int    `json:"max_concurrent_tasks,omitempty"`
+	Capabilities       []string `json:"capabilities,omitempty"`
+	Provider           string   `json:"provider"`
+	CLIVersion         string   `json:"cli_version,omitempty"`
+	MaxConcurrentTasks int      `json:"max_concurrent_tasks,omitempty"`
 }
 
 // DaemonRegisterResponse echoes the runtime rows the server now considers
@@ -246,9 +266,10 @@ type RegisteredRuntime struct {
 // Claiming only ever happens over HTTP: the WS channel carries wake-ups, never
 // task bodies.
 type ClaimTasksRequest struct {
-	DaemonID   string   `json:"daemon_id"`
-	RuntimeIDs []string `json:"runtime_ids"`
-	MaxTasks   int      `json:"max_tasks"`
+	Capabilities []string `json:"capabilities,omitempty"`
+	DaemonID     string   `json:"daemon_id"`
+	RuntimeIDs   []string `json:"runtime_ids"`
+	MaxTasks     int      `json:"max_tasks"`
 }
 
 // ClaimTasksResponse is the claim result.
@@ -296,6 +317,7 @@ type MCPServerConfig struct {
 // ClaimedTask is one task handed to a daemon. DispatchedAt is the claim
 // generation and must be echoed back on start.
 type ClaimedTask struct {
+	Provider      string `json:"provider,omitempty"`
 	ID            string `json:"id"`
 	AgentID       string `json:"agent_id"`
 	RuntimeID     string `json:"runtime_id"`
@@ -379,6 +401,14 @@ type TaskStatusResponse struct {
 	Status             string `json:"status"`
 	CancelRequested    bool   `json:"cancel_requested"`
 	SupplementsPending int64  `json:"supplements_pending"`
+}
+
+// ExecutionProvider preserves the pre-routing claim wire format.
+func (t ClaimedTask) ExecutionProvider() string {
+	if t.Provider == "" {
+		return ProviderPi
+	}
+	return t.Provider
 }
 
 // StartTaskRequest acknowledges a claim. RuntimeID + DispatchedAt form the

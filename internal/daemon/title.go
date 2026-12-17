@@ -85,7 +85,7 @@ func (d *Daemon) runConversationTitle(ctx context.Context, task protocol.Claimed
 
 	runCtx, cancel := context.WithTimeout(ctx, titleRunTimeout)
 	defer cancel()
-	session, err := d.backend.Execute(runCtx, prompt, agent.ExecOptions{
+	session, err := d.engines[protocol.ProviderPi].backend.Execute(runCtx, prompt, agent.ExecOptions{
 		Cwd:                 workDir,
 		Model:               task.ToolModel,
 		ThinkingLevel:       "off",

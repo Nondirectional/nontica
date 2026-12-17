@@ -22,9 +22,9 @@ import (
 // that cannot run tasks; the old list is kept meanwhile.
 const modelProbeTimeout = 30 * time.Second
 
-// piModelLister runs one pi RPC process and returns the models it reports.
-// Kept behind an interface so tests never spawn a real pi.
-type piModelLister interface {
+// modelLister reports one runtime's available models. Kept behind an
+// interface so tests never spawn a real backend.
+type modelLister interface {
 	ListModels(ctx context.Context, executable string) ([]protocol.RuntimeModel, error)
 }
 
@@ -32,6 +32,9 @@ type piModelLister interface {
 type rpcModelProbe struct {
 	logger *slog.Logger
 }
+
+// errMissingModelField marks a successful response with no usable models field.
+var errMissingModelField = errors.New("pi did not report models")
 
 // piRPCModel mirrors the camelCase keys pi emits in the get_available_models
 // response (verified against pi 1.6.1). It is kept separate from
@@ -199,9 +202,11 @@ func (p *rpcModelProbe) ListModels(ctx context.Context, executable string) ([]pr
 			break
 		}
 		found = true
-		models = make([]protocol.RuntimeModel, 0, len(frame.Data.Models))
-		for _, m := range frame.Data.Models {
-			models = append(models, m.toRuntimeModel())
+		if frame.Data.Models != nil {
+			models = make([]protocol.RuntimeModel, 0, len(frame.Data.Models))
+			for _, model := range frame.Data.Models {
+				models = append(models, model.toRuntimeModel())
+			}
 		}
 	}
 
@@ -227,8 +232,8 @@ func (p *rpcModelProbe) ListModels(ctx context.Context, executable string) ([]pr
 		}
 		return nil, fmt.Errorf("pi --mode rpc exited: %w", waitErr)
 	}
-	if !found || len(models) == 0 {
-		return nil, errors.New("pi did not report models")
+	if !found || models == nil {
+		return nil, errMissingModelField
 	}
 	return sortModels(models), nil
 }
@@ -243,132 +248,4 @@ func sortModels(models []protocol.RuntimeModel) []protocol.RuntimeModel {
 		return models[i].ID < models[j].ID
 	})
 	return models
-}
-
-// probeModels runs one probe with the model probe timeout.
-func (d *Daemon) probeModels(ctx context.Context) ([]protocol.RuntimeModel, error) {
-	lister := d.models
-	if lister == nil {
-		lister = &rpcModelProbe{logger: d.logger}
-	}
-	probeCtx, cancel := context.WithTimeout(ctx, modelProbeTimeout)
-	defer cancel()
-	return lister.ListModels(probeCtx, d.cfg.PiExecutable)
-}
-
-// setModels stores a freshly probed list. It reports whether the list changed
-// relative to the stored one: an unchanged list keeps modelsSent as it is so
-// the heartbeat does not resend what the server already has.
-func (d *Daemon) setModels(models []protocol.RuntimeModel) bool {
-	raw, err := json.Marshal(sortModels(models))
-	if err != nil {
-		return false
-	}
-	d.modelsMu.Lock()
-	defer d.modelsMu.Unlock()
-	if string(raw) == string(d.modelsJSON) {
-		return false
-	}
-	d.modelsJSON = raw
-	d.modelsSent = false
-	return true
-}
-
-// pendingModels returns the list the server has not accepted yet as the exact
-// bytes to send, or nil when there is nothing new. The caller hands the same
-// bytes back to markModelsReported so a list that changed in between is not
-// mistaken for delivered.
-func (d *Daemon) pendingModels() []byte {
-	d.modelsMu.Lock()
-	defer d.modelsMu.Unlock()
-	if d.modelsJSON == nil || d.modelsSent {
-		return nil
-	}
-	return d.modelsJSON
-}
-
-// markModelsReported records that the server accepted raw. It is a
-// compare-and-set: only the list that was actually sent clears the pending
-// flag, so a newer list stored by the probe loop meanwhile stays pending.
-func (d *Daemon) markModelsReported(raw []byte) {
-	d.modelsMu.Lock()
-	defer d.modelsMu.Unlock()
-	if len(raw) == 0 || string(raw) != string(d.modelsJSON) {
-		return
-	}
-	d.modelsSent = true
-}
-
-// notifyModelsProbe wakes the probe loop without blocking; a pending wake is
-// coalesced.
-func (d *Daemon) notifyModelsProbe() {
-	select {
-	case d.modelsCond <- struct{}{}:
-	default:
-	}
-}
-
-// modelProbeLoop keeps the cached model list fresh: one probe right away,
-// then every ModelsRefreshInterval, or earlier when a re-registration asks
-// for it. A failed probe keeps the previous list (the UI must not lose its
-// options because pi is briefly unavailable).
-func (d *Daemon) modelProbeLoop(ctx context.Context) {
-	refresh := func() {
-		models, err := d.probeModels(ctx)
-		if err != nil {
-			if ctx.Err() == nil {
-				d.logger.Warn("probe models failed", "error", err)
-			}
-			return
-		}
-		if d.setModels(models) {
-			d.logger.Info("runtime models updated", "models", len(models))
-		}
-	}
-	refresh()
-
-	interval := d.cfg.ModelsRefreshInterval
-	if interval <= 0 {
-		interval = DefaultModelsRefreshInterval
-	}
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			refresh()
-		case <-d.modelsCond:
-			refresh()
-		}
-	}
-}
-
-// hasModel reports whether the last probed pi model list offers selector
-// (`provider/id`), and whether a probe result exists at all. Title generation
-// uses both halves for D3 (12-11): unavailable → skip, never replace with the
-// turn's model; not probed yet → a different warning, because "no list yet"
-// is a timing fact, not a missing model (the conversation is not retried).
-func (d *Daemon) hasModel(selector string) (available, probed bool) {
-	selector = strings.TrimSpace(selector)
-	if selector == "" {
-		return false, false
-	}
-	d.modelsMu.Lock()
-	raw := d.modelsJSON
-	d.modelsMu.Unlock()
-	if len(raw) == 0 {
-		return false, false
-	}
-	var models []protocol.RuntimeModel
-	if err := json.Unmarshal(raw, &models); err != nil {
-		return false, false
-	}
-	for _, m := range models {
-		if m.Provider+"/"+m.ID == selector {
-			return true, true
-		}
-	}
-	return false, true
 }

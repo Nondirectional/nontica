@@ -268,7 +268,8 @@ SET device_name = EXCLUDED.device_name,
     daemon_version = EXCLUDED.daemon_version,
     max_concurrent_tasks = EXCLUDED.max_concurrent_tasks,
     status = 'online',
-    last_seen_at = now()
+    last_seen_at = now(),
+    models = CASE WHEN EXCLUDED.provider = 'codex' THEN '[]'::jsonb ELSE agent_runtime.models END
 RETURNING id, daemon_id, provider, device_name, cli_version, status, last_seen_at, max_concurrent_tasks, created_at, models, daemon_version
 `
 
@@ -285,6 +286,8 @@ type UpsertAgentRuntimeParams struct {
 // Derived from Multica (https://github.com/multica-ai/multica).
 // daemon_version 是 nontica daemon 构建版本（12-09-release-version-foundation）；
 // 旧 daemon 不发该字段 → NULL，降级后同样回到 NULL（覆盖写入是有意行为）。
+// codex 重新注册表示执行机正在重新初始化，先清空上一次的模型列表，避免本轮
+// 探测未完成时按旧目录错误领取；pi 保持只在模型变化时更新。
 func (q *Queries) UpsertAgentRuntime(ctx context.Context, arg UpsertAgentRuntimeParams) (AgentRuntime, error) {
 	row := q.db.QueryRow(ctx, upsertAgentRuntime,
 		arg.DaemonID,

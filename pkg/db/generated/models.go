@@ -153,6 +153,7 @@ type Task struct {
 	ArchivedAt            pgtype.Timestamptz
 	TriggerCommentID      pgtype.UUID
 	CoalescedCommentIds   []pgtype.UUID
+	Provider              string
 }
 
 type TaskMessage struct {

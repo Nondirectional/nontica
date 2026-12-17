@@ -111,7 +111,7 @@ func (d *Daemon) runFollowupSuggestions(ctx context.Context, task protocol.Claim
 
 	runCtx, cancel := context.WithTimeout(ctx, followupRunTimeout)
 	defer cancel()
-	session, err := d.backend.Execute(runCtx, excerpt.Prompt, agent.ExecOptions{
+	session, err := d.engines[protocol.ProviderPi].backend.Execute(runCtx, excerpt.Prompt, agent.ExecOptions{
 		Cwd:                 workDir,
 		Model:               task.Model,
 		ThinkingLevel:       "off",

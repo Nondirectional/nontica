@@ -153,7 +153,7 @@ mkdir -p ~/.nontica && cp /tmp/nontica.yaml ~/.nontica/config.yaml
 | `GET/PATCH/DELETE /api/workspaces/{id}` | 详情 / 改名 / 删除。`PATCH` 支持 `auto_run_config`（闲时自动推进配置；键出现即整体替换，非法 → 400，空 `{}` = 关闭）。删除级联到 project / agent（含 Nino）/ task / issue / 消息，并全局广播 `ui:workspace_deleted`；有 queued / dispatched / running 任务 → 409 `workspace has active tasks` |
 | `GET/POST .../projects` `{name, root_path, default_agent_id?, instruction?, context_files?}` | 列表 / 创建。`root_path` 须为绝对路径（`filepath.Clean`、去尾斜杠）但**不检查目录存在**；同 workspace 重复 → 409 `project root_path already exists`；`default_agent_id` 须属于本 workspace → 否则 400。`context_files` 形状与限制同 task |
 | `GET/PATCH/DELETE .../projects/{id}` | 详情 / 部分更新 / 删除。PATCH：不出现 = 不改；`default_agent_id: ""` 清除；`context_files` 键出现即整体替换（`[]` 清空）。删除级联到 task / issue / 消息，全局广播 `ui:project_deleted`；有活跃任务 → 409 `project has active tasks`。创建 / 更新成功全局广播 `ui:project` |
-| `GET/POST .../agents` `{name, model?, thinking_level?, runtime_id?, max_concurrent_tasks?, instruction?, project_id?}` | 列表（Nino 置顶）/ 建 agent（归属当前 workspace）；`model`/`thinking_level` 留空用 pi 默认；`instruction` 为 agent 指令（system prompt 追加段，随每个任务注入 pi）；`project_id?` 可选绑定到本项目内的某个项目（须属于本 workspace，否则 400 `project not found`；非 UUID → 400 `project_id must be a UUID`；省略 / `null` / `""` = 不绑定） |
+| `GET/POST .../agents` `{name, provider?, model?, thinking_level?, runtime_id?, max_concurrent_tasks?, instruction?, project_id?}` | 列表（Nino 置顶）/ 建 agent（归属当前 workspace）。`provider` 选 `pi`（默认）或 `codex`，创建后不可更改，绑定的 runtime 必须同引擎。Codex 模型在任务入队时固定，使用裸 ID。Pi 沿用 `provider/id`。`model`/`thinking_level` 留空用 pi 默认；`instruction` 为 agent 指令（system prompt 追加段，随每个任务注入 pi）；`project_id?` 可选绑定到本项目内的某个项目（须属于本 workspace，否则 400 `project not found`；非 UUID → 400 `project_id must be a UUID`；省略 / `null` / `""` = 不绑定） |
 | `PATCH/DELETE .../agents/{id}` | `PATCH {name?, model?, thinking_level?, runtime_id?, max_concurrent_tasks?, instruction?, project_id?}`：字段全部可选，不出现 = 不改；`instruction: ""` 清空指令；`runtime_id: ""` 解绑 runtime；`project_id` 三态——键不出现（或 `null`）不改、`""` 解绑、非空改绑（须属于本 workspace，否则 400 `project not found`，非 UUID → 400 `project_id must be a UUID`；对工作区 agent Nino 发非空 `project_id` → 400 `the workspace agent cannot be bound to a project`，发 `""` 幂等放行）；成功返回更新后的 agent 并广播 `ui:agent`。`DELETE` → 204 并广播 `ui:agent_deleted`：只能删「空闲」agent——工作区 agent（`system_key='nino'`，默认名 Nino）不可删 → 409 `workspace agent cannot be deleted`（无 `agent_id` 的任务会自动用到它）；有 queued / dispatched / running 任务时 409（这些任务之后永远不会被领取，先 cancel）。删除同时把它从所有 project 的 `default_agent_id` 上摘掉；历史任务保留 `agent_id` |
 | `POST .../agents/nino` | 幂等 bootstrap 本 workspace 的 Nino（首次 201 + 广播 `ui:agent`，已存在 200）；每个 workspace 各有一个 |
 | `GET .../runtimes` | runtime 列表（runtime 全局共享，挂在 workspace 下只是路径一致） |
@@ -213,7 +213,9 @@ daemon（`~/.nontica/config.yaml`，CLI 可用 `NONTICA_SERVER_URL` / `NONTICA_D
 | `server_url` | – | server 地址（必填） |
 | `daemon_token` | – | 与 server `DAEMON_TOKEN` 一致（必填） |
 | `human_token` | – | 与 server `HUMAN_TOKEN` 一致；对话 task 的 `nontica_create_issue` / `nontica_run_issue` / `nontica_api` 工具用它回调人类 API。server 无鉴权（回环 + 空 `HUMAN_TOKEN`）时留空即可；需要鉴权却未配置时对话里不注入这些工具 |
-| `max_concurrent` | `4` | runtime 级并发槽位 |
+| `providers` | `[pi]` | 显式选择 `[pi]`、`[codex]` 或 `[pi, codex]`，不根据本机 CLI 自动启用 |
+| `codex_executable` | `codex` | 预留给 Codex App Server 的 CLI 路径 |
+| `max_concurrent` | `4` | 本 daemon 的所有引擎共享的并发槽位 |
 | `workspaces_root` | `~/.nontica/workspaces` | daemon 本地状态根目录（终态 outbox、日志）；不再承载 worktree |
 | `poll_interval` | `5s` | HTTP claim 兜底轮询间隔 |
 | `heartbeat_interval` | `15s` | 心跳间隔 |
@@ -221,6 +223,8 @@ daemon（`~/.nontica/config.yaml`，CLI 可用 `NONTICA_SERVER_URL` / `NONTICA_D
 | `models_refresh_interval` | `5m` | 重新探测 pi 模型列表的间隔 |
 | `agent_timeout` | `0` | 单任务上限，0 = 不限 |
 | `pi_executable` | `pi` | pi 可执行文件路径 |
+
+**Codex 接入进度（P1）**　先执行迁移 023，再升级 server，旧 daemon 可继续使用 Pi。任务入队时记录引擎，重试继承。当前仅测试使用模拟 Codex 后端，正式构建只提供 Pi。单选 Codex 会立即提示缺少适配器，双选会记录错误并继续运行 Pi。此时 Codex 手动任务会在队列中等待，闲时自动任务跳过 Codex。已有 Codex 数据时请保留迁移 023 和支持引擎路由的新 server，回退时将 daemon 配置改为仅启用 Pi。
 
 ## 桌面应用
 

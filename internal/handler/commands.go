@@ -129,6 +129,10 @@ func (h *Handler) ReportRuntimeCommands(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusInternalServerError, "failed to load agent")
 		return
 	}
+	if runtime.Provider != protocol.ProviderPi || agent.Provider != protocol.ProviderPi {
+		writeError(w, http.StatusBadRequest, "command catalogs require a Pi runtime and agent")
+		return
+	}
 	if projectID.Valid {
 		// Validation happens here and only here: a foreign project id would
 		// otherwise store a row no GET can ever find (a silent leak of another
@@ -330,12 +334,16 @@ func (h *Handler) RefreshCommands(w http.ResponseWriter, r *http.Request) {
 		cwd = workspaceDir
 	}
 
+	if agent.Provider != protocol.ProviderPi {
+		writeJSON(w, http.StatusAccepted, refreshCommandsResponse{RequestID: uuid.NewString()})
+		return
+	}
 	runtimeID := ""
 	dispatched := 0
 	if agent.RuntimeID.Valid {
 		rt, rtErr := h.DB.GetAgentRuntime(ctx, agent.RuntimeID)
 		switch {
-		case rtErr == nil && rt.Status == "online":
+		case rtErr == nil && rt.Provider == protocol.ProviderPi && rt.Status == "online":
 			runtimeID = uuidString(rt.ID)
 			dispatched = 1
 		case rtErr != nil && !errors.Is(rtErr, pgx.ErrNoRows):
@@ -350,7 +358,7 @@ func (h *Handler) RefreshCommands(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		for _, rt := range runtimes {
-			if rt.Status == "online" {
+			if rt.Provider == protocol.ProviderPi && rt.Status == "online" {
 				dispatched++
 			}
 		}

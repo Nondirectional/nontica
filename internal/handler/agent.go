@@ -11,11 +11,15 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"nontica/internal/protocol"
 	db "nontica/pkg/db/generated"
 )
 
 type createAgentRequest struct {
-	Name               string `json:"name"`
+	Name string `json:"name"`
+	// Provider selects the execution engine. Old requests omit it and keep
+	// the historical Pi meaning; an ordinary agent cannot change it later.
+	Provider           string `json:"provider"`
 	Model              string `json:"model"`
 	ThinkingLevel      string `json:"thinking_level"`
 	RuntimeID          string `json:"runtime_id"`
@@ -56,6 +60,14 @@ func (h *Handler) CreateAgent(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "max_concurrent_tasks must not be negative")
 		return
 	}
+	provider := req.Provider
+	if provider == "" {
+		provider = protocol.ProviderPi
+	}
+	if !protocol.ValidProvider(provider) {
+		writeError(w, http.StatusBadRequest, "unknown provider: "+provider)
+		return
+	}
 	if skillsErr := validateAgentSkills(req.Skills); skillsErr != nil {
 		writeError(w, http.StatusBadRequest, skillsErr.Error())
 		return
@@ -69,7 +81,7 @@ func (h *Handler) CreateAgent(w http.ResponseWriter, r *http.Request) {
 		WorkspaceID:         ws.ID,
 		FollowupSuggestions: req.FollowupSuggestions,
 		Name:                name,
-		Provider:            "pi",
+		Provider:            provider,
 		Model:               pgtype.Text{String: req.Model, Valid: req.Model != ""},
 		ThinkingLevel:       pgtype.Text{String: req.ThinkingLevel, Valid: req.ThinkingLevel != ""},
 		MaxConcurrentTasks:  maxConcurrent,
@@ -90,6 +102,10 @@ func (h *Handler) CreateAgent(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			writeError(w, http.StatusInternalServerError, "failed to load runtime")
+			return
+		}
+		if runtime.Provider != provider {
+			writeError(w, http.StatusBadRequest, "runtime belongs to another provider")
 			return
 		}
 		if modelErr := validateAgentModel(runtime, req.Model); modelErr != nil {
@@ -117,7 +133,10 @@ func (h *Handler) CreateAgent(w http.ResponseWriter, r *http.Request) {
 type updateAgentRequest struct {
 	// All fields are pointers: nil means "leave unchanged"; a non-nil value
 	// updates the column, with the empty string clearing it.
-	Name               *string `json:"name"`
+	Name *string `json:"name"`
+	// Provider is read only to reject changes. An ordinary agent's execution
+	// engine is fixed at creation; Nino switching is a later stage.
+	Provider           *string `json:"provider"`
 	Model              *string `json:"model"`
 	ThinkingLevel      *string `json:"thinking_level"`
 	RuntimeID          *string `json:"runtime_id"`
@@ -207,17 +226,16 @@ func updateAgentParams(req updateAgentRequest) (db.UpdateAgentParams, error) {
 	return params, nil
 }
 
-// validateAgentModel checks that model is one of the runtime's probed pi
-// models (by selector). It is a no-op when no model is requested or when the
-// runtime has no model list yet (old daemon / probe failed): a missing list
-// must not lock the agent out of its configuration.
+// validateAgentModel checks one model with the selector accepted by the
+// runtime's engine. An absent model list (old daemon / failed probe) stays
+// permissive.
 func validateAgentModel(runtime db.AgentRuntime, model string) error {
 	models := decodeRuntimeModels(runtime.Models)
 	if model == "" || len(models) == 0 {
 		return nil
 	}
 	for _, m := range models {
-		if m.Selector() == model {
+		if m.SelectorFor(runtime.Provider) == model {
 			return nil
 		}
 	}
@@ -312,6 +330,10 @@ func (h *Handler) UpdateAgent(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if req.Provider != nil && *req.Provider != "" && *req.Provider != current.Provider {
+		writeError(w, http.StatusBadRequest, "provider cannot be changed after creation")
+		return
+	}
 	// The workspace agent's identity is its system_key; the display name may
 	// not drift away from it (migration 007 keeps a legacy name, so compare
 	// against the current row instead of hardcoding NinoName).
@@ -375,6 +397,10 @@ func (h *Handler) UpdateAgent(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			targetRuntime = loaded
+		}
+		if targetRuntime.ID.Valid && targetRuntime.Provider != current.Provider {
+			writeError(w, http.StatusBadRequest, "runtime belongs to another provider")
+			return
 		}
 		if modelErr := validateAgentModel(targetRuntime, effectiveModel); modelErr != nil {
 			writeError(w, http.StatusBadRequest, modelErr.Error())

@@ -18,6 +18,8 @@ import (
 	"time"
 
 	"gopkg.in/yaml.v3"
+
+	"nontica/internal/protocol"
 )
 
 // Defaults for the daemon configuration.
@@ -28,6 +30,7 @@ const (
 	DefaultCancelPollInterval    = 5 * time.Second
 	DefaultModelsRefreshInterval = 5 * time.Minute
 	DefaultPiExecutable          = "pi"
+	DefaultCodexExecutable       = "codex"
 )
 
 // Config is the daemon configuration.
@@ -44,12 +47,17 @@ type Config struct {
 	PollInterval       time.Duration `yaml:"poll_interval"`
 	HeartbeatInterval  time.Duration `yaml:"heartbeat_interval"`
 	CancelPollInterval time.Duration `yaml:"cancel_poll_interval"`
-	// ModelsRefreshInterval is how often the daemon re-probes pi for its model
+	// ModelsRefreshInterval is how often each runtime refreshes its model
 	// list. The first probe happens right after registration.
 	ModelsRefreshInterval time.Duration `yaml:"models_refresh_interval"`
 	AgentTimeout          time.Duration `yaml:"agent_timeout"`
 	PiExecutable          string        `yaml:"pi_executable"`
-	DeviceName            string        `yaml:"device_name"`
+	// CodexExecutable is the Codex CLI launched for Codex runtimes.
+	CodexExecutable string `yaml:"codex_executable"`
+	// Providers selects the enabled engines. A nil value means the legacy
+	// configuration, which enables only Pi; an explicit empty list is invalid.
+	Providers  []string `yaml:"providers"`
+	DeviceName string   `yaml:"device_name"`
 	// HumanToken authenticates the issue tools a conversation turn gets
 	// (nontica_create_issue / nontica_run_issue call the human API as the user
 	// would). Empty disables the tools; the brief then tells the agent they
@@ -60,18 +68,20 @@ type Config struct {
 // fileConfig mirrors Config with string durations so YAML can stay human
 // friendly ("5s") instead of requiring nanoseconds.
 type fileConfig struct {
-	ServerURL             string `yaml:"server_url"`
-	DaemonToken           string `yaml:"daemon_token"`
-	MaxConcurrent         *int   `yaml:"max_concurrent"`
-	WorkspacesRoot        string `yaml:"workspaces_root"`
-	PollInterval          string `yaml:"poll_interval"`
-	HeartbeatInterval     string `yaml:"heartbeat_interval"`
-	CancelPollInterval    string `yaml:"cancel_poll_interval"`
-	ModelsRefreshInterval string `yaml:"models_refresh_interval"`
-	AgentTimeout          string `yaml:"agent_timeout"`
-	PiExecutable          string `yaml:"pi_executable"`
-	DeviceName            string `yaml:"device_name"`
-	HumanToken            string `yaml:"human_token"`
+	ServerURL             string    `yaml:"server_url"`
+	DaemonToken           string    `yaml:"daemon_token"`
+	MaxConcurrent         *int      `yaml:"max_concurrent"`
+	WorkspacesRoot        string    `yaml:"workspaces_root"`
+	PollInterval          string    `yaml:"poll_interval"`
+	HeartbeatInterval     string    `yaml:"heartbeat_interval"`
+	CancelPollInterval    string    `yaml:"cancel_poll_interval"`
+	ModelsRefreshInterval string    `yaml:"models_refresh_interval"`
+	AgentTimeout          string    `yaml:"agent_timeout"`
+	PiExecutable          string    `yaml:"pi_executable"`
+	CodexExecutable       string    `yaml:"codex_executable"`
+	Providers             *[]string `yaml:"providers"`
+	DeviceName            string    `yaml:"device_name"`
+	HumanToken            string    `yaml:"human_token"`
 }
 
 // DefaultConfigPath returns ~/.nontica/config.yaml.
@@ -124,6 +134,9 @@ func Load(path string) (Config, error) {
 		if err := applyFileConfig(&cfg, raw); err != nil {
 			return Config{}, fmt.Errorf("daemon config %s: %w", path, err)
 		}
+		if err := validateProviders(cfg.Providers); err != nil {
+			return Config{}, fmt.Errorf("daemon config %s: %w", path, err)
+		}
 	}
 
 	if v := strings.TrimSpace(os.Getenv("NONTICA_SERVER_URL")); v != "" {
@@ -135,7 +148,6 @@ func Load(path string) (Config, error) {
 	if v := strings.TrimSpace(os.Getenv("NONTICA_HUMAN_TOKEN")); v != "" {
 		cfg.HumanToken = v
 	}
-
 	return cfg, nil
 }
 
@@ -156,8 +168,18 @@ func defaults() (Config, error) {
 		CancelPollInterval:    DefaultCancelPollInterval,
 		ModelsRefreshInterval: DefaultModelsRefreshInterval,
 		PiExecutable:          DefaultPiExecutable,
+		CodexExecutable:       DefaultCodexExecutable,
 		DeviceName:            hostname,
 	}, nil
+}
+
+// enabledProviders returns the configured providers, or the legacy Pi-only
+// default when the field was absent. The returned slice is a copy.
+func (c Config) enabledProviders() []string {
+	if c.Providers == nil {
+		return []string{protocol.ProviderPi}
+	}
+	return append([]string(nil), c.Providers...)
 }
 
 func applyFileConfig(cfg *Config, raw fileConfig) error {
@@ -178,6 +200,12 @@ func applyFileConfig(cfg *Config, raw fileConfig) error {
 	}
 	if v := strings.TrimSpace(raw.PiExecutable); v != "" {
 		cfg.PiExecutable = v
+	}
+	if v := strings.TrimSpace(raw.CodexExecutable); v != "" {
+		cfg.CodexExecutable = v
+	}
+	if raw.Providers != nil {
+		cfg.Providers = *raw.Providers
 	}
 	if v := strings.TrimSpace(raw.DeviceName); v != "" {
 		cfg.DeviceName = v
@@ -232,6 +260,26 @@ func (c Config) Validate() error {
 	}
 	if strings.TrimSpace(c.DaemonToken) == "" {
 		return errors.New("daemon_token is required")
+	}
+	return validateProviders(c.Providers)
+}
+
+func validateProviders(providers []string) error {
+	if providers == nil {
+		return nil
+	}
+	if len(providers) == 0 {
+		return errors.New("providers must not be empty")
+	}
+	seen := make(map[string]struct{}, len(providers))
+	for _, provider := range providers {
+		if !protocol.ValidProvider(provider) {
+			return fmt.Errorf("unknown provider %q (want %s or %s)", provider, protocol.ProviderPi, protocol.ProviderCodex)
+		}
+		if _, ok := seen[provider]; ok {
+			return fmt.Errorf("duplicate provider %q", provider)
+		}
+		seen[provider] = struct{}{}
 	}
 	return nil
 }

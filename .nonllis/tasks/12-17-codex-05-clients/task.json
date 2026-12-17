@@ -1,0 +1,11 @@
+{
+  "name": "12-17-codex-05-clients",
+  "title": "Codex 5/7 · 桌面端、CLI 与 API 的运行时体验",
+  "status": "planning",
+  "created_at": "2026-12-17",
+  "completed_at": null,
+  "branch": null,
+  "parent": "12-17-codex-runtime",
+  "notes": "",
+  "tier": "large"
+}

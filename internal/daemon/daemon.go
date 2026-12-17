@@ -13,10 +13,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"math/rand"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime/debug"
 	"sort"
@@ -39,25 +37,14 @@ const (
 	toolOutputPreviewLimit  = 8192
 	toolInputPreviewLimit   = 8192
 	shutdownTaskWait        = 30 * time.Second
-	// reregisterThrottle bounds how often a RuntimeGone heartbeat can trigger
-	// the recovery re-registration, so a server-side outage cannot turn into a
-	// registration storm from every runtime at once.
-	reregisterThrottle = time.Minute
 )
-
-// Runtime is one provider runtime registered by this daemon.
-type Runtime struct {
-	ID            string
-	Provider      string
-	MaxConcurrent int32
-}
 
 // Daemon claims tasks and runs them through the agent backend.
 type Daemon struct {
 	cfg     Config
 	logger  *slog.Logger
 	client  *Client
-	backend agent.Backend
+	engines map[string]engine
 
 	daemonID string
 
@@ -71,29 +58,18 @@ type Daemon struct {
 	taskWG      sync.WaitGroup
 	activeTasks atomic.Int32
 
-	// rootCtx is the daemon lifetime context, stored so re-registration and
-	// post-turn follow-up generation can run outside the call that noticed
-	// the dead runtime / finished the task. Nil until Run.
-	rootCtx   context.Context
-	piVersion string
-
-	// heartbeatStarted tracks runtimes whose heartbeat loop is running. A
-	// re-registration can produce runtime ids that have none yet.
-	heartbeatMu      sync.Mutex
-	heartbeatStarted map[string]struct{}
+	// Post-turn helpers outlive the task but stop with the daemon.
+	rootCtx context.Context
 
 	// processPIDs maps a running task to the pid of its agent process group so
 	// a shutdown timeout can force-kill what the agent left behind.
 	processMu   sync.Mutex
 	processPIDs map[string]int
 
-	reregisterMu   sync.Mutex
-	lastReregister time.Time
-
-	// runtimeSetCh is a coalescing nudge for the poller when the runtime set
-	// changes (re-registration is not implemented in the MVP but the hook
-	// keeps the shape of the loop honest).
-	runtimeSetCh chan struct{}
+	// Both the poller and the WS subscription must refresh when a runtime
+	// joins or leaves. Coalesce changes independently for each consumer.
+	runtimeSetCh     chan struct{}
+	wsRuntimeChanged chan struct{}
 
 	// commands probes pi for its command catalog (12-13-composer-slash-
 	// commands); tests inject a stub.
@@ -107,18 +83,6 @@ type Daemon struct {
 	// the way and the server broadcasts it to every requester.
 	commandMu       sync.Mutex
 	commandInflight string
-
-	// models probes pi for its available models; tests inject a stub.
-	models piModelLister
-	// modelsMu guards modelsJSON / modelsSent. modelsJSON is the last list the
-	// probe returned (nil = never probed); modelsSent is whether the server
-	// has accepted that exact list.
-	modelsMu   sync.Mutex
-	modelsJSON []byte
-	modelsSent bool
-	// modelsCond wakes the probe loop early (re-registration); capacity 1 so
-	// notify is coalescing and never blocks.
-	modelsCond chan struct{}
 
 	// upgradeWaitLogged deduplicates the 426 Error log in pollLoop (R4.3):
 	// claim retries every PollInterval, the log must appear once per episode.
@@ -142,19 +106,19 @@ func New(cfg Config, logger *slog.Logger, backend agent.Backend) *Daemon {
 	d := &Daemon{
 		cfg:              cfg,
 		logger:           logger,
-		backend:          backend,
 		runtimes:         make(map[string]Runtime),
 		cancelSignal:     newTaskSignal(),
 		supplementSignal: newTaskSignal(),
 		runtimeSetCh:     make(chan struct{}, 1),
-		heartbeatStarted: make(map[string]struct{}),
+		wsRuntimeChanged: make(chan struct{}, 1),
 		processPIDs:      make(map[string]int),
-		models:           &rpcModelProbe{logger: logger},
-		modelsCond:       make(chan struct{}, 1),
 		commands:         piCommandLister{},
 		commandRequests:  make(chan protocol.DaemonRequestCommandsPayload, commandRequestBuffer),
 	}
 	d.cfg = d.normalizedConfig()
+	d.engines = map[string]engine{
+		protocol.ProviderPi: {backend: backend, executable: d.cfg.PiExecutable, probe: probePi, models: &rpcModelProbe{logger: logger}},
+	}
 	return d
 }
 
@@ -177,6 +141,9 @@ func (d *Daemon) normalizedConfig() Config {
 	}
 	if cfg.PiExecutable == "" {
 		cfg.PiExecutable = DefaultPiExecutable
+	}
+	if cfg.CodexExecutable == "" {
+		cfg.CodexExecutable = DefaultCodexExecutable
 	}
 	if cfg.WorkspacesRoot == "" {
 		if root, err := DefaultWorkspacesRoot(); err == nil {
@@ -201,28 +168,27 @@ func (d *Daemon) Run(ctx context.Context) error {
 	d.client = NewClient(d.cfg, daemonID, nil)
 	d.reports = newTerminalReportStore(d.cfg, daemonID, d.logger)
 
-	version, err := d.probeBackend(ctx)
-	if err != nil {
-		return err
+	providers := d.cfg.enabledProviders()
+	var workers sync.WaitGroup
+	started := 0
+	for _, provider := range providers {
+		e, ok := d.engines[provider]
+		if !ok || e.backend == nil || e.models == nil || e.probe == nil {
+			d.logger.Error("runtime adapter unavailable in this build", "provider", provider)
+			continue
+		}
+		started++
+		workers.Go(func() { d.runProvider(ctx, provider, e) })
 	}
-	d.piVersion = version
-	if err := d.registerWithRetry(ctx, version); err != nil {
-		return err
+	if started == 0 {
+		return fmt.Errorf("no execution adapter available for configured providers %v", providers)
 	}
-	// Probe the model list as soon as the runtime exists so the first
-	// heartbeat can already carry it.
-	go d.modelProbeLoop(ctx)
-	// Tasks still dispatched/running on this daemon's runtimes were claimed by
-	// a previous process that died before reporting. No one else can be running
-	// them, so fail them now and let the retry path take over instead of
-	// waiting for the sweeper to notice the stale heartbeat.
-	d.recoverOrphans(ctx)
+	defer workers.Wait()
 
 	taskWakeups := make(chan taskWakeup, daemonClaimWakeupBuffer)
 	// Command probes are serialized in their own goroutine (commands.go); it
 	// exits with ctx, the same lifetime as the other loops.
 	go d.commandProbeLoop(ctx)
-	go d.heartbeatLoop(ctx)
 	go d.taskWakeupLoop(ctx, taskWakeups)
 	go d.reports.replayLoop(ctx, d.reports.wakeup, d.deliverTerminalReport)
 
@@ -236,289 +202,6 @@ func (d *Daemon) Run(ctx context.Context) error {
 		return nil
 	}
 	return pollErr
-}
-
-// probeBackend waits until the pi executable answers --version. The daemon
-// does not register a runtime it cannot actually run.
-func (d *Daemon) probeBackend(ctx context.Context) (string, error) {
-	for {
-		version, err := probePi(ctx, d.cfg.PiExecutable)
-		if err == nil {
-			return version, nil
-		}
-		d.logger.Error("pi backend unavailable; retrying", "executable", d.cfg.PiExecutable, "error", err)
-		if err := sleepWithContext(ctx, 30*time.Second); err != nil {
-			return "", err
-		}
-	}
-}
-
-func probePi(ctx context.Context, executable string) (string, error) {
-	path, err := exec.LookPath(executable)
-	if err != nil {
-		return "", fmt.Errorf("pi executable not found: %w", err)
-	}
-	versionCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	output, err := exec.CommandContext(versionCtx, path, "--version").CombinedOutput()
-	if err != nil {
-		return "", fmt.Errorf("pi --version failed: %w: %s", err, strings.TrimSpace(string(output)))
-	}
-	version := strings.TrimSpace(string(output))
-	if idx := strings.IndexByte(version, '\n'); idx >= 0 {
-		version = strings.TrimSpace(version[:idx])
-	}
-	if version == "" {
-		version = "unknown"
-	}
-	return version, nil
-}
-
-// registerRequest is the registration body for this daemon and its one pi
-// runtime. It is rebuilt on every attempt so a re-registration reuses the
-// probed version.
-func (d *Daemon) registerRequest() protocol.DaemonRegisterRequest {
-	return protocol.DaemonRegisterRequest{
-		DaemonID:   d.daemonID,
-		DeviceName: d.cfg.DeviceName,
-		CLIVersion: d.piVersion,
-		// DaemonVersion 是 nontica 自身构建版本（R2.2），与 pi 的 cli_version 分开。
-		DaemonVersion: version.Version,
-		Runtimes: []protocol.DaemonRegisterRuntime{{
-			Provider:           "pi",
-			CLIVersion:         d.piVersion,
-			MaxConcurrentTasks: d.cfg.MaxConcurrent,
-		}},
-	}
-}
-
-func (d *Daemon) registerWithRetry(ctx context.Context, version string) error {
-	if d.piVersion == "" {
-		d.piVersion = version
-	}
-	upgradeLogged := false
-	for {
-		resp, err := d.client.Register(ctx, d.registerRequest())
-		if err == nil {
-			d.setRuntimes(resp.Runtimes)
-			d.logger.Info("daemon registered", "daemon_id", d.daemonID, "runtimes", len(resp.Runtimes), "pi_version", version,
-				"daemon_version", versionString())
-			return nil
-		}
-		var up *upgradeRequiredError
-		if errors.As(err, &up) {
-			// 版本闸门 426（R4.2）：绝不返回错误 —— Run 退出会触发 systemd
-			// Restart=on-failure 拉起、再 426、再拉起的重启风暴。等待升级是唯一
-			// 正确行为：首条 Error 去重，之后按 server 指定的 Retry-After 睡眠。
-			if !upgradeLogged {
-				d.logger.Error("daemon version rejected by server; waiting for upgrade",
-					"daemon_version", versionString(), "minimum", up.Version, "retry_after", up.RetryAfter,
-					"hint", "upgrade with `make deploy-daemon`, or ask the server operator to lower NONTICA_MIN_DAEMON_VERSION")
-				upgradeLogged = true
-			}
-			// sleepErr 而非 err：govet shadow（外层 err 在后面的失败日志里还要用）。
-			if sleepErr := sleepWithContext(ctx, up.RetryAfter); sleepErr != nil {
-				return sleepErr
-			}
-			continue
-		}
-		d.logger.Error("register daemon failed; retrying", "error", err)
-		if err := sleepWithContext(ctx, d.cfg.PollInterval); err != nil {
-			return err
-		}
-	}
-}
-
-// versionString hides the shadowing-prone bare identifier: registerWithRetry's
-// parameter shadows the version package, so callers that need the BUILD version
-// go through this helper instead.
-func versionString() string { return version.String() }
-
-func (d *Daemon) setRuntimes(registered []protocol.RegisteredRuntime) {
-	d.mu.Lock()
-	runtimes := make(map[string]Runtime, len(registered))
-	for _, rt := range registered {
-		runtimes[rt.ID] = Runtime{ID: rt.ID, Provider: rt.Provider, MaxConcurrent: rt.MaxConcurrentTasks}
-	}
-	d.runtimes = runtimes
-	d.mu.Unlock()
-	d.startRuntimeHeartbeats()
-	select {
-	case d.runtimeSetCh <- struct{}{}:
-	default:
-	}
-}
-
-// startRuntimeHeartbeats launches a heartbeat loop for every runtime that does
-// not have one yet. Re-registration can hand out new runtime ids, and those
-// must keep the fresh row online.
-func (d *Daemon) startRuntimeHeartbeats() {
-	ctx := d.rootCtx
-	if ctx == nil {
-		return
-	}
-	for _, rt := range d.runtimeSnapshot() {
-		if d.markHeartbeatStarted(rt.ID) {
-			go d.runRuntimeHeartbeat(ctx, rt.ID)
-		}
-	}
-}
-
-func (d *Daemon) markHeartbeatStarted(runtimeID string) bool {
-	d.heartbeatMu.Lock()
-	defer d.heartbeatMu.Unlock()
-	if _, ok := d.heartbeatStarted[runtimeID]; ok {
-		return false
-	}
-	d.heartbeatStarted[runtimeID] = struct{}{}
-	return true
-}
-
-func (d *Daemon) runtimeIDs() []string {
-	d.mu.RLock()
-	ids := make([]string, 0, len(d.runtimes))
-	for id := range d.runtimes {
-		ids = append(ids, id)
-	}
-	d.mu.RUnlock()
-	sort.Strings(ids)
-	return ids
-}
-
-func (d *Daemon) hasRuntime(runtimeID string) bool {
-	d.mu.RLock()
-	defer d.mu.RUnlock()
-	_, ok := d.runtimes[runtimeID]
-	return ok
-}
-
-func (d *Daemon) runtimeSnapshot() []Runtime {
-	d.mu.RLock()
-	out := make([]Runtime, 0, len(d.runtimes))
-	for _, rt := range d.runtimes {
-		out = append(out, rt)
-	}
-	d.mu.RUnlock()
-	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
-	return out
-}
-
-// heartbeatLoop sends an HTTP heartbeat per runtime. The WS heartbeat runs in
-// parallel; the MVP deliberately does not suppress the HTTP tick.
-func (d *Daemon) heartbeatLoop(ctx context.Context) {
-	d.startRuntimeHeartbeats()
-	<-ctx.Done()
-}
-
-// recoverOrphans asks the server to fail any task still bound to this daemon's
-// runtimes. Failures are logged only: the regular sweeper is the safety net.
-func (d *Daemon) recoverOrphans(ctx context.Context) {
-	for _, runtimeID := range d.runtimeIDs() {
-		recoverCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-		recovered, err := d.client.RecoverOrphans(recoverCtx, runtimeID)
-		cancel()
-		if err != nil {
-			if ctx.Err() == nil {
-				d.logger.Warn("recover orphaned tasks failed", "runtime_id", runtimeID, "error", err)
-			}
-			continue
-		}
-		if recovered > 0 {
-			d.logger.Warn("recovered orphaned tasks left by a previous daemon run",
-				"runtime_id", runtimeID, "tasks", recovered)
-		}
-	}
-}
-
-// requestReregister re-registers after the server reported the runtime row
-// gone. A one-minute throttle keeps a server-side purge from turning every
-// heartbeat into a registration storm.
-func (d *Daemon) requestReregister(runtimeID string) {
-	if !d.hasRuntime(runtimeID) {
-		// A leftover heartbeat loop for an id that re-registration already
-		// replaced must not trigger another registration.
-		return
-	}
-	d.reregisterMu.Lock()
-	if time.Since(d.lastReregister) < reregisterThrottle {
-		d.reregisterMu.Unlock()
-		return
-	}
-	d.lastReregister = time.Now()
-	d.reregisterMu.Unlock()
-
-	d.logger.Warn("runtime is gone server-side; re-registering", "runtime_id", runtimeID)
-	go d.reregister()
-}
-
-func (d *Daemon) reregister() {
-	ctx := d.rootCtx
-	if ctx == nil || d.client == nil {
-		return
-	}
-	regCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-	resp, err := d.client.Register(regCtx, d.registerRequest())
-	if err != nil {
-		if ctx.Err() == nil {
-			d.logger.Warn("re-register daemon failed", "error", err)
-		}
-		return
-	}
-	d.setRuntimes(resp.Runtimes)
-	d.logger.Info("daemon re-registered", "daemon_id", d.daemonID, "runtimes", len(resp.Runtimes))
-	// A fresh runtime row has an empty model list; re-probe so the next
-	// heartbeat restores it.
-	d.notifyModelsProbe()
-}
-
-func (d *Daemon) runRuntimeHeartbeat(ctx context.Context, runtimeID string) {
-	interval := d.cfg.HeartbeatInterval
-	// Jitter the first tick so many runtimes do not pile onto the server.
-	if jitter := time.Duration(rand.Int63n(int64(interval))); jitter > 0 {
-		if err := sleepWithContext(ctx, jitter); err != nil {
-			return
-		}
-	}
-
-	tick := func() {
-		raw := d.pendingModels()
-		var models []protocol.RuntimeModel
-		if len(raw) > 0 {
-			// pendingModels returns our own marshalled bytes; a decode error is
-			// impossible unless the struct changes under us, in which case the
-			// worst case is one heartbeat without models.
-			_ = json.Unmarshal(raw, &models)
-		}
-		ack, err := d.client.Heartbeat(ctx, runtimeID, models)
-		if err != nil {
-			if ctx.Err() == nil {
-				d.logger.Warn("heartbeat failed", "runtime_id", runtimeID, "error", err)
-			}
-			return
-		}
-		// Only an ack for a runtime the server still knows accepted the body.
-		// A gone ack returns before anything is written; the list stays pending
-		// for the runtime id the re-registration hands out.
-		if ack == nil || !ack.RuntimeGone {
-			d.markModelsReported(raw)
-		}
-		if ack != nil {
-			d.handleHeartbeatAck(*ack)
-		}
-	}
-
-	tick()
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			tick()
-		}
-	}
 }
 
 // pollLoop supervises the batch poller and owns graceful shutdown of the
@@ -560,17 +243,10 @@ func (d *Daemon) runBatchPoller(pollerCtx, taskCtx context.Context, sem chan int
 		}
 	}
 
+	next := 0
 	for {
 		if pollerCtx.Err() != nil {
 			return
-		}
-
-		runtimeIDs := d.runtimeIDs()
-		if len(runtimeIDs) == 0 {
-			if err := sleepWithContextOrWakeup(pollerCtx, d.cfg.PollInterval, wakeup); err != nil {
-				return
-			}
-			continue
 		}
 
 		slot, acquired, woke, err := waitForTaskSlot(pollerCtx, sem, wakeup, taskSlotWaitTimeout)
@@ -588,7 +264,24 @@ func (d *Daemon) runBatchPoller(pollerCtx, taskCtx context.Context, sem chan int
 		}
 		slots := append([]int{slot}, drainAvailableSlots(sem, cap(sem)-1)...)
 
-		claim, err := d.client.ClaimTasks(pollerCtx, runtimeIDs, len(slots))
+		// Snapshot after waiting for capacity. A catalog or runtime may have
+		// been invalidated while all slots were busy.
+		runtimeIDs, capabilities := d.claimTargets()
+		if len(runtimeIDs) == 0 {
+			releaseSlots(slots)
+			if err = sleepWithContextOrWakeup(pollerCtx, d.cfg.PollInterval, wakeup); err != nil {
+				return
+			}
+			continue
+		}
+		// ClaimTasksForRuntimes fills from the first runtime before trying
+		// the next one. Rotate even with one slot and a permanently full queue.
+		if len(runtimeIDs) > 1 {
+			next %= len(runtimeIDs)
+			runtimeIDs = append(runtimeIDs[next:], runtimeIDs[:next]...)
+			next++
+		}
+		claim, err := d.client.claimTasks(pollerCtx, runtimeIDs, len(slots), capabilities)
 		if err != nil {
 			releaseSlots(slots)
 			var up *upgradeRequiredError
@@ -599,7 +292,7 @@ func (d *Daemon) runBatchPoller(pollerCtx, taskCtx context.Context, sem chan int
 				// atomic.Bool 去重。
 				if !d.upgradeWaitLogged.Swap(true) {
 					d.logger.Error("daemon version rejected by server; waiting for upgrade",
-						"daemon_version", versionString(), "minimum", up.Version, "retry_after", up.RetryAfter,
+						"daemon_version", version.String(), "minimum", up.Version, "retry_after", up.RetryAfter,
 						"hint", "upgrade with `make deploy-daemon`, or ask the server operator to lower NONTICA_MIN_DAEMON_VERSION")
 				}
 				// waitErr 而非 err：govet shadow（外层 err 在下面的 warn 里还要用）。
@@ -653,6 +346,11 @@ func (d *Daemon) runBatchPoller(pollerCtx, taskCtx context.Context, sem chan int
 						})
 					}
 				}()
+				if err := d.validateRoute(task); err != nil {
+					d.logger.Error("invalid task route", "task_id", task.ID, "runtime_id", task.RuntimeID, "error", err)
+					d.reportTerminal(taskCtx, terminalReportKindFail, task.ID, protocol.TaskFailRequest{Error: err.Error(), FailureReason: classifyExecuteFailure(err)})
+					return
+				}
 				d.handleTask(taskCtx, task)
 			}(task, taskSlot)
 			dispatched++
@@ -680,6 +378,7 @@ func (d *Daemon) runBatchPoller(pollerCtx, taskCtx context.Context, sem chan int
 func (d *Daemon) handleTask(ctx context.Context, task protocol.ClaimedTask) {
 	taskLog := d.logger.With("task_id", task.ID, "runtime_id", task.RuntimeID)
 
+	isPi := task.ExecutionProvider() == protocol.ProviderPi
 	workDir := strings.TrimSpace(task.Cwd)
 	if workDir == "" {
 		taskLog.Error("task has no cwd")
@@ -735,7 +434,7 @@ func (d *Daemon) handleTask(ctx context.Context, task protocol.ClaimedTask) {
 	// extension will be injected below (conversation turn or issue run, plus
 	// human token). The task brief is built later, once the context files are
 	// on disk (see below).
-	issueToolsEnabled := (task.ConversationID != "" || task.IssueID != "") && strings.TrimSpace(d.cfg.HumanToken) != ""
+	issueToolsEnabled := isPi && (task.ConversationID != "" || task.IssueID != "") && strings.TrimSpace(d.cfg.HumanToken) != ""
 	// Declared explicitly because the prompt-file write (which used to declare
 	// it) now happens further down, after StartTask.
 	var err error
@@ -763,7 +462,7 @@ func (d *Daemon) handleTask(ctx context.Context, task protocol.ClaimedTask) {
 	// make the daemon run it. Inheriting the daemon user's Pi MCP config is a
 	// separate, equally explicit gate (InheritPiMCP below).
 	mcpExtPath := ""
-	if task.AgentMCPEnabled && len(task.AgentMCPServers) > 0 {
+	if isPi && task.AgentMCPEnabled && len(task.AgentMCPServers) > 0 {
 		mcpExtPath, err = ensureMCPExtensionPath(taskLog)
 		if err != nil {
 			taskLog.Error("unpack mcp extension failed", "error", err)
@@ -912,7 +611,7 @@ func (d *Daemon) handleTask(ctx context.Context, task protocol.ClaimedTask) {
 	// issue-<issue>-<agent>-<task>.jsonl file; a first session is not retried.
 	sessionPath := ""
 	degradePath := ""
-	if home, homeErr := homeDir(); homeErr == nil {
+	if home, homeErr := homeDir(); isPi && homeErr == nil {
 		sessionPath = sessionPathFor(home, task)
 		if task.IssueSessionPath != "" {
 			degradePath = issueDegradeSessionPath(home, task)
@@ -938,7 +637,7 @@ func (d *Daemon) handleTask(ctx context.Context, task protocol.ClaimedTask) {
 			classifyExecuteFailure(err),
 			workDir,
 			sessionPath,
-			filepath.Base(sessionPath),
+			sessionFileName(sessionPath),
 		))
 		return
 	}
@@ -957,7 +656,7 @@ func (d *Daemon) handleTask(ctx context.Context, task protocol.ClaimedTask) {
 	<-supplementDone
 
 	taskLog.Info("agent finished", "status", result.Status, "duration_ms", result.DurationMs)
-	d.finishTask(ctx, task.ID, workDir, filepath.Base(sessionPath), result, ctx.Err() != nil, taskLog)
+	d.finishTask(ctx, task.ID, workDir, sessionFileName(sessionPath), result, ctx.Err() != nil, taskLog)
 
 	// Session-free helper runs after a completed turn (12-01 follow-up
 	// suggestions, 12-11 conversation title). They take no task slot and are
@@ -968,7 +667,7 @@ func (d *Daemon) handleTask(ctx context.Context, task protocol.ClaimedTask) {
 	// compete with each other for this machine.
 	wantsFollowup := result.Status == agent.StatusCompleted && task.ConversationID != "" && task.AgentFollowupSuggestions
 	wantsTitle := result.Status == agent.StatusCompleted && task.ConversationNeedsTitle
-	if wantsFollowup || wantsTitle {
+	if isPi && (wantsFollowup || wantsTitle) {
 		helperCtx := d.rootCtx
 		if helperCtx == nil {
 			helperCtx = context.WithoutCancel(ctx)
@@ -1305,7 +1004,18 @@ func (d *Daemon) executeTaskAttempt(
 	taskEnv []string,
 	images []agent.ImageContent,
 ) (*agent.Session, error) {
-	return d.backend.Execute(runCtx, task.Prompt, agent.ExecOptions{
+	// Context materialization and StartTask can take long enough for a
+	// second catalog change. Never start a model the runtime no longer offers.
+	if task.ExecutionProvider() == protocol.ProviderCodex {
+		if err := d.validateRoute(task); err != nil {
+			return nil, err
+		}
+	}
+	e := d.engines[task.ExecutionProvider()]
+	if e.backend == nil {
+		return nil, fmt.Errorf("unsupported task provider %q", task.Provider)
+	}
+	return e.backend.Execute(runCtx, task.Prompt, agent.ExecOptions{
 		Cwd:                 workDir,
 		Model:               task.Model,
 		ThinkingLevel:       task.ThinkingLevel,
@@ -1317,9 +1027,9 @@ func (d *Daemon) executeTaskAttempt(
 		Env:                 taskEnv,
 		MCPExtensionPath:    mcpExtPath,
 		ExtensionPaths:      extensionPaths(issueToolPath),
-		InheritPiMCP:        task.AgentMCPInheritPi,
-		InheritPiExtensions: task.AgentExtensionsInheritPi,
-		ExecutablePath:      d.cfg.PiExecutable,
+		InheritPiMCP:        task.ExecutionProvider() == protocol.ProviderPi && task.AgentMCPInheritPi,
+		InheritPiExtensions: task.ExecutionProvider() == protocol.ProviderPi && task.AgentExtensionsInheritPi,
+		ExecutablePath:      e.executable,
 		// The backend calls this on its stdout reader goroutine, so the HTTP
 		// report lives in its own goroutine: nothing on that reader may block.
 		OnContextUsage: func(usage agent.ContextUsage) {
@@ -1542,6 +1252,9 @@ func usageEntries(usage map[string]agent.TokenUsage) []protocol.TaskUsageEntry {
 }
 
 func classifyExecuteFailure(err error) string {
+	if errors.Is(err, errCatalogChanged) {
+		return "runtime_recovery"
+	}
 	if errors.Is(err, context.DeadlineExceeded) {
 		return "timeout"
 	}

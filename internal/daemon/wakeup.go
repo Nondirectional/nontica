@@ -130,7 +130,21 @@ func (d *Daemon) taskWakeupLoop(ctx context.Context, taskWakeups chan<- taskWake
 	upgradeLogged := false
 
 	for {
+		// Subscribe only after registration. Drain stale notifications before
+		// taking the snapshot, so changes during a dial still trigger a reconnect.
+		select {
+		case <-d.wsRuntimeChanged:
+		default:
+		}
 		runtimeIDs := d.runtimeIDs()
+		if len(runtimeIDs) == 0 {
+			select {
+			case <-ctx.Done():
+				return
+			case <-d.wsRuntimeChanged:
+				continue
+			}
+		}
 		connectedFor, err := d.runTaskWakeupConnection(ctx, runtimeIDs, taskWakeups)
 		if ctx.Err() != nil {
 			return
@@ -144,7 +158,7 @@ func (d *Daemon) taskWakeupLoop(ctx context.Context, taskWakeups chan<- taskWake
 			// 也会被 426 → pollLoop 升级等待，不会出现「静默无日志」。
 			if !upgradeLogged {
 				d.logger.Error("daemon version rejected by server; wakeup channel waiting for upgrade",
-					"daemon_version", versionString(), "minimum", up.Version, "retry_after", up.RetryAfter,
+					"daemon_version", version.String(), "minimum", up.Version, "retry_after", up.RetryAfter,
 					"hint", "upgrade with `make deploy-daemon`, or ask the server operator to lower NONTICA_MIN_DAEMON_VERSION")
 				upgradeLogged = true
 			}
@@ -161,6 +175,9 @@ func (d *Daemon) taskWakeupLoop(ctx context.Context, taskWakeups chan<- taskWake
 		if err == nil {
 			// 一旦成功连上，下次 426 重新允许打一条（闸门中途拧紧的新场景）。
 			upgradeLogged = false
+			// The runtime set changed. Subscribe to the new IDs immediately.
+			backoff = time.Second
+			continue
 		}
 
 		if errors.Is(err, errWakeupUnsupported) {
@@ -177,9 +194,7 @@ func (d *Daemon) taskWakeupLoop(ctx context.Context, taskWakeups chan<- taskWake
 		if shouldResetTaskWakeupBackoff(connectedFor) {
 			backoff = time.Second
 		}
-		if err != nil {
-			d.logger.Warn("task wakeup websocket disconnected", "error", err, "retry_in", backoff)
-		}
+		d.logger.Warn("task wakeup websocket disconnected", "error", err, "retry_in", backoff)
 		if err := sleepWithContext(ctx, jitterDuration(backoff)); err != nil {
 			return
 		}
@@ -297,6 +312,8 @@ func (d *Daemon) runTaskWakeupConnection(ctx context.Context, runtimeIDs []strin
 	select {
 	case <-ctx.Done():
 		return uptime(), ctx.Err()
+	case <-d.wsRuntimeChanged:
+		return uptime(), nil
 	case err := <-errCh:
 		// Wake the poller immediately so it restores the HTTP cadence while
 		// the socket is down.

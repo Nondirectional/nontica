@@ -157,12 +157,12 @@ func (c *Client) Register(ctx context.Context, req protocol.DaemonRegisterReques
 }
 
 // Heartbeat refreshes last_seen_at and returns pending cancellation ids.
-// models is the runtime's pi model list, sent only when it changed since the
+// models is the runtime's model list, sent only when it changed since the
 // last accepted heartbeat (nil = unchanged).
 func (c *Client) Heartbeat(ctx context.Context, runtimeID string, models []protocol.RuntimeModel) (*protocol.DaemonHeartbeatAckPayload, error) {
 	var out protocol.DaemonHeartbeatAckPayload
 	err := c.postJSON(ctx, "/api/daemon/heartbeat",
-		protocol.DaemonHeartbeatRequestPayload{RuntimeID: runtimeID, Models: models}, &out)
+		protocol.DaemonHeartbeatRequestPayload{RuntimeID: runtimeID, Models: models, ModelsChanged: models != nil && len(models) == 0}, &out)
 	if err != nil {
 		return nil, err
 	}
@@ -171,11 +171,16 @@ func (c *Client) Heartbeat(ctx context.Context, runtimeID string, models []proto
 
 // ClaimTasks claims up to maxTasks queued tasks across runtimeIDs.
 func (c *Client) ClaimTasks(ctx context.Context, runtimeIDs []string, maxTasks int) (*protocol.ClaimTasksResponse, error) {
+	return c.claimTasks(ctx, runtimeIDs, maxTasks, nil)
+}
+
+func (c *Client) claimTasks(ctx context.Context, runtimeIDs []string, maxTasks int, capabilities []string) (*protocol.ClaimTasksResponse, error) {
 	var out protocol.ClaimTasksResponse
 	err := c.postJSONRetry(ctx, "/api/daemon/tasks/claim", protocol.ClaimTasksRequest{
-		DaemonID:   c.daemonID,
-		RuntimeIDs: runtimeIDs,
-		MaxTasks:   maxTasks,
+		Capabilities: capabilities,
+		DaemonID:     c.daemonID,
+		RuntimeIDs:   runtimeIDs,
+		MaxTasks:     maxTasks,
 	}, &out)
 	if err != nil {
 		return nil, err

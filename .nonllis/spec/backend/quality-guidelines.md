@@ -298,9 +298,38 @@ cmd.Env = append(filteredEnv(os.Environ(), "NONTICA_"), opts.Env...)
 - **上报是 best-effort 装饰数据**，不是终态：`POST /api/daemon/tasks/{id}/context_usage`，失败（老 server 404 / 5xx / 网络）**丢弃 + debug 日志**，绝不进 outbox、绝不重试、绝不影响任务终态；`context.WithoutCancel(runCtx)` 让取消后的末次采样仍能送达。server 侧用 `now()` 打 `context_sampled_at`（不信 daemon 时钟），并把 `tokens/context_window` 的 `null` 原样落库（pi 压缩后的有效值），落库位置：`conversation` 三列 / `issue_context_usage(issue_id, agent_id)` 表。
 - 反例（会在评审里被打回）：把采样写进 `ReportTaskMessages` 的 flush 通道（消息流失败重试会连带「采样要不要补发」的耦合）；在渲染层用 `agent.model → RuntimeModel.context_window` 反推分母（对话轮次 `task.model` 常为 NULL）；把 `contextUsage` 缺失当成 0%。
 
-### Runtime model list (`internal/daemon/pi_models.go`, since 11-29-agent-model-selector)
+### Runtime routing and model lists
 
-- **The daemon is the only place that knows which models exist**: the list depends on the pi
+- `providers` defaults to `[pi]`. Reject an empty list, unknown engines and duplicates. Register each
+  configured adapter separately so an unsupported Codex registration cannot block Pi. An adapter
+  must provide a backend, executable probe and `modelLister.ListModels(ctx, executable)`. P1 has
+  a test-only Codex adapter. Installing a CLI never enables an engine.
+- `provider` on an Agent, runtime or claimed task selects the engine. Missing values in legacy
+  messages mean Pi. Bindings must match the engine. Ordinary Agents keep the engine chosen at
+  creation. `RuntimeModel.Provider` identifies the model vendor. Use `SelectorFor(engine)` for
+  Pi's `vendor/id` or Codex's bare ID.
+- Require `codex-app-server-v1` on the Codex registration and again in `ClaimTasksRequest.capabilities`.
+  A downgrade can retain the same daemon ID. A version string or a runtime owned by the machine
+  cannot prove the current process has an executor.
+- Use a shared daemon slot pool. Rotate eligible runtime IDs after reserving slots. A Codex catalog
+  must contain a valid ID and have an HTTP acknowledgement for its current contents. A pending
+  change pauses only Codex claims. Keep all registered IDs in the WS subscription for cancellation.
+  Recheck the route after claim and before Execute. A changed catalog uses `runtime_recovery` with
+  the normal retry limit. Pi keeps its existing permissive model matching.
+- Keep the cache on the registration. A `gone` response retires that registration's loops.
+  Recover orphans once at daemon startup for each provider. Repeating recovery on a live
+  re-registration would fail in-flight work.
+
+```go
+// Wrong: one acknowledgement can suppress a different runtime's update.
+d.markModelsReported(raw)
+// Correct: after matching the runtime ID and a successful non-gone HTTP reply.
+rt.models.markModelsReported(raw)
+```
+
+#### Model probing
+
+- The daemon enumerates models on the executing machine. Pi uses the local
   config of the executing machine (API keys, custom providers, `~/.pi/agent/models.json`).
   The server stores and forwards it; it never enumerates models itself.
 - Probe = one short `pi --mode rpc --no-session --offline --no-extensions` process: write
@@ -318,27 +347,28 @@ cmd.Env = append(filteredEnv(os.Environ(), "NONTICA_"), opts.Env...)
   text on `success:false` beats its exit status.
 - Results are sorted by `(provider, id)` so identical input gives identical JSON; change
   detection is a **byte comparison** of the marshalled list (`setModels`), so the list is sent
-  at most once per actual change.
+  until acknowledged and omitted on subsequent heartbeats until it changes again.
 - **Reporting rides the HTTP heartbeat only** (`DaemonHeartbeatRequestPayload.Models`,
   `omitempty`); the WS heartbeat stays models-free (design D2, one server path). The pending
   list is handed around as raw bytes: `pendingModels() []byte` → `client.Heartbeat(…, models)`
   → `markModelsReported(raw)` is a compare-and-set, and a **`gone` ack never marks** (the
-  server returns before writing anything, and the re-registration hands out a new runtime id
-  whose row must still receive the list). This also covers the race where the probe loop
+  server returns before writing anything, and the replacement registration needs a fresh list). This also covers the race where the probe loop
   stores a newer list between send and ack — the stale ack cannot clear it.
 - A failed probe logs `probe models failed` (Warn) and keeps the previous list (never wipe on
   failure). Refresh: at startup right after registration, every `models_refresh_interval`
   (default 5 m), and after a re-registration.
 - Server: `agent_runtime.models JSONB NOT NULL DEFAULT '[]'` (migration `005`), written by
-  `DaemonHeartbeat` only when the request carries models, then pushed with
+  `DaemonHeartbeat` on a nonempty list or an explicit clear (`models_changed: true` with no entries), then pushed with
   `notifyRuntimeUpserted` (bypasses the 30 s heartbeat throttle — the list arrives only on
   change, so the UI sees it immediately). `runtimeResponse.models` is **always** present,
-  `[]` = unknown (old daemon, failed probe); `decodeRuntimeModels` never returns nil.
+  `[]` means no known models. An omitted list without the flag preserves the previous list.
+  A successful Pi RPC with explicit `models: []` clears it. Missing or null data and failed probes
+  preserve it. A failed DB write returns 500 so the pending version is retried.
 - Validation: `POST/PATCH /api/workspaces/{wid}/agents` reject a `model` that the bound runtime does not list
   (`model must be one of the runtime's available models`), only when the runtime has model
   info; PATCH validates the *effective* (model, runtime) pair when either changes and only
-  then. `POST …/tasks` is deliberately **not** validated (CLI callers may pass glob / fuzzy
-  selectors); the desktop constrains the UI instead.
+  then. Task creation accepts Pi glob selectors. Codex dispatch matches the exact task model
+  against the current runtime list. See [Task routing](database-guidelines.md#task-routing).
 
 ### Logging
 

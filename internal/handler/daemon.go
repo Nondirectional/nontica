@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -36,16 +37,26 @@ func (h *Handler) DaemonRegister(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Validate the full request before changing any of its runtime rows.
+	seen := make(map[string]bool, len(req.Runtimes))
+	for i := range req.Runtimes {
+		rt := &req.Runtimes[i]
+		if rt.Provider == "" {
+			rt.Provider = protocol.ProviderPi
+		}
+		if !protocol.ValidProvider(rt.Provider) || seen[rt.Provider] {
+			writeError(w, http.StatusBadRequest, "unsupported or duplicate provider: "+rt.Provider)
+			return
+		}
+		if rt.Provider == protocol.ProviderCodex && !slices.Contains(rt.Capabilities, protocol.CapabilityCodex) {
+			writeError(w, http.StatusBadRequest, "codex runtime requires "+protocol.CapabilityCodex)
+			return
+		}
+		seen[rt.Provider] = true
+	}
 	out := make([]protocol.RegisteredRuntime, 0, len(req.Runtimes))
 	for _, rt := range req.Runtimes {
 		provider := rt.Provider
-		if provider == "" {
-			provider = "pi"
-		}
-		if provider != "pi" {
-			writeError(w, http.StatusBadRequest, "unsupported provider: "+provider)
-			return
-		}
 		cliVersion := rt.CLIVersion
 		if cliVersion == "" {
 			cliVersion = req.CLIVersion
@@ -113,26 +124,23 @@ func (h *Handler) DaemonHeartbeat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// The daemon sends models only when the list changed; an empty field
-	// leaves the stored list alone. The list is updated before the runtime
-	// event is broadcast so subscribers see the new models with the heartbeat.
-	// Models are written before the runtime event goes out so subscribers see
-	// the new list with the heartbeat. The push bypasses the heartbeat
-	// throttle: the list is sent only on change, so this is at most one extra
-	// frame per models_refresh_interval, and without it the UI would wait for
-	// the next throttled heartbeat (up to 30s) to learn about new models.
-	modelsUpdated := false
-	if len(req.Models) > 0 {
-		if raw, marshalErr := json.Marshal(req.Models); marshalErr == nil {
-			if updateErr := h.DB.UpdateRuntimeModels(ctx, db.UpdateRuntimeModelsParams{Models: raw, ID: row.ID}); updateErr != nil {
-				slog.Warn("update runtime models", "err", updateErr, "runtime_id", req.RuntimeID)
-			} else {
-				row.Models = raw
-				modelsUpdated = true
-			}
+	// Never acknowledge a failed write: the daemon retries pending snapshots
+	// until an HTTP heartbeat accepts the exact list it sent.
+	if req.ModelsChanged || len(req.Models) > 0 {
+		if req.Models == nil {
+			req.Models = []protocol.RuntimeModel{}
 		}
-	}
-	if modelsUpdated {
+		raw, marshalErr := json.Marshal(req.Models)
+		if marshalErr != nil {
+			writeError(w, http.StatusBadRequest, "invalid models")
+			return
+		}
+		if updateErr := h.DB.UpdateRuntimeModels(ctx, db.UpdateRuntimeModelsParams{Models: raw, ID: row.ID}); updateErr != nil {
+			slog.Warn("update runtime models", "err", updateErr, "runtime_id", req.RuntimeID)
+			writeError(w, http.StatusInternalServerError, "failed to update runtime models")
+			return
+		}
+		row.Models = raw
 		h.notifyRuntimeUpserted(row)
 	} else {
 		h.notifyRuntimeHeartbeat(row)
@@ -289,7 +297,11 @@ func (h *Handler) ClaimTasks(w http.ResponseWriter, r *http.Request) {
 	}
 	allowed := make(map[string]struct{}, len(owned))
 	for _, rt := range owned {
-		allowed[uuidString(rt.ID)] = struct{}{}
+		// A downgraded daemon may still own a Codex row. Runtime ownership
+		// alone does not imply that the claimant can execute its tasks.
+		if rt.Provider == protocol.ProviderPi || (rt.Provider == protocol.ProviderCodex && slices.Contains(req.Capabilities, protocol.CapabilityCodex)) {
+			allowed[uuidString(rt.ID)] = struct{}{}
+		}
 	}
 
 	runtimeIDs := make([]string, 0, len(req.RuntimeIDs))
@@ -326,8 +338,8 @@ func (h *Handler) ClaimTasks(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, protocol.ClaimTasksResponse{Tasks: claimed})
 }
 
-// buildClaimedTasks resolves the effective model / thinking level (task
-// override wins over the agent default), serializes the claim generation, and
+// buildClaimedTasks uses the frozen Codex model or resolves the Pi model,
+// applies thinking overrides, serializes the claim generation, and
 // attaches the project-level instruction / context files (design §3.7): one
 // batched query for every distinct project among the claimed tasks.
 func (h *Handler) buildClaimedTasks(ctx context.Context, tasks []db.Task) ([]protocol.ClaimedTask, error) {
@@ -433,9 +445,11 @@ func (h *Handler) buildClaimedTasks(ctx context.Context, tasks []db.Task) ([]pro
 			agents[key] = loaded
 		}
 
-		model := agent.Model.String
-		if task.Model.Valid {
-			model = task.Model.String
+		// Codex has already checked this snapshot against the runtime catalog.
+		// A nil model selects the backend default even if the agent changed.
+		model := task.Model.String
+		if task.Provider == protocol.ProviderPi && !task.Model.Valid {
+			model = agent.Model.String
 		}
 		thinking := agent.ThinkingLevel.String
 		if task.ThinkingLevel.Valid {
@@ -454,7 +468,7 @@ func (h *Handler) buildClaimedTasks(ctx context.Context, tasks []db.Task) ([]pro
 		// field, and a second turn can never re-trigger it.
 		toolModel := ""
 		needsTitle := false
-		if task.ConversationID.Valid {
+		if task.Provider == protocol.ProviderPi && task.ConversationID.Valid {
 			convKey := uuidString(task.ConversationID)
 			if wsID, ok := pendingConversations[convKey]; ok && firstTaskOf[convKey] == uuidString(task.ID) {
 				loadedModel, loadErr := toolModelOf(wsID)
@@ -476,7 +490,7 @@ func (h *Handler) buildClaimedTasks(ctx context.Context, tasks []db.Task) ([]pro
 		// (issue, agent), so reading it off the pool is as good as inside the
 		// claim transaction.
 		issueSessionPath := ""
-		if task.IssueID.Valid {
+		if task.Provider == protocol.ProviderPi && task.IssueID.Valid {
 			if ref, err := h.DB.GetIssueSessionRef(ctx, task.IssueID); err == nil {
 				issueSessionPath = sessionRefLookup(ref, key)
 			} else if !errors.Is(err, pgx.ErrNoRows) {
@@ -484,8 +498,12 @@ func (h *Handler) buildClaimedTasks(ctx context.Context, tasks []db.Task) ([]pro
 			}
 		}
 
-		snapshot := agentMCPSnapshot(agent.Skills)
+		var snapshot protocol.CommandAgentSnapshot
+		if task.Provider == protocol.ProviderPi {
+			snapshot = agentMCPSnapshot(agent.Skills)
+		}
 		out = append(out, protocol.ClaimedTask{
+			Provider:                 task.Provider,
 			ID:                       uuidString(task.ID),
 			AgentID:                  key,
 			RuntimeID:                uuidString(task.RuntimeID),
@@ -508,7 +526,7 @@ func (h *Handler) buildClaimedTasks(ctx context.Context, tasks []db.Task) ([]pro
 			AgentMCPEnabled:          snapshot.MCPEnabled,
 			AgentMCPInheritPi:        snapshot.MCPInheritPi,
 			AgentExtensionsInheritPi: snapshot.ExtensionsInheritPi,
-			AgentFollowupSuggestions: agent.FollowupSuggestions,
+			AgentFollowupSuggestions: task.Provider == protocol.ProviderPi && agent.FollowupSuggestions,
 			ToolModel:                toolModel,
 			ConversationNeedsTitle:   needsTitle,
 			IssueID:                  uuidString(task.IssueID),

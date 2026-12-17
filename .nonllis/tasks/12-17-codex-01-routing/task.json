@@ -1,0 +1,12 @@
+{
+  "name": "12-17-codex-01-routing",
+  "title": "Codex 1/7 · 多运行时注册、模型隔离与任务调度",
+  "status": "in_progress",
+  "created_at": "2026-12-17",
+  "completed_at": null,
+  "branch": "main",
+  "parent": "12-17-codex-runtime",
+  "notes": "",
+  "tier": "large",
+  "tier_base": "large"
+}

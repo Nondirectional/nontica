@@ -21,6 +21,7 @@
 - [ ] 改 `internal/`、`cmd/`、`pkg/`、SQL/迁移、`deploy/`：读 [backend/index.md](./backend/index.md) 的 Pre-Development Checklist，按其中条目打开对应正文
 - [ ] 改 `desktop/`（main / preload / renderer / `@non/ui` 用法）：读 [frontend/index.md](./frontend/index.md) 的 Pre-Development Checklist，按其中条目打开对应正文
 - [ ] 新增或修改事件 `kind`、JSONL 记录、WS `ui:*` 帧、RPC / HTTP payload 字段：读 [guides/cross-layer-thinking-guide.md](./guides/cross-layer-thinking-guide.md)
+- [ ] 改执行引擎、模型上报或任务领取时，读 [运行时路由与模型目录](./backend/quality-guidelines.md#runtime-routing-and-model-lists) 和 [入队快照与调度约束](./backend/database-guidelines.md#task-routing)
 - [ ] 改 `context_files`（含 `kind`）、`.nontica/context/` 落盘布局、任务简报，或动 pi 的 `prompt` / `steer` 帧：读 [backend/quality-guidelines.md](./backend/quality-guidelines.md) §Context files（两级目录、`kind` 语义、daemon 侧尺寸与图片复核）与 §The pi RPC prompt frame（键序、`images`、`[图片]` 兜底）
 - [ ] 在桌面端加 main↔renderer 的能力（新 `nontica:*` channel、文件 / 剪贴板 / 图片读取）：读 [frontend/directory-structure.md](./frontend/directory-structure.md) §IPC channel naming → §Renderer-supplied sizes and paths are untrusted → §Reading the clipboard image — 传入的尺寸与路径在 main 侧一律不可信，`clipboard.readImage()` 在 Electron 45 不存在
 - [ ] 动 `@non/ui` 的 `ChatComposer`（附件插槽、粘贴/拖放、accessory 宽度），或在消息流里展示附件：读 [frontend/component-guidelines.md](./frontend/component-guidelines.md) §`ChatComposer` 的附件能力 → §历史消息里的附件 — `attachments` 必须在空列表时传 `undefined`，历史 turn 的 task 不在 WS 快照里

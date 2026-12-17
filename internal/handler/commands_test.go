@@ -457,3 +457,28 @@ func TestNotifyCommandsFrameShape(t *testing.T) {
 		t.Fatalf("fetched_at = %q", payload.FetchedAt)
 	}
 }
+
+func TestCommandsRejectCodexCatalogs(t *testing.T) {
+	pool := newTestPool(t)
+	notifier := &fakeNotifier{}
+	_, q, router := newUIHandler(t, pool, notifier)
+	env := seedEnv(t, q, 1, 1)
+	codex, err := q.CreateAgent(t.Context(), db.CreateAgentParams{
+		WorkspaceID: env.WS.ID, Name: "codex-" + uuid.NewString(), Provider: protocol.ProviderCodex, MaxConcurrentTasks: 1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := postJSON(t, router, wsPath(env)+"/commands/refresh", fmt.Sprintf(`{"agent_id":%q,"project_id":%q}`, uuidString(codex.ID), uuidString(env.Project.ID)))
+	requireStatus(t, rec, http.StatusAccepted)
+	if decodeBody[refreshCommandsResponse](t, rec).Dispatched != 0 || len(notifier.commandRequestsSnapshot()) != 0 {
+		t.Fatal("Codex agent triggered a Pi command probe")
+	}
+	rt := seedRuntimeForProvider(t, q, protocol.ProviderCodex, nil)
+	for _, body := range []string{
+		reportCommandsBody(rt.DaemonID, uuidString(rt.ID), uuidString(env.Agent.ID), "", "/p", "[]", ""),
+		reportCommandsBody(runtimeDaemonID(t, q, env.RuntimeID), uuidString(env.RuntimeID), uuidString(codex.ID), "", "/p", "[]", ""),
+	} {
+		requireStatus(t, postJSON(t, router, "/api/daemon/runtime-commands", body), http.StatusBadRequest)
+	}
+}

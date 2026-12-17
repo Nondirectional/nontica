@@ -159,11 +159,10 @@ func TestRegisterWithRetry_WaitsOn426(t *testing.T) {
 	// 绕过 probeBackend（pi 探测）：直接构造 client 并跑 registerWithRetry。
 	d.daemonID = "test-daemon"
 	d.client = NewClient(d.cfg, d.daemonID, srv.Client())
-	d.piVersion = "pi-test"
 
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- d.registerWithRetry(ctx, "pi-test") }()
+	go func() { _, err := d.registerWithRetry(ctx, protocol.ProviderPi, "pi-test"); done <- err }()
 
 	deadline := time.Now().Add(1500 * time.Millisecond)
 	for time.Now().Before(deadline) {
@@ -257,8 +256,8 @@ func TestHeartbeatAckFeedsNoteUpgrade(t *testing.T) {
 func TestRegisterRequestCarriesDaemonVersion(t *testing.T) {
 	setBuildVersion(t, "0.2.0")
 	d := New(Config{ServerURL: "http://x", DeviceName: "host"}, nil, nil)
-	d.piVersion = "pi-5.0.1"
-	req := d.registerRequest()
+
+	req := d.registerRequest(protocol.ProviderPi, "pi-5.0.1")
 	if req.DaemonVersion != "0.2.0" {
 		t.Fatalf("daemon_version = %q, want 0.2.0", req.DaemonVersion)
 	}

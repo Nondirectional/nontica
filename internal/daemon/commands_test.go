@@ -100,8 +100,15 @@ func newCommandsTestDaemon(t *testing.T, serverURL string, logTo io.Writer) *Dae
 	d := New(cfg, logger, refusingBackend{})
 	d.client = NewClient(cfg, "d1", &http.Client{})
 	d.daemonID = "d1"
-	d.piVersion = "1.6.1"
 	return d
+}
+
+// setRuntimes installs runtime fixtures through the production installation
+// path. Runtime is the daemon's local view, not the server's wire DTO.
+func (d *Daemon) setRuntimes(runtimes []Runtime) {
+	for _, rt := range runtimes {
+		d.installRuntime(rt)
+	}
 }
 
 func commandRequestPayload() protocol.DaemonRequestCommandsPayload {
@@ -141,7 +148,7 @@ func TestCommandProbeInheritsPiWithoutCustomServers(t *testing.T) {
 func TestHandleCommandsRequestReportsCatalog(t *testing.T) {
 	rs := newCommandReportServer(t, http.StatusNoContent)
 	d := newCommandsTestDaemon(t, rs.srv.URL, io.Discard)
-	d.setRuntimes([]protocol.RegisteredRuntime{{ID: "rt-1", Provider: "pi", MaxConcurrentTasks: 1}})
+	d.setRuntimes([]Runtime{{ID: "rt-1", Provider: protocol.ProviderPi, CLIVersion: "1.6.1"}})
 	lister := &fakeCommandLister{commands: []protocol.CommandInfo{{
 		Name: "review", Source: "prompt", Path: "/home/u/.pi/agent/prompts/review.md", Scope: "user", Origin: "top-level",
 	}}}
@@ -191,9 +198,9 @@ func TestHandleCommandsRequestBroadcastAndMerge(t *testing.T) {
 	t.Run("empty runtime id uses this daemon's first runtime", func(t *testing.T) {
 		rs := newCommandReportServer(t, http.StatusNoContent)
 		d := newCommandsTestDaemon(t, rs.srv.URL, io.Discard)
-		d.setRuntimes([]protocol.RegisteredRuntime{
-			{ID: "rt-b", Provider: "pi", MaxConcurrentTasks: 1},
-			{ID: "rt-a", Provider: "pi", MaxConcurrentTasks: 1},
+		d.setRuntimes([]Runtime{
+			{ID: "rt-b", Provider: protocol.ProviderPi, CLIVersion: "1.6.2"},
+			{ID: "rt-a", Provider: protocol.ProviderPi, CLIVersion: "1.6.1"},
 		})
 		d.commands = &fakeCommandLister{}
 		payload := commandRequestPayload()
@@ -210,7 +217,7 @@ func TestHandleCommandsRequestBroadcastAndMerge(t *testing.T) {
 	t.Run("foreign runtime is ignored", func(t *testing.T) {
 		rs := newCommandReportServer(t, http.StatusNoContent)
 		d := newCommandsTestDaemon(t, rs.srv.URL, io.Discard)
-		d.setRuntimes([]protocol.RegisteredRuntime{{ID: "rt-1", Provider: "pi", MaxConcurrentTasks: 1}})
+		d.setRuntimes([]Runtime{{ID: "rt-1", Provider: protocol.ProviderPi}})
 		lister := &fakeCommandLister{}
 		d.commands = lister
 
@@ -227,7 +234,7 @@ func TestHandleCommandsRequestBroadcastAndMerge(t *testing.T) {
 	t.Run("duplicate key while probing is merged", func(t *testing.T) {
 		rs := newCommandReportServer(t, http.StatusNoContent)
 		d := newCommandsTestDaemon(t, rs.srv.URL, io.Discard)
-		d.setRuntimes([]protocol.RegisteredRuntime{{ID: "rt-1", Provider: "pi", MaxConcurrentTasks: 1}})
+		d.setRuntimes([]Runtime{{ID: "rt-1", Provider: protocol.ProviderPi}})
 		lister := &fakeCommandLister{}
 		d.commands = lister
 		payload := commandRequestPayload()
@@ -245,6 +252,70 @@ func TestHandleCommandsRequestBroadcastAndMerge(t *testing.T) {
 	})
 }
 
+func TestHandleCommandsRequestSkipsNonPiRuntimes(t *testing.T) {
+	t.Run("codex-only daemon ignores broadcast and codex target", func(t *testing.T) {
+		rs := newCommandReportServer(t, http.StatusNoContent)
+		d := newCommandsTestDaemon(t, rs.srv.URL, io.Discard)
+		d.setRuntimes([]Runtime{{ID: "rt-codex", Provider: protocol.ProviderCodex}})
+		lister := &fakeCommandLister{}
+		d.commands = lister
+
+		d.handleCommandsRequest(context.Background(), commandRequestPayload())
+		targeted := commandRequestPayload()
+		targeted.RuntimeID = "rt-codex"
+		d.handleCommandsRequest(context.Background(), targeted)
+
+		if lister.callCount() != 0 || len(rs.snapshot()) != 0 {
+			t.Fatalf("a Codex-only daemon must not probe Pi (calls=%d, reports=%d)",
+				lister.callCount(), len(rs.snapshot()))
+		}
+	})
+
+	t.Run("codex target in mixed daemon is ignored", func(t *testing.T) {
+		rs := newCommandReportServer(t, http.StatusNoContent)
+		d := newCommandsTestDaemon(t, rs.srv.URL, io.Discard)
+		d.setRuntimes([]Runtime{
+			{ID: "rt-codex", Provider: protocol.ProviderCodex},
+			{ID: "rt-pi", Provider: protocol.ProviderPi, CLIVersion: "1.6.1"},
+		})
+		lister := &fakeCommandLister{}
+		d.commands = lister
+		payload := commandRequestPayload()
+		payload.RuntimeID = "rt-codex"
+
+		d.handleCommandsRequest(context.Background(), payload)
+
+		if lister.callCount() != 0 || len(rs.snapshot()) != 0 {
+			t.Fatalf("a Codex-targeted request must not probe Pi (calls=%d, reports=%d)",
+				lister.callCount(), len(rs.snapshot()))
+		}
+	})
+
+	t.Run("broadcast picks the first sorted pi runtime", func(t *testing.T) {
+		rs := newCommandReportServer(t, http.StatusNoContent)
+		d := newCommandsTestDaemon(t, rs.srv.URL, io.Discard)
+		d.setRuntimes([]Runtime{
+			{ID: "rt-a-codex", Provider: protocol.ProviderCodex},
+			{ID: "rt-b-pi", Provider: protocol.ProviderPi, CLIVersion: "1.6.1"},
+			{ID: "rt-c-pi", Provider: protocol.ProviderPi, CLIVersion: "1.6.2"},
+		})
+		lister := &fakeCommandLister{}
+		d.commands = lister
+		payload := commandRequestPayload()
+		payload.RuntimeID = ""
+
+		d.handleCommandsRequest(context.Background(), payload)
+
+		reqs := rs.snapshot()
+		if lister.callCount() != 1 || len(reqs) != 1 {
+			t.Fatalf("broadcast probes = %d, reports = %d, want one of each", lister.callCount(), len(reqs))
+		}
+		if reqs[0].RuntimeID != "rt-b-pi" || reqs[0].PiVersion != "1.6.1" {
+			t.Fatalf("report runtime = %q, version = %q, want rt-b-pi / 1.6.1", reqs[0].RuntimeID, reqs[0].PiVersion)
+		}
+	})
+}
+
 // TestHandleCommandsRequestIsBestEffort pins the failure contract: a probe
 // error reports nothing, and a 404 report (old server) stays a single Debug
 // line — no retry, no second POST.
@@ -252,7 +323,7 @@ func TestHandleCommandsRequestIsBestEffort(t *testing.T) {
 	t.Run("probe failure reports nothing", func(t *testing.T) {
 		rs := newCommandReportServer(t, http.StatusNoContent)
 		d := newCommandsTestDaemon(t, rs.srv.URL, io.Discard)
-		d.setRuntimes([]protocol.RegisteredRuntime{{ID: "rt-1", Provider: "pi", MaxConcurrentTasks: 1}})
+		d.setRuntimes([]Runtime{{ID: "rt-1", Provider: protocol.ProviderPi}})
 		d.commands = &fakeCommandLister{err: errors.New("pi exploded")}
 
 		d.handleCommandsRequest(context.Background(), commandRequestPayload())
@@ -272,7 +343,7 @@ func TestHandleCommandsRequestIsBestEffort(t *testing.T) {
 		})
 		rs := newCommandReportServer(t, http.StatusNotFound)
 		d := newCommandsTestDaemon(t, rs.srv.URL, writer)
-		d.setRuntimes([]protocol.RegisteredRuntime{{ID: "rt-1", Provider: "pi", MaxConcurrentTasks: 1}})
+		d.setRuntimes([]Runtime{{ID: "rt-1", Provider: protocol.ProviderPi}})
 		d.commands = &fakeCommandLister{}
 
 		d.handleCommandsRequest(context.Background(), commandRequestPayload())

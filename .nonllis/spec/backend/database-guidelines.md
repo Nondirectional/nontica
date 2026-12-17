@@ -103,6 +103,26 @@ The regression this prevents was real: the first cut mapped `runtime_id: ""` to 
 - Nullable columns map to `pgtype.Text` / `pgtype.Timestamptz` / `pgtype.UUID`; always check `.Valid` before `.String` / `.Time`.
 - Timestamps round-trip through the daemon as **RFC3339Nano strings**. `dispatched_at` is the claim generation: the server compares it with `= @dispatched_at` (microsecond precision), so the handler validates `Nanoseond()%1000 == 0` before touching the DB (`internal/handler/daemon.go` StartTask).
 
+### Task routing
+
+Migration `023_task_provider` defaults existing rows to Pi. Apply it before upgrading the server.
+Keep the routing-aware server when disabling Codex. The down migration refuses any Codex Agent,
+runtime or task, including terminal history.
+
+- `CreateTask` snapshots the engine from the Agent in the insertion statement. For Codex it
+  saves the explicit model or the Agent default. NULL means use the backend default.
+  Use this same value in `ClaimNextTask`, `buildClaimedTasks` and `CreateRetryTask`.
+  Re-reading an Agent after claim can send a model edited after the eligibility check.
+  Pi retains its existing fallback to the Agent at dispatch.
+- Require `t.provider = r.provider` even for an unbound Agent. Preserve binding, freshness,
+  capacity, issue serialization and claim generation checks. Codex requires a nonblank catalog
+  ID, matching the frozen task model if specified. Re-registration clears the Codex catalog.
+- Until unattended Codex runs are enabled, skip Codex after resolving the Agent inside the
+  auto-run enqueue transaction, before inserting the first comment or spending a slot.
+  Also exclude Codex `source = 'auto'` rows during claim.
+- Test both directions with unbound Agents and higher priority on the wrong engine.
+  Test a default-model change between claim and response, including an original NULL.
+
 ### State-machine CAS pattern (task table)
 
 ```sql

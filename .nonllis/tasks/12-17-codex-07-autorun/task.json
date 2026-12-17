@@ -1,0 +1,11 @@
+{
+  "name": "12-17-codex-07-autorun",
+  "title": "Codex 7/7 · 闲时自动推进、混合运行回归与发布验收",
+  "status": "planning",
+  "created_at": "2026-12-17",
+  "completed_at": null,
+  "branch": null,
+  "parent": "12-17-codex-runtime",
+  "notes": "",
+  "tier": "large"
+}

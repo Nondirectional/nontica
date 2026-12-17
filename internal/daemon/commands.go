@@ -36,7 +36,7 @@ const (
 )
 
 // commandCatalogLister runs one command probe. Kept behind an interface so the
-// tests never spawn a real pi (same shape as piModelLister).
+// tests never spawn a real pi (same shape as modelLister).
 type commandCatalogLister interface {
 	ListCommands(ctx context.Context, executable string, opts agent.ExecOptions) ([]protocol.CommandInfo, error)
 }
@@ -110,27 +110,29 @@ func (d *Daemon) commandProbeLoop(ctx context.Context) {
 	}
 }
 
-// handleCommandsRequest runs one probe and reports its answer.
+// handleCommandsRequest runs one Pi probe and reports its answer. The server
+// asks for a Pi catalog, so only a runtime this daemon owns with the Pi
+// provider may answer; Codex-only and Codex-targeted requests must never start
+// a Pi process.
 //
 // A request naming a runtime this daemon does not own is ignored: reporting the
 // answer under a different runtime would attribute a catalog to a machine the
 // server did not ask. An empty RuntimeID is the broadcast case (the agent is
 // unbound or its runtime went offline) and is answered under this daemon's
-// first runtime, which is the only pi runtime the MVP registers.
+// first registered Pi runtime, if one exists.
 func (d *Daemon) handleCommandsRequest(ctx context.Context, payload protocol.DaemonRequestCommandsPayload) {
-	runtimeID := payload.RuntimeID
-	if runtimeID == "" {
-		runtimeIDs := d.runtimeIDs()
-		if len(runtimeIDs) == 0 {
-			d.logger.Debug("command request without a runtime; this daemon has none registered", "agent_id", payload.AgentID)
-			return
+	var selected Runtime
+	for _, rt := range d.runtimeSnapshot() {
+		if rt.Provider == protocol.ProviderPi && (payload.RuntimeID == "" || payload.RuntimeID == rt.ID) {
+			selected = rt
+			break
 		}
-		runtimeID = runtimeIDs[0]
-	} else if !d.hasRuntime(runtimeID) {
-		d.logger.Debug("command request targets a runtime this daemon does not own",
-			"runtime_id", runtimeID, "agent_id", payload.AgentID)
+	}
+	if selected.ID == "" {
+		d.logger.Debug("command request has no matching Pi runtime", "runtime_id", payload.RuntimeID, "agent_id", payload.AgentID)
 		return
 	}
+	runtimeID := selected.ID
 
 	// Merge: the same (agent, project) is already being probed, so its answer
 	// will be broadcast to every requester. A different configuration waits in
@@ -180,7 +182,7 @@ func (d *Daemon) handleCommandsRequest(ctx context.Context, payload protocol.Dae
 		ProjectID: payload.ProjectID,
 		Cwd:       payload.Cwd,
 		Commands:  commands,
-		PiVersion: d.piVersion,
+		PiVersion: selected.CLIVersion,
 	})
 	if err != nil {
 		// 404 is "this server does not have the feature yet" (old server), not

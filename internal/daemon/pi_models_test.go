@@ -106,6 +106,48 @@ func TestRPCModelProbeNoModelsReported(t *testing.T) {
 	}
 }
 
+func TestRPCModelProbeExplicitEmptyList(t *testing.T) {
+	script := writeFakePi(t, `echo '{"type":"response","command":"get_available_models","success":true,"data":{"models":[]}}'`)
+
+	got, err := (&rpcModelProbe{}).ListModels(context.Background(), script)
+	if err != nil {
+		t.Fatalf("explicit empty list must be a successful probe, got %v", err)
+	}
+	if got == nil || len(got) != 0 {
+		t.Fatalf("explicit empty list must be non-nil and empty, got %+v", got)
+	}
+}
+
+func TestRPCModelProbeNullModelsIsNotAReport(t *testing.T) {
+	script := writeFakePi(t, `echo '{"type":"response","command":"get_available_models","success":true,"data":{"models":null}}'`)
+
+	_, err := (&rpcModelProbe{}).ListModels(context.Background(), script)
+	if err == nil || !strings.Contains(err.Error(), "did not report models") {
+		t.Fatalf("null models must be an error, got %v", err)
+	}
+}
+
+func TestRPCModelProbeMissingModelsFieldIsNotAReport(t *testing.T) {
+	script := writeFakePi(t, `echo '{"type":"response","command":"get_available_models","success":true,"data":{}}'`)
+
+	_, err := (&rpcModelProbe{}).ListModels(context.Background(), script)
+	if err == nil || !strings.Contains(err.Error(), "did not report models") {
+		t.Fatalf("missing models field must be an error, got %v", err)
+	}
+}
+
+func TestRPCModelProbeEmptyListWithFailedExitIsNotAReport(t *testing.T) {
+	script := writeFakePi(t, strings.Join([]string{
+		`echo '{"type":"response","command":"get_available_models","success":true,"data":{"models":[]}}'`,
+		`exit 1`,
+	}, "\n"))
+
+	_, err := (&rpcModelProbe{}).ListModels(context.Background(), script)
+	if err == nil || !strings.Contains(err.Error(), "pi --mode rpc exited") {
+		t.Fatalf("failed exit with an empty list must be an error, got %v", err)
+	}
+}
+
 func TestRPCModelProbeCommandFailed(t *testing.T) {
 	script := writeFakePi(t, `echo '{"type":"response","command":"get_available_models","success":false,"error":"boom"}'`)
 
@@ -170,113 +212,111 @@ func TestRPCModelProbeRejectsNonExecutable(t *testing.T) {
 }
 
 func TestSetModelsChangeDetection(t *testing.T) {
-	d := &Daemon{}
-	if d.pendingModels() != nil {
+	cache := newRuntimeModels()
+	if cache.pendingModels() != nil {
 		t.Fatal("never probed: pendingModels must be nil")
 	}
 
 	first := []protocol.RuntimeModel{{ID: "a", Provider: "p"}}
-	if !d.setModels(first) {
+	if !cache.setModels(first) {
 		t.Fatal("first list must count as changed")
 	}
-	raw := d.pendingModels()
+	raw := cache.pendingModels()
 	if len(raw) == 0 || !strings.Contains(string(raw), `"id":"a"`) {
 		t.Fatalf("pendingModels = %s, want one p/a", raw)
 	}
 
 	// Same content in a different order is the same list (sorted before
 	// comparing) and must not be resent.
-	d.markModelsReported(raw)
-	if d.setModels([]protocol.RuntimeModel{{ID: "a", Provider: "p"}}) {
+	cache.markModelsReported(raw)
+	if cache.setModels([]protocol.RuntimeModel{{ID: "a", Provider: "p"}}) {
 		t.Fatal("identical list must not count as changed")
 	}
-	if d.pendingModels() != nil {
-		t.Fatalf("reported list must not be pending, got %s", d.pendingModels())
+	if cache.pendingModels() != nil {
+		t.Fatalf("reported list must not be pending, got %s", cache.pendingModels())
 	}
 
 	// A changed list becomes pending again.
-	if !d.setModels([]protocol.RuntimeModel{{ID: "b", Provider: "p"}}) {
+	if !cache.setModels([]protocol.RuntimeModel{{ID: "b", Provider: "p"}}) {
 		t.Fatal("changed list must count as changed")
 	}
-	pending := d.pendingModels()
+	pending := cache.pendingModels()
 	if !strings.Contains(string(pending), `"id":"b"`) {
 		t.Fatalf("pendingModels = %s, want one p/b", pending)
 	}
 
-	d.markModelsReported(pending)
-	if d.pendingModels() != nil {
-		t.Fatalf("after markModelsReported pendingModels = %s, want nil", d.pendingModels())
+	cache.markModelsReported(pending)
+	if cache.pendingModels() != nil {
+		t.Fatalf("after markModelsReported pendingModels = %s, want nil", cache.pendingModels())
 	}
 }
 
 func TestMarkModelsReportedIsCompareAndSet(t *testing.T) {
 	// B2: a stale ack (list changed between send and ack) must not clear the
 	// newer list, and an empty send (nothing was pending) must be a no-op.
-	d := &Daemon{}
-	d.setModels([]protocol.RuntimeModel{{ID: "a", Provider: "p"}})
-	stale := d.pendingModels()
+	cache := newRuntimeModels()
+	cache.setModels([]protocol.RuntimeModel{{ID: "a", Provider: "p"}})
+	stale := cache.pendingModels()
 
-	d.setModels([]protocol.RuntimeModel{{ID: "b", Provider: "p"}})
-	d.markModelsReported(stale)
-	if d.pendingModels() == nil {
+	cache.setModels([]protocol.RuntimeModel{{ID: "b", Provider: "p"}})
+	cache.markModelsReported(stale)
+	if cache.pendingModels() == nil {
 		t.Fatal("stale ack cleared the newer list; it would never be sent")
 	}
-	d.markModelsReported(nil)
-	if d.pendingModels() == nil {
+	cache.markModelsReported(nil)
+	if cache.pendingModels() == nil {
 		t.Fatal("nil ack cleared the pending list")
 	}
-	d.markModelsReported(d.pendingModels())
-	if d.pendingModels() != nil {
+	cache.markModelsReported(cache.pendingModels())
+	if cache.pendingModels() != nil {
 		t.Fatal("matching ack must clear the pending list")
 	}
 	// Re-registration produces the same list again: a fresh setModels on an
-	// already-reported identical list keeps modelsSent, so the loop relies on
-	// reregister() calling notifyModelsProbe… which alone is not enough. The
-	// heartbeat path covers it instead: the gone ack never marks the list.
-	d.markModelsReported(nil)
+	// already-reported identical list keeps sent, so a re-registration must
+	// create a fresh cache and start a fresh probe loop. The heartbeat path
+	// also covers it: the gone ack never marks the list.
+	cache.markModelsReported(nil)
 }
 
 func TestGoneAckKeepsModelsPending(t *testing.T) {
 	// The tick goroutine only marks the list reported on a non-gone ack. The
 	// server returns gone before writing anything, so the same bytes must stay
 	// pending for the runtime id the re-registration hands out.
-	d := &Daemon{}
-	d.setModels([]protocol.RuntimeModel{{ID: "a", Provider: "p"}})
-	raw := d.pendingModels()
+	cache := newRuntimeModels()
+	cache.setModels([]protocol.RuntimeModel{{ID: "a", Provider: "p"}})
+	raw := cache.pendingModels()
 	// Simulates the tick: gone ack → no markModelsReported call.
-	d.markModelsReported(nil)
-	if string(d.pendingModels()) != string(raw) {
+	cache.markModelsReported(nil)
+	if string(cache.pendingModels()) != string(raw) {
 		t.Fatal("gone ack must leave the list pending")
 	}
 }
 
 func TestSetModelsSortsBeforeCompare(t *testing.T) {
-	d := &Daemon{}
-	d.setModels([]protocol.RuntimeModel{{ID: "a", Provider: "p"}, {ID: "b", Provider: "q"}})
-	d.markModelsReported(d.pendingModels())
-	if d.setModels([]protocol.RuntimeModel{{ID: "b", Provider: "q"}, {ID: "a", Provider: "p"}}) {
+	cache := newRuntimeModels()
+	cache.setModels([]protocol.RuntimeModel{{ID: "a", Provider: "p"}, {ID: "b", Provider: "q"}})
+	cache.markModelsReported(cache.pendingModels())
+	if cache.setModels([]protocol.RuntimeModel{{ID: "b", Provider: "q"}, {ID: "a", Provider: "p"}}) {
 		t.Fatal("same set in different order must compare equal")
 	}
 }
 
 func TestModelProbeLoopKeepsOldListOnFailure(t *testing.T) {
 	called := make(chan struct{}, 4)
-	d := &Daemon{
-		logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
-		models: stubModelLister(func(context.Context, string) ([]protocol.RuntimeModel, error) {
-			called <- struct{}{}
-			return nil, errors.New("pi down")
-		}),
-	}
-	d.setModels([]protocol.RuntimeModel{{ID: "old", Provider: "p"}})
-	d.markModelsReported(d.pendingModels())
+	cache := newRuntimeModels()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	lister := stubModelLister(func(context.Context, string) ([]protocol.RuntimeModel, error) {
+		called <- struct{}{}
+		return nil, errors.New("pi down")
+	})
+	cache.setModels([]protocol.RuntimeModel{{ID: "old", Provider: "p"}})
+	cache.markModelsReported(cache.pendingModels())
 
 	// One immediate probe runs before the loop blocks on the long interval;
 	// wait for it instead of sleeping so the assertion cannot pass because
 	// the probe never ran.
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	go d.modelProbeLoop(ctx)
+	go cache.probeLoop(ctx, slog.New(slog.NewTextHandler(io.Discard, nil)), lister, "fake-pi", time.Hour)
 	select {
 	case <-called:
 	case <-time.After(5 * time.Second):
@@ -284,22 +324,29 @@ func TestModelProbeLoopKeepsOldListOnFailure(t *testing.T) {
 	}
 	cancel()
 
-	pending := d.pendingModels()
+	pending := cache.pendingModels()
 	if pending != nil {
 		t.Fatalf("failed probe must keep the reported list (pending %s)", pending)
 	}
-	if got := string(d.modelsJSON); !strings.Contains(got, `"old"`) {
-		t.Fatalf("modelsJSON = %s, want old list kept", got)
+	if available, probed := cache.hasModel("p/old", protocol.ProviderPi); !available || !probed {
+		t.Fatalf("failed probe discarded the old list: available=%v probed=%v", available, probed)
 	}
 }
 
-func TestNotifyModelsProbeDoesNotBlock(t *testing.T) {
-	d := &Daemon{modelsCond: make(chan struct{}, 1)}
-	// Capacity 1: two notifications in a row must not block or panic.
-	d.notifyModelsProbe()
-	d.notifyModelsProbe()
-	if len(d.modelsCond) != 1 {
-		t.Fatalf("expected one coalesced wake, got %d", len(d.modelsCond))
+func TestReRegistrationUsesFreshCache(t *testing.T) {
+	oldCache := newRuntimeModels()
+	oldCache.setModels([]protocol.RuntimeModel{{ID: "old", Provider: "p"}})
+	oldRaw := oldCache.pendingModels()
+	if len(oldRaw) == 0 {
+		t.Fatal("old cache has no pending list")
+	}
+
+	fresh := newRuntimeModels()
+	if fresh.pendingModels() != nil {
+		t.Fatal("a new runtime cache must start empty")
+	}
+	if available, probed := fresh.hasModel("p/old", protocol.ProviderPi); available || probed {
+		t.Fatalf("fresh cache leaked the old probe: available=%v probed=%v", available, probed)
 	}
 }
 

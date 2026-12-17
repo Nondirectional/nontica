@@ -9,9 +9,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
-	"nontica/internal/service"
 	db "nontica/pkg/db/generated"
 )
 
@@ -205,29 +202,6 @@ func validateBusyInterval(b BusyInterval) error {
 // agent fallback chain) is inherited like a human-issued run. It writes no
 // HTTP response; the caller (startAutoRunScheduler) logs failures per issue.
 func (h *Handler) EnqueueAutoRun(ctx context.Context, ws db.Workspace, issue db.Issue) (db.Task, error) {
-	first, err := h.DB.GetFirstMemberComment(ctx, issue.ID)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return db.Task{}, fmt.Errorf("issue first comment: %w", err)
-	}
-	prompt := strings.TrimSpace(first.Body)
-	if err != nil || prompt == "" {
-		// Pre-12-03 issues have a description but no first comment; create
-		// one on the fly so the timeline starts where the run starts.
-		prompt = issue.Title
-		if desc := strings.TrimSpace(issue.Description); desc != "" {
-			prompt += "\n\n" + desc
-		}
-		first, err = h.DB.InsertIssueComment(ctx, db.InsertIssueCommentParams{
-			IssueID:    issue.ID,
-			AuthorType: service.CommentAuthorMember,
-			Type:       service.CommentTypeComment,
-			Body:       prompt,
-			Dispatch:   service.CommentDispatchNone,
-		})
-		if err != nil {
-			return db.Task{}, fmt.Errorf("issue first comment insert: %w", err)
-		}
-	}
 	// The issue's default agent stays the authority (a dangling id fails the
 	// tick for this issue instead of silently falling back to the project's
 	// agent — the 12-02 contract, pinned by TestAutoRunSchedulerRobustness).
@@ -237,12 +211,10 @@ func (h *Handler) EnqueueAutoRun(ctx context.Context, ws db.Workspace, issue db.
 		return db.Task{}, fmt.Errorf("issue context files: %w", err)
 	}
 	return h.enqueueIssueRun(ctx, ws, issue, issueRunParams{
-		AgentRawID:       uuidString(issue.DefaultAgentID),
-		Source:           taskSourceAuto,
-		Prompt:           prompt,
-		ContextFiles:     normalised,
-		TriggerCommentID: first.ID,
-		AdvanceIssue:     true,
+		AgentRawID:   uuidString(issue.DefaultAgentID),
+		Source:       taskSourceAuto,
+		ContextFiles: normalised,
+		AdvanceIssue: true,
 	})
 }
 
@@ -277,7 +249,15 @@ func (h *Handler) AutoRunTick(ctx context.Context, ws db.Workspace, now time.Tim
 		if slots <= 0 {
 			break
 		}
-		if _, err := h.EnqueueAutoRun(ctx, ws, issue); err != nil {
+		_, err := h.EnqueueAutoRun(ctx, ws, issue)
+		if err != nil {
+			// A Codex issue leaves no comment, task or issue change and must
+			// not spend any of this tick's budget.
+			if errors.Is(err, errAutoRunCodexDisabled) {
+				slog.Debug("auto-run skipped: Codex unattended runs are closed",
+					"workspace_id", uuidString(ws.ID), "issue_id", uuidString(issue.ID))
+				continue
+			}
 			// One broken issue must not starve the others (AC10).
 			slog.Error("auto-run enqueue", "error", err,
 				"workspace_id", uuidString(ws.ID), "issue_id", uuidString(issue.ID))
