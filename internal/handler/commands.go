@@ -366,13 +366,7 @@ func (h *Handler) RefreshCommands(w http.ResponseWriter, r *http.Request) {
 		AgentID:   uuidString(agent.ID),
 		ProjectID: uuidString(projectID),
 		Cwd:       cwd,
-		Agent: protocol.CommandAgentSnapshot{
-			Skills:              decodeAgentSkills(agent.Skills),
-			ExtensionsInheritPi: agent.ExtensionsInheritPi,
-			MCPEnabled:          agent.McpEnabled,
-			MCPServers:          decodeAgentMCP(agent.Mcp),
-			MCPInheritPi:        agent.McpInheritPi,
-		},
+		Agent:     agentMCPSnapshot(agent.Skills),
 	})
 
 	// 202: the probe is asynchronous and its result arrives as ui:commands.

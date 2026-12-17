@@ -35,15 +35,10 @@ import {
   toModelValue,
 } from './model-options'
 import {
-  MCPServersEditor,
-  MCPSwitch,
-  MCPInheritSwitch,
-  ExtensionsInheritSwitch,
   FollowupSuggestionsSwitch,
   SkillsField,
   firstSkillError,
   parseSkills,
-  toMCPServers,
 } from './AgentCapabilities'
 import {
   AGENT_THINKING_LEVELS,
@@ -98,7 +93,6 @@ export function AgentForm({ mode, agent, runtimes, onSaved, onCancel, onDelete }
 
   const maxConcurrent = parseMaxConcurrent(form.maxConcurrent)
   const skillError = firstSkillError(parseSkills(form.skills))
-  const { servers: mcpServers, error: mcpError } = toMCPServers(form.mcpDrafts)
   // Create 恒有「更改」（全新对象）；edit 只有 diff 非空才可提交——空的
   // PATCH 是 no-op 请求，宁可禁用按钮。
   const patch = creating ? null : diffAgentForm(initial, form)
@@ -107,7 +101,6 @@ export function AgentForm({ mode, agent, runtimes, onSaved, onCancel, onDelete }
     form.name.trim() !== '' &&
     maxConcurrent !== null &&
     skillError === null &&
-    mcpError === null &&
     !submitting &&
     dirty
 
@@ -153,10 +146,6 @@ export function AgentForm({ mode, agent, runtimes, onSaved, onCancel, onDelete }
           runtime_id: form.runtimeId,
           max_concurrent_tasks: maxConcurrent,
           skills: parseSkills(form.skills),
-          mcp: mcpServers,
-          mcp_enabled: form.mcpEnabled,
-          mcp_inherit_pi: form.mcpInheritPi,
-          extensions_inherit_pi: form.extensionsInheritPi,
           followup_suggestions: form.followupSuggestions,
           project_id: form.projectId,
         } satisfies CreateAgentInput)
@@ -360,13 +349,6 @@ export function AgentForm({ mode, agent, runtimes, onSaved, onCancel, onDelete }
 
           <SkillsField value={form.skills} onChange={(text) => set('skills', text)} error={skillError} />
 
-          <MCPServersEditor drafts={form.mcpDrafts} onChange={(drafts) => set('mcpDrafts', drafts)} error={mcpError} />
-          <MCPSwitch checked={form.mcpEnabled} onChange={(checked) => set('mcpEnabled', checked)} />
-          <MCPInheritSwitch checked={form.mcpInheritPi} onChange={(checked) => set('mcpInheritPi', checked)} />
-          <ExtensionsInheritSwitch
-            checked={form.extensionsInheritPi}
-            onChange={(checked) => set('extensionsInheritPi', checked)}
-          />
           <FollowupSuggestionsSwitch
             checked={form.followupSuggestions}
             onChange={(checked) => set('followupSuggestions', checked)}

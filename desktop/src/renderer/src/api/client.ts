@@ -15,7 +15,6 @@ import type {
   Issue,
   IssueDetail,
   IssueStatus,
-  MCPServerConfig,
   Project,
   RefreshCommandsResponse,
   Task,
@@ -124,16 +123,12 @@ export interface CreateAgentInput {
   max_concurrent_tasks?: number
   instruction?: string
   skills?: string[]
-  mcp?: MCPServerConfig[]
-  mcp_enabled?: boolean
-  mcp_inherit_pi?: boolean
-  extensions_inherit_pi?: boolean
   followup_suggestions?: boolean
 }
 
 /** All optional: PATCH sends only what changed. Empty string clears a text
  * field or unbinds the runtime; omit the key to leave it unchanged. `skills`
- * and `mcp` replace the whole list when present; `[]` clears them.
+ * replaces the whole list when present; `[]` clears it.
  * `project_id: ''` unbinds the agent from its project (same pointer
  * semantics); a non-empty value rebinds it. */
 export interface UpdateAgentInput {
@@ -146,10 +141,6 @@ export interface UpdateAgentInput {
   max_concurrent_tasks?: number
   instruction?: string
   skills?: string[]
-  mcp?: MCPServerConfig[]
-  mcp_enabled?: boolean
-  mcp_inherit_pi?: boolean
-  extensions_inherit_pi?: boolean
   followup_suggestions?: boolean
 }
 

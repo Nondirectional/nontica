@@ -3,13 +3,7 @@
 // Derived from Multica (https://github.com/multica-ai/multica), pkg/protocol.
 package protocol
 
-import (
-	"encoding/json"
-	"errors"
-	"fmt"
-	"regexp"
-	"strings"
-)
+import "encoding/json"
 
 // Message is the WebSocket envelope: {"type": "...", "payload": {...}}.
 type Message struct {
@@ -278,10 +272,8 @@ type TaskContextFile struct {
 	Kind string `json:"kind,omitempty"`
 }
 
-// MCPServerConfig is one entry of an agent's MCP server list. The wire and
-// storage shape is the same as a Claude-compatible mcpServers entry, so the
-// daemon can write it into a task-local mcp.json with only the name as the
-// key. Exactly one of Command (stdio) or URL (streamable HTTP) must be set.
+// MCPServerConfig decodes legacy server payloads. Current servers leave
+// these lists empty and let Pi load its own user and project configuration.
 type MCPServerConfig struct {
 	Name string `json:"name"`
 	// Transport is "stdio" or "http"; empty means infer from Command / URL.
@@ -300,42 +292,6 @@ type MCPServerConfig struct {
 	// default (60).
 	Timeout int `json:"timeout,omitempty"`
 }
-
-// Validate checks the structural rules the daemon relies on when it renders
-// the entry into mcp.json.
-func (c MCPServerConfig) Validate() error {
-	if !mcpNameRe.MatchString(c.Name) {
-		return errors.New("name must match [A-Za-z0-9_-]+")
-	}
-	hasCommand := strings.TrimSpace(c.Command) != ""
-	hasURL := strings.TrimSpace(c.URL) != ""
-	switch {
-	case hasCommand && hasURL:
-		return errors.New("set either command (stdio) or url (http), not both")
-	case !hasCommand && !hasURL:
-		return errors.New("needs either command (stdio) or url (http)")
-	}
-	switch c.Transport {
-	case "", "stdio", "http", "streamable-http":
-	default:
-		return fmt.Errorf("unsupported transport %q", c.Transport)
-	}
-	if hasURL && (c.Transport == "stdio") {
-		return errors.New("transport stdio requires command, not url")
-	}
-	if hasCommand && (c.Transport == "http" || c.Transport == "streamable-http") {
-		return errors.New("transport http requires url, not command")
-	}
-	for k, v := range c.Env {
-		if strings.TrimSpace(k) == "" {
-			return errors.New("env keys must not be empty")
-		}
-		_ = v
-	}
-	return nil
-}
-
-var mcpNameRe = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 
 // ClaimedTask is one task handed to a daemon. DispatchedAt is the claim
 // generation and must be echoed back on start.
@@ -368,20 +324,18 @@ type ClaimedTask struct {
 	// add to the auto-discovered user and repo skills; empty when the agent
 	// has none.
 	AgentSkills []string `json:"agent_skills,omitempty"`
-	// AgentMCPServers are serialized into the NONTICA_MCP_SERVERS env var of
-	// the static pi extension and connected only when AgentMCPEnabled is true.
+	// Only legacy servers send a custom list. Current servers enable MCP
+	// and both Pi inheritance flags for every agent.
 	AgentMCPServers []MCPServerConfig `json:"agent_mcp_servers,omitempty"`
 	AgentMCPEnabled bool              `json:"agent_mcp_enabled,omitempty"`
 	// AgentMCPInheritPi drops --no-mcp from the pi argv so pi loads the runtime
 	// user's ~/.pi/agent/mcp.json and the trusted task directory's .pi/mcp.json
-	// itself. Independent of AgentMCPEnabled / AgentMCPServers, which still go
-	// through the extension's NONTICA_MCP_SERVERS.
+	// itself.
 	AgentMCPInheritPi bool `json:"agent_mcp_inherit_pi,omitempty"`
 	// AgentExtensionsInheritPi drops --no-extensions from the pi argv so pi
 	// loads the runtime user's and the trusted task directory's extensions
 	// (hooks included — they are extension callbacks), settings packages, and
-	// its builtin extensions. Explicit per-agent operator decision: extension
-	// code runs JS inside the pi process.
+	// its builtin extensions. Extension code runs JS inside the pi process.
 	AgentExtensionsInheritPi bool `json:"agent_extensions_inherit_pi,omitempty"`
 	// ConversationID is set for a chat turn (11-29-agent-chat): the daemon
 	// derives the pi session file from it so every turn of the conversation
@@ -674,7 +628,7 @@ type CommandInfo struct {
 // CommandAgentSnapshot is the agent configuration the server hands the daemon
 // with a command request. It travels in the frame instead of being re-read by
 // the daemon (the probe must not depend on a second read endpoint), the same
-// way ClaimedTask carries the agent's skills / MCP switches.
+// way ClaimedTask carries skills and the fixed Pi inheritance settings.
 type CommandAgentSnapshot struct {
 	Skills              []string          `json:"skills"`
 	ExtensionsInheritPi bool              `json:"extensions_inherit_pi"`

@@ -197,15 +197,20 @@ func TestHandleTaskExtensionEnv(t *testing.T) {
 		mustEnv(t, opts.Env, "NONTICA_ISSUE_ID", "is-1")
 	})
 
-	t.Run("mcp enabled without servers is a no-op", func(t *testing.T) {
+	t.Run("inherit Pi MCP and extensions without injecting custom servers", func(t *testing.T) {
 		backend := &execOptsRecorder{}
 		d := newExtensionEnvTestDaemon(t, backend, "human-tok")
 		d.handleTask(context.Background(), protocol.ClaimedTask{
 			ID: "task-3", Cwd: t.TempDir(), Prompt: "x",
-			AgentMCPEnabled: true,
+			AgentMCPEnabled:          true,
+			AgentMCPInheritPi:        true,
+			AgentExtensionsInheritPi: true,
 		})
 
 		opts := backend.first(t)
+		if !opts.InheritPiMCP || !opts.InheritPiExtensions {
+			t.Fatal("task must inherit both Pi MCP and extensions")
+		}
 		forbidEnv(t, opts.Env, "NONTICA_MCP_SERVERS")
 		if opts.MCPExtensionPath != "" {
 			t.Fatalf("MCPExtensionPath = %q, want no extension for an empty server list", opts.MCPExtensionPath)

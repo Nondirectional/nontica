@@ -498,19 +498,15 @@ type agentView struct {
 	Name string `json:"name"`
 	// SystemKey is set only for server-owned agents (the workspace agent is
 	// "nino"); empty for user agents.
-	SystemKey           string           `json:"system_key"`
-	Provider            string           `json:"provider"`
-	Model               *string          `json:"model"`
-	ThinkingLevel       *string          `json:"thinking_level"`
-	RuntimeID           *string          `json:"runtime_id"`
-	MaxConcurrentTasks  int32            `json:"max_concurrent_tasks"`
-	Instruction         *string          `json:"instruction"`
-	Skills              []string         `json:"skills"`
-	MCP                 []map[string]any `json:"mcp"`
-	MCPEnabled          bool             `json:"mcp_enabled"`
-	MCPInheritPi        bool             `json:"mcp_inherit_pi"`
-	ExtensionsInheritPi bool             `json:"extensions_inherit_pi"`
-	FollowupSuggestions bool             `json:"followup_suggestions"`
+	SystemKey           string   `json:"system_key"`
+	Provider            string   `json:"provider"`
+	Model               *string  `json:"model"`
+	ThinkingLevel       *string  `json:"thinking_level"`
+	RuntimeID           *string  `json:"runtime_id"`
+	MaxConcurrentTasks  int32    `json:"max_concurrent_tasks"`
+	Instruction         *string  `json:"instruction"`
+	Skills              []string `json:"skills"`
+	FollowupSuggestions bool     `json:"followup_suggestions"`
 	// ProjectID is the project the agent is bound to (12-08 agent 绑定项目)；
 	// nil = 工作区级 agent，不绑定任何项目。
 	ProjectID *string `json:"project_id"`

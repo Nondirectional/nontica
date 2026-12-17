@@ -1,0 +1,12 @@
+{
+  "name": "12-17-agent-inheritance",
+  "title": "简化 Agent 配置并默认启用 MCP 与 Pi 扩展继承",
+  "status": "in_progress",
+  "created_at": "2026-12-17",
+  "completed_at": null,
+  "branch": "main",
+  "parent": null,
+  "notes": "",
+  "tier": "large",
+  "tier_base": "large"
+}

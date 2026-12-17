@@ -121,6 +121,20 @@ func commandRequestPayload() protocol.DaemonRequestCommandsPayload {
 	}
 }
 
+func TestCommandProbeInheritsPiWithoutCustomServers(t *testing.T) {
+	d := newCommandsTestDaemon(t, "http://localhost", io.Discard)
+	req := commandRequestPayload()
+	req.Agent.MCPServers = nil
+	opts, ok := d.commandProbeOptions(req)
+	if !ok || !opts.InheritPiMCP || !opts.InheritPiExtensions {
+		t.Fatal("command probe must inherit both Pi MCP and extensions")
+	}
+	if opts.MCPExtensionPath != "" {
+		t.Fatalf("unexpected custom MCP extension %q", opts.MCPExtensionPath)
+	}
+	forbidEnv(t, opts.Env, "NONTICA_MCP_SERVERS")
+}
+
 // TestHandleCommandsRequestReportsCatalog pins the whole daemon-side path: the
 // agent snapshot becomes probe options, the catalog is reported under the
 // requested runtime with the daemon's identity and pi version.

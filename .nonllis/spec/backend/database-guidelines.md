@@ -91,7 +91,9 @@ SET name = COALESCE(sqlc.narg('name'), name),                              -- NO
 ```
 
 Handler mapping (`internal/handler/agent.go` `updateAgentParams`): request fields are **pointers**; `nil` → zero `pgtype` value (keep), `""` → raise the `Clear*` / `Unset*` bool and leave the value invalid, anything else → valid value. Use the `nullableText(s, &params.ClearX)` helper rather than hand-writing the three branches. The runtime existence check runs only when `params.RuntimeID.Valid && !params.UnsetRuntime`.
-The JSONB columns follow the same pointer rule with explicit `Set*` bools: `UpdateAgent` does `skills = CASE WHEN sqlc.arg('set_skills')::boolean THEN sqlc.narg('skills')::jsonb ELSE skills END` (same for `mcp`), so `skills: []` stores `[]` (clear) and an omitted key leaves the column alone; `mcp_enabled = COALESCE(sqlc.narg('mcp_enabled'), mcp_enabled)`. Always store `[]`, never SQL NULL, for the two arrays — `decodeAgentSkills` / `decodeAgentMCP` unmarshal into empty slices and the desktop type declares them as required arrays.
+For `skills`, `UpdateAgent` uses `CASE WHEN sqlc.arg('set_skills')::boolean THEN sqlc.narg('skills')::jsonb ELSE skills END`. An empty array clears the list. Omitting the field preserves it. Store `[]` for an empty list so the desktop always receives an array.
+
+Since 12-17-agent-inheritance the MCP columns remain for compatibility. New Agents (including Nino) store `mcp=[]` and three true flags. Never set `SetMcp` on PATCH, even when an old client supplies `mcp: []`. Historical data stays in the database. Project the fixed [Pi inheritance policy](quality-guidelines.md#agent-skills-and-pi-inheritance-12-17-agent-inheritance) on every read and dispatch.
 
 The regression this prevents was real: the first cut mapped `runtime_id: ""` to a NULL `pgtype.UUID`, the COALESCE swallowed it, and the API silently ignored the unbind. `TestUpdateAgentNotifiesAgentUpserted` step 4 asserts the **column** (`row.RuntimeID.Valid == false`), not just the 200 — a status-only test would have passed the bug.
 

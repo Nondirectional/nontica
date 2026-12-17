@@ -11,8 +11,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
-	"nontica/internal/protocol"
-
 	db "nontica/pkg/db/generated"
 )
 
@@ -27,22 +25,6 @@ type createAgentRequest struct {
 	// runtime). Empty means none; the agent still gets pi's auto-discovered
 	// user and repo skills.
 	Skills []string `json:"skills"`
-	// MCPServers are validated and stored as the mcp JSONB column.
-	MCPServers []protocol.MCPServerConfig `json:"mcp"`
-	// MCPEnabled gates whether the daemon hands the servers to pi. Off by
-	// default: MCP servers run arbitrary commands on the runtime, so enabling
-	// is an explicit operator decision per agent.
-	MCPEnabled bool `json:"mcp_enabled"`
-	// MCPInheritPi drops --no-mcp so pi loads the daemon user's own
-	// ~/.pi/agent/mcp.json. Off by default for the same reason: every server in
-	// that file becomes reachable from the agent.
-	MCPInheritPi bool `json:"mcp_inherit_pi"`
-	// ExtensionsInheritPi drops --no-extensions so pi loads the runtime user's
-	// and the task directory's extensions (hooks included), settings packages,
-	// and its builtin extensions. Off by default: extension code runs JS
-	// inside the pi process under the runtime user's identity, so inheriting
-	// it is an explicit operator decision per agent.
-	ExtensionsInheritPi bool `json:"extensions_inherit_pi"`
 	// FollowupSuggestions is the per-agent opt-in switch for follow-up question
 	// suggestions after each completed chat turn. Off by default: every
 	// completed conversation turn then costs one extra model call.
@@ -74,11 +56,6 @@ func (h *Handler) CreateAgent(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "max_concurrent_tasks must not be negative")
 		return
 	}
-	mcpJSON, err := validateAgentMCPServers(req.MCPServers)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
 	if skillsErr := validateAgentSkills(req.Skills); skillsErr != nil {
 		writeError(w, http.StatusBadRequest, skillsErr.Error())
 		return
@@ -90,8 +67,6 @@ func (h *Handler) CreateAgent(w http.ResponseWriter, r *http.Request) {
 
 	params := db.CreateAgentParams{
 		WorkspaceID:         ws.ID,
-		McpInheritPi:        req.MCPInheritPi,
-		ExtensionsInheritPi: req.ExtensionsInheritPi,
 		FollowupSuggestions: req.FollowupSuggestions,
 		Name:                name,
 		Provider:            "pi",
@@ -100,9 +75,8 @@ func (h *Handler) CreateAgent(w http.ResponseWriter, r *http.Request) {
 		MaxConcurrentTasks:  maxConcurrent,
 		Instruction:         pgtype.Text{String: req.Instruction, Valid: req.Instruction != ""},
 		Skills:              encodeAgentSkills(req.Skills),
-		Mcp:                 mcpJSON,
-		McpEnabled:          req.MCPEnabled,
 	}
+	setFixedAgentMCP(&params)
 	if req.RuntimeID != "" {
 		runtimeID, uuidErr := parseUUID(req.RuntimeID)
 		if uuidErr != nil {
@@ -151,16 +125,6 @@ type updateAgentRequest struct {
 	Instruction        *string `json:"instruction"`
 	// Skills replaces the whole list when present. nil = unchanged.
 	Skills *[]string `json:"skills"`
-	// MCPServers replaces the whole list when present; [] clears it. The
-	// pointer is non-nil for an empty array, which is how "remove all
-	// servers" differs from "leave unchanged".
-	MCPServers *[]protocol.MCPServerConfig `json:"mcp"`
-	// MCPEnabled flips the gate when present.
-	MCPEnabled *bool `json:"mcp_enabled"`
-	// MCPInheritPi flips the inherit gate when present.
-	MCPInheritPi *bool `json:"mcp_inherit_pi"`
-	// ExtensionsInheritPi flips the extension-inherit gate when present.
-	ExtensionsInheritPi *bool `json:"extensions_inherit_pi"`
 	// FollowupSuggestions flips the switch when present.
 	FollowupSuggestions *bool `json:"followup_suggestions"`
 	// ProjectID follows the three-state rule: nil (key absent) leaves the
@@ -199,32 +163,14 @@ func updateAgentParams(req updateAgentRequest) (db.UpdateAgentParams, error) {
 		}
 		params.MaxConcurrentTasks = pgtype.Int4{Int32: *req.MaxConcurrentTasks, Valid: true}
 	}
-	// JSONB columns: presence of the key replaces the whole value, so the
-	// update query can set the column directly (no clear_* flag needed: an
-	// empty array IS the cleared state).
+	// Skills is a JSONB column: presence of the key replaces the whole value,
+	// so the update query can set it directly (no clear flag needed).
 	if req.Skills != nil {
 		if err := validateAgentSkills(*req.Skills); err != nil {
 			return db.UpdateAgentParams{}, err
 		}
 		params.Skills = encodeAgentSkills(*req.Skills)
 		params.SetSkills = true
-	}
-	if req.MCPServers != nil {
-		mcpJSON, err := validateAgentMCPServers(*req.MCPServers)
-		if err != nil {
-			return db.UpdateAgentParams{}, err
-		}
-		params.Mcp = mcpJSON
-		params.SetMcp = true
-	}
-	if req.MCPEnabled != nil {
-		params.McpEnabled = pgtype.Bool{Bool: *req.MCPEnabled, Valid: true}
-	}
-	if req.MCPInheritPi != nil {
-		params.McpInheritPi = pgtype.Bool{Bool: *req.MCPInheritPi, Valid: true}
-	}
-	if req.ExtensionsInheritPi != nil {
-		params.ExtensionsInheritPi = pgtype.Bool{Bool: *req.ExtensionsInheritPi, Valid: true}
 	}
 	if req.FollowupSuggestions != nil {
 		params.FollowupSuggestions = pgtype.Bool{Bool: *req.FollowupSuggestions, Valid: true}
@@ -510,30 +456,6 @@ func normalizeAgentSkills(skills []string) []string {
 	}
 	return out
 }
-
-// validateAgentMCPServers turns the request list into the JSONB document
-// stored in agent.mcp. Empty is stored as [] (not NULL) for the same reason
-// as skills. Entries are validated structurally; whether a command exists is
-// the runtime's problem.
-func validateAgentMCPServers(servers []protocol.MCPServerConfig) ([]byte, error) {
-	if len(servers) > maxAgentMCPServers {
-		return nil, fmt.Errorf("mcp must not exceed %d entries", maxAgentMCPServers)
-	}
-	seen := map[string]bool{}
-	for i, s := range servers {
-		if err := s.Validate(); err != nil {
-			return nil, fmt.Errorf("mcp[%d]: %w", i, err)
-		}
-		if seen[s.Name] {
-			return nil, fmt.Errorf("mcp: duplicate server name %q", s.Name)
-		}
-		seen[s.Name] = true
-	}
-	return json.Marshal(servers)
-}
-
-// maxAgentMCPServers caps the servers written into a task's mcp.json.
-const maxAgentMCPServers = 20
 
 // ListRuntimes lists registered daemon runtimes.
 func (h *Handler) ListRuntimes(w http.ResponseWriter, r *http.Request) {

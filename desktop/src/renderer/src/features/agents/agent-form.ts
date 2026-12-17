@@ -3,12 +3,12 @@
 // 计算、并发数解析。无 JSX，可脱离渲染单测。
 //
 // diff 的核心语义来自服务端 PATCH 的指针语义：缺键 = 不改，'' = 清除 /
-// 解绑。所以「未改动的空字段」绝不能进 patch（会被误解为清空），列表字段
-// 按**解析后的 wire 形状**比较（末尾空行、半填写的空行不算改动）。
+// 解绑。所以「未改动的空字段」绝不能进 patch（会被误解为清空），Skills
+// 按**解析后的 wire 形状**比较（末尾空行不算改动）。
 
-import type { Agent, MCPServerConfig } from '../../../../shared/protocol'
+import type { Agent } from '../../../../shared/protocol'
 import type { UpdateAgentInput } from '../../api/client'
-import { draftFromServer, parseSkills, skillsText, toMCPServers, type MCPServerDraft } from './AgentCapabilities'
+import { parseSkills, skillsText } from './AgentCapabilities'
 
 /** Matches pi --thinking levels; '' means "inherit the runtime default". */
 export const AGENT_THINKING_LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh'] as const
@@ -31,10 +31,6 @@ export interface FormState {
   maxConcurrent: string
   /** Textarea text for skills; the wire list is parseSkills(skills). */
   skills: string
-  mcpDrafts: MCPServerDraft[]
-  mcpEnabled: boolean
-  mcpInheritPi: boolean
-  extensionsInheritPi: boolean
   followupSuggestions: boolean
 }
 
@@ -48,10 +44,6 @@ export function emptyForm(): FormState {
     runtimeId: '',
     maxConcurrent: '1',
     skills: '',
-    mcpDrafts: [],
-    mcpEnabled: false,
-    mcpInheritPi: false,
-    extensionsInheritPi: false,
     followupSuggestions: false,
   }
 }
@@ -67,10 +59,6 @@ export function formFromAgent(agent: Agent | null): FormState {
     runtimeId: agent.runtime_id ?? '',
     maxConcurrent: String(agent.max_concurrent_tasks),
     skills: skillsText(agent.skills ?? []),
-    mcpDrafts: (agent.mcp ?? []).map(draftFromServer),
-    mcpEnabled: agent.mcp_enabled ?? false,
-    mcpInheritPi: agent.mcp_inherit_pi ?? false,
-    extensionsInheritPi: agent.extensions_inherit_pi ?? false,
     followupSuggestions: agent.followup_suggestions ?? false,
   }
 }
@@ -90,21 +78,10 @@ export function diffAgentForm(initial: FormState, current: FormState): UpdateAge
   if (current.maxConcurrent !== initial.maxConcurrent) {
     patch.max_concurrent_tasks = Number.parseInt(current.maxConcurrent, 10)
   }
-  // Lists are compared in their wire shape: a trailing blank line in the
-  // skills textarea or a half-typed server that is still blank is not a
-  // change the server needs to see.
+  // Skills are compared in their wire shape: a trailing blank line in the
+  // textarea is not a change the server needs to see.
   if (!sameList(parseSkills(current.skills), parseSkills(initial.skills))) {
     patch.skills = parseSkills(current.skills)
-  }
-  const currentMCP = toMCPServers(current.mcpDrafts).servers
-  const initialMCP = toMCPServers(initial.mcpDrafts).servers
-  if (!sameList(currentMCP, initialMCP, mcpKey)) {
-    patch.mcp = currentMCP
-  }
-  if (current.mcpEnabled !== initial.mcpEnabled) patch.mcp_enabled = current.mcpEnabled
-  if (current.mcpInheritPi !== initial.mcpInheritPi) patch.mcp_inherit_pi = current.mcpInheritPi
-  if (current.extensionsInheritPi !== initial.extensionsInheritPi) {
-    patch.extensions_inherit_pi = current.extensionsInheritPi
   }
   if (current.followupSuggestions !== initial.followupSuggestions) {
     patch.followup_suggestions = current.followupSuggestions
@@ -115,12 +92,6 @@ export function diffAgentForm(initial: FormState, current: FormState): UpdateAge
 export function sameList<T>(a: T[], b: T[], key: (item: T) => string = (item) => String(item)): boolean {
   if (a.length !== b.length) return false
   return a.every((item, i) => key(item) === key(b[i]))
-}
-
-/** Stable identity for an MCP server config: field order is the wire order
- * from toMCPServer, so JSON.stringify is deterministic for equal configs. */
-export function mcpKey(s: MCPServerConfig): string {
-  return JSON.stringify(s)
 }
 
 export function parseMaxConcurrent(raw: string): number | null {

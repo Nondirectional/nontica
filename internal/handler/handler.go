@@ -277,7 +277,8 @@ type agentResponse struct {
 	Instruction        *string `json:"instruction,omitempty"`
 	// Skills are extra --skill paths for pi; [] when the agent has none.
 	Skills []string `json:"skills"`
-	// MCPServers is the agent's MCP server list; [] when it has none.
+	// The MCP fields keep their wire names for old clients, but carry the
+	// fixed effective values: no custom servers, all inheritance enabled.
 	MCPServers []protocol.MCPServerConfig `json:"mcp"`
 	// MCPEnabled gates whether the daemon connects MCPServers at all.
 	MCPEnabled bool `json:"mcp_enabled"`
@@ -319,16 +320,31 @@ func decodeRuntimeModels(raw []byte) []protocol.RuntimeModel {
 	return models
 }
 
-// decodeAgentMCP reads the mcp JSONB column ([] when NULL).
-func decodeAgentMCP(raw []byte) []protocol.MCPServerConfig {
-	servers := []protocol.MCPServerConfig{}
-	if len(raw) > 0 {
-		_ = json.Unmarshal(raw, &servers)
+// agentMCPSnapshot is the single effective MCP view of an agent. Skills are
+// read per agent; the other fields are fixed for every agent. Historical mcp
+// JSONB is left untouched and is never decoded into a response or daemon
+// payload again.
+func agentMCPSnapshot(skills []byte) protocol.CommandAgentSnapshot {
+	return protocol.CommandAgentSnapshot{
+		Skills:              decodeAgentSkills(skills),
+		MCPServers:          []protocol.MCPServerConfig{},
+		MCPEnabled:          true,
+		MCPInheritPi:        true,
+		ExtensionsInheritPi: true,
 	}
-	return servers
+}
+
+// setFixedAgentMCP writes the fixed values for newly created agents. The
+// returned slice is fresh so callers cannot mutate a shared default.
+func setFixedAgentMCP(params *db.CreateAgentParams) {
+	params.Mcp = []byte("[]")
+	params.McpEnabled = true
+	params.McpInheritPi = true
+	params.ExtensionsInheritPi = true
 }
 
 func newAgentResponse(a db.Agent) agentResponse {
+	snapshot := agentMCPSnapshot(a.Skills)
 	return agentResponse{
 		ID:                  uuidString(a.ID),
 		WorkspaceID:         uuidString(a.WorkspaceID),
@@ -341,11 +357,11 @@ func newAgentResponse(a db.Agent) agentResponse {
 		ProjectID:           uuidPtr(a.ProjectID),
 		MaxConcurrentTasks:  a.MaxConcurrentTasks,
 		Instruction:         instructionPtr(a.Instruction),
-		Skills:              decodeAgentSkills(a.Skills),
-		MCPServers:          decodeAgentMCP(a.Mcp),
-		MCPEnabled:          a.McpEnabled,
-		MCPInheritPi:        a.McpInheritPi,
-		ExtensionsInheritPi: a.ExtensionsInheritPi,
+		Skills:              snapshot.Skills,
+		MCPServers:          snapshot.MCPServers,
+		MCPEnabled:          snapshot.MCPEnabled,
+		MCPInheritPi:        snapshot.MCPInheritPi,
+		ExtensionsInheritPi: snapshot.ExtensionsInheritPi,
 		FollowupSuggestions: a.FollowupSuggestions,
 		CreatedAt:           timestamp(a.CreatedAt),
 		UpdatedAt:           timestamp(a.UpdatedAt),

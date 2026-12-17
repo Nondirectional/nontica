@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -50,46 +49,6 @@ func resolveAgentSkills(skills []string) []string {
 	return out
 }
 
-// parseMCPSpec turns one --mcp value into server entries. The value is
-// either a JSON object / array, or a path to a file holding one. Repeated
-// flags concatenate. Nothing is validated beyond "is JSON": the server owns
-// the schema and returns field-level errors the user should see verbatim.
-func parseMCPSpec(spec string) ([]map[string]any, error) {
-	raw := strings.TrimSpace(spec)
-	if raw == "" {
-		return nil, errors.New("--mcp 不能为空")
-	}
-	if !strings.HasPrefix(raw, "{") && !strings.HasPrefix(raw, "[") {
-		data, err := os.ReadFile(raw)
-		if err != nil {
-			return nil, fmt.Errorf("read --mcp file: %w", err)
-		}
-		raw = strings.TrimSpace(string(data))
-	}
-	var one map[string]any
-	var many []map[string]any
-	if err := json.Unmarshal([]byte(raw), &one); err == nil {
-		return []map[string]any{one}, nil
-	}
-	if err := json.Unmarshal([]byte(raw), &many); err != nil {
-		return nil, fmt.Errorf("--mcp 必须是 JSON 对象或对象数组: %w", err)
-	}
-	return many, nil
-}
-
-// parseMCPSpecs concatenates every --mcp value into one server list.
-func parseMCPSpecs(specs []string) ([]map[string]any, error) {
-	var out []map[string]any
-	for _, spec := range specs {
-		servers, err := parseMCPSpec(spec)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, servers...)
-	}
-	return out, nil
-}
-
 // agentUpdateFlags carries the raw values of the update flags; which of them
 // land in the request body is decided by buildAgentUpdateBody via
 // flags.Changed (an unset flag leaves the stored value untouched).
@@ -102,13 +61,6 @@ type agentUpdateFlags struct {
 	instruction                 string
 	instructionFile             string
 	skills                      []string
-	mcp                         []string
-	mcpEnabled                  bool
-	mcpDisabled                 bool
-	mcpInheritPi                bool
-	mcpInheritPiDisabled        bool
-	extensionsInheritPi         bool
-	extensionsInheritPiDisabled bool
 	followupSuggestions         bool
 	followupSuggestionsDisabled bool
 	// project 按原样保存在 body 里：--project "" 是真实的解绑值，非空值
@@ -155,44 +107,13 @@ func buildAgentUpdateBody(flags *pflag.FlagSet, f agentUpdateFlags) (map[string]
 	if flags.Changed("skill") {
 		body["skills"] = resolveAgentSkills(f.skills)
 	}
-	if flags.Changed("mcp") {
-		servers, err := parseMCPSpecs(f.mcp)
-		if err != nil {
-			return nil, err
-		}
-		body["mcp"] = servers
-	}
-	if f.mcpEnabled && f.mcpDisabled {
-		return nil, errors.New("--mcp-enabled 与 --mcp-disabled 不能同时使用")
-	}
-	if f.mcpInheritPi && f.mcpInheritPiDisabled {
-		return nil, errors.New("--mcp-inherit-pi 与 --mcp-inherit-pi-disabled 不能同时使用")
-	}
-	if f.extensionsInheritPi && f.extensionsInheritPiDisabled {
-		return nil, errors.New("--extensions-inherit-pi 与 --extensions-inherit-pi-disabled 不能同时使用")
-	}
 	if f.followupSuggestions && f.followupSuggestionsDisabled {
 		return nil, errors.New("--followup-suggestions 与 --followup-suggestions-disabled 不能同时使用")
-	}
-	if flags.Changed("mcp-inherit-pi") {
-		body["mcp_inherit_pi"] = true
-	} else if flags.Changed("mcp-inherit-pi-disabled") {
-		body["mcp_inherit_pi"] = false
-	}
-	if flags.Changed("extensions-inherit-pi") {
-		body["extensions_inherit_pi"] = true
-	} else if flags.Changed("extensions-inherit-pi-disabled") {
-		body["extensions_inherit_pi"] = false
 	}
 	if flags.Changed("followup-suggestions") {
 		body["followup_suggestions"] = true
 	} else if flags.Changed("followup-suggestions-disabled") {
 		body["followup_suggestions"] = false
-	}
-	if flags.Changed("mcp-enabled") {
-		body["mcp_enabled"] = true
-	} else if flags.Changed("mcp-disabled") {
-		body["mcp_enabled"] = false
 	}
 	if len(body) == 0 {
 		return nil, errNoAgentUpdateFields
@@ -246,13 +167,6 @@ func newAgentUpdateCmd() *cobra.Command {
 	cmd.Flags().StringVar(&flags.instruction, "instruction", "", "agent instruction (\"\" clears it)")
 	cmd.Flags().StringVar(&flags.instructionFile, "instruction-file", "", "read the instruction from a file")
 	cmd.Flags().StringArrayVar(&flags.skills, "skill", nil, "extra pi skill path on the runtime (repeatable; replaces the list, absolute paths only)")
-	cmd.Flags().StringArrayVar(&flags.mcp, "mcp", nil, "MCP server as JSON or a path to a JSON file (repeatable; replaces the list)")
-	cmd.Flags().BoolVar(&flags.mcpEnabled, "mcp-enabled", false, "connect the agent's MCP servers at task start")
-	cmd.Flags().BoolVar(&flags.mcpDisabled, "mcp-disabled", false, "do not connect the agent's MCP servers")
-	cmd.Flags().BoolVar(&flags.mcpInheritPi, "mcp-inherit-pi", false, "let pi load the runtime user's ~/.pi/agent/mcp.json (drops --no-mcp)")
-	cmd.Flags().BoolVar(&flags.mcpInheritPiDisabled, "mcp-inherit-pi-disabled", false, "do not inherit the runtime user's Pi MCP config")
-	cmd.Flags().BoolVar(&flags.extensionsInheritPi, "extensions-inherit-pi", false, "let pi load the runtime user's extensions/hooks (drops --no-extensions)")
-	cmd.Flags().BoolVar(&flags.extensionsInheritPiDisabled, "extensions-inherit-pi-disabled", false, "do not inherit the runtime user's Pi extensions")
 	cmd.Flags().BoolVar(&flags.followupSuggestions, "followup-suggestions", false, "generate follow-up question suggestions after each completed chat turn")
 	cmd.Flags().BoolVar(&flags.followupSuggestionsDisabled, "followup-suggestions-disabled", false, "do not generate follow-up suggestions")
 	return cmd
@@ -266,10 +180,6 @@ func newAgentCreateCmd() *cobra.Command {
 	var instruction string
 	var instructionFile string
 	var skills []string
-	var mcpSpecs []string
-	var mcpEnabled bool
-	var mcpInheritPi bool
-	var extensionsInheritPi bool
 	var followupSuggestions bool
 	var projectRef string
 
@@ -297,22 +207,6 @@ func newAgentCreateCmd() *cobra.Command {
 			}
 			if len(skills) > 0 {
 				body["skills"] = resolveAgentSkills(skills)
-			}
-			if len(mcpSpecs) > 0 {
-				servers, parseErr := parseMCPSpecs(mcpSpecs)
-				if parseErr != nil {
-					return parseErr
-				}
-				body["mcp"] = servers
-			}
-			if mcpEnabled {
-				body["mcp_enabled"] = true
-			}
-			if mcpInheritPi {
-				body["mcp_inherit_pi"] = true
-			}
-			if extensionsInheritPi {
-				body["extensions_inherit_pi"] = true
 			}
 			if followupSuggestions {
 				body["followup_suggestions"] = true
@@ -350,10 +244,6 @@ func newAgentCreateCmd() *cobra.Command {
 	cmd.Flags().StringVar(&instruction, "instruction", "", "agent instruction")
 	cmd.Flags().StringVar(&instructionFile, "instruction-file", "", "read the instruction from a file")
 	cmd.Flags().StringArrayVar(&skills, "skill", nil, "extra pi skill path on the runtime (repeatable; absolute paths only)")
-	cmd.Flags().StringArrayVar(&mcpSpecs, "mcp", nil, "MCP server as JSON or a path to a JSON file (repeatable)")
-	cmd.Flags().BoolVar(&mcpEnabled, "mcp-enabled", false, "connect the agent's MCP servers at task start (off by default)")
-	cmd.Flags().BoolVar(&mcpInheritPi, "mcp-inherit-pi", false, "let pi load the runtime user's ~/.pi/agent/mcp.json instead of --no-mcp (off by default)")
-	cmd.Flags().BoolVar(&extensionsInheritPi, "extensions-inherit-pi", false, "let pi load the runtime user's extensions/hooks instead of --no-extensions (off by default)")
 	cmd.Flags().BoolVar(&followupSuggestions, "followup-suggestions", false, "generate follow-up question suggestions after each completed chat turn (off by default)")
 	cmd.Flags().StringVar(&projectRef, "project", "", "bind to a project id, name or root_path (omit for a workspace-level agent)")
 	return cmd
@@ -388,7 +278,7 @@ func newAgentListCmd() *cobra.Command {
 					projectNames[p.ID] = p.Name
 				}
 			}
-			fmt.Printf("%-36s %-16s %-16s %-5s %-8s %-8s %-12s %-4s %-3s %-8s %-8s %-9s %s\n", "ID", "NAME", "PROJECT", "KEY", "MODEL", "THINK", "RUNTIME", "INSTR", "SK", "MCP", "EXT", "FOLLOWUP", "MAX")
+			fmt.Printf("%-36s %-16s %-16s %-5s %-8s %-8s %-12s %-4s %-3s %-9s %s\n", "ID", "NAME", "PROJECT", "KEY", "MODEL", "THINK", "RUNTIME", "INSTR", "SK", "FOLLOWUP", "MAX")
 			for _, agent := range out.Agents {
 				// KEY is the identity of a server-owned agent; "-" for user agents.
 				// PROJECT：绑定项目的显示项目名（查不到时用短 id），未绑定 "-"。
@@ -400,47 +290,13 @@ func newAgentListCmd() *cobra.Command {
 						project = shortID(agent.ProjectID)
 					}
 				}
-				fmt.Printf("%-36s %-16s %-16s %-5s %-8s %-8s %-12s %-4s %-3d %-8s %-4s %-4s %d\n",
+				fmt.Printf("%-36s %-16s %-16s %-5s %-8s %-8s %-12s %-4s %-3d %-4s %d\n",
 					agent.ID, agent.Name, project, valueOr(&agent.SystemKey, "-"), valueOr(agent.Model, "-"), valueOr(agent.ThinkingLevel, "-"),
-					shortID(agent.RuntimeID), instructionMark(agent.Instruction), len(agent.Skills), mcpMark(agent), extensionsMark(agent), followupMark(agent), agent.MaxConcurrentTasks)
+					shortID(agent.RuntimeID), instructionMark(agent.Instruction), len(agent.Skills), followupMark(agent), agent.MaxConcurrentTasks)
 			}
 			return nil
 		},
 	}
-}
-
-// mcpMark renders the MCP column: "-" when neither custom servers nor Pi
-// inheritance are configured, "继承" when only inheriting, otherwise the
-// custom server count with a * when the gate is off (servers stored but never
-// connected) and a + when Pi MCP is also inherited.
-func mcpMark(agent agentView) string {
-	mark := ""
-	if len(agent.MCP) > 0 {
-		mark = fmt.Sprintf("%d", len(agent.MCP))
-		if !agent.MCPEnabled {
-			mark += "*"
-		}
-	}
-	if agent.MCPInheritPi {
-		if mark != "" {
-			mark += "+"
-		}
-		mark += "继承"
-	}
-	if mark == "" {
-		return "-"
-	}
-	return mark
-}
-
-// extensionsMark renders the EXT column: "继承" when the agent inherits the
-// runtime user's Pi extensions (pi starts without --no-extensions), "-"
-// otherwise.
-func extensionsMark(agent agentView) string {
-	if agent.ExtensionsInheritPi {
-		return "继承"
-	}
-	return "-"
 }
 
 // followupMark renders the FOLLOWUP column: "on" when the agent generates

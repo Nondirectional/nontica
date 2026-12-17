@@ -220,7 +220,7 @@ describe('AgentForm create', () => {
     expect(screen.getByRole('button', { name: '创建' })).toBeDisabled()
   })
 
-  it('posts the form with empty optional fields as empty strings', async () => {
+  it('posts the form with empty optional fields as empty strings, without legacy MCP flags', async () => {
     const { onSaved } = renderForm(null)
     fireEvent.change(screen.getByLabelText(/^名称/), { target: { value: '  bot  ' } })
     fireEvent.change(screen.getByLabelText(/指令/), { target: { value: 'be brief' } })
@@ -235,89 +235,35 @@ describe('AgentForm create', () => {
       runtime_id: '',
       max_concurrent_tasks: 2,
       skills: [],
-      mcp: [],
-      mcp_enabled: false,
-      mcp_inherit_pi: false,
-      extensions_inherit_pi: false,
       followup_suggestions: false,
       // 未选择项目 → 不绑定，create 请求体带空串（服务端存 NULL）。
       project_id: '',
     })
+    for (const key of ['mcp', 'mcp_enabled', 'mcp_inherit_pi', 'extensions_inherit_pi']) {
+      expect(createAgentMock.mock.calls[0][0]).not.toHaveProperty(key)
+    }
     await waitFor(() => expect(onSaved).toHaveBeenCalledWith(expect.objectContaining({ id: 'ag-new', name: 'bot' })))
     expect(toastSuccess).toHaveBeenCalledWith('agent 已创建')
   })
 
-  it('sends parsed skills and wire-shaped MCP servers, with the gate', async () => {
+  it('sends parsed skills and has no MCP server controls', async () => {
     renderForm(null)
     fireEvent.change(screen.getByLabelText(/^名称/), { target: { value: 'bot' } })
     fireEvent.change(screen.getByLabelText(/^Skills/), {
       target: { value: '/skills/a\n\n  /skills/b/SKILL.md  \n' },
     })
-    fireEvent.click(screen.getByRole('button', { name: '添加服务器' }))
-    fireEvent.change(screen.getByLabelText('服务器名称'), { target: { value: 'fs' } })
-    fireEvent.change(screen.getByLabelText(/^命令/), { target: { value: 'npx' } })
-    fireEvent.change(screen.getByLabelText(/^参数/), { target: { value: '-y\nserver-fs\n/tmp' } })
-    fireEvent.change(screen.getByLabelText(/^环境变量/), { target: { value: 'API_KEY=secret' } })
-    fireEvent.click(screen.getByRole('switch', { name: '启用 MCP' }))
     fireEvent.click(screen.getByRole('button', { name: '创建' }))
     await waitFor(() => expect(createAgentMock).toHaveBeenCalledTimes(1))
-    expect(createAgentMock).toHaveBeenCalledWith(
-      expect.objectContaining({
-        skills: ['/skills/a', '/skills/b/SKILL.md'],
-        mcp: [
-          {
-            name: 'fs',
-            transport: 'stdio',
-            command: 'npx',
-            args: ['-y', 'server-fs', '/tmp'],
-            env: { API_KEY: 'secret' },
-          },
-        ],
-        mcp_enabled: true,
-      }),
-    )
+    expect(createAgentMock).toHaveBeenCalledWith(expect.objectContaining({ skills: ['/skills/a', '/skills/b/SKILL.md'] }))
   })
 
-  it('create: flipping the inherit switch sends mcp_inherit_pi: true', async () => {
+  it('does not render the four removed MCP / Pi inheritance controls', () => {
     renderForm(null)
-    fireEvent.change(screen.getByLabelText(/^名称/), { target: { value: 'bot' } })
-    fireEvent.click(screen.getByRole('switch', { name: '继承 Pi MCP' }))
-    fireEvent.click(screen.getByRole('button', { name: '创建' }))
-    await waitFor(() => expect(createAgentMock).toHaveBeenCalledTimes(1))
-    expect(createAgentMock).toHaveBeenCalledWith(
-      expect.objectContaining({ mcp_inherit_pi: true }),
-    )
-  })
-
-  it('renders the 继承 Pi 扩展 switch in the form', () => {
-    renderForm(null)
-    expect(screen.getByRole('switch', { name: '继承 Pi 扩展' })).toBeTruthy()
-    expect(screen.getByText(/请只对可信 agent 开启/)).toBeTruthy()
-  })
-
-  it('create: flipping the extensions switch sends extensions_inherit_pi: true', async () => {
-    renderForm(null)
-    fireEvent.change(screen.getByLabelText(/^名称/), { target: { value: 'bot' } })
-    fireEvent.click(screen.getByRole('switch', { name: '继承 Pi 扩展' }))
-    fireEvent.click(screen.getByRole('button', { name: '创建' }))
-    await waitFor(() => expect(createAgentMock).toHaveBeenCalledTimes(1))
-    expect(createAgentMock).toHaveBeenCalledWith(
-      expect.objectContaining({ extensions_inherit_pi: true }),
-    )
-  })
-
-  it('edit: flipping the extensions switch sends a diff-only patch with just that field', async () => {
-    renderForm(loaded)
-    fireEvent.click(screen.getByRole('switch', { name: '继承 Pi 扩展' }))
-    fireEvent.click(screen.getByRole('button', { name: '保存' }))
-    await waitFor(() => expect(updateAgentMock).toHaveBeenCalledWith('ag-1', { extensions_inherit_pi: true }))
-  })
-
-  it('edit: toggling off from a loaded true sends extensions_inherit_pi: false', async () => {
-    renderForm({ ...loaded, extensions_inherit_pi: true })
-    fireEvent.click(screen.getByRole('switch', { name: '继承 Pi 扩展' }))
-    fireEvent.click(screen.getByRole('button', { name: '保存' }))
-    await waitFor(() => expect(updateAgentMock).toHaveBeenCalledWith('ag-1', { extensions_inherit_pi: false }))
+    for (const name of ['启用 MCP', '继承 Pi MCP', '继承 Pi 扩展']) {
+      expect(screen.queryByRole('switch', { name })).toBeNull()
+    }
+    expect(screen.queryByText('MCP 服务器')).toBeNull()
+    expect(screen.queryByRole('button', { name: '添加服务器' })).toBeNull()
   })
 
   it('renders the follow-up suggestions switch, off by default', () => {
@@ -337,7 +283,7 @@ describe('AgentForm create', () => {
     fireEvent.click(screen.getByRole('button', { name: '创建' }))
     await waitFor(() => expect(createAgentMock).toHaveBeenCalledTimes(1))
     expect(createAgentMock).toHaveBeenCalledWith(
-      expect.objectContaining({ extensions_inherit_pi: false, followup_suggestions: true }),
+      expect.objectContaining({ followup_suggestions: true }),
     )
   })
 
@@ -363,14 +309,7 @@ describe('AgentForm create', () => {
     await waitFor(() => expect(updateAgentMock).toHaveBeenCalledWith('ag-1', { name: 'renamed' }))
   })
 
-  it('edit: flipping the inherit switch sends a diff-only patch', async () => {
-    renderForm(loaded)
-    fireEvent.click(screen.getByRole('switch', { name: '继承 Pi MCP' }))
-    fireEvent.click(screen.getByRole('button', { name: '保存' }))
-    await waitFor(() => expect(updateAgentMock).toHaveBeenCalledWith('ag-1', { mcp_inherit_pi: true }))
-  })
-
-  it('blocks submit on a relative skill path and an MCP row without a command', async () => {
+  it('blocks submit on a relative skill path', async () => {
     renderForm(null)
     fireEvent.change(screen.getByLabelText(/^名称/), { target: { value: 'bot' } })
     fireEvent.change(screen.getByLabelText(/^Skills/), { target: { value: 'skills/a' } })
@@ -378,10 +317,6 @@ describe('AgentForm create', () => {
     expect(screen.getByText('skill 路径必须是 runtime 上的绝对路径')).toBeTruthy()
     fireEvent.change(screen.getByLabelText(/^Skills/), { target: { value: '/skills/a' } })
     expect(screen.getByRole('button', { name: '创建' })).toBeEnabled()
-    fireEvent.click(screen.getByRole('button', { name: '添加服务器' }))
-    fireEvent.change(screen.getByLabelText('服务器名称'), { target: { value: 'fs' } })
-    expect(screen.getByRole('button', { name: '创建' })).toBeDisabled()
-    expect(screen.getByText('服务器 fs：stdio 服务器需要 command')).toBeTruthy()
   })
 
   it('create: picking a project sends project_id with the project id', async () => {
@@ -397,18 +332,14 @@ describe('AgentForm create', () => {
 })
 
 describe('AgentForm edit (capabilities)', () => {
-  it('sends skills / mcp only when the parsed list changed; blank rows and trailing newlines are noise', async () => {
+  it('sends skills only when the parsed list changed; trailing newlines are noise', async () => {
     const agent: Agent = {
       ...loaded,
       skills: ['/skills/a'],
-      mcp: [{ name: 'fs', transport: 'stdio', command: 'npx', args: ['-y', 'srv'] }],
-      mcp_enabled: false,
     }
     renderForm(agent)
     // Same skills with a trailing blank line and whitespace: no patch key.
     fireEvent.change(screen.getByLabelText(/^Skills/), { target: { value: '  /skills/a  \n\n' } })
-    // Add an empty MCP row: still no change.
-    fireEvent.click(screen.getByRole('button', { name: '添加服务器' }))
     expect(screen.getByRole('button', { name: '保存' })).toBeDisabled()
     fireEvent.change(screen.getByLabelText(/^Skills/), { target: { value: '/skills/a\n/skills/b' } })
     expect(screen.getByRole('button', { name: '保存' })).toBeEnabled()
@@ -416,20 +347,32 @@ describe('AgentForm edit (capabilities)', () => {
     await waitFor(() => expect(updateAgentMock).toHaveBeenCalledWith('ag-1', { skills: ['/skills/a', '/skills/b'] }))
   })
 
-  it('sends mcp: [] and mcp_enabled when the list is emptied and the gate flipped', async () => {
+  it('edits an agent with legacy invalid MCP data and no legacy controls', async () => {
     const agent: Agent = {
       ...loaded,
-      skills: [],
-      mcp: [{ name: 'fs', transport: 'stdio', command: 'npx' }],
-      mcp_enabled: true,
+      skills: ['/skills/a'],
+      mcp: [
+        { name: 'bad name', transport: 'stdio' },
+        { name: 'remote', transport: 'http' },
+      ],
+      mcp_enabled: false,
+      mcp_inherit_pi: true,
+      extensions_inherit_pi: false,
     }
     renderForm(agent)
-    fireEvent.click(screen.getByRole('button', { name: '删除服务器 fs' }))
-    fireEvent.click(screen.getByRole('switch', { name: '启用 MCP' }))
+    for (const name of ['启用 MCP', '继承 Pi MCP', '继承 Pi 扩展']) {
+      expect(screen.queryByRole('switch', { name })).toBeNull()
+    }
+    expect(screen.queryByText('MCP 服务器')).toBeNull()
+    expect(screen.queryByRole('button', { name: '添加服务器' })).toBeNull()
+    fireEvent.change(screen.getByLabelText(/^名称/), { target: { value: 'renamed' } })
+    expect(screen.getByRole('button', { name: '保存' })).toBeEnabled()
     fireEvent.click(screen.getByRole('button', { name: '保存' }))
-    await waitFor(() =>
-      expect(updateAgentMock).toHaveBeenCalledWith('ag-1', { mcp: [], mcp_enabled: false }),
-    )
+    await waitFor(() => expect(updateAgentMock).toHaveBeenCalledWith('ag-1', { name: 'renamed' }))
+    const patch = updateAgentMock.mock.calls[0][1] as Record<string, unknown>
+    for (const key of ['mcp', 'mcp_enabled', 'mcp_inherit_pi', 'extensions_inherit_pi']) {
+      expect(patch).not.toHaveProperty(key)
+    }
   })
 })
 

@@ -235,20 +235,8 @@ The daemon persists **one row per pi delta** for `text` (`internal/agent/pi.go` 
   request Promise) — a page-level flag would disable the next row's button after a switch.
 - `FormField` with `required` renders the label as `名称*`; tests must match with
   `getByLabelText(/^名称/)` (exact `'名称'` fails).
-- **List-valued fields (skills, MCP servers)** live in a sibling module
-  (`features/agents/AgentCapabilities.tsx`, since 11-28-agent-capabilities) that owns the
-  text ↔ wire mapping: skills are a textarea (`parseSkills` = one trimmed path per line), MCP
-  servers are structured drafts (`MCPServerDraft`, every field a string so half-typed input is
-  representable; `toMCPServers` converts + validates and drops blank rows). `diffAgentForm`
-  compares the **parsed** lists (`sameList` on `parseSkills(...)` / `toMCPServers(...).servers`),
-  so a trailing blank line or an accidentally added empty row is not a change. Validation
-  errors from the capability block go into the field-level `error` prop and disable submit
-  exactly like an empty name. Labels inside the MCP rows are prefixed (`服务器名称`) to avoid
-  colliding with the agent's own `名称` in `getByLabelText`. The three capability gates
-  (`MCPSwitch` 启用 MCP / `MCPInheritSwitch` 继承 Pi MCP, since 11-29-agent-inherit-pi-mcp /
-  `ExtensionsInheritSwitch` 继承 Pi 扩展, since 11-30-agent-inherit-pi-resources) are plain
-  boolean form fields diffed like `max_concurrent_tasks` (sent only when flipped) and live in
-  `AgentCapabilities.tsx` next to the server editor.
+- **Skills** remain editable in `AgentCapabilities.tsx`. Compare the parsed list of trimmed paths so a trailing blank line alone leaves the form clean. Validation errors disable submit.
+- Since 12-17-agent-inheritance the four legacy response fields (`mcp`, `mcp_enabled`, `mcp_inherit_pi`, `extensions_inherit_pi`) stay out of form state, validation and both request bodies. Pi inheritance is fixed by the server. When testing an edit, load an old Agent with invalid MCP data and verify that changing the name still submits only `{name}`.
 - **Enum fields backed by runtime data (model, since 11-29-agent-model-selector)** use the kit's
   `Select` with `searchable` (Popover + filtered listbox; trigger `role="combobox"`, options
   `role="option"`). The kit **ignores `''` when committing a selection** (both the plain and
@@ -281,7 +269,7 @@ The daemon persists **one row per pi delta** for `text` (`internal/agent/pi.go` 
   `aria-current:` variant — nothing else in the renderer uses it). The name span carries no `text-fg`
   so the selected `text-accent` inherits. `title={agentRowTitle(…)}` lists everything the narrow
   sidebar cannot show (project / model / thinking / runtime / concurrency / updated) on separate lines.
-  Skills / MCP / inherit badges are **not** in the row — the form on the right is their full view.
+  The row omits capability badges. The form on the right contains the Skills editor.
   Pure derivations (`sortAgents`, `projectLabel`, `projectNameOrNull`, `runtimeDot`, `agentRowTitle`) live
   in `agent-list.ts` and are unit-tested without rendering.
 - **Selection lives in the store** (`selectedAgentId`, `selectAgent`, `useSelectedAgentId`) on its own

@@ -78,20 +78,17 @@ export interface Agent {
   /** Extra `--skill` paths handed to pi (absolute on the runtime). `[]` = none;
    * the agent still gets pi's auto-discovered user and repo skills. */
   skills: string[]
-  /** MCP servers for this agent. `[]` = none. */
+  /** Legacy response-only field. The server keeps old rows for compatibility
+   *  but always reports an empty list; these servers are never connected. */
   mcp: MCPServerConfig[]
-  /** Gate for `mcp`: the daemon only connects servers when this is true. */
+  /** Legacy response-only field; always true on the wire. */
   mcp_enabled: boolean
-  /** Inherit the runtime user's Pi MCP config: the daemon starts pi without
-   * `--no-mcp`, so pi loads ~/.pi/agent/mcp.json and the trusted task dir's
-   * .pi/mcp.json itself. Independent of `mcp` / `mcp_enabled` and can
-   * coexist with them. */
+  /** Legacy response-only field; always true. Every agent starts pi without
+   * `--no-mcp`, so pi loads its user-level and trusted project MCP config. */
   mcp_inherit_pi: boolean
-  /** Inherit the runtime user's Pi extensions / hooks / packages: the daemon
-   * starts pi without `--no-extensions`, so pi loads ~/.pi/agent/extensions,
-   * the task dir's .pi/extensions, the settings `packages` and pi's builtin
-   * extensions. Extension code (including hooks) executes as the runtime
-   * user. Independent of `mcp_inherit_pi`. */
+  /** Legacy response-only field; always true. Every agent starts pi without
+   * `--no-extensions`, so trusted projects' extensions and their hooks load
+   * as the runtime user. */
   extensions_inherit_pi: boolean
   /** Generate clickable follow-up questions under each finished turn.
    * Optional on the wire: servers older than 12-01 omit it → treated as

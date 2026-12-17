@@ -484,6 +484,7 @@ func (h *Handler) buildClaimedTasks(ctx context.Context, tasks []db.Task) ([]pro
 			}
 		}
 
+		snapshot := agentMCPSnapshot(agent.Skills)
 		out = append(out, protocol.ClaimedTask{
 			ID:                       uuidString(task.ID),
 			AgentID:                  key,
@@ -502,11 +503,11 @@ func (h *Handler) buildClaimedTasks(ctx context.Context, tasks []db.Task) ([]pro
 			Source:                   task.Source,
 			ContextFiles:             decodeContextFiles(task.ContextFiles),
 			ProjectContextFiles:      projectContextFiles,
-			AgentSkills:              decodeAgentSkills(agent.Skills),
-			AgentMCPServers:          decodeAgentMCP(agent.Mcp),
-			AgentMCPEnabled:          agent.McpEnabled,
-			AgentMCPInheritPi:        agent.McpInheritPi,
-			AgentExtensionsInheritPi: agent.ExtensionsInheritPi,
+			AgentSkills:              snapshot.Skills,
+			AgentMCPServers:          snapshot.MCPServers,
+			AgentMCPEnabled:          snapshot.MCPEnabled,
+			AgentMCPInheritPi:        snapshot.MCPInheritPi,
+			AgentExtensionsInheritPi: snapshot.ExtensionsInheritPi,
 			AgentFollowupSuggestions: agent.FollowupSuggestions,
 			ToolModel:                toolModel,
 			ConversationNeedsTitle:   needsTitle,

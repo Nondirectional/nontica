@@ -16,6 +16,36 @@ import (
 	db "nontica/pkg/db/generated"
 )
 
+func assertFixedMCPResponse(t *testing.T, agent agentResponse) {
+	t.Helper()
+	if agent.MCPServers == nil || len(agent.MCPServers) != 0 {
+		t.Fatalf("mcp = %#v, want a non-nil empty list", agent.MCPServers)
+	}
+	if !agent.MCPEnabled || !agent.MCPInheritPi || !agent.ExtensionsInheritPi {
+		t.Fatalf("effective MCP switches = %+v, want all true", agent)
+	}
+}
+
+func assertFixedMCPClaim(t *testing.T, task protocol.ClaimedTask) {
+	t.Helper()
+	if task.AgentMCPServers == nil || len(task.AgentMCPServers) != 0 {
+		t.Fatalf("agent_mcp_servers = %#v, want a non-nil empty list", task.AgentMCPServers)
+	}
+	if !task.AgentMCPEnabled || !task.AgentMCPInheritPi || !task.AgentExtensionsInheritPi {
+		t.Fatalf("claimed MCP switches = %+v, want all true", task)
+	}
+}
+
+func assertFixedMCPCommandSnapshot(t *testing.T, snapshot protocol.CommandAgentSnapshot) {
+	t.Helper()
+	if snapshot.MCPServers == nil || len(snapshot.MCPServers) != 0 {
+		t.Fatalf("mcp_servers = %#v, want a non-nil empty list", snapshot.MCPServers)
+	}
+	if !snapshot.MCPEnabled || !snapshot.MCPInheritPi || !snapshot.ExtensionsInheritPi {
+		t.Fatalf("command MCP switches = %+v, want all true", snapshot)
+	}
+}
+
 func TestValidateAgentModel(t *testing.T) {
 	models := []protocol.RuntimeModel{
 		{ID: "a", Provider: "p"},
@@ -59,6 +89,7 @@ func TestValidateAgentModel(t *testing.T) {
 }
 
 func TestUpdateAgentParams(t *testing.T) {
+	followupEnabled := true
 	tests := []struct {
 		name    string
 		req     updateAgentRequest
@@ -156,51 +187,12 @@ func TestUpdateAgentParams(t *testing.T) {
 			wantErr: true,
 		},
 		{
-			name: "present mcp array is validated and stored",
-			req: updateAgentRequest{MCPServers: &[]protocol.MCPServerConfig{
-				{Name: "fs", Command: "npx", Args: []string{"-y", "srv"}, Env: map[string]string{"K": "V"}},
-			}},
-			want: db.UpdateAgentParams{
-				SetMcp: true,
-				Mcp:    []byte(`[{"name":"fs","command":"npx","args":["-y","srv"],"env":{"K":"V"}}]`),
-			},
-		},
-		{
-			name: "mcp entry with neither command nor url is rejected",
-			req: updateAgentRequest{MCPServers: &[]protocol.MCPServerConfig{
-				{Name: "x"},
-			}},
-			wantErr: true,
-		},
-		{
-			name: "duplicate mcp server names are rejected",
-			req: updateAgentRequest{MCPServers: &[]protocol.MCPServerConfig{
-				{Name: "a", Command: "x"}, {Name: "a", URL: "https://example.com/mcp"},
-			}},
-			wantErr: true,
-		},
-		{
-			name: "mcp_enabled is passed through",
-			req:  updateAgentRequest{MCPEnabled: &mcpEnabledTrue},
-			want: db.UpdateAgentParams{McpEnabled: pgtype.Bool{Bool: true, Valid: true}},
-		},
-		{
-			name: "mcp_inherit_pi is passed through",
-			req:  updateAgentRequest{MCPInheritPi: &mcpEnabledTrue},
-			want: db.UpdateAgentParams{McpInheritPi: pgtype.Bool{Bool: true, Valid: true}},
-		},
-		{
-			name: "extensions_inherit_pi is passed through",
-			req:  updateAgentRequest{ExtensionsInheritPi: &mcpEnabledTrue},
-			want: db.UpdateAgentParams{ExtensionsInheritPi: pgtype.Bool{Bool: true, Valid: true}},
-		},
-		{
 			name: "followup_suggestions is passed through",
-			req:  updateAgentRequest{FollowupSuggestions: &mcpEnabledTrue},
+			req:  updateAgentRequest{FollowupSuggestions: &followupEnabled},
 			want: db.UpdateAgentParams{FollowupSuggestions: pgtype.Bool{Bool: true, Valid: true}},
 		},
 		{
-			name: "absent skills / mcp keys leave the columns unchanged",
+			name: "absent skills key leaves the column unchanged",
 			req:  updateAgentRequest{Name: strPtr("renamed")},
 			want: db.UpdateAgentParams{Name: pgtype.Text{String: "renamed", Valid: true}},
 		},
@@ -231,13 +223,9 @@ func strPtr(s string) *string { return &s }
 
 func int32Ptr(i int32) *int32 { return &i }
 
-var mcpEnabledTrue = true
-
-// TestAgentExtensionsInheritPiAPI pins the extensions_inherit_pi contract end
-// to end: the create body defaults it to false and echoes true when set, the
-// PATCH flips it, an omitted PATCH key keeps the stored value, and an
-// explicit false clears it — the same pointer rule as mcp_inherit_pi.
-// DB-backed like the rest of the handler suite; it skips without DATABASE_URL.
+// TestAgentExtensionsInheritPiAPI pins the fixed effective inheritance:
+// creation and PATCH accept old closed values but echo true, and an omitted
+// PATCH key keeps that same effective value.
 func TestAgentExtensionsInheritPiAPI(t *testing.T) {
 	pool := newTestPool(t)
 	notifier := &fakeNotifier{}
@@ -245,55 +233,47 @@ func TestAgentExtensionsInheritPiAPI(t *testing.T) {
 	env := seedEnv(t, q, 1, 1)
 	agentsPath := wsPrefix(env) + "/agents"
 
-	// Create without the key: default false.
 	rec := postJSON(t, router, agentsPath, `{"name":"ext-inherit-default"}`)
 	requireStatus(t, rec, http.StatusCreated)
 	created := decodeBody[agentResponse](t, rec)
-	if created.ExtensionsInheritPi {
-		t.Fatal("created agent has extensions_inherit_pi = true, want default false")
-	}
+	assertFixedMCPResponse(t, created)
 
-	// Create with the key: echoed true.
-	rec = postJSON(t, router, agentsPath, `{"name":"ext-inherit-on","extensions_inherit_pi":true}`)
+	rec = postJSON(t, router, agentsPath, `{
+		"name":"ext-inherit-on",
+		"mcp":[{"name":"legacy","command":"npx","env":{"SECRET":"old"}}],
+		"mcp_enabled":false,
+		"mcp_inherit_pi":false,
+		"extensions_inherit_pi":false
+	}`)
 	requireStatus(t, rec, http.StatusCreated)
 	created = decodeBody[agentResponse](t, rec)
-	if !created.ExtensionsInheritPi {
-		t.Fatal("create echo extensions_inherit_pi = false, want true")
-	}
+	assertFixedMCPResponse(t, created)
 	path := agentsPath + "/" + created.ID
 
-	// PATCH false clears it.
-	rec = requestJSON(t, router, http.MethodPatch, path, `{"extensions_inherit_pi":false}`)
+	rec = requestJSON(t, router, http.MethodPatch, path, `{
+		"mcp":[{"command":"no-name"}],
+		"mcp_enabled":false,
+		"mcp_inherit_pi":false,
+		"extensions_inherit_pi":false
+	}`)
 	requireStatus(t, rec, http.StatusOK)
 	updated := decodeBody[agentResponse](t, rec)
-	if updated.ExtensionsInheritPi {
-		t.Fatal("PATCH false left extensions_inherit_pi = true")
-	}
+	assertFixedMCPResponse(t, updated)
 
-	// PATCH true flips it back on.
-	rec = requestJSON(t, router, http.MethodPatch, path, `{"extensions_inherit_pi":true}`)
-	requireStatus(t, rec, http.StatusOK)
-	updated = decodeBody[agentResponse](t, rec)
-	if !updated.ExtensionsInheritPi {
-		t.Fatal("PATCH true left extensions_inherit_pi = false")
-	}
-
-	// PATCH omitting the key keeps the stored value.
 	rec = requestJSON(t, router, http.MethodPatch, path, `{"name":"ext-inherit-renamed"}`)
 	requireStatus(t, rec, http.StatusOK)
 	updated = decodeBody[agentResponse](t, rec)
-	if !updated.ExtensionsInheritPi {
-		t.Fatal("PATCH without the key dropped extensions_inherit_pi")
-	}
+	assertFixedMCPResponse(t, updated)
 	if updated.Name != "ext-inherit-renamed" {
 		t.Fatalf("name = %q, want ext-inherit-renamed", updated.Name)
 	}
 }
 
 // TestAgentFollowupSuggestionsAPI pins the followup_suggestions contract end
-// to end, the same pointer rule as extensions_inherit_pi: the create body
-// defaults it to false and echoes true when set, the PATCH flips it, an
-// omitted PATCH key keeps the stored value, an explicit false clears it.
+// to end with the PATCH pointer rule: the create body defaults it to false
+// and echoes true when set, the PATCH flips it, an omitted key keeps the
+// stored value, and an explicit false clears it. Unlike extensions_inherit_pi,
+// followup_suggestions remains a real per-agent setting.
 // DB-backed like the rest of the handler suite; it skips without DATABASE_URL.
 func TestAgentFollowupSuggestionsAPI(t *testing.T) {
 	pool := newTestPool(t)

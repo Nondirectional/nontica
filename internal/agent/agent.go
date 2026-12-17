@@ -157,8 +157,8 @@ type ExecOptions struct {
 	// trusted task directory's (.pi/extensions) extensions — hooks included,
 	// they are extension callbacks — plus pi's builtin extensions
 	// (builtin:mcp, builtin:codemode, ...). Extensions run JS inside the pi
-	// process, so inheriting them is an explicit per-agent operator decision;
-	// --approve (project trust) does not imply it.
+	// process. The server enables inheritance for all agents independently
+	// of --approve (project trust).
 	InheritPiExtensions bool
 	// ExecutablePath overrides the pi binary. Empty means "pi" from PATH.
 	ExecutablePath string

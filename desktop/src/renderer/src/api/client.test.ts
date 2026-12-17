@@ -279,6 +279,9 @@ describe('HumanApi', () => {
     const body = JSON.parse(String(init.body)) as Record<string, unknown>
     expect(body.project_id).toBe('p-1')
     expect(body.name).toBe('coder')
+    for (const key of ['mcp', 'mcp_enabled', 'mcp_inherit_pi', 'extensions_inherit_pi']) {
+      expect(body).not.toHaveProperty(key)
+    }
   })
 
   it('updateAgent passes the diff through, project_id: "" unbinds on the wire', async () => {

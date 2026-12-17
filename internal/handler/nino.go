@@ -41,7 +41,7 @@ func (h *Handler) ensureNino(ctx context.Context, workspaceID pgtype.UUID) (db.A
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return db.Agent{}, false, err
 	}
-	agent, err := h.DB.CreateAgent(ctx, db.CreateAgentParams{
+	params := db.CreateAgentParams{
 		WorkspaceID:        workspaceID,
 		SystemKey:          pgtype.Text{String: NinoSystemKey, Valid: true},
 		Name:               NinoName,
@@ -50,7 +50,9 @@ func (h *Handler) ensureNino(ctx context.Context, workspaceID pgtype.UUID) (db.A
 		Instruction:        pgtype.Text{String: NinoInstruction, Valid: true},
 		// ProjectID stays the zero pgtype.UUID (NULL): the workspace agent
 		// is never bound to a project (12-08, PRD R1.3).
-	})
+	}
+	setFixedAgentMCP(&params)
+	agent, err := h.DB.CreateAgent(ctx, params)
 	if err != nil {
 		// Two clients bootstrapping at once: the partial unique index made
 		// the loser's INSERT fail; return the winner's row.
