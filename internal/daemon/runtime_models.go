@@ -3,13 +3,30 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
+	"nontica/internal/agent"
 	"nontica/internal/protocol"
 )
+
+type codexModelProbe struct{}
+
+func (codexModelProbe) ListModels(ctx context.Context, executable string) ([]protocol.RuntimeModel, error) {
+	entries, err := agent.ListCodexModels(ctx, executable)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]protocol.RuntimeModel, 0, len(entries))
+	for _, m := range entries {
+		out = append(out, protocol.RuntimeModel{ID: m.ID, Name: m.Name, API: "codex-app-server", Reasoning: m.Reasoning, Input: m.Input})
+	}
+	return out, nil
+}
 
 // runtimeModels owns the model state of one registered runtime. Runtimes can
 // be replaced during re-registration, so storing the cache beside the runtime
@@ -18,7 +35,7 @@ import (
 type runtimeModels struct {
 	mu       sync.Mutex
 	json     []byte
-	modelIDs map[string]struct{}
+	modelIDs map[string]bool // bare ID -> image support
 	sent     bool
 }
 
@@ -77,11 +94,11 @@ func (r *runtimeModels) markModelsReported(raw []byte) {
 // validModelIDs keeps the exact bare id of every probed model. Empty and
 // whitespace-only ids cannot be selected by a Codex task and are excluded, so
 // model=="" cannot be satisfied by a malformed probe result.
-func validModelIDs(models []protocol.RuntimeModel) map[string]struct{} {
-	ids := make(map[string]struct{}, len(models))
+func validModelIDs(models []protocol.RuntimeModel) map[string]bool {
+	ids := make(map[string]bool, len(models))
 	for _, model := range models {
 		if id := strings.TrimSpace(model.ID); id != "" {
-			ids[id] = struct{}{}
+			ids[id] = slices.Contains(model.Input, "image")
 		}
 	}
 	return ids
@@ -107,6 +124,16 @@ func (r *runtimeModels) codexReady(model string) bool {
 	}
 	_, ok := r.modelIDs[model]
 	return ok
+}
+
+// The actual model for an implicit selection is known only after thread/start.
+func (r *runtimeModels) supportsImages(model string) bool {
+	if r == nil {
+		return false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.sent && r.modelIDs[model]
 }
 
 // hasModel reports whether the last probe offers selector and whether a probe
@@ -161,6 +188,11 @@ func (r *runtimeModels) probeLoop(
 		defer cancel()
 		models, err := lister.ListModels(probeCtx, executable)
 		if err != nil {
+			// Logout invalidates the previous catalog. A transient transport
+			// error still leaves the last successful probe intact.
+			if errors.Is(err, agent.ErrCodexLoginRequired) {
+				r.setModels(nil)
+			}
 			if ctx.Err() == nil {
 				logger.Warn("probe models failed", "error", err)
 			}

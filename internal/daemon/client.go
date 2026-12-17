@@ -297,7 +297,9 @@ func (c *Client) ClaimSupplements(ctx context.Context, taskID string) ([]protoco
 
 // AckSupplement reports whether a steering message reached the live agent.
 func (c *Client) AckSupplement(ctx context.Context, taskID, supplementID, status string) error {
-	return c.postJSON(ctx, "/api/daemon/tasks/"+url.PathEscape(taskID)+"/supplements/"+
+	// Retry just the acknowledgement. Replaying the steer would send
+	// the same user message to the running model twice.
+	return c.postJSONRetry(ctx, "/api/daemon/tasks/"+url.PathEscape(taskID)+"/supplements/"+
 		url.PathEscape(supplementID)+"/ack", protocol.AckSupplementRequest{Status: status}, nil)
 }
 

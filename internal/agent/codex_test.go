@@ -1,0 +1,260 @@
+package agent
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+)
+
+// Run a copy of the test binary as a deterministic stdio peer. No installed
+// Codex, account, shell commands from a model, or external network required.
+func codexPeer(t *testing.T, scenario string) ExecOptions {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix launcher")
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, "codex")
+	script := fmt.Sprintf("#!/bin/sh\nexport GORACE=atexit_sleep_ms=0 P2_TEST_SCENARIO=%s\nexec \"$P2_TEST_BIN\" -test.run '^TestCodexPeerProcess$'\n", scenario)
+	if err = os.WriteFile(path, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("P2_TEST_BIN", exe)
+	return ExecOptions{ExecutablePath: path, Source: "api", Cwd: dir, Model: "demo", Timeout: 10 * time.Second}
+}
+
+func TestCodexPeerProcess(t *testing.T) {
+	scenario := os.Getenv("P2_TEST_SCENARIO")
+	if scenario == "" {
+		return
+	}
+	defer os.Exit(0)
+	emit := func(v any) {
+		if err := json.NewEncoder(os.Stdout).Encode(v); err != nil {
+			os.Exit(2)
+		}
+	}
+	end := func(status string) {
+		emit(map[string]any{"method": "turn/completed", "params": map[string]any{"threadId": "thread", "turn": map[string]any{"id": "turn", "status": status}}})
+	}
+	scanner := bufio.NewScanner(os.Stdin)
+	for scanner.Scan() {
+		var req struct {
+			ID     any
+			Method string
+			Params struct {
+				ThreadID, TurnID, ExpectedTurnID, ClientUserMessageID string
+				ApprovalPolicy, Sandbox, Model, Effort                string
+				SandboxPolicy                                         struct {
+					Type          string
+					NetworkAccess *bool
+				}
+			}
+		}
+		if json.Unmarshal(scanner.Bytes(), &req) != nil {
+			os.Exit(3)
+		}
+		reply := func(result any) { emit(map[string]any{"id": req.ID, "result": result}) }
+		switch req.Method {
+		case "initialize":
+			reply(map[string]string{"userAgent": "test"})
+		case "initialized":
+		case "thread/resume":
+			if scenario != "auto" || req.Params.ThreadID != "thread" || req.Params.ApprovalPolicy != "never" || req.Params.Sandbox != "workspace-write" {
+				os.Exit(7)
+			}
+			reply(map[string]any{"thread": map[string]string{"id": "thread"}, "approvalPolicy": "never", "sandbox": map[string]any{"type": "workspaceWrite", "networkAccess": false}, "model": "demo"})
+		case "thread/start":
+			if req.Params.ApprovalPolicy != "never" || req.Params.Sandbox != "danger-full-access" || scenario == "auto" {
+				os.Exit(8)
+			}
+			reply(map[string]any{"thread": map[string]string{"id": "thread"}, "approvalPolicy": "never", "sandbox": map[string]string{"type": "dangerFullAccess"}, "model": "demo"})
+		case "turn/start":
+			if req.Params.ThreadID != "thread" || req.Params.Model != "demo" || req.Params.ApprovalPolicy != "never" {
+				os.Exit(9)
+			}
+			policy := req.Params.SandboxPolicy
+			if scenario == "auto" {
+				if policy.Type != "workspaceWrite" || policy.NetworkAccess == nil || *policy.NetworkAccess || req.Params.Effort != "high" {
+					os.Exit(10)
+				}
+			} else if policy.Type != "dangerFullAccess" {
+				os.Exit(11)
+			}
+			reply(map[string]any{"turn": map[string]string{"id": "turn", "status": "inProgress"}})
+			switch scenario {
+			case "noise":
+				go func() {
+					for {
+						time.Sleep(10 * time.Millisecond)
+						fmt.Println(`{"method":"item/agentMessage/delta","params":{"threadId":"other","turnId":"turn","itemId":"a","delta":"unused"}}`)
+						fmt.Println(`{"method":"unknown/notification"}`)
+					}
+				}()
+			case "eof":
+				return
+			case "complete", "auto":
+				end("completed")
+			case "error":
+				end("failed")
+			}
+		case "turn/steer":
+			if req.Params.ThreadID != "thread" || req.Params.ExpectedTurnID != "turn" || req.Params.ClientUserMessageID == "" {
+				os.Exit(4)
+			}
+			reply(map[string]string{"turnId": "turn"})
+			turn := "turn"
+			if scenario == "unconsumed" {
+				turn = "other"
+			}
+			fmt.Printf(`{"method":"item/completed","params":{"threadId":"thread","turnId":%q,"item":{"type":"userMessage","id":"in","clientId":%q,"content":[{"type":"text","text":"next"}]}}}`+"\n", turn, req.Params.ClientUserMessageID)
+			fmt.Println(`{"method":"item/agentMessage/delta","params":{"threadId":"thread","turnId":"turn","itemId":"a","delta":"好"}}`)
+			fmt.Println(`{"method":"item/completed","params":{"threadId":"thread","turnId":"turn","item":{"type":"agentMessage","id":"a","text":"好的"}}}`)
+			end("completed")
+		case "turn/interrupt":
+			if req.Params.ThreadID != "thread" || req.Params.TurnID != "turn" {
+				os.Exit(5)
+			}
+			reply(map[string]any{})
+			if scenario == "ignore" {
+				continue
+			}
+			if scenario == "win" {
+				end("completed")
+			} else {
+				end("interrupted")
+			}
+		default:
+			os.Exit(6)
+		}
+	}
+}
+
+func codexTestSession(t *testing.T, ctx context.Context, opts ExecOptions) *Session {
+	t.Helper()
+	session, err := NewCodexBackend().Execute(ctx, "start", opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if session.Pid <= 0 {
+		t.Fatalf("missing app-server pid")
+	}
+	return session
+}
+
+func codexTestResult(t *testing.T, s *Session, want Status) Result {
+	t.Helper()
+	select {
+	case result, ok := <-s.Result:
+		if !ok || result.Status != want || !s.TerminalObserved() || s.SupplementReady() {
+			t.Fatalf("want %s, got %+v", want, result)
+		}
+		if _, open := <-s.Result; open {
+			t.Fatal("duplicate result")
+		}
+		return result
+	case <-time.After(9 * time.Second):
+		t.Fatal("no terminal result after cleanup")
+	}
+	return Result{}
+}
+
+func TestCodexParallelTurnsSteerAndInterrupt(t *testing.T) {
+	first, second := codexPeer(t, "wait"), codexPeer(t, "wait")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	a := codexTestSession(t, ctx, first)
+	b := codexTestSession(t, t.Context(), second)
+	if a.Pid == b.Pid {
+		t.Fatal("shared process")
+	}
+	cancel()
+	codexTestResult(t, a, StatusAborted)
+	if err := b.Supplement(t.Context(), "next"); err != nil {
+		t.Fatal(err)
+	}
+	result := codexTestResult(t, b, StatusCompleted)
+	var text, user strings.Builder
+	for m := range b.Messages {
+		if m.Type == MessageText {
+			text.WriteString(m.Content)
+		}
+		if m.Type == MessageUser {
+			user.WriteString(m.Content)
+		}
+	}
+	if result.Output != "好的" || text.String() != result.Output || user.String() != "next" {
+		t.Fatalf("text=%q user=%q result=%+v", text.String(), user.String(), result)
+	}
+	if err := b.Supplement(t.Context(), "late"); err == nil {
+		t.Fatal("steered a completed turn")
+	}
+}
+
+func TestCodexAcceptedSteerIsNotConsumption(t *testing.T) {
+	s := codexTestSession(t, t.Context(), codexPeer(t, "unconsumed"))
+	if err := s.Supplement(t.Context(), "next"); err == nil {
+		t.Fatal("accepted unrelated userMessage")
+	}
+	codexTestResult(t, s, StatusCompleted)
+}
+
+func TestCodexTerminalAndCancellation(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		want Status
+	}{
+		{"complete", StatusCompleted}, {"error", StatusFailed}, {"eof", StatusFailed}, {"win", StatusCompleted}, {"timeout", StatusTimeout}, {"ignore", StatusAborted},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			opts := codexPeer(t, tc.name)
+			if tc.name == "timeout" {
+				opts.IdleWatchdogTimeout = 50 * time.Millisecond
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			s := codexTestSession(t, ctx, opts)
+			start := time.Now()
+			if tc.name == "win" || tc.name == "ignore" {
+				cancel()
+			}
+			codexTestResult(t, s, tc.want)
+			if tc.name == "ignore" && time.Since(start) < codexInterruptGrace {
+				t.Fatal("interrupt acceptance treated as terminal")
+			}
+		})
+	}
+}
+
+func TestCodexResumeFromManualResetsPolicy(t *testing.T) {
+	opts := codexPeer(t, "auto")
+	opts.Source, opts.CodexThreadID, opts.ThinkingLevel = "auto", "thread", "high"
+	codexTestResult(t, codexTestSession(t, t.Context(), opts), StatusCompleted)
+	opts.Source = "unknown"
+	if _, err := NewCodexBackend().Execute(t.Context(), "test", opts); err == nil || !strings.Contains(err.Error(), "source") {
+		t.Fatalf("unknown task origin accepted: %v", err)
+	}
+}
+
+func TestCodexUnrelatedActivityDoesNotPostponeTimeout(t *testing.T) {
+	opts := codexPeer(t, "noise")
+	opts.IdleWatchdogTimeout = 100 * time.Millisecond
+	opts.Timeout = 0
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	codexTestResult(t, codexTestSession(t, ctx, opts), StatusTimeout)
+	if ctx.Err() != nil {
+		t.Fatal("unrelated events defeated the idle watchdog")
+	}
+}

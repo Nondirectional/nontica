@@ -27,7 +27,7 @@
 
 - **任务不下推**：WS 只发 content-free 唤醒（`daemon:task_available` / `task_cancelled` / `task_supplement_available`），daemon 反手用 `POST /api/daemon/tasks/claim` 批量领取；WS 断开时 HTTP 轮询（`poll_interval`，默认 5s）兜底。
 - **claim 事务**：`FOR UPDATE SKIP LOCKED` + runtime 在线/新鲜度 + agent/runtime 双层容量 + `pg_advisory_xact_lock(runtime_id)` 串行化；`dispatched_at` 作为 claim 代际，`start` 时 CAS 校验（过期 → 409 `task claim is stale`）。
-- **取消两阶段**：`cancel` 只写 `cancel_requested_at`，daemon 中断 pi 后 `cancel-ack` 才置 `cancelled`。
+- **取消两阶段**：`cancel` 只写 `cancel_requested_at`，daemon 中断任务并确认清理后 `cancel-ack` 才置 `cancelled`。
 - **终态 outbox**：daemon 把 complete/fail/cancel-ack 先写 `~/.nontica/workspaces/.pending-terminal-reports/`，再重试至 2xx；重启后重放。
 - **进程组**：`Setpgid` + `SIGTERM` → 2s 宽限 → `SIGKILL` 整组；pi 结束后校验进程组无残留，否则任务判 `cleanup_unconfirmed`。
 - **pi RPC** 使用 `pi --mode rpc --session <path> --approve`。所有 Agent 统一继承 Pi 的 MCP 和扩展，斜杠命令刷新也使用同一配置。对话轮与 issue run 还会额外传 `-e ~/.nontica/extensions/nontica-issue-tools.js`（daemon 静态解包，用 `NONTICA_*` 环境变量注入运行参数。未配置 `human_token` 时跳过注入，任务简报会说明原因）；任务简报与 agent 指令各经一个 `--append-system-prompt <tmpfile>` 注入（0600，任务结束即删）；prompt 走 stdin 的 `prompt` 命令；等 `agent_settled` 才算结束；`steer` 插话、`abort` 取消；stdout 必须持续读（否则 EPIPE 杀死 pi）。`--approve` 让任务目录所在仓库被一律信任：用户级 `~/.pi/agent/skills/`、`~/.agents/skills/` 与仓库级 `.pi/skills`、`.agents/skills` 自动发现，仓库 `.pi/settings.json`、`.pi/prompts`、`SYSTEM.md` / `APPEND_SYSTEM.md` 随之生效。
@@ -153,7 +153,7 @@ mkdir -p ~/.nontica && cp /tmp/nontica.yaml ~/.nontica/config.yaml
 | `GET/PATCH/DELETE /api/workspaces/{id}` | 详情 / 改名 / 删除。`PATCH` 支持 `auto_run_config`（闲时自动推进配置；键出现即整体替换，非法 → 400，空 `{}` = 关闭）。删除级联到 project / agent（含 Nino）/ task / issue / 消息，并全局广播 `ui:workspace_deleted`；有 queued / dispatched / running 任务 → 409 `workspace has active tasks` |
 | `GET/POST .../projects` `{name, root_path, default_agent_id?, instruction?, context_files?}` | 列表 / 创建。`root_path` 须为绝对路径（`filepath.Clean`、去尾斜杠）但**不检查目录存在**；同 workspace 重复 → 409 `project root_path already exists`；`default_agent_id` 须属于本 workspace → 否则 400。`context_files` 形状与限制同 task |
 | `GET/PATCH/DELETE .../projects/{id}` | 详情 / 部分更新 / 删除。PATCH：不出现 = 不改；`default_agent_id: ""` 清除；`context_files` 键出现即整体替换（`[]` 清空）。删除级联到 task / issue / 消息，全局广播 `ui:project_deleted`；有活跃任务 → 409 `project has active tasks`。创建 / 更新成功全局广播 `ui:project` |
-| `GET/POST .../agents` `{name, provider?, model?, thinking_level?, runtime_id?, max_concurrent_tasks?, instruction?, project_id?}` | 列表（Nino 置顶）/ 建 agent（归属当前 workspace）。`provider` 选 `pi`（默认）或 `codex`，创建后不可更改，绑定的 runtime 必须同引擎。Codex 模型在任务入队时固定，使用裸 ID。Pi 沿用 `provider/id`。`model`/`thinking_level` 留空用 pi 默认；`instruction` 为 agent 指令（system prompt 追加段，随每个任务注入 pi）；`project_id?` 可选绑定到本项目内的某个项目（须属于本 workspace，否则 400 `project not found`；非 UUID → 400 `project_id must be a UUID`；省略 / `null` / `""` = 不绑定） |
+| `GET/POST .../agents` `{name, provider?, model?, thinking_level?, runtime_id?, max_concurrent_tasks?, instruction?, project_id?}` | 列表（Nino 置顶）/ 建 agent（归属当前 workspace）。`provider` 选 `pi`（默认）或 `codex`，创建后不可更改，绑定的 runtime 必须同引擎。Codex 模型在任务入队时固定，使用裸 ID。Pi 沿用 `provider/id`。`model`/`thinking_level` 留空用对应引擎的默认值；`instruction` 为 agent 指令（system prompt 追加段，随每个任务传给对应引擎）；`project_id?` 可选绑定到本项目内的某个项目（须属于本 workspace，否则 400 `project not found`；非 UUID → 400 `project_id must be a UUID`；省略 / `null` / `""` = 不绑定） |
 | `PATCH/DELETE .../agents/{id}` | `PATCH {name?, model?, thinking_level?, runtime_id?, max_concurrent_tasks?, instruction?, project_id?}`：字段全部可选，不出现 = 不改；`instruction: ""` 清空指令；`runtime_id: ""` 解绑 runtime；`project_id` 三态——键不出现（或 `null`）不改、`""` 解绑、非空改绑（须属于本 workspace，否则 400 `project not found`，非 UUID → 400 `project_id must be a UUID`；对工作区 agent Nino 发非空 `project_id` → 400 `the workspace agent cannot be bound to a project`，发 `""` 幂等放行）；成功返回更新后的 agent 并广播 `ui:agent`。`DELETE` → 204 并广播 `ui:agent_deleted`：只能删「空闲」agent——工作区 agent（`system_key='nino'`，默认名 Nino）不可删 → 409 `workspace agent cannot be deleted`（无 `agent_id` 的任务会自动用到它）；有 queued / dispatched / running 任务时 409（这些任务之后永远不会被领取，先 cancel）。删除同时把它从所有 project 的 `default_agent_id` 上摘掉；历史任务保留 `agent_id` |
 | `POST .../agents/nino` | 幂等 bootstrap 本 workspace 的 Nino（首次 201 + 广播 `ui:agent`，已存在 200）；每个 workspace 各有一个 |
 | `GET .../runtimes` | runtime 列表（runtime 全局共享，挂在 workspace 下只是路径一致） |
@@ -214,7 +214,7 @@ daemon（`~/.nontica/config.yaml`，CLI 可用 `NONTICA_SERVER_URL` / `NONTICA_D
 | `daemon_token` | – | 与 server `DAEMON_TOKEN` 一致（必填） |
 | `human_token` | – | 与 server `HUMAN_TOKEN` 一致；对话 task 的 `nontica_create_issue` / `nontica_run_issue` / `nontica_api` 工具用它回调人类 API。server 无鉴权（回环 + 空 `HUMAN_TOKEN`）时留空即可；需要鉴权却未配置时对话里不注入这些工具 |
 | `providers` | `[pi]` | 显式选择 `[pi]`、`[codex]` 或 `[pi, codex]`，不根据本机 CLI 自动启用 |
-| `codex_executable` | `codex` | 预留给 Codex App Server 的 CLI 路径 |
+| `codex_executable` | `codex` | 启动 Codex App Server 的 CLI 路径 |
 | `max_concurrent` | `4` | 本 daemon 的所有引擎共享的并发槽位 |
 | `workspaces_root` | `~/.nontica/workspaces` | daemon 本地状态根目录（终态 outbox、日志）；不再承载 worktree |
 | `poll_interval` | `5s` | HTTP claim 兜底轮询间隔 |
@@ -224,7 +224,13 @@ daemon（`~/.nontica/config.yaml`，CLI 可用 `NONTICA_SERVER_URL` / `NONTICA_D
 | `agent_timeout` | `0` | 单任务上限，0 = 不限 |
 | `pi_executable` | `pi` | pi 可执行文件路径 |
 
-**Codex 接入进度（P1）**　先执行迁移 023，再升级 server，旧 daemon 可继续使用 Pi。任务入队时记录引擎，重试继承。当前仅测试使用模拟 Codex 后端，正式构建只提供 Pi。单选 Codex 会立即提示缺少适配器，双选会记录错误并继续运行 Pi。此时 Codex 手动任务会在队列中等待，闲时自动任务跳过 Codex。已有 Codex 数据时请保留迁移 023 和支持引擎路由的新 server，回退时将 daemon 配置改为仅启用 Pi。
+**Codex 独立任务（P2）**　先执行迁移 023、升级 server，再在 daemon 配置中设置 `providers: [codex]` 或 `providers: [pi, codex]`。用运行 daemon 的系统账户配置好 Codex，使用需要 OpenAI 认证的服务时先完成 `codex login`。daemon 会检查账号并分页获取模型，目录经心跳确认后才领取任务。退出登录会在下次探测时清空可用目录，日志提示 `codex login required`。
+
+**人工任务使用 YOLO。** 每个任务在自己的工作目录启动独立的 `codex app-server --listen stdio://` 进程。人工发起的 API 和 CLI 任务使用 `never` 和 `danger-full-access`，可直接以执行机账户的权限读写文件、运行命令和访问网络。只把它开放给可信用户和项目。主机及组织策略仍然有效，实际权限不符时任务会报错。
+
+当前只执行独立人工任务。使用 Codex Agent 创建任务，模型填目录里的裸 ID 或留空，图片要求实际选中的模型声明支持图片。会话和 Issue 任务暂不领取，闲时调度仍跳过 Codex。回退时先排空已有任务，保留迁移和支持引擎路由的 server，再将 daemon 改为 `providers: [pi]`。
+
+可在装有 Codex CLI 的 Unix 主机上运行 `NONTICA_CODEX_INTEGRATION=1 go test -race -count=1 ./internal/agent -run TestCodexLocalIntegration`。测试使用独立 HOME 和本地模拟的 Responses 服务，不需要登录或付费模型。
 
 ## 桌面应用
 

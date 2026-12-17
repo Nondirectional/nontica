@@ -298,12 +298,57 @@ cmd.Env = append(filteredEnv(os.Environ(), "NONTICA_"), opts.Env...)
 - **上报是 best-effort 装饰数据**，不是终态：`POST /api/daemon/tasks/{id}/context_usage`，失败（老 server 404 / 5xx / 网络）**丢弃 + debug 日志**，绝不进 outbox、绝不重试、绝不影响任务终态；`context.WithoutCancel(runCtx)` 让取消后的末次采样仍能送达。server 侧用 `now()` 打 `context_sampled_at`（不信 daemon 时钟），并把 `tokens/context_window` 的 `null` 原样落库（pi 压缩后的有效值），落库位置：`conversation` 三列 / `issue_context_usage(issue_id, agent_id)` 表。
 - 反例（会在评审里被打回）：把采样写进 `ReportTaskMessages` 的 flush 通道（消息流失败重试会连带「采样要不要补发」的耦合）；在渲染层用 `agent.model → RuntimeModel.context_window` 反推分母（对话轮次 `task.model` 常为 NULL）；把 `contextUsage` 缺失当成 0%。
 
+### Codex App Server execution
+
+- Probe `account/read` in a neutral directory before paging through `model/list`. A missing account
+  with `requiresOpenaiAuth=true` clears the old catalog. A readable model list alone cannot establish
+  login. An authentication-free provider can explicitly report false. Check image support against
+  the actual thread model in the acknowledged catalog.
+- Each run owns one `codex app-server --listen stdio://` process group. Strip `NONTICA_*` from
+  the inherited environment. Use an ephemeral thread for independent tasks. Apply the server's
+  `ExecOptions.Source` to start, resume and every turn. Reject unknown sources and mismatches in
+  the effective thread policy. Never use a global bypass flag.
+
+| Source | Thread sandbox | Turn sandbox type | Approval |
+| --- | --- | --- | --- |
+| api, cli | danger-full-access | dangerFullAccess | never |
+| auto (policy tests only) | workspace-write | workspaceWrite, networkAccess false, no extra roots | never |
+
+- Correlate replies by request ID. Bound reverse replies and keep HTTP off the reader. Ignore
+  unrelated notifications for idle timing. Correlate items by thread, turn and item ID.
+  Prefer completed tool output and public summaries over duplicate deltas. Never emit raw reasoning.
+  The transcript is append-only. A revised complete item replaces its contribution to the final
+  result. Only a matching prefix allows appending a missing suffix to the transcript.
+- Attribute cumulative token deltas to the current model, including after `model/rerouted`.
+  Subtract cache reads and writes from billable input. Context samples use `last.totalTokens` and
+  `modelContextWindow`. Classify structured Codex errors before falling back to message text.
+  Bound UTF-8 text and failures before serialization. The terminal handler accepts 1 MiB including
+  JSON escaping. Replaying an oversized payload cannot make it deliverable.
+- Send `turn/steer` with `expectedTurnId` and a unique `clientUserMessageId`. Require a matching
+  reply and completed userMessage with the same clientId. Retry a transient HTTP ACK failure
+  within the ACK budget without repeating the steer.
+- On cancellation send `turn/interrupt` and wait for the matching terminal event or the grace
+  deadline. Confirm process group cleanup before acknowledging cancellation. Preserve a decided
+  result while draining buffered messages even when HTTP is slow. Use the existing terminal outbox.
+- Exercise local Codex with `NONTICA_CODEX_INTEGRATION=1 go test -race -count=1 ./internal/agent`.
+  Keep HOME, CODEX_HOME and credentials isolated and use the loopback Responses fixture.
+
+```go
+// Wrong. Byte counts silently corrupt a revised plan.
+suffix := complete[len(streamed):]
+
+// Correct. A non-matching revision belongs only in the final result.
+if suffix, ok := strings.CutPrefix(complete, streamed); ok {
+    emit(suffix)
+}
+```
+
 ### Runtime routing and model lists
 
 - `providers` defaults to `[pi]`. Reject an empty list, unknown engines and duplicates. Register each
   configured adapter separately so an unsupported Codex registration cannot block Pi. An adapter
-  must provide a backend, executable probe and `modelLister.ListModels(ctx, executable)`. P1 has
-  a test-only Codex adapter. Installing a CLI never enables an engine.
+  must provide a backend, executable probe and `modelLister.ListModels(ctx, executable)`. Pi and
+  Codex ship separate adapters. Installing a CLI never enables an engine.
 - `provider` on an Agent, runtime or claimed task selects the engine. Missing values in legacy
   messages mean Pi. Bindings must match the engine. Ordinary Agents keep the engine chosen at
   creation. `RuntimeModel.Provider` identifies the model vendor. Use `SelectorFor(engine)` for

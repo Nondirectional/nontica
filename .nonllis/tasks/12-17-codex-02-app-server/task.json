@@ -1,11 +1,12 @@
 {
   "name": "12-17-codex-02-app-server",
   "title": "Codex 2/7 · Codex App Server 单次执行与权限控制",
-  "status": "planning",
+  "status": "in_progress",
   "created_at": "2026-12-17",
   "completed_at": null,
-  "branch": null,
+  "branch": "main",
   "parent": "12-17-codex-runtime",
   "notes": "",
-  "tier": "large"
+  "tier": "large",
+  "tier_base": "large"
 }

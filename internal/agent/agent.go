@@ -1,6 +1,6 @@
 // Package agent runs agent CLIs as child processes and streams their events.
 //
-// This MVP ships a single backend: Pi in RPC mode. The interfaces mirror
+// The daemon supports Pi RPC and Codex App Server. The interfaces mirror
 // multica's server/pkg/agent package, narrowed to what the scheduler needs.
 //
 // Adapted from multica server/pkg/agent/agent.go
@@ -100,9 +100,16 @@ type ImageContent struct {
 
 // ExecOptions configures a single execution.
 type ExecOptions struct {
-	Cwd           string
-	Model         string
-	ThinkingLevel string
+	// Source comes from the server-side task. Codex uses it to choose the
+	// thread and turn permissions, rejecting missing or unknown origins.
+	Source string
+	// CodexThreadID selects an existing thread. Standalone runs leave it empty.
+	CodexThreadID string
+	// CodexSupportsImages checks the actual thread model against the runtime catalog.
+	CodexSupportsImages func(model string) bool
+	Cwd                 string
+	Model               string
+	ThinkingLevel       string
 	// SessionPath is the Pi session JSONL path. Empty selects --no-session.
 	SessionPath string
 	// Timeout bounds the whole run. Zero means no deadline.
@@ -160,7 +167,7 @@ type ExecOptions struct {
 	// process. The server enables inheritance for all agents independently
 	// of --approve (project trust).
 	InheritPiExtensions bool
-	// ExecutablePath overrides the pi binary. Empty means "pi" from PATH.
+	// ExecutablePath selects the CLI for the chosen backend.
 	ExecutablePath string
 	// OnContextUsage, when set, receives pi's context-window estimate for the
 	// running session (get_session_stats). Called at most a few times per run:

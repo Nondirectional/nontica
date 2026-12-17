@@ -221,6 +221,9 @@ func (s *Service) CompleteIssueRun(ctx context.Context, taskID pgtype.UUID, req 
 	if err := advanceIssueOnTerminal(q, ctx, task.IssueID); err != nil {
 		return db.Task{}, false, err
 	}
+	if err := rejectUnconfirmedCodexSupplements(ctx, q, task.ID, task.Provider); err != nil {
+		return db.Task{}, false, fmt.Errorf("reject pending codex supplements: %w", err)
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return db.Task{}, false, fmt.Errorf("commit complete issue run transaction: %w", err)
 	}
@@ -265,6 +268,19 @@ func setIssueSessionRef(q *db.Queries, ctx context.Context, issueID, agentID pgt
 		return fmt.Errorf("set issue session ref: issue not found")
 	}
 	return nil
+}
+
+// rejectUnconfirmedCodexSupplements clears supplements that were claimed but
+// never acknowledged once a run reaches a terminal state. Codex keeps a
+// claimed steer at status='pending' until the daemon acks it; the row is still
+// pending when the run completes or fails, so the terminal path must reject
+// it. Pi claims go straight to delivered and are untouched here.
+func rejectUnconfirmedCodexSupplements(ctx context.Context, q *db.Queries, taskID pgtype.UUID, provider string) error {
+	if provider != "codex" {
+		return nil
+	}
+	_, err := q.RejectPendingSupplementsForTask(ctx, taskID)
+	return err
 }
 
 // AppendRunComment is the out-of-transaction form of insertRunComment for

@@ -12,10 +12,16 @@ import (
 )
 
 const ackSupplement = `-- name: AckSupplement :one
-UPDATE task_supplement
-SET status = $1
-WHERE id = $2
-RETURNING id, task_id, message, status, created_at, delivered_at
+UPDATE task_supplement s
+SET status = $1::text
+FROM task t
+WHERE t.id = s.task_id
+  AND s.id = $2
+  AND (
+      t.provider <> 'codex'
+      OR (s.status = 'pending' AND s.delivered_at IS NOT NULL)
+  )
+RETURNING s.id, s.task_id, s.message, s.status, s.created_at, s.delivered_at
 `
 
 type AckSupplementParams struct {
@@ -23,6 +29,9 @@ type AckSupplementParams struct {
 	ID     pgtype.UUID
 }
 
+// Pi keeps the original overwrite-any-status contract. A Codex row is only
+// acked while claimed but unconfirmed, so a delayed ack cannot overwrite a
+// rejection performed after the task finished.
 func (q *Queries) AckSupplement(ctx context.Context, arg AckSupplementParams) (TaskSupplement, error) {
 	row := q.db.QueryRow(ctx, ackSupplement, arg.Status, arg.ID)
 	var i TaskSupplement
@@ -38,17 +47,22 @@ func (q *Queries) AckSupplement(ctx context.Context, arg AckSupplementParams) (T
 }
 
 const claimPendingSupplements = `-- name: ClaimPendingSupplements :many
-UPDATE task_supplement
-SET status = 'delivered', delivered_at = now()
-WHERE task_id = $1
-  AND status = 'pending'
-  AND EXISTS (
-      SELECT 1 FROM task t WHERE t.id = $1 AND t.status = 'running'
-  )
-RETURNING id, task_id, message, status, created_at, delivered_at
+UPDATE task_supplement s
+SET status = CASE WHEN t.provider = 'codex' THEN 'pending' ELSE 'delivered' END,
+    delivered_at = now()
+FROM task t
+WHERE t.id = s.task_id
+  AND t.status = 'running'
+  AND s.task_id = $1
+  AND s.status = 'pending'
+  AND s.delivered_at IS NULL
+RETURNING s.id, s.task_id, s.message, s.status, s.created_at, s.delivered_at
 `
 
-// Marks every pending supplement of a running task as delivered and returns it.
+// Hands every pending supplement of a running task to the daemon and returns it.
+// delivered_at is the claim marker and prevents repeated delivery. Pi keeps
+// its immediate delivered status; Codex stays pending until the daemon acks
+// that the steer reached the turn, so it is never briefly shown as delivered.
 // The task-status guard is inside the UPDATE: supplements for a task that is no
 // longer running are never handed to the daemon (it would have nothing to steer).
 func (q *Queries) ClaimPendingSupplements(ctx context.Context, taskID pgtype.UUID) ([]TaskSupplement, error) {
@@ -88,6 +102,43 @@ func (q *Queries) CountPendingSupplements(ctx context.Context, taskID pgtype.UUI
 	var column_1 int64
 	err := row.Scan(&column_1)
 	return column_1, err
+}
+
+const createCodexSupplement = `-- name: CreateCodexSupplement :one
+WITH locked_task AS (
+    SELECT id
+    FROM task
+    WHERE id = $2::uuid
+      AND provider = 'codex'
+      AND status = 'running'
+    FOR UPDATE
+)
+INSERT INTO task_supplement (task_id, message)
+SELECT id, $1::text
+FROM locked_task
+RETURNING id, task_id, message, status, created_at, delivered_at
+`
+
+type CreateCodexSupplementParams struct {
+	Message string
+	TaskID  pgtype.UUID
+}
+
+// A Codex steer must not land after the task left running. The task row is
+// locked first so a concurrent terminal transition waits, and the running
+// guard is rechecked under that lock. Pi keeps CreateSupplement unchanged.
+func (q *Queries) CreateCodexSupplement(ctx context.Context, arg CreateCodexSupplementParams) (TaskSupplement, error) {
+	row := q.db.QueryRow(ctx, createCodexSupplement, arg.Message, arg.TaskID)
+	var i TaskSupplement
+	err := row.Scan(
+		&i.ID,
+		&i.TaskID,
+		&i.Message,
+		&i.Status,
+		&i.CreatedAt,
+		&i.DeliveredAt,
+	)
+	return i, err
 }
 
 const createSupplement = `-- name: CreateSupplement :one

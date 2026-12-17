@@ -117,7 +117,8 @@ func New(cfg Config, logger *slog.Logger, backend agent.Backend) *Daemon {
 	}
 	d.cfg = d.normalizedConfig()
 	d.engines = map[string]engine{
-		protocol.ProviderPi: {backend: backend, executable: d.cfg.PiExecutable, probe: probePi, models: &rpcModelProbe{logger: logger}},
+		protocol.ProviderPi:    {backend: backend, executable: d.cfg.PiExecutable, probe: probePi, models: &rpcModelProbe{logger: logger}},
+		protocol.ProviderCodex: {backend: agent.NewCodexBackend(), executable: d.cfg.CodexExecutable, probe: probeCodex, models: codexModelProbe{}},
 	}
 	return d
 }
@@ -631,6 +632,14 @@ func (d *Daemon) handleTask(ctx context.Context, task protocol.ClaimedTask) {
 	}
 	if err != nil {
 		taskLog.Error("agent execute failed", "error", err)
+		if !isPi && (runCtx.Err() != nil || errors.Is(err, agent.ErrCleanupUnconfirmed)) {
+			status := agent.StatusAborted
+			if errors.Is(err, agent.ErrCleanupUnconfirmed) {
+				status = agent.StatusCleanupUnconfirmed
+			}
+			d.finishTask(ctx, task.ID, workDir, "", agent.Result{Status: status, Error: err.Error()}, ctx.Err() != nil, taskLog)
+			return
+		}
 		d.reportTerminal(ctx, terminalReportKindFail, task.ID, d.interruptedFailure(
 			ctx, task.ID, taskLog,
 			err.Error(),
@@ -651,7 +660,7 @@ func (d *Daemon) handleTask(ctx context.Context, task protocol.ClaimedTask) {
 		d.supplementLoop(supplementCtx, task.ID, session, taskLog)
 	}()
 
-	result := d.consumeSession(runCtx, task.ID, session, taskLog)
+	result := d.consumeSession(runCtx, task.ID, session, taskLog, 10*time.Second)
 	stopSupplements()
 	<-supplementDone
 
@@ -763,7 +772,7 @@ func (d *Daemon) killTrackedProcesses() {
 }
 
 // consumeSession forwards the transcript and returns the terminal result.
-func (d *Daemon) consumeSession(runCtx context.Context, taskID string, session *agent.Session, taskLog *slog.Logger) agent.Result {
+func (d *Daemon) consumeSession(runCtx context.Context, taskID string, session *agent.Session, taskLog *slog.Logger, finalizeGrace time.Duration) agent.Result {
 	var batch []protocol.TaskMessage
 	var seq int32
 
@@ -785,58 +794,52 @@ func (d *Daemon) consumeSession(runCtx context.Context, taskID string, session *
 	ticker := time.NewTicker(taskMessageFlushEvery)
 	defer ticker.Stop()
 
-	messages := session.Messages
-
-	for {
+	messages, results := session.Messages, session.Result
+	cancelled := runCtx.Done()
+	var deadline <-chan time.Time
+	var final agent.Result
+	saveResult := func(r agent.Result, ok bool) {
+		final = r
+		if !ok {
+			final = agent.Result{Status: agent.StatusFailed, Error: "agent produced no result"}
+		}
+		// A decided result wins even if draining the remaining transcript
+		// takes longer than the backend cancellation grace.
+		results, cancelled, deadline = nil, nil, nil
+	}
+	for messages != nil || results != nil {
 		select {
 		case msg, ok := <-messages:
 			if !ok {
+				messages = nil
 				flush()
-				result, resultOK := <-session.Result
-				if !resultOK {
-					return agent.Result{Status: agent.StatusFailed, Error: "agent produced no result"}
-				}
-				return result
+				continue
 			}
 			seq++
 			batch = append(batch, taskMessageFromAgent(taskID, seq, msg))
 			if len(batch) >= taskMessageFlushSize {
 				flush()
 			}
+		case r, ok := <-results:
+			saveResult(r, ok)
 		case <-ticker.C:
 			flush()
-		case <-runCtx.Done():
-			flush()
-			// Do not return immediately: the backend publishes the authoritative
-			// result (final output, usage, failure reason) shortly after the
-			// process group is signalled. Lose it only after a bounded wait.
-			finalizedAfterCancel := time.After(10 * time.Second)
-			for {
-				select {
-				case msg, ok := <-messages:
-					if !ok {
-						messages = nil
-						continue
-					}
-					seq++
-					batch = append(batch, taskMessageFromAgent(taskID, seq, msg))
-					if len(batch) >= taskMessageFlushSize {
-						flush()
-					}
-				case result, resultOK := <-session.Result:
-					flush()
-					if !resultOK {
-						return agent.Result{Status: agent.StatusFailed, Error: "agent produced no result"}
-					}
-					return result
-				case <-finalizedAfterCancel:
-					flush()
-					taskLog.Error("backend did not finalize after run cancellation; abandoning the result")
-					return agent.Result{Status: agent.StatusAborted, Error: "backend did not finalize after cancellation"}
-				}
+		case <-cancelled:
+			cancelled = nil
+			deadline = time.After(finalizeGrace)
+		case <-deadline:
+			// The deadline and result may both have arrived during flush.
+			select {
+			case r, ok := <-results:
+				saveResult(r, ok)
+			default:
+				flush()
+				taskLog.Error("backend did not finalize after run cancellation; abandoning the result")
+				return agent.Result{Status: agent.StatusCleanupUnconfirmed, Error: "backend did not finalize after cancellation"}
 			}
 		}
 	}
+	return final
 }
 
 func taskMessageFromAgent(taskID string, seq int32, msg agent.Message) protocol.TaskMessage {
@@ -927,8 +930,16 @@ func (d *Daemon) pollSupplements(ctx context.Context, taskID string, session *ag
 				taskLog.Warn("deliver supplement failed", "supplement", supplement.ID, "error", err)
 			}
 		}
-		if err := d.client.AckSupplement(ctx, taskID, supplement.ID, status); err != nil {
-			taskLog.Warn("ack supplement failed", "supplement", supplement.ID, "error", err)
+		// A terminal notification may cancel the poll loop immediately after
+		// consumption. Finish this acknowledgement before reporting the turn.
+		ackCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+		ackErr := d.client.AckSupplement(ackCtx, taskID, supplement.ID, status)
+		stop()
+		if ackErr != nil {
+			taskLog.Warn("ack supplement failed", "supplement", supplement.ID, "error", ackErr)
+		}
+		if ctx.Err() != nil {
+			return
 		}
 	}
 }
@@ -1015,7 +1026,16 @@ func (d *Daemon) executeTaskAttempt(
 	if e.backend == nil {
 		return nil, fmt.Errorf("unsupported task provider %q", task.Provider)
 	}
+	var supportsImages func(string) bool
+	if task.ExecutionProvider() == protocol.ProviderCodex {
+		d.mu.RLock()
+		catalog := d.runtimes[task.RuntimeID].models
+		d.mu.RUnlock()
+		supportsImages = catalog.supportsImages
+	}
 	return e.backend.Execute(runCtx, task.Prompt, agent.ExecOptions{
+		Source:              task.Source,
+		CodexSupportsImages: supportsImages,
 		Cwd:                 workDir,
 		Model:               task.Model,
 		ThinkingLevel:       task.ThinkingLevel,
@@ -1081,7 +1101,7 @@ func (d *Daemon) finishTask(ctx context.Context, taskID, workDir, sessionFile st
 	if daemonShutdown || result.Status == agent.StatusAborted || result.Status == agent.StatusFailed {
 		cancelRequested = d.serverCancelRequested(ctx, taskID)
 	}
-	if daemonShutdown && !cancelRequested && result.Status != agent.StatusCompleted {
+	if daemonShutdown && !cancelRequested && result.Status != agent.StatusCompleted && result.Status != agent.StatusCleanupUnconfirmed {
 		taskLog.Warn("daemon shutting down mid-task; reporting a retryable failure")
 		d.reportTerminal(ctx, terminalReportKindFail, taskID, protocol.TaskFailRequest{
 			Error:         "execution cancelled: daemon shutdown",

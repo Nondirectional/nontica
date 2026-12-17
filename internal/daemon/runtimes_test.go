@@ -199,7 +199,7 @@ func TestMixedRuntimePollerSharesSlotsAndRotates(t *testing.T) {
 			}
 			id := req.RuntimeIDs[0]
 			_ = json.NewEncoder(w).Encode(protocol.ClaimTasksResponse{Tasks: []protocol.ClaimedTask{{
-				ID: "task-" + id, Provider: id, RuntimeID: id, Cwd: root, Prompt: id, AgentMCPInheritPi: true, AgentExtensionsInheritPi: true,
+				ID: "task-" + id, Provider: id, Source: "cli", RuntimeID: id, Cwd: root, Prompt: id, AgentMCPInheritPi: true, AgentExtensionsInheritPi: true,
 			}}})
 			return
 		}
@@ -237,7 +237,7 @@ func TestMixedRuntimePollerSharesSlotsAndRotates(t *testing.T) {
 		t.Error("poller stalled")
 	}
 	<-done
-	if pi.calls != 1 || codex.calls != 1 || codex.turnOpts.ExecutablePath != "fake-codex" || codex.turnOpts.SessionPath != "" || codex.turnOpts.InheritPiExtensions || codex.turnOpts.InheritPiMCP {
+	if pi.calls != 1 || codex.calls != 1 || codex.turnOpts.ExecutablePath != "fake-codex" || codex.turnOpts.Source != "cli" || codex.turnOpts.SessionPath != "" || codex.turnOpts.InheritPiExtensions || codex.turnOpts.InheritPiMCP {
 		t.Fatalf("pi=%d codex=%d opts=%+v", pi.calls, codex.calls, codex.turnOpts)
 	}
 }
@@ -246,6 +246,7 @@ func TestCodexOnlyWithoutAdapterFailsBeforeProbingPi(t *testing.T) {
 	root := t.TempDir()
 	t.Setenv("HOME", root)
 	d := New(Config{Providers: []string{"codex"}, ServerURL: "http://localhost", DaemonToken: "test", WorkspacesRoot: root}, nil, nil)
+	delete(d.engines, protocol.ProviderCodex)
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
 	if err := d.Run(ctx); err == nil || !strings.Contains(err.Error(), "no execution adapter") || ctx.Err() != nil {
@@ -328,7 +329,7 @@ func TestCodexClaimPausesUntilCatalogAck(t *testing.T) {
 	check(false)
 	d.sendRuntimeHeartbeat(ctx, rt)
 	check(true)
-	task := protocol.ClaimedTask{Provider: "codex", RuntimeID: "codex", Model: "a"}
+	task := protocol.ClaimedTask{Provider: "codex", RuntimeID: "codex", Source: "api", Model: "a"}
 	if err := d.validateRoute(task); err != nil {
 		t.Fatal(err)
 	}

@@ -234,6 +234,9 @@ func (s *Service) FailTaskWithRetry(
 	if err := advanceIssueOnTerminal(q, ctx, task.IssueID); err != nil {
 		return db.Task{}, false, nil, err
 	}
+	if err := rejectUnconfirmedCodexSupplements(ctx, q, task.ID, task.Provider); err != nil {
+		return db.Task{}, false, nil, fmt.Errorf("reject pending codex supplements: %w", err)
+	}
 
 	if err := tx.Commit(ctx); err != nil {
 		return db.Task{}, false, nil, fmt.Errorf("commit fail transition: %w", err)
@@ -249,6 +252,12 @@ func (s *Service) FailTaskWithRetry(
 // CreateRetryTask is a single INSERT ... SELECT, so the parent row is read and
 // the child inserted atomically without an explicit transaction.
 func (s *Service) RetryFailedTask(ctx context.Context, task db.Task) (*db.Task, error) {
+	// Sweeper / recovery paths have already moved the parent to failed before
+	// reaching here. Clear unconfirmed Codex steers before the retry whitelist
+	// so a non-retryable failure still leaves no pending supplement behind.
+	if err := rejectUnconfirmedCodexSupplements(ctx, s.DB, task.ID, task.Provider); err != nil {
+		return nil, fmt.Errorf("reject pending codex supplements: %w", err)
+	}
 	if _, retryable := retryableFailureReasons[task.FailureReason.String]; !retryable ||
 		!task.FailureReason.Valid || task.Attempt >= task.MaxAttempts ||
 		task.CancelRequestedAt.Valid {

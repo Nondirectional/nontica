@@ -119,7 +119,14 @@ runtime or task, including terminal history.
   ID, matching the frozen task model if specified. Re-registration clears the Codex catalog.
 - Until unattended Codex runs are enabled, skip Codex after resolving the Agent inside the
   auto-run enqueue transaction, before inserting the first comment or spending a slot.
-  Also exclude Codex `source = 'auto'` rows during claim.
+  Codex claim currently requires `source IN ('api', 'cli')`, `conversation_id IS NULL` and
+  `issue_id IS NULL`. Recheck the same conditions in the daemon before execution.
+- Use `CreateCodexSupplement` to lock the running task before insert. A terminal race returns
+  no row and HTTP 409. On claim, `delivered_at` marks the claim and prevents another delivery.
+  Codex keeps `status='pending'` until a daemon acknowledgement sets delivered or rejected.
+  Allow the acknowledgement only while claimed and pending. Reject remaining pending rows on
+  completion, failure, cancellation and orphan recovery. A late acknowledgement cannot undo a
+  rejection. Pi still marks rows delivered on claim and may update the status on acknowledgement.
 - Test both directions with unbound Agents and higher priority on the wrong engine.
   Test a default-model change between claim and response, including an original NULL.
 

@@ -557,11 +557,24 @@ func (h *Handler) SteerTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	supplement, err := h.DB.CreateSupplement(ctx, db.CreateSupplementParams{
-		TaskID:  id,
-		Message: message,
-	})
+	var supplement db.TaskSupplement
+	var err error
+	if task.Provider == "codex" {
+		supplement, err = h.DB.CreateCodexSupplement(ctx, db.CreateCodexSupplementParams{
+			TaskID:  id,
+			Message: message,
+		})
+	} else {
+		supplement, err = h.DB.CreateSupplement(ctx, db.CreateSupplementParams{
+			TaskID:  id,
+			Message: message,
+		})
+	}
 	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			writeError(w, http.StatusConflict, "task is not running")
+			return
+		}
 		writeError(w, http.StatusInternalServerError, "failed to create supplement")
 		return
 	}

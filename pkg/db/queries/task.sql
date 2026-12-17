@@ -92,7 +92,9 @@ RETURNING *;
 -- overwrite a newer claim.
 --
 -- The task's provider is frozen at enqueue time and must match the runtime's.
--- Codex additionally needs a reported model list and rejects idle auto runs.
+-- Codex additionally needs a reported model list and is limited to independent
+-- api/cli tasks: auto runs and conversation / issue turns wait for a Codex
+-- session-resume contract instead of entering the Codex queue.
 -- Its effective model was frozen at enqueue time, so claim only reads t.model;
 -- a later agent model change cannot reroute an already queued task. Any
 -- reported non-blank id works when the task carries no model.
@@ -115,7 +117,9 @@ WHERE id = (
             AND (a.runtime_id IS NULL OR a.runtime_id = @runtime_id::uuid)
             AND t.provider = r.provider
             AND (t.provider <> 'codex' OR (
-                t.source <> 'auto'
+                t.source IN ('api', 'cli')
+                AND t.conversation_id IS NULL
+                AND t.issue_id IS NULL
                 AND EXISTS (
                     SELECT 1
                     FROM jsonb_array_elements(r.models) AS model(value)

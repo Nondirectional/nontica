@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math/rand"
 	"net/http"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"sort"
@@ -20,7 +21,7 @@ import (
 )
 
 // engine describes an installed adapter, not an online registration. The map
-// of adapters is immutable once Run starts. Only Pi ships an executor in P1.
+// of adapters is immutable once Run starts. Each task starts its own backend process.
 type engine struct {
 	backend    agent.Backend
 	executable string
@@ -81,15 +82,35 @@ func (d *Daemon) hasModel(selector string) (bool, bool) {
 }
 
 func probePi(ctx context.Context, executable string) (string, error) {
+	return probeCLI(ctx, executable, "pi")
+}
+
+func probeCodex(ctx context.Context, executable string) (string, error) {
+	return probeCLI(ctx, executable, "codex")
+}
+
+func probeCLI(ctx context.Context, executable, name string) (string, error) {
 	path, err := exec.LookPath(executable)
 	if err != nil {
-		return "", fmt.Errorf("pi executable not found: %w", err)
+		return "", fmt.Errorf("%s executable not found: %w", name, err)
 	}
 	versionCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	output, err := exec.CommandContext(versionCtx, path, "--version").CombinedOutput()
+	cmd := exec.CommandContext(versionCtx, path, "--version")
+	configureProbeProcessGroup(cmd)
+	cmd.Cancel = func() error { return killProbeProcessGroup(cmd) }
+	cmd.WaitDelay = time.Second
+	if name == protocol.ProviderCodex {
+		cmd.Env = []string{}
+		for _, v := range os.Environ() {
+			if !strings.HasPrefix(v, "NONTICA_") {
+				cmd.Env = append(cmd.Env, v)
+			}
+		}
+	}
+	output, err := cmd.CombinedOutput()
 	if err != nil {
-		return "", fmt.Errorf("pi --version failed: %w: %s", err, strings.TrimSpace(string(output)))
+		return "", fmt.Errorf("%s --version failed: %w: %s", name, err, strings.TrimSpace(string(output)))
 	}
 	first, _, _ := strings.Cut(strings.TrimSpace(string(output)), "\n")
 	if first == "" {
@@ -300,6 +321,11 @@ func (d *Daemon) validateRoute(task protocol.ClaimedTask) error {
 	}
 	if ok && rt.Provider != provider {
 		return fmt.Errorf("runtime %q cannot execute %q tasks", task.RuntimeID, provider)
+	}
+	// Older routing-aware servers may still offer work that requires
+	// persistent thread context or unattended execution.
+	if provider == protocol.ProviderCodex && (task.IssueID != "" || task.ConversationID != "" || (task.Source != "api" && task.Source != "cli")) {
+		return fmt.Errorf("codex requires a standalone api or cli task")
 	}
 	if provider == protocol.ProviderCodex && (!ok || !rt.models.codexReady(task.Model)) {
 		return fmt.Errorf("%w: model %q on runtime %q", errCatalogChanged, task.Model, task.RuntimeID)
