@@ -69,6 +69,7 @@ func (h *Handler) CreateTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	req.ThinkingLevel = normalizeLevel(req.ThinkingLevel)
 	prompt := strings.TrimSpace(req.Prompt)
 	if prompt == "" {
 		writeError(w, http.StatusBadRequest, "prompt is required")
@@ -147,6 +148,9 @@ func (h *Handler) CreateTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !h.allowTaskInput(w, task) {
+		return
+	}
+	if (req.Model != "" || req.ThinkingLevel != "") && !h.allowOverride(w, ctx, q, task) {
 		return
 	}
 	if err := tx.Commit(ctx); err != nil {

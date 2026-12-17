@@ -15,6 +15,8 @@
 // 与 features/tasks/context-attachments.ts 的分工一致。
 
 import type { Agent, Runtime, TaskContextFileInput } from '../../../../shared/protocol'
+import { MAX_CONTEXT_FILE_BYTES } from '../../../../shared/types'
+import { modelSelector, normalizeProvider } from '../agents/model-options'
 
 export interface ComposerAttachment {
   /** 'image' = 同时作为多模态图片送给模型；'file' = 只落盘。 */
@@ -35,6 +37,8 @@ export interface ComposerAttachment {
 export const MAX_IMAGE_ATTACHMENTS = 8
 /** 每条消息的附件总数上限（图片 + 文件合计），镜像 maxContextFilesPerTask。 */
 export const MAX_FILE_ATTACHMENTS = 20
+/** 降级为普通文件后的合计上限，镜像 maxContextFilesTotal。 */
+export const MAX_CONTEXT_FILES_TOTAL_BYTES = 8 << 20
 
 /** 服务端按魔数白名单接受的图片扩展名（扩展名只用于客户端分流与文件选择框）。 */
 export const IMAGE_EXTENSIONS = ['png', 'jpg', 'jpeg', 'webp', 'gif']
@@ -138,6 +142,51 @@ export function contextFilesFromAttachments(list: readonly ComposerAttachment[])
   )
 }
 
+export type ContextFilesForSendResult =
+  | { ok: true; files: TaskContextFileInput[]; degradedImages: number }
+  | { ok: false; message: string }
+
+/**
+ * Re-check image support at send time. An image may have been added while the
+ * session query was still in flight or while an active turn overrode the
+ * effective model, then that override ended before the message was sent.
+ * A plain file is capped at 1 MiB individually and 8 MiB in total, so images
+ * can only be downgraded when they still fit those limits.
+ */
+export function contextFilesForSend(
+  list: readonly ComposerAttachment[],
+  supportsImage: boolean,
+): ContextFilesForSendResult {
+  const images = list.filter((a) => a.kind === 'image')
+  if (supportsImage || images.length === 0) {
+    return { ok: true, files: contextFilesFromAttachments(list), degradedImages: 0 }
+  }
+  let plainBytes = 0
+  for (const a of list) {
+    if (a.kind === 'file') plainBytes += a.size
+  }
+  for (const image of images) {
+    if (image.size > MAX_CONTEXT_FILE_BYTES) {
+      return {
+        ok: false,
+        message: `当前模型不支持图片，图片「${basename(image.path)}」超过普通文件单文件 1 MiB 上限；请移除它，或压缩后作为普通文件重新添加`,
+      }
+    }
+    plainBytes += image.size
+    if (plainBytes > MAX_CONTEXT_FILES_TOTAL_BYTES) {
+      return {
+        ok: false,
+        message: '当前模型不支持图片，降级为普通文件后合计超过 8 MiB 上限；请移除部分附件，或调整后作为普通文件重新添加',
+      }
+    }
+  }
+  return {
+    ok: true,
+    degradedImages: images.length,
+    files: list.map((a) => ({ path: a.path, content_base64: a.contentBase64 })),
+  }
+}
+
 /** base64 → 原始字节数（不解码也能算：每 4 个字符 3 字节，减掉 '=' 补位）。
  *  剪贴板图片只有 base64、没有字节数，用它填 `size`（chip 上的大小文案）。 */
 export function decodedBase64Size(contentBase64: string): number {
@@ -186,19 +235,73 @@ export async function makeThumbnail(contentBase64: string, maxEdge = THUMBNAIL_M
 }
 
 /**
- * 当前模型能不能吃图片（prd §4.3 / design §4.3）：`RuntimeModel.input` 含
- * `'image'` 才行。判定链路处处「未知 = 允许」——宁可发出去让 pi 报错，也不要
- * 因为本地数据不全就误拦用户的图：
- *   - 没有 agent / agent.model 为空（继承 runtime 默认）→ true；
- *   - agent 绑的 runtime 不在列表里，或 runtime 没上报 models → true；
- *   - 列表里找不到这个 model（新模型、runtime 刚重启）→ true。
+ * The effective selection for one conversation turn. The session (or the
+ * active task) fixes the engine and model; the Agent row is only the
+ * fallback for an old row without a session. Model selector format follows
+ * the engine (`modelSelector`): Pi keeps `provider/id`, Codex uses bare id.
  */
-export function modelSupportsImage(agent: Agent | null | undefined, runtimes: readonly Runtime[]): boolean {
-  const model = agent?.model
-  if (agent === null || agent === undefined || model === undefined || model === null || model === '') return true
-  const runtime = runtimes.find((r) => r.id === agent.runtime_id)
-  if (runtime === undefined || runtime.models === undefined || runtime.models.length === 0) return true
-  const found = runtime.models.find((m) => `${m.provider}/${m.id}` === model)
-  if (found === undefined) return true
-  return found.input?.includes('image') ?? true
+export interface ModelImageSelection {
+  provider?: string | null
+  model?: string | null
+  runtimeId?: string | null
+}
+
+function runtimeImageVerdict(runtime: Runtime, provider: string, model: string): boolean | null {
+  const models = runtime.models
+  if (models === undefined || models.length === 0) return null
+  const found = models.find((m) => modelSelector(m, provider) === model)
+  if (found === undefined) return null
+  // A model from an old daemon without `input` has unknown capability.
+  if (found.input === undefined) return null
+  return found.input.includes('image')
+}
+
+function sameEngine(runtime: Runtime, provider: string): boolean {
+  return normalizeProvider(runtime.provider) === provider
+}
+
+/**
+ * 当前模型能不能吃图片（prd §4.3 / design §4.3）：`RuntimeModel.input` 含
+ * `'image'` 才行。判定链路处处「未知 = 允许」——宁可发出去让 pi/codex 报错，
+ * 也不要因为本地数据不全就误拦用户的图：
+ *   - 有效 model 为空（继承 runtime 默认）→ true；
+ *   - 绑定的有效 runtime 不在列表里 / 引擎不匹配，或 runtime 没上报 models → true；
+ *   - 列表里找不到这个 model（新模型、runtime 刚重启）→ true；
+ *   - 旧 daemon 的模型没有 `input`（能力未知）→ true。
+ * 有效引擎/模型/机器从 `selection`（会话与活动任务的快照）读取；字段为
+ * `undefined` / `null`（调用方不知道）才回退 agent 当前配置，**显式空串**
+ * 表示「runtime 默认 / 不绑定机器」，绝不能用 `||` 让它回退成 agent 的旧值。
+ * Codex 的模型选择器是裸 id，绝不再拼 `provider/`；无绑定时只信同引擎的
+ * 在线 runtime，避免不同引擎的同名模型互相误判。
+ */
+export function modelSupportsImage(
+  agent: Agent | null | undefined,
+  runtimes: readonly Runtime[],
+  selection: ModelImageSelection = {},
+): boolean {
+  const rawProvider = selection.provider ?? agent?.provider ?? ''
+  const rawModel = selection.model ?? agent?.model ?? ''
+  const model = rawModel.trim()
+  if (model === '') return true
+  const provider = normalizeProvider(rawProvider)
+  const rawRuntimeId = selection.runtimeId ?? agent?.runtime_id ?? ''
+  const runtimeId = rawRuntimeId.trim()
+  if (runtimeId !== '') {
+    const runtime = runtimes.find((r) => r.id === runtimeId)
+    if (runtime === undefined || !sameEngine(runtime, provider)) return true
+    return runtimeImageVerdict(runtime, provider, model) ?? true
+  }
+  // No bound machine: only same-engine online runtimes are eligible. Unknown
+  // when none of them lists the model; only an explicit text-only verdict on
+  // every eligible runtime that lists it blocks images.
+  let matched = false
+  for (const runtime of runtimes) {
+    if (runtime.status !== 'online' || !sameEngine(runtime, provider)) continue
+    const found = (runtime.models ?? []).some((m) => modelSelector(m, provider) === model)
+    if (!found) continue
+    const verdict = runtimeImageVerdict(runtime, provider, model)
+    if (verdict === null || verdict) return true
+    matched = true
+  }
+  return matched ? false : true
 }

@@ -939,7 +939,7 @@ func TestCodexNonPersistentKeepsP2Behavior(t *testing.T) {
 
 func TestCodexPersistentFirstTurnValidationFailureLeavesCandidate(t *testing.T) {
 	opts, journal := codexSessionPeer(t, "fresh")
-	// CodexSupportsImages is nil, so codexTurnParams rejects the image before
+	// CodexModelCapabilities is nil, so codexTurnParams rejects the image before
 	// the turn can be submitted.
 	opts.Images = []ImageContent{{Type: "image", Data: "YWJj", MimeType: "image/png"}}
 	reports := &codexThreadReports{journal: journal}

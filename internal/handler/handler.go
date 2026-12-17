@@ -369,11 +369,12 @@ func newAgentResponse(a db.Agent) agentResponse {
 }
 
 type runtimeResponse struct {
-	ID         string  `json:"id"`
-	DaemonID   string  `json:"daemon_id"`
-	Provider   string  `json:"provider"`
-	DeviceName *string `json:"device_name,omitempty"`
-	CliVersion *string `json:"cli_version,omitempty"`
+	BlockedReason string  `json:"blocked_reason,omitempty"`
+	ID            string  `json:"id"`
+	DaemonID      string  `json:"daemon_id"`
+	Provider      string  `json:"provider"`
+	DeviceName    *string `json:"device_name,omitempty"`
+	CliVersion    *string `json:"cli_version,omitempty"`
 	// DaemonVersion 是 nontica daemon 自身构建版本（12-09）；cli_version 依然是
 	// pi 版本。NULL（旧 daemon / 未上报）时省略键。
 	DaemonVersion      *string `json:"daemon_version,omitempty"`
@@ -381,7 +382,7 @@ type runtimeResponse struct {
 	LastSeenAt         *string `json:"last_seen_at,omitempty"`
 	MaxConcurrentTasks int32   `json:"max_concurrent_tasks"`
 	CreatedAt          string  `json:"created_at"`
-	// Models is the pi model list the daemon probed on this runtime; always
+	// Models is the engine-specific model list the daemon probed on this runtime; always
 	// present, [] when unknown.
 	Models []protocol.RuntimeModel `json:"models"`
 }

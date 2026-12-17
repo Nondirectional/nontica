@@ -189,7 +189,7 @@ func (h *Handler) notifyRuntimeThrottled(rt db.AgentRuntime, force bool) {
 	h.runtimePushMu.Unlock()
 
 	if due {
-		h.Notifier.NotifyRuntimeUpserted(newRuntimeResponse(rt))
+		h.Notifier.NotifyRuntimeUpserted(h.runtimeView(rt))
 	}
 }
 
@@ -202,7 +202,7 @@ func (h *Handler) notifyRuntimeUpsertedByID(ctx context.Context, id pgtype.UUID)
 		}
 		return
 	}
-	h.Notifier.NotifyRuntimeUpserted(newRuntimeResponse(rt))
+	h.Notifier.NotifyRuntimeUpserted(h.runtimeView(rt))
 }
 
 // AdvanceIssuesForTasks applies the terminal issue rule to each task's issue

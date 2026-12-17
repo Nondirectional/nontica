@@ -12,6 +12,7 @@ import type {
   CommandsResponse,
   Conversation,
   ConversationMessagesResponse,
+  ExecutionSession,
   Issue,
   IssueDetail,
   IssueStatus,
@@ -114,6 +115,7 @@ export interface UpdateIssueInput {
 }
 
 export interface CreateAgentInput {
+  provider?: string
   name: string
   model?: string
   thinking_level?: string
@@ -132,6 +134,7 @@ export interface CreateAgentInput {
  * `project_id: ''` unbinds the agent from its project (same pointer
  * semantics); a non-empty value rebinds it. */
 export interface UpdateAgentInput {
+  provider?: string
   name?: string
   model?: string
   thinking_level?: string
@@ -457,6 +460,29 @@ export class HumanApi {
         agent_id: input.agent_id ?? '',
         title: input.title ?? '',
       }),
+    })
+  }
+
+  getConversationSession(id: string): Promise<ExecutionSession> {
+    return this.request(this.wsPath(`/conversations/${id}/session`))
+  }
+
+  restartConversationSession(id: string, generation: number): Promise<ExecutionSession> {
+    return this.restartSession(`/conversations/${id}/session`, generation)
+  }
+
+  getIssueSession(id: string, agentId: string): Promise<ExecutionSession> {
+    return this.request(this.wsPath(`/issues/${id}/sessions/${agentId}`))
+  }
+
+  restartIssueSession(id: string, agentId: string, generation: number): Promise<ExecutionSession> {
+    return this.restartSession(`/issues/${id}/sessions/${agentId}`, generation)
+  }
+
+  private restartSession(path: string, generation: number): Promise<ExecutionSession> {
+    return this.request(this.wsPath(`${path}/restart`), {
+      method: 'POST',
+      body: JSON.stringify({ generation }),
     })
   }
 

@@ -98,6 +98,15 @@ type ImageContent struct {
 	MimeType string `json:"mimeType"` // image/png, image/jpeg, image/webp or image/gif
 }
 
+// CodexModelCapabilities is the runtime's acknowledged catalog entry for the
+// actual model selected by thread/start. ThinkingLevelsKnown is false only
+// when a legacy runtime omitted thinking_levels.
+type CodexModelCapabilities struct {
+	SupportsImages      bool
+	ThinkingLevels      []string
+	ThinkingLevelsKnown bool
+}
+
 // ExecOptions configures a single execution.
 type ExecOptions struct {
 	// Source comes from the server-side task. Codex uses it to choose the
@@ -117,11 +126,14 @@ type ExecOptions struct {
 	// It is called before a persistent turn is submitted and after its history
 	// is checked. An error before turn/start fails closed without delivery.
 	OnCodexThread func(ctx context.Context, threadID, state string) error
-	// CodexSupportsImages checks the actual thread model against the runtime catalog.
-	CodexSupportsImages func(model string) bool
-	Cwd                 string
-	Model               string
-	ThinkingLevel       string
+	// CodexModelCapabilities returns one snapshot of the actual thread model's
+	// acknowledged runtime catalog entry. A non-nil error blocks turn/start;
+	// the daemon uses its catalog sentinel so invalidation becomes retryable
+	// runtime_recovery. This check runs for every turn, including plain text.
+	CodexModelCapabilities func(model string) (CodexModelCapabilities, error)
+	Cwd                    string
+	Model                  string
+	ThinkingLevel          string
 	// SessionPath is the Pi session JSONL path. Empty selects --no-session.
 	SessionPath string
 	// Timeout bounds the whole run. Zero means no deadline.

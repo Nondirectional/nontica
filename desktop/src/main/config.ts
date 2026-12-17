@@ -85,11 +85,15 @@ export function patchDesktopConfig(cfg: DesktopConfig, patch: unknown): DesktopC
  * Field names follow internal/daemon/config.go (fileConfig).
  */
 export function renderDaemonYaml(cfg: DesktopConfig, serverUrl: string): string {
+  const executable = (value: string): string =>
+    /^[A-Za-z0-9._/-]+$/.test(value) ? value : JSON.stringify(value)
   return [
     `server_url: ${serverUrl}`,
     `daemon_token: ${cfg.daemon_token}`,
     `max_concurrent: ${cfg.max_concurrent}`,
-    `pi_executable: ${cfg.pi_executable}`,
+    `pi_executable: ${executable(cfg.pi_executable)}`,
+    `codex_executable: ${executable(cfg.codex_executable)}`,
+    `providers: [${cfg.providers.join(', ')}]`,
     '',
   ].join('\n')
 }

@@ -6,10 +6,26 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
 const codexApprovalNever = "never"
+
+var errCodexCapabilityUnsupported = errors.New("codex capability unsupported")
+
+// codexCapabilityUnsupportedError preserves a useful user-facing diagnostic
+// while making the failure classification independent of words inside a model
+// ID or prompt-supplied string.
+type codexCapabilityUnsupportedError struct {
+	text string
+}
+
+func (e codexCapabilityUnsupportedError) Error() string { return e.text }
+
+func (codexCapabilityUnsupportedError) Is(target error) bool {
+	return target == errCodexCapabilityUnsupported
+}
 
 type codexPermissions struct {
 	threadSandbox string
@@ -141,9 +157,6 @@ func codexTurnParams(threadID, prompt string, opts ExecOptions) (map[string]any,
 	if threadID == "" {
 		return nil, errors.New("codex turn requires a thread id")
 	}
-	if len(opts.Images) > 0 && (opts.CodexSupportsImages == nil || !opts.CodexSupportsImages(opts.Model)) {
-		return nil, errors.New("codex runtime does not support images for the selected model")
-	}
 	input := []map[string]any{{"type": "text", "text": prompt}}
 	for _, image := range opts.Images {
 		if image.Type != "image" || !codexImageMIME[image.MimeType] || image.Data == "" {
@@ -154,8 +167,12 @@ func codexTurnParams(threadID, prompt string, opts ExecOptions) (map[string]any,
 			"url":  "data:" + image.MimeType + ";base64," + image.Data,
 		})
 	}
-	effort, err := codexEffort(opts.ThinkingLevel)
+	thinkingLevel, effort, err := codexThinking(opts.ThinkingLevel)
 	if err != nil {
+		return nil, err
+	}
+	model := strings.TrimSpace(opts.Model)
+	if err := checkCodexCapabilities(opts, model, thinkingLevel, len(opts.Images) > 0); err != nil {
 		return nil, err
 	}
 
@@ -166,13 +183,43 @@ func codexTurnParams(threadID, prompt string, opts ExecOptions) (map[string]any,
 		"sandboxPolicy":  permissions.turnSandbox,
 		"cwd":            cwd,
 	}
-	if model := strings.TrimSpace(opts.Model); model != "" {
+	if model != "" {
 		params["model"] = model
 	}
 	if effort != "" {
 		params["effort"] = effort
 	}
 	return params, nil
+}
+
+// checkCodexCapabilities uses one catalog snapshot when available. Local
+// request validation happens before this call so only catalog invalidation is
+// surfaced as retryable runtime_recovery.
+func checkCodexCapabilities(opts ExecOptions, model, thinkingLevel string, hasImages bool) error {
+	lookup := opts.CodexModelCapabilities
+	if lookup == nil {
+		if hasImages {
+			return codexCapabilityUnsupportedError{text: "codex runtime does not support images for the selected model"}
+		}
+		return nil
+	}
+	if model == "" {
+		return errors.New("codex cannot verify model capabilities without a model")
+	}
+	capabilities, lookupErr := lookup(model)
+	if lookupErr != nil {
+		return fmt.Errorf("codex model catalog for %q: %w", model, lookupErr)
+	}
+	if hasImages && !capabilities.SupportsImages {
+		return codexCapabilityUnsupportedError{text: "codex runtime does not support images for the selected model"}
+	}
+	if thinkingLevel != "" && capabilities.ThinkingLevelsKnown &&
+		!slices.Contains(capabilities.ThinkingLevels, thinkingLevel) {
+		return codexCapabilityUnsupportedError{
+			text: fmt.Sprintf("codex model %q does not support thinking level %q", model, thinkingLevel),
+		}
+	}
+	return nil
 }
 
 func codexPermissionsFor(source string) (codexPermissions, error) {
@@ -218,14 +265,14 @@ func codexDeveloperInstructions(paths []string) (string, error) {
 	return strings.Join(blocks, "\n\n"), nil
 }
 
-func codexEffort(level string) (string, error) {
-	if level == "" {
-		return "", nil
-	}
+func codexThinking(level string) (canonical, effort string, err error) {
 	level = strings.ToLower(strings.TrimSpace(level))
+	if level == "" {
+		return "", "", nil
+	}
 	effort, ok := codexThinkingEffort[level]
 	if !ok {
-		return "", fmt.Errorf("unsupported codex thinking level %q", level)
+		return "", "", codexCapabilityUnsupportedError{text: fmt.Sprintf("unsupported codex thinking level %q", level)}
 	}
-	return effort, nil
+	return level, effort, nil
 }

@@ -13,6 +13,8 @@ const base: DesktopConfig = {
   human_token: '',
   max_concurrent: 4,
   pi_executable: 'pi',
+  codex_executable: 'codex',
+  providers: ['pi'],
 }
 
 describe('applyConfigDefaults', () => {
@@ -27,6 +29,8 @@ describe('applyConfigDefaults', () => {
       human_token: '',
       max_concurrent: 4,
       pi_executable: 'pi',
+      codex_executable: 'codex',
+      providers: ['pi'],
     })
   })
 
@@ -37,6 +41,8 @@ describe('applyConfigDefaults', () => {
       port: 9100,
       max_concurrent: 8,
       pi_executable: '/usr/local/bin/pi',
+      codex_executable: ' /opt/bin/codex ',
+      providers: ['pi', 'codex'],
       daemon_token: 'abc',
       human_token: 'h',
       mode: 'remote',
@@ -48,6 +54,8 @@ describe('applyConfigDefaults', () => {
     expect(cfg.port).toBe(9100)
     expect(cfg.max_concurrent).toBe(8)
     expect(cfg.pi_executable).toBe('/usr/local/bin/pi')
+    expect(cfg.codex_executable).toBe('/opt/bin/codex')
+    expect(cfg.providers).toEqual(['pi', 'codex'])
     expect(cfg.daemon_token).toBe('abc')
     expect(cfg.human_token).toBe('h')
     expect(cfg.mode).toBe('remote')
@@ -60,6 +68,8 @@ describe('applyConfigDefaults', () => {
       bind_addr: '',
       max_concurrent: -3,
       pi_executable: 42,
+      codex_executable: 42,
+      providers: ['claude'],
       mode: 'hardline',
       remote_url: 42,
     })
@@ -67,6 +77,8 @@ describe('applyConfigDefaults', () => {
     expect(cfg.bind_addr).toBe('127.0.0.1')
     expect(cfg.max_concurrent).toBe(4)
     expect(cfg.pi_executable).toBe('pi')
+    expect(cfg.codex_executable).toBe('codex')
+    expect(cfg.providers).toEqual([])
     expect(cfg.mode).toBe('local')
     expect(cfg.remote_url).toBe('')
   })
@@ -74,6 +86,23 @@ describe('applyConfigDefaults', () => {
   it('tolerates non-object input', () => {
     expect(applyConfigDefaults(null).port).toBe(8080)
     expect(applyConfigDefaults('x').port).toBe(8080)
+  })
+
+  it('preserves legacy Pi-only config while accepting explicit Codex modes', () => {
+    const legacy = applyConfigDefaults({ pi_executable: '/custom/pi' })
+    expect(legacy.pi_executable).toBe('/custom/pi')
+    expect(legacy.providers).toEqual(['pi'])
+    expect(legacy.codex_executable).toBe('codex')
+
+    expect(applyConfigDefaults({ providers: ['codex'] }).providers).toEqual(['codex'])
+    expect(applyConfigDefaults({ providers: ['pi', 'codex'] }).providers).toEqual(['pi', 'codex'])
+  })
+
+  it('keeps invalid explicit provider selections disabled until corrected', () => {
+    expect(applyConfigDefaults({ providers: [] }).providers).toEqual([])
+    expect(applyConfigDefaults({ providers: ['claude'] }).providers).toEqual([])
+    expect(applyConfigDefaults({ providers: ['pi', 'pi'] }).providers).toEqual([])
+    expect(applyConfigDefaults({ providers: 'codex' }).providers).toEqual([])
   })
 })
 
@@ -90,6 +119,15 @@ describe('sanitizeConfig', () => {
     const pub = sanitizeConfig({ ...base, mode: 'remote', remote_url: 'https://nontica.example.com' })
     expect(pub.mode).toBe('remote')
     expect(pub.remote_url).toBe('https://nontica.example.com')
+  })
+
+  it('passes runtime engine settings and copies the provider list', () => {
+    const cfg: DesktopConfig = { ...base, providers: ['codex'], codex_executable: '/opt/codex' }
+    const pub = sanitizeConfig(cfg)
+    expect(pub.providers).toEqual(['codex'])
+    expect(pub.codex_executable).toBe('/opt/codex')
+    pub.providers.push('pi')
+    expect(cfg.providers).toEqual(['codex'])
   })
 
   it('reports false for empty tokens', () => {
@@ -109,11 +147,33 @@ describe('parseConfigPatch', () => {
     expect(next?.max_concurrent).toBe(4)
   })
 
+  it('isolates the local token from remotes and forgets it in the public config', () => {
+    const local = { ...base, human_token: 'local-only' }
+    const remote = parseConfigPatch(local, { mode: 'remote', remote_url: 'https://first.test' })
+    expect(remote?.human_token).toBe('')
+    expect(sanitizeConfig(applyConfigDefaults(remote))).not.toHaveProperty('local_human_token')
+    const authenticated = applyConfigDefaults(parseConfigPatch(applyConfigDefaults(remote), { human_token: 'remote-only' }))
+    expect(parseConfigPatch(authenticated, { port: 9001 })?.human_token).toBe('remote-only')
+    expect(parseConfigPatch(authenticated, { remote_url: 'https://second.test' })?.human_token).toBe('')
+    expect(parseConfigPatch(authenticated, { mode: 'local', remote_url: '' })).toEqual(local)
+  })
+
   it('empty human_token clears auth; daemon_token cannot be patched', () => {
     const withHuman: DesktopConfig = { ...base, human_token: 'h' }
     expect(parseConfigPatch(withHuman, { human_token: '' })?.human_token).toBe('')
     const next = parseConfigPatch(base, { daemon_token: 'evil' })
     expect(next?.daemon_token).toBe('tok')
+  })
+
+  it('old patches that omit engine fields keep the existing engine settings', () => {
+    const codexOnly: DesktopConfig = {
+      ...base,
+      providers: ['codex'],
+      codex_executable: '/opt/codex',
+    }
+    const next = parseConfigPatch(codexOnly, { port: 9200, max_concurrent: 2 })
+    expect(next?.providers).toEqual(['codex'])
+    expect(next?.codex_executable).toBe('/opt/codex')
   })
 
   it('rejects wrong types and out-of-range values', () => {
@@ -139,10 +199,31 @@ describe('parseConfigPatch', () => {
   })
 
   it('trims string values', () => {
-    const next = parseConfigPatch(base, { database_url: '  postgres://z  ', pi_executable: ' pi ', bind_addr: ' 10.147.17.10 ' })
+    const next = parseConfigPatch(base, {
+      database_url: '  postgres://z  ',
+      pi_executable: ' pi ',
+      codex_executable: ' /opt/codex ',
+      bind_addr: ' 10.147.17.10 ',
+    })
     expect(next?.database_url).toBe('postgres://z')
     expect(next?.bind_addr).toBe('10.147.17.10')
     expect(next?.pi_executable).toBe('pi')
+    expect(next?.codex_executable).toBe('/opt/codex')
+  })
+
+  it('patches explicit providers and rejects invalid lists', () => {
+    expect(parseConfigPatch(base, { providers: ['codex'] })?.providers).toEqual(['codex'])
+    expect(parseConfigPatch(base, { providers: ['pi', 'codex'] })?.providers).toEqual(['pi', 'codex'])
+    expect(parseConfigPatch(base, { providers: [] })).toBeNull()
+    expect(parseConfigPatch(base, { providers: ['claude'] })).toBeNull()
+    expect(parseConfigPatch(base, { providers: ['pi', 'pi'] })).toBeNull()
+    expect(parseConfigPatch(base, { providers: 'codex' })).toBeNull()
+  })
+
+  it('validates codex_executable independently', () => {
+    expect(parseConfigPatch(base, { codex_executable: '' })).toBeNull()
+    expect(parseConfigPatch(base, { codex_executable: '   ' })).toBeNull()
+    expect(parseConfigPatch(base, { codex_executable: 42 })).toBeNull()
   })
 
   it('applies mode patches', () => {

@@ -17,7 +17,7 @@ func newAgentCmd() *cobra.Command {
 		Use:   "agent",
 		Short: "Manage agent configurations",
 	}
-	cmd.AddCommand(newAgentCreateCmd(), newAgentListCmd(), newAgentUpdateCmd(), newAgentDeleteCmd())
+	cmd.AddCommand(newAgentCreateCmd(), newAgentListCmd(), newAgentNinoCmd(), newAgentUpdateCmd(), newAgentDeleteCmd())
 	return cmd
 }
 
@@ -54,6 +54,7 @@ func resolveAgentSkills(skills []string) []string {
 // flags.Changed (an unset flag leaves the stored value untouched).
 type agentUpdateFlags struct {
 	name                        string
+	provider                    string
 	model                       string
 	thinking                    string
 	runtimeID                   string
@@ -77,6 +78,9 @@ func buildAgentUpdateBody(flags *pflag.FlagSet, f agentUpdateFlags) (map[string]
 	body := map[string]any{}
 	if flags.Changed("name") {
 		body["name"] = f.name
+	}
+	if flags.Changed("provider") {
+		body["provider"] = f.provider
 	}
 	if flags.Changed("model") {
 		body["model"] = f.model
@@ -150,15 +154,20 @@ func newAgentUpdateCmd() *cobra.Command {
 				}
 				body["project_id"] = project.ID
 			}
-			var agent agentView
-			if err := client.patch(cmd.Context(), wsBase(ws.ID)+"/agents/"+args[0], body, &agent); err != nil {
+			agentID, err := resolveAgentIDIn(cmd.Context(), client, ws.ID, args[0])
+			if err != nil {
 				return err
 			}
-			fmt.Printf("agent %s updated (%s)\n", agent.Name, agent.ID)
+			var agent agentView
+			if err := client.patch(cmd.Context(), wsBase(ws.ID)+"/agents/"+agentID, body, &agent); err != nil {
+				return err
+			}
+			fmt.Printf("agent %s updated (%s, provider %s)\n", agent.Name, agent.ID, displayProvider(agent.Provider))
 			return nil
 		},
 	}
 	cmd.Flags().StringVar(&flags.name, "name", "", "new display name")
+	cmd.Flags().StringVar(&flags.provider, "provider", "", "execution engine when switching Nino: pi or codex")
 	cmd.Flags().StringVar(&flags.model, "model", "", "default model")
 	cmd.Flags().StringVar(&flags.thinking, "thinking", "", "default thinking level")
 	cmd.Flags().StringVar(&flags.runtimeID, "runtime", "", "pin to a runtime id (\"\" unbinds)")
@@ -173,6 +182,7 @@ func newAgentUpdateCmd() *cobra.Command {
 }
 
 func newAgentCreateCmd() *cobra.Command {
+	var provider = "pi"
 	var model string
 	var thinking string
 	var runtimeID string
@@ -195,6 +205,7 @@ func newAgentCreateCmd() *cobra.Command {
 			client := newAPIClient(cmd)
 			body := map[string]any{
 				"name":           args[0],
+				"provider":       provider,
 				"model":          model,
 				"thinking_level": thinking,
 				"runtime_id":     runtimeID,
@@ -230,13 +241,16 @@ func newAgentCreateCmd() *cobra.Command {
 			}
 			// 绑定结果以服务端返回为准（响应的 project_id 反映真实落库值）。
 			if agent.ProjectID != nil && *agent.ProjectID != "" {
-				fmt.Printf("agent %s created (%s) (project %s)\n", agent.Name, agent.ID, *agent.ProjectID)
+				fmt.Printf("agent %s created (%s, provider %s) (project %s)\n",
+					agent.Name, agent.ID, displayProvider(agent.Provider), *agent.ProjectID)
 			} else {
-				fmt.Printf("agent %s created (%s)\n", agent.Name, agent.ID)
+				fmt.Printf("agent %s created (%s, provider %s)\n",
+					agent.Name, agent.ID, displayProvider(agent.Provider))
 			}
 			return nil
 		},
 	}
+	cmd.Flags().StringVar(&provider, "provider", "pi", "execution engine: pi or codex (fixed after creation)")
 	cmd.Flags().StringVar(&model, "model", "", "default model")
 	cmd.Flags().StringVar(&thinking, "thinking", "", "default thinking level")
 	cmd.Flags().StringVar(&runtimeID, "runtime", "", "pin to a runtime id")
@@ -278,7 +292,8 @@ func newAgentListCmd() *cobra.Command {
 					projectNames[p.ID] = p.Name
 				}
 			}
-			fmt.Printf("%-36s %-16s %-16s %-5s %-8s %-8s %-12s %-4s %-3s %-9s %s\n", "ID", "NAME", "PROJECT", "KEY", "MODEL", "THINK", "RUNTIME", "INSTR", "SK", "FOLLOWUP", "MAX")
+			fmt.Printf("%-36s %-16s %-8s %-16s %-5s %-8s %-8s %-12s %-4s %-3s %-9s %s\n",
+				"ID", "NAME", "PROVIDER", "PROJECT", "KEY", "MODEL", "THINK", "RUNTIME", "INSTR", "SK", "FOLLOWUP", "MAX")
 			for _, agent := range out.Agents {
 				// KEY is the identity of a server-owned agent; "-" for user agents.
 				// PROJECT：绑定项目的显示项目名（查不到时用短 id），未绑定 "-"。
@@ -290,8 +305,9 @@ func newAgentListCmd() *cobra.Command {
 						project = shortID(agent.ProjectID)
 					}
 				}
-				fmt.Printf("%-36s %-16s %-16s %-5s %-8s %-8s %-12s %-4s %-3d %-4s %d\n",
-					agent.ID, agent.Name, project, valueOr(&agent.SystemKey, "-"), valueOr(agent.Model, "-"), valueOr(agent.ThinkingLevel, "-"),
+				fmt.Printf("%-36s %-16s %-8s %-16s %-5s %-8s %-8s %-12s %-4s %-3d %-4s %d\n",
+					agent.ID, agent.Name, displayProvider(agent.Provider), project,
+					valueOr(&agent.SystemKey, "-"), valueOr(agent.Model, "-"), valueOr(agent.ThinkingLevel, "-"),
 					shortID(agent.RuntimeID), instructionMark(agent.Instruction), len(agent.Skills), followupMark(agent), agent.MaxConcurrentTasks)
 			}
 			return nil
@@ -301,7 +317,6 @@ func newAgentListCmd() *cobra.Command {
 
 // followupMark renders the FOLLOWUP column: "on" when the agent generates
 // follow-up question suggestions after each completed chat turn, "-"
-// otherwise.
 func followupMark(agent agentView) string {
 	if agent.FollowupSuggestions {
 		return "on"
@@ -332,6 +347,75 @@ func shortID(id *string) string {
 		return value[:8]
 	}
 	return value
+}
+
+func newAgentNinoCmd() *cobra.Command {
+	var flags agentUpdateFlags
+
+	cmd := &cobra.Command{
+		Use:   "nino",
+		Short: "Show or configure the workspace's Nino agent",
+		Long: `Fetch (bootstrap if needed) and optionally configure this workspace's Nino.
+
+Switching --provider restores the target engine's saved model, thinking level
+and runtime binding. Existing conversations, Issue sessions, queued tasks and
+retries keep their original engine; only later sessions use the new defaults.`,
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			body, err := buildAgentUpdateBody(cmd.Flags(), flags)
+			if err != nil && !errors.Is(err, errNoAgentUpdateFields) {
+				return err
+			}
+			client := newAPIClient(cmd)
+			ws, err := resolveWorkspaceRef(cmd.Context(), client, workspaceRefFromCmd(cmd))
+			if err != nil {
+				return err
+			}
+			var agent agentView
+			if err := client.post(cmd.Context(), wsBase(ws.ID)+"/agents/nino", map[string]any{}, &agent); err != nil {
+				return err
+			}
+			if len(body) > 0 {
+				// Cleared optional fields are omitted from PATCH responses.
+				// Decode into a fresh value so bootstrap state cannot leak into
+				// the displayed model, thinking level, or runtime binding.
+				var updated agentView
+				if err := client.patch(cmd.Context(), wsBase(ws.ID)+"/agents/"+agent.ID, body, &updated); err != nil {
+					return err
+				}
+				agent = updated
+			}
+			fmt.Printf("%s (%s)\n", agent.Name, agent.ID)
+			printAgentDetails(agent)
+			if _, providerChanged := body["provider"]; providerChanged {
+				fmt.Println("提示: 切换 Nino 只影响后续新对话、新 Issue 会话和新独立任务；已有会话保留原引擎。")
+			}
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&flags.provider, "provider", "", "execution engine: pi or codex")
+	cmd.Flags().StringVar(&flags.model, "model", "", "default model (\"\" clears it)")
+	cmd.Flags().StringVar(&flags.thinking, "thinking", "", "default thinking level (\"\" clears it)")
+	cmd.Flags().StringVar(&flags.runtimeID, "runtime", "", "pin to a runtime id (\"\" unbinds)")
+	cmd.Flags().Int32Var(&flags.maxConcurrent, "max-concurrent", 0, "max concurrent tasks")
+	cmd.Flags().StringVar(&flags.instruction, "instruction", "", "agent instruction (\"\" clears it)")
+	cmd.Flags().StringVar(&flags.instructionFile, "instruction-file", "", "read the instruction from a file")
+	cmd.Flags().StringArrayVar(&flags.skills, "skill", nil, "extra skill path on the runtime (repeatable; replaces the list)")
+	cmd.Flags().BoolVar(&flags.followupSuggestions, "followup-suggestions", false, "generate follow-up suggestions after completed chat turns")
+	cmd.Flags().BoolVar(&flags.followupSuggestionsDisabled, "followup-suggestions-disabled", false, "disable follow-up suggestions")
+	return cmd
+}
+
+func printAgentDetails(agent agentView) {
+	fmt.Printf("provider:       %s\n", displayProvider(agent.Provider))
+	fmt.Printf("model:          %s\n", valueOr(agent.Model, "-"))
+	fmt.Printf("thinking:       %s\n", valueOr(agent.ThinkingLevel, "-"))
+	fmt.Printf("runtime:        %s\n", shortID(agent.RuntimeID))
+	fmt.Printf("max_concurrent: %d\n", agent.MaxConcurrentTasks)
+	fmt.Printf("instruction:    %s\n", instructionMark(agent.Instruction))
+	fmt.Printf("skills:         %d\n", len(agent.Skills))
+	fmt.Printf("followup:       %s\n", followupMark(agent))
+	fmt.Printf("permissions:    %s\n", runtimePolicyDetail(agent.Provider))
 }
 
 func newAgentDeleteCmd() *cobra.Command {

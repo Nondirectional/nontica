@@ -18,6 +18,30 @@ function okFetch(body: unknown, status = 200): ReturnType<typeof vi.fn> {
 }
 
 describe('HumanApi', () => {
+  it('preserves the engine on unrelated edits and restarts only the displayed session generation', async () => {
+    const fetchMock = okFetch({ provider: 'codex', generation: 4 })
+    vi.stubGlobal('fetch', fetchMock)
+    const api = new HumanApi(() => 'http://local', async () => null, WID)
+    await api.createAgent({ name: 'worker', provider: 'codex' })
+    await api.updateAgent('nino', { name: 'Nino' })
+    await api.updateAgent('nino', { provider: 'pi' })
+    const body = (idx: number) => JSON.parse(String((fetchMock.mock.calls[idx][1] as RequestInit).body)) as unknown
+    expect(body(0)).toEqual({ name: 'worker', provider: 'codex' })
+    expect(body(1)).toEqual({ name: 'Nino' })
+    expect(body(2)).toEqual({ provider: 'pi' })
+    const conversation = await api.getConversationSession('c')
+    await api.restartConversationSession('c', conversation.generation)
+    const issue = await api.getIssueSession('i', 'a')
+    await api.restartIssueSession('i', 'a', issue.generation)
+    const base = `http://local/api/workspaces/${WID}`
+    for (const [index, path] of [[3, '/conversations/c/session'], [5, '/issues/i/sessions/a']] as const) {
+      expect(fetchMock.mock.calls[index][0]).toBe(base + path)
+      expect(fetchMock.mock.calls[index + 1][0]).toBe(base + path + '/restart')
+      expect(fetchMock.mock.calls[index + 1][1]).toMatchObject({ method: 'POST' })
+      expect(body(index + 1)).toEqual({ generation: 4 })
+    }
+  })
+
   it('createTask posts the snake_case body to the workspace-scoped path', async () => {
     const fetchMock = okFetch({ id: 'task-1' })
     vi.stubGlobal('fetch', fetchMock)

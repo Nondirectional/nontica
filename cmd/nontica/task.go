@@ -14,34 +14,39 @@ import (
 )
 
 type taskView struct {
-	ID             string                `json:"id"`
-	AgentID        string                `json:"agent_id"`
-	RuntimeID      *string               `json:"runtime_id"`
-	Source         string                `json:"source"`
-	Status         string                `json:"status"`
-	Priority       int32                 `json:"priority"`
-	Prompt         string                `json:"prompt"`
-	Cwd            string                `json:"cwd"`
-	WorkspaceID    string                `json:"workspace_id"`
-	ProjectID      *string               `json:"project_id"` // nil = turn of a project-less conversation
-	Model          *string               `json:"model"`
-	ThinkingLevel  *string               `json:"thinking_level"`
-	SessionID      *string               `json:"session_id"`
-	WorkDir        *string               `json:"work_dir"`
-	FailureReason  *string               `json:"failure_reason"`
-	Error          *string               `json:"error"`
-	ContextFiles   []taskContextFileView `json:"context_files"`
-	Result         json.RawMessage       `json:"result"`
-	IssueID        *string               `json:"issue_id"`
-	ConversationID *string               `json:"conversation_id"`
-	CreatedAt      string                `json:"created_at"`
-	StartedAt      *string               `json:"started_at"`
-	CompletedAt    *string               `json:"completed_at"`
+	ID                string                `json:"id"`
+	AgentID           string                `json:"agent_id"`
+	Provider          string                `json:"provider"`
+	TargetRuntimeID   *string               `json:"target_runtime_id"`
+	RuntimeID         *string               `json:"runtime_id"`
+	SessionGeneration int64                 `json:"session_generation"`
+	Source            string                `json:"source"`
+	Status            string                `json:"status"`
+	Priority          int32                 `json:"priority"`
+	Prompt            string                `json:"prompt"`
+	Cwd               string                `json:"cwd"`
+	WorkspaceID       string                `json:"workspace_id"`
+	ProjectID         *string               `json:"project_id"` // nil = turn of a project-less conversation
+	Model             *string               `json:"model"`
+	ThinkingLevel     *string               `json:"thinking_level"`
+	SessionID         *string               `json:"session_id"`
+	WorkDir           *string               `json:"work_dir"`
+	FailureReason     *string               `json:"failure_reason"`
+	Error             *string               `json:"error"`
+	ContextFiles      []taskContextFileView `json:"context_files"`
+	Result            json.RawMessage       `json:"result"`
+	IssueID           *string               `json:"issue_id"`
+	ConversationID    *string               `json:"conversation_id"`
+	CreatedAt         string                `json:"created_at"`
+	StartedAt         *string               `json:"started_at"`
+	CompletedAt       *string               `json:"completed_at"`
+	CancelRequestedAt *string               `json:"cancel_requested_at"`
 }
 
 type taskContextFileView struct {
 	Path string `json:"path"`
 	Size int    `json:"size"`
+	Kind string `json:"kind,omitempty"`
 }
 
 type messageView struct {
@@ -120,6 +125,7 @@ func newTaskCreateCmd() *cobra.Command {
 	var thinking string
 	var priority int32
 	var contextPaths []string
+	var imagePaths []string
 
 	cmd := &cobra.Command{
 		Use:   "create <prompt>",
@@ -161,11 +167,21 @@ func newTaskCreateCmd() *cobra.Command {
 				}
 				body["context_files"] = files
 			}
+			if len(imagePaths) > 0 {
+				images, err := readImageFiles(project.RootPath, imagePaths)
+				if err != nil {
+					return err
+				}
+				files, _ := body["context_files"].([]map[string]string)
+				body["context_files"] = append(files, images...)
+			}
 			var task taskView
 			if err := client.post(cmd.Context(), wsBase(ws.ID)+"/tasks", body, &task); err != nil {
 				return err
 			}
-			fmt.Printf("task %s created (%s) in project %s\n", task.ID, task.Status, project.Name)
+			fmt.Printf("task %s created (%s, provider %s, policy %s) in project %s\n",
+				task.ID, task.Status, displayProvider(task.Provider),
+				taskPolicyShort(task.Provider, task.Source), project.Name)
 			return nil
 		},
 	}
@@ -174,7 +190,8 @@ func newTaskCreateCmd() *cobra.Command {
 	cmd.Flags().StringVar(&model, "model", "", "model override")
 	cmd.Flags().StringVar(&thinking, "thinking", "", "thinking level override")
 	cmd.Flags().Int32Var(&priority, "priority", 0, "task priority")
-	cmd.Flags().StringArrayVar(&contextPaths, "context", nil, "context file attached to the task, relative to the project's root_path (repeatable; written to <root_path>/.nontica/context/<task-id>/ before the agent starts)")
+	cmd.Flags().StringArrayVar(&contextPaths, "context", nil, "plain file attached to the task, relative to the project's root_path (repeatable; written to <root_path>/.nontica/context/<task-id>/)")
+	cmd.Flags().StringArrayVar(&imagePaths, "image", nil, "image attachment for a vision-capable model, relative to the project's root_path (repeatable; sent as kind=image)")
 	return cmd
 }
 
@@ -196,14 +213,25 @@ func humanBytes(n int) string {
 // same layout; a path outside cwd is sent with its base name only. Failures are
 // reported before any request is made so a bad path never creates a task.
 //
-// The CLI sends no `kind`: every --context file is a plain file the agent
-// reads. Images that reach the model as multimodal input are a conversation
-// (desktop) feature for now.
+// --context files are plain files the agent reads. --image entries add
+// kind=image so the server validates them as multimodal input.
 func readContextFiles(cwd string, paths []string) ([]map[string]string, error) {
+	return readFilesWithKind(cwd, paths, "")
+}
+
+func readImageFiles(cwd string, paths []string) ([]map[string]string, error) {
+	return readFilesWithKind(cwd, paths, "image")
+}
+
+func readFilesWithKind(cwd string, paths []string, kind string) ([]map[string]string, error) {
+	flagName := "--context"
+	if kind == "image" {
+		flagName = "--image"
+	}
 	files := make([]map[string]string, 0, len(paths))
 	for _, p := range paths {
 		if strings.TrimSpace(p) == "" {
-			return nil, fmt.Errorf("--context path is empty")
+			return nil, fmt.Errorf("%s path is empty", flagName)
 		}
 		abs := p
 		if !filepath.IsAbs(p) {
@@ -211,14 +239,14 @@ func readContextFiles(cwd string, paths []string) ([]map[string]string, error) {
 		}
 		info, err := os.Stat(abs)
 		if err != nil {
-			return nil, fmt.Errorf("--context %s: %w", p, err)
+			return nil, fmt.Errorf("%s %s: %w", flagName, p, err)
 		}
 		if info.IsDir() {
-			return nil, fmt.Errorf("--context %s is a directory", p)
+			return nil, fmt.Errorf("%s %s is a directory", flagName, p)
 		}
 		raw, err := os.ReadFile(abs)
 		if err != nil {
-			return nil, fmt.Errorf("--context %s: %w", p, err)
+			return nil, fmt.Errorf("%s %s: %w", flagName, p, err)
 		}
 		relPath, err := filepath.Rel(cwd, abs)
 		if err != nil || strings.HasPrefix(relPath, "..") {
@@ -228,6 +256,9 @@ func readContextFiles(cwd string, paths []string) ([]map[string]string, error) {
 			"path":           filepath.ToSlash(filepath.Clean(relPath)),
 			"content_base64": base64.StdEncoding.EncodeToString(raw),
 		})
+		if kind != "" {
+			files[len(files)-1]["kind"] = kind
+		}
 	}
 	return files, nil
 }
@@ -287,7 +318,8 @@ func newTaskListCmd() *cobra.Command {
 				fmt.Println("no tasks")
 				return nil
 			}
-			fmt.Printf("%-36s %-10s %-8s %-12s %-36s %s\n", "ID", "STATUS", "PRIORITY", "CREATED", "ISSUE", "PROMPT")
+			fmt.Printf("%-36s %-10s %-8s %-8s %-14s %-14s %-12s %-36s %s\n",
+				"ID", "STATUS", "PRIORITY", "ENGINE", "RUNTIME", "POLICY", "CREATED", "ISSUE", "PROMPT")
 			for _, task := range out.Tasks {
 				issue := "-"
 				if task.IssueID != nil {
@@ -296,8 +328,9 @@ func newTaskListCmd() *cobra.Command {
 				if task.ConversationID != nil {
 					issue = "conv:" + *task.ConversationID
 				}
-				fmt.Printf("%-36s %-10s %-8d %-12s %-36s %s\n",
-					task.ID, task.Status, task.Priority, shortTime(task.CreatedAt), issue, truncate(task.Prompt, 60))
+				fmt.Printf("%-36s %-10s %-8d %-8s %-14s %-14s %-12s %-36s %s\n",
+					task.ID, task.Status, task.Priority, displayProvider(task.Provider), taskRuntimeColumn(task),
+					taskPolicyShort(task.Provider, task.Source), shortTime(task.CreatedAt), issue, truncate(task.Prompt, 60))
 			}
 			return nil
 		},
@@ -329,9 +362,27 @@ func newTaskGetCmd() *cobra.Command {
 			fmt.Printf("id:       %s\n", task.ID)
 			fmt.Printf("status:   %s\n", task.Status)
 			fmt.Printf("agent:    %s\n", task.AgentID)
+			fmt.Printf("provider: %s\n", displayProvider(task.Provider))
+			fmt.Printf("source:   %s\n", valueOr(&task.Source, "-"))
 			fmt.Printf("project:  %s\n", projectColumn(task.ProjectID))
 			fmt.Printf("cwd:      %s\n", task.Cwd)
 			fmt.Printf("priority: %d\n", task.Priority)
+			if task.TargetRuntimeID != nil {
+				fmt.Printf("target_runtime: %s\n", *task.TargetRuntimeID)
+			}
+			if task.RuntimeID != nil {
+				fmt.Printf("runtime:  %s\n", *task.RuntimeID)
+			}
+			if task.SessionGeneration > 0 {
+				fmt.Printf("session_generation: %d\n", task.SessionGeneration)
+			}
+			fmt.Printf("policy:   %s\n", taskPolicyDetail(task.Provider, task.Source))
+			if waiting := taskWaitingDetail(task); waiting != "" {
+				fmt.Printf("waiting:  %s\n", waiting)
+			}
+			if task.CancelRequestedAt != nil {
+				fmt.Printf("cancel_requested: %s\n", *task.CancelRequestedAt)
+			}
 			if task.IssueID != nil {
 				fmt.Printf("issue:    %s\n", *task.IssueID)
 			}
@@ -347,7 +398,11 @@ func newTaskGetCmd() *cobra.Command {
 			if len(task.ContextFiles) > 0 {
 				fmt.Printf("context:  %d file(s)\n", len(task.ContextFiles))
 				for _, f := range task.ContextFiles {
-					fmt.Printf("          %s (%s)\n", f.Path, humanBytes(f.Size))
+					if f.Kind != "" {
+						fmt.Printf("          %s (%s, %s)\n", f.Path, humanBytes(f.Size), f.Kind)
+					} else {
+						fmt.Printf("          %s (%s)\n", f.Path, humanBytes(f.Size))
+					}
 				}
 			}
 			fmt.Printf("created:  %s\n", task.CreatedAt)
@@ -462,7 +517,12 @@ func newTaskCancelCmd() *cobra.Command {
 			if err := client.post(cmd.Context(), wsBase(ws.ID)+"/tasks/"+args[0]+"/cancel", nil, &task); err != nil {
 				return err
 			}
-			fmt.Printf("task %s: %s\n", task.ID, task.Status)
+			fmt.Printf("task %s: %s (provider %s, policy %s)\n",
+				task.ID, task.Status, displayProvider(task.Provider),
+				taskPolicyShort(task.Provider, task.Source))
+			if waiting := taskWaitingDetail(task); waiting != "" {
+				fmt.Printf("waiting: %s\n", waiting)
+			}
 			return nil
 		},
 	}

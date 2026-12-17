@@ -10,16 +10,30 @@
 // note hint, 回到底部 at the dock's right end; composer = ChatComposer only).
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { ConfirmProvider, ToastProvider } from '@non/ui'
 import { IssueDetail, runDuration, runsUsageTotal } from './IssueDetail'
 import { formatBytes } from '../tasks/usage-summary'
 import { realtimeStore } from '../../store/realtime'
-import type { Agent, Comment, Issue, Message, Task } from '../../../../shared/protocol'
+import { CODEX_PERMISSION_NOTICE } from '../agents/runtime-hints'
+import type {
+  Agent,
+  Comment,
+  ExecutionSession,
+  Issue,
+  IssueDetail as IssueDetailType,
+  Message,
+  Project,
+  Runtime,
+  Task,
+} from '../../../../shared/protocol'
+import { ApiError } from '../../api/client'
 
-const { api, toastError, subscribeSpy } = vi.hoisted(() => ({
+const { api, toastError, toastWarning, toastSuccess, subscribeSpy } = vi.hoisted(() => ({
   api: {
     getIssue: vi.fn(),
+    getIssueSession: vi.fn(),
+    restartIssueSession: vi.fn(),
     createComment: vi.fn(),
     updateIssue: vi.fn(),
     cancelTask: vi.fn(),
@@ -28,6 +42,8 @@ const { api, toastError, subscribeSpy } = vi.hoisted(() => ({
     refreshCommands: vi.fn().mockResolvedValue({ request_id: 'r', dispatched: 0 }),
   },
   toastError: vi.fn(),
+  toastWarning: vi.fn(),
+  toastSuccess: vi.fn(),
   subscribeSpy: vi.fn(),
 }))
 
@@ -60,9 +76,9 @@ vi.mock('@non/ui', async (importOriginal) => {
     ...actual,
     useToast: () => ({
       error: toastError,
-      success: (): void => {},
+      success: toastSuccess,
       info: (): void => {},
-      warning: (): void => {},
+      warning: toastWarning,
     }),
   }
 })
@@ -139,9 +155,29 @@ function run(partial: Partial<Task> & { id: string }): Task {
   }
 }
 
-function renderDetail(partial: Partial<Issue> = {}): void {
-  realtimeStore.upsertAgent(agent)
-  realtimeStore.upsertProject({
+function runtime(partial: Partial<Runtime> & { id: string }): Runtime {
+  return {
+    daemon_id: 'd1',
+    provider: 'codex',
+    status: 'online',
+    max_concurrent_tasks: 1,
+    created_at: '2026-11-28T10:00:00Z',
+    ...partial,
+  }
+}
+
+function session(partial: Partial<ExecutionSession> = {}): ExecutionSession {
+  return {
+    provider: 'pi',
+    agent_id: 'a1',
+    generation: 1,
+    state: 'confirmed',
+    ...partial,
+  }
+}
+
+function project(partial: Partial<Project> = {}): Project {
+  return {
     id: 'p1',
     workspace_id: WID,
     name: '主仓库',
@@ -150,19 +186,32 @@ function renderDetail(partial: Partial<Issue> = {}): void {
     instruction: '',
     created_at: '2026-11-28T10:00:00Z',
     updated_at: '2026-11-28T10:00:00Z',
-  })
-  render(
+    ...partial,
+  }
+}
+
+function detailTree(issueRow: Issue) {
+  return (
     <ToastProvider>
       <ConfirmProvider>
-        <IssueDetail issue={issue(partial)} />
+        <IssueDetail issue={issueRow} />
       </ConfirmProvider>
-    </ToastProvider>,
+    </ToastProvider>
   )
+}
+
+function renderDetail(partial: Partial<Issue> = {}, projectPartial: Partial<Project> = {}) {
+  realtimeStore.upsertAgent(agent)
+  realtimeStore.upsertProject(project(projectPartial))
+  return render(detailTree(issue(partial)))
 }
 
 beforeEach(() => {
   cleanup()
   realtimeStore.reset()
+  toastError.mockReset()
+  toastWarning.mockReset()
+  toastSuccess.mockReset()
   api.getIssue.mockReset()
   api.getIssue.mockResolvedValue({
     ...issue(),
@@ -200,6 +249,10 @@ beforeEach(() => {
       run({ id: 'r2', status: 'failed', failure_reason: 'agent_error', trigger_comment_id: 'c-member' }),
     ],
   })
+  api.getIssueSession.mockReset()
+  api.getIssueSession.mockResolvedValue(session())
+  api.restartIssueSession.mockReset()
+  api.restartIssueSession.mockResolvedValue(session({ generation: 2 }))
   api.createComment.mockReset()
   api.createComment.mockResolvedValue(comment({ id: 'c-new', dispatch: 'queued' }))
   api.updateIssue.mockReset()
@@ -214,10 +267,11 @@ afterEach(() => {
 })
 
 describe('IssueDetail', () => {
-  it('falls back to the workspace agent name when the issue has no default agent', async () => {
+  it('falls back to the workspace agent name when the issue has no default agent or history', async () => {
     realtimeStore.upsertAgent({ ...agent, id: 'a-nino', name: 'Nino', system_key: 'nino' })
+    api.getIssue.mockResolvedValue({ ...issue({ default_agent_id: null }), comments: [], runs: [] })
     renderDetail({ default_agent_id: null })
-    await screen.findByTestId('issue-run-r1')
+    await screen.findByTestId('issue-session-bar')
     // Meta row shows the resolved workspace agent.
     expect(screen.getAllByText('Nino').length).toBeGreaterThanOrEqual(1)
     // The agent chip inherits: label = 继承 issue · Nino.
@@ -231,10 +285,15 @@ describe('IssueDetail', () => {
     ).toBeTruthy()
   })
 
-  it('shows 调度器选择 when neither a default agent nor Nino exists', async () => {
+  it('shows 调度器选择 when no default agent, history, project default or Nino exists', async () => {
+    api.getIssue.mockResolvedValue({ ...issue({ default_agent_id: null }), comments: [], runs: [] })
     renderDetail({ default_agent_id: null })
-    await screen.findByTestId('issue-run-r1')
+    await screen.findByTestId('issue-timeline-empty')
+    await waitFor(() =>
+      expect(screen.getByTestId('issue-timeline-empty').textContent).toContain('还没有发言'),
+    )
     expect(screen.getAllByText('调度器选择').length).toBeGreaterThanOrEqual(1)
+    expect(screen.queryByTestId('issue-session-bar')).toBeNull()
   })
 
   it('renders the timeline rows in order: member, agent run_result, system run_error, status_change', async () => {
@@ -532,6 +591,326 @@ describe('IssueDetail', () => {
     await waitFor(() => {
       expect(api.getIssue.mock.calls.length).toBeGreaterThan(before)
     })
+  })
+
+  it('keeps historical Pi runs and send target across a same-issue reload, dropping them on issue switch', async () => {
+    realtimeStore.upsertAgent({ ...agent, id: 'a-proj', name: '项目默认', provider: 'codex' })
+    const history = run({
+      id: 'r-hist',
+      agent_id: 'a1',
+      provider: 'pi',
+      trigger_comment_id: 'c-member',
+    })
+    const original: IssueDetailType = {
+      ...issue({ default_agent_id: null }),
+      comments: [comment({ id: 'c-member' })],
+      runs: [history],
+    }
+    let resolveReload!: (detail: IssueDetailType) => void
+    api.getIssue
+      .mockReset()
+      .mockResolvedValueOnce(original)
+      .mockImplementationOnce(
+        () =>
+          new Promise<IssueDetailType>((resolve) => {
+            resolveReload = resolve
+          }),
+      )
+    api.getIssueSession.mockImplementation(async (_id: string, agentId: string) =>
+      session({
+        provider: agentId === 'a-proj' ? 'codex' : 'pi',
+        agent_id: agentId,
+        state: 'confirmed',
+      }),
+    )
+    const view = renderDetail({ default_agent_id: null }, { default_agent_id: 'a-proj' })
+
+    await screen.findByTestId('comment-row-c-member')
+    expect(screen.getByTestId('issue-meta').textContent).toContain('coder')
+    expect(within(screen.getByTestId('issue-session-bar')).getByTestId('execution-session-provider').textContent).toBe('Pi')
+
+    const before = api.getIssue.mock.calls.length
+    const projectDefaultSessions = api.getIssueSession.mock.calls.filter(
+      ([, agentId]) => agentId === 'a-proj',
+    ).length
+    act(() => {
+      realtimeStore.upsertTask(run({ id: 'r-other', status: 'running' }))
+    })
+    await waitFor(() => expect(api.getIssue.mock.calls.length).toBe(before + 1))
+
+    // The same-issue reload is still in flight: keep history, its engine and
+    // its send target instead of falling back to the project default.
+    expect(screen.getByTestId('issue-meta').textContent).toContain('coder')
+    expect(screen.getByTestId('issue-meta').textContent).not.toContain('项目默认')
+    expect(screen.getByTestId('issue-run-r-hist')).toBeTruthy()
+    expect(within(screen.getByTestId('issue-session-bar')).getByTestId('execution-session-provider').textContent).toBe('Pi')
+    expect(screen.queryByTestId('execution-session-permission')).toBeNull()
+    expect(
+      api.getIssueSession.mock.calls.filter(([, agentId]) => agentId === 'a-proj'),
+    ).toHaveLength(projectDefaultSessions)
+
+    const textarea = screen.getByPlaceholderText('发言，agent 会接着推进')
+    fireEvent.change(textarea, { target: { value: '继续历史' } })
+    fireEvent.click(screen.getByRole('button', { name: '发送' }))
+    await waitFor(() =>
+      expect(api.createComment).toHaveBeenCalledWith('i1', { body: '继续历史', agent_id: 'a1' }),
+    )
+
+    await act(async () => {
+      resolveReload({ ...original, runs: [{ ...history, status: 'running' }] })
+    })
+
+    // A different issue must drop the previous issue's runs while its own
+    // detail response is still pending.
+    let resolveOther!: (detail: IssueDetailType) => void
+    api.getIssue.mockImplementationOnce(
+      () =>
+        new Promise<IssueDetailType>((resolve) => {
+          resolveOther = resolve
+        }),
+    )
+    view.rerender(detailTree(issue({ id: 'i2', default_agent_id: null })))
+    await waitFor(() => expect(api.getIssue).toHaveBeenLastCalledWith('i2'))
+    expect(screen.queryByTestId('issue-run-r-hist')).toBeNull()
+    expect(screen.getByTestId('issue-meta').textContent).not.toContain('coder')
+    await act(async () => {
+      resolveOther({ ...original, runs: [], comments: [] })
+    })
+  })
+
+  it('defers inherited sends until first issue detail resolves while keeping manual pick and record-only', async () => {
+    realtimeStore.upsertAgent({ ...agent, id: 'a-proj', name: '项目默认', provider: 'codex' })
+    realtimeStore.upsertAgent({ ...agent, id: 'a2', name: 'reviewer', provider: 'pi' })
+    let resolveDetail!: (detail: IssueDetailType) => void
+    api.getIssue
+      .mockReset()
+      .mockImplementationOnce(
+        () =>
+          new Promise<IssueDetailType>((resolve) => {
+            resolveDetail = resolve
+          }),
+      )
+    api.getIssueSession.mockImplementation(async (_id: string, agentId: string) =>
+      session({ provider: agentId === 'a-proj' ? 'codex' : 'pi', agent_id: agentId }),
+    )
+    renderDetail({ default_agent_id: null }, { default_agent_id: 'a-proj' })
+    await waitFor(() => expect(api.getIssue).toHaveBeenCalledWith('i1'))
+
+    const textarea = screen.getByPlaceholderText('发言，agent 会接着推进') as HTMLTextAreaElement
+    fireEvent.change(textarea, { target: { value: '自动继承先别发' } })
+    fireEvent.click(screen.getByRole('button', { name: '发送' }))
+    expect(api.createComment).not.toHaveBeenCalled()
+    expect(toastWarning).toHaveBeenCalledWith(
+      'Issue 历史尚未就绪，请稍候，或手动选择 Agent / 仅记录',
+    )
+    expect(textarea.value).toBe('自动继承先别发')
+
+    // Record-only remains available while history is pending.
+    fireEvent.click(screen.getByTestId('issue-notify-only'))
+    fireEvent.click(screen.getByRole('button', { name: '发送' }))
+    await waitFor(() =>
+      expect(api.createComment).toHaveBeenCalledWith('i1', {
+        body: '自动继承先别发',
+        notify: false,
+      }),
+    )
+    await waitFor(() => expect(textarea.value).toBe(''))
+    fireEvent.click(screen.getByTestId('issue-notify-only'))
+
+    // An explicit pick also remains available while history is pending.
+    fireEvent.change(textarea, { target: { value: '手选发送' } })
+    fireEvent.click(screen.getByRole('combobox', { name: 'Agent' }))
+    fireEvent.click(
+      within(screen.getByRole('menu', { name: '选择 Agent' })).getByRole('menuitemradio', {
+        name: /reviewer/,
+      }),
+    )
+    fireEvent.click(screen.getByRole('button', { name: '发送' }))
+    await waitFor(() =>
+      expect(api.createComment).toHaveBeenLastCalledWith('i1', {
+        body: '手选发送',
+        agent_id: 'a2',
+      }),
+    )
+    await waitFor(() => expect(textarea.value).toBe(''))
+
+    // Back to inherit; the resolved history pins the historical agent.
+    fireEvent.click(screen.getByRole('combobox', { name: 'Agent' }))
+    fireEvent.click(
+      within(screen.getByRole('menu', { name: '选择 Agent' })).getByRole('menuitemradio', {
+        name: /继承 issue/,
+      }),
+    )
+    await act(async () => {
+      resolveDetail({
+        ...issue({ default_agent_id: null }),
+        comments: [comment({ id: 'c-member' })],
+        runs: [run({ id: 'r-hist', agent_id: 'a1', provider: 'pi', trigger_comment_id: 'c-member' })],
+      })
+    })
+    await screen.findByTestId('comment-row-c-member')
+    fireEvent.change(textarea, { target: { value: '历史就绪后发送' } })
+    fireEvent.click(screen.getByRole('button', { name: '发送' }))
+    await waitFor(() =>
+      expect(api.createComment).toHaveBeenLastCalledWith('i1', {
+        body: '历史就绪后发送',
+        agent_id: 'a1',
+      }),
+    )
+  })
+
+  it('defers inherited sends after switching issues until the new issue detail resolves', async () => {
+    realtimeStore.upsertAgent({ ...agent, id: 'a-proj', name: '项目默认', provider: 'codex' })
+    const first: IssueDetailType = {
+      ...issue({ id: 'i1', default_agent_id: null }),
+      comments: [comment({ id: 'c-member' })],
+      runs: [run({ id: 'r1', agent_id: 'a1', provider: 'pi', trigger_comment_id: 'c-member' })],
+    }
+    let resolveSecond!: (detail: IssueDetailType) => void
+    api.getIssue
+      .mockReset()
+      .mockResolvedValueOnce(first)
+      .mockImplementationOnce(
+        () =>
+          new Promise<IssueDetailType>((resolve) => {
+            resolveSecond = resolve
+          }),
+      )
+    const view = renderDetail({ default_agent_id: null }, { default_agent_id: 'a-proj' })
+    await screen.findByTestId('comment-row-c-member')
+
+    view.rerender(detailTree(issue({ id: 'i2', default_agent_id: null })))
+    await waitFor(() => expect(api.getIssue).toHaveBeenLastCalledWith('i2'))
+    const textarea = screen.getByPlaceholderText('发言，agent 会接着推进') as HTMLTextAreaElement
+    fireEvent.change(textarea, { target: { value: '切换后发送' } })
+    fireEvent.click(screen.getByRole('button', { name: '发送' }))
+    expect(api.createComment).not.toHaveBeenCalled()
+    expect(toastWarning).toHaveBeenCalledWith(
+      'Issue 历史尚未就绪，请稍候，或手动选择 Agent / 仅记录',
+    )
+
+    await act(async () => {
+      resolveSecond({ ...first, id: 'i2', comments: [], runs: [] })
+    })
+    await waitFor(() =>
+      expect(screen.getByTestId('issue-timeline-empty').textContent).toContain('还没有发言'),
+    )
+    fireEvent.click(screen.getByRole('button', { name: '发送' }))
+    await waitFor(() =>
+      expect(api.createComment).toHaveBeenCalledWith('i2', { body: '切换后发送' }),
+    )
+    expect(api.createComment.mock.calls[0]?.[1]).not.toHaveProperty('agent_id')
+  })
+})
+
+describe('IssueDetail 首次发言 Agent 解析（评审 P1）', () => {
+  it('shows the project default agent and Codex YOLO notice on a fresh issue while sending inherits', async () => {
+    realtimeStore.upsertAgent({ ...agent, id: 'a-proj', name: '项目默认', provider: 'codex' })
+    realtimeStore.upsertAgent({ ...agent, id: 'a-nino', name: 'Nino', provider: 'pi', system_key: 'nino' })
+    api.getIssue.mockResolvedValue({ ...issue({ default_agent_id: null }), comments: [], runs: [] })
+    api.getIssueSession.mockRejectedValue(new ApiError('session not found', 404))
+    renderDetail({ default_agent_id: null })
+    // Before the project default arrives, Nino is the fallback.
+    await waitFor(() => expect(api.getIssueSession).toHaveBeenCalledWith('i1', 'a-nino'))
+
+    // Delayed project data: the project default takes over from Nino and the
+    // session strip must appear with its actual engine and YOLO permission.
+    act(() => {
+      realtimeStore.upsertProject(project({ default_agent_id: 'a-proj' }))
+    })
+    await waitFor(() => expect(api.getIssueSession).toHaveBeenCalledWith('i1', 'a-proj'))
+    const bar = screen.getByTestId('issue-session-bar')
+    await waitFor(() =>
+      expect(within(bar).getByTestId('execution-session-provider').textContent).toBe('Codex'),
+    )
+    await waitFor(() => expect(screen.queryByTestId('execution-session-loading')).toBeNull())
+    expect(within(bar).getByTestId('execution-session-permission').textContent).toBe(
+      CODEX_PERMISSION_NOTICE,
+    )
+    expect(within(bar).queryByTestId('execution-session-error')).toBeNull()
+    // The header/chip show the project default instead of Nino.
+    expect(screen.getByTestId('issue-meta').textContent).toContain('项目默认')
+    const chip = screen.getByRole('combobox', { name: 'Agent' })
+    expect(chip.textContent).toContain('继承 issue')
+    expect(chip.textContent).toContain('项目默认')
+    expect(chip.textContent).not.toContain('Nino')
+
+    // First comment keeps the original inheritance payload: no agent_id is
+    // pinned for the project-default fallback.
+    const textarea = screen.getByPlaceholderText('发言，agent 会接着推进')
+    fireEvent.change(textarea, { target: { value: '首次发言' } })
+    fireEvent.click(screen.getByRole('button', { name: '发送' }))
+    await waitFor(() => expect(api.createComment).toHaveBeenCalledWith('i1', { body: '首次发言' }))
+    expect(api.createComment.mock.calls[0]?.[1]).not.toHaveProperty('agent_id')
+  })
+
+  it('resolves Nino on a fresh issue without a project default, including when Nino arrives later', async () => {
+    api.getIssue.mockResolvedValue({ ...issue({ default_agent_id: null }), comments: [], runs: [] })
+    api.getIssueSession.mockRejectedValue(new ApiError('session not found', 404))
+    renderDetail({ default_agent_id: null })
+    await waitFor(() =>
+      expect(screen.getByTestId('issue-timeline-empty').textContent).toContain('还没有发言'),
+    )
+    expect(screen.queryByTestId('issue-session-bar')).toBeNull()
+
+    // Nino is lazily bootstrapped after the first frame; the strip must
+    // appear and follow it once the agent row lands.
+    act(() => {
+      realtimeStore.upsertAgent({
+        ...agent,
+        id: 'a-nino',
+        name: 'Nino',
+        provider: 'codex',
+        system_key: 'nino',
+      })
+    })
+    await waitFor(() => expect(api.getIssueSession).toHaveBeenCalledWith('i1', 'a-nino'))
+    const bar = screen.getByTestId('issue-session-bar')
+    await waitFor(() =>
+      expect(within(bar).getByTestId('execution-session-provider').textContent).toBe('Codex'),
+    )
+    expect(within(bar).getByTestId('execution-session-permission').textContent).toBe(
+      CODEX_PERMISSION_NOTICE,
+    )
+    expect(screen.getByTestId('issue-meta').textContent).toContain('Nino')
+    expect(screen.getByRole('combobox', { name: 'Agent' }).textContent).toContain('Nino')
+
+    const textarea = screen.getByPlaceholderText('发言，agent 会接着推进')
+    fireEvent.change(textarea, { target: { value: '找 Nino' } })
+    fireEvent.click(screen.getByRole('button', { name: '发送' }))
+    await waitFor(() => expect(api.createComment).toHaveBeenCalledWith('i1', { body: '找 Nino' }))
+  })
+
+  it('keeps historical agent ownership over the project default for display, session and send', async () => {
+    realtimeStore.upsertAgent({ ...agent, id: 'a-proj', name: '项目默认', provider: 'codex' })
+    realtimeStore.upsertAgent({ ...agent, id: 'a-nino', name: 'Nino', provider: 'codex', system_key: 'nino' })
+    api.getIssue.mockResolvedValue({
+      ...issue({ default_agent_id: null }),
+      comments: [comment({ id: 'c-member' })],
+      runs: [run({ id: 'r1', agent_id: 'a1', provider: 'pi', trigger_comment_id: 'c-member' })],
+    })
+    api.getIssueSession.mockImplementation(async (_id: string, agentId: string) =>
+      session({ provider: agentId === 'a-proj' ? 'codex' : 'pi', agent_id: agentId, generation: 1 }),
+    )
+    renderDetail({ default_agent_id: null }, { default_agent_id: 'a-proj' })
+
+    await screen.findByTestId('comment-row-c-member')
+    await waitFor(() => expect(api.getIssueSession).toHaveBeenCalledWith('i1', 'a1'))
+    const bar = screen.getByTestId('issue-session-bar')
+    await waitFor(() =>
+      expect(within(bar).getByTestId('execution-session-provider').textContent).toBe('Pi'),
+    )
+    expect(within(bar).queryByTestId('execution-session-permission')).toBeNull()
+    expect(screen.getByTestId('issue-meta').textContent).toContain('coder')
+    expect(screen.getByTestId('issue-meta').textContent).not.toContain('项目默认')
+    expect(screen.getByRole('combobox', { name: 'Agent' }).textContent).toContain('coder')
+
+    const textarea = screen.getByPlaceholderText('发言，agent 会接着推进')
+    fireEvent.change(textarea, { target: { value: '接着历史' } })
+    fireEvent.click(screen.getByRole('button', { name: '发送' }))
+    await waitFor(() =>
+      expect(api.createComment).toHaveBeenCalledWith('i1', { body: '接着历史', agent_id: 'a1' }),
+    )
   })
 })
 
@@ -983,5 +1362,296 @@ describe('IssueDetail 斜杠命令菜单（12-13）', () => {
     fireEvent.keyDown(textbox, { key: 'Enter' })
     await waitFor(() => expect(api.createComment).toHaveBeenCalled())
     expect(api.createComment.mock.calls[0]?.[1]).toMatchObject({ body: '/note' })
+  })
+})
+
+describe('IssueDetail 会话状态与重开（5.5）', () => {
+  function sessionBar(): HTMLElement {
+    return screen.getByTestId('issue-session-bar')
+  }
+
+  function pickAgent(name: RegExp): void {
+    fireEvent.click(screen.getByRole('combobox', { name: 'Agent' }))
+    fireEvent.click(
+      within(screen.getByRole('menu', { name: '选择 Agent' })).getByRole('menuitemradio', {
+        name,
+      }),
+    )
+  }
+
+  it('drives the session by nextAgentId (earliest run fallback / composer pick) and shows engine-specific status', async () => {
+    realtimeStore.upsertAgent({ ...agent, id: 'a2', name: 'codexer', provider: 'codex' })
+    api.getIssue.mockResolvedValue({
+      ...issue({ default_agent_id: null }),
+      comments: [comment({ id: 'c-member' })],
+      runs: [run({ id: 'r1', provider: 'pi', trigger_comment_id: 'c-member' })],
+    })
+    api.getIssueSession.mockImplementation(async (_id: string, agentId: string) =>
+      agentId === 'a2'
+        ? session({ provider: 'codex', agent_id: 'a2', generation: 4, state: 'confirmed' })
+        : session({ provider: 'pi', agent_id: 'a1', generation: 1 }),
+    )
+    renderDetail({ default_agent_id: null })
+    await waitFor(() => expect(api.getIssueSession).toHaveBeenCalledWith('i1', 'a1'))
+    await waitFor(() =>
+      expect(within(sessionBar()).getByTestId('execution-session-provider').textContent).toBe('Pi'),
+    )
+    expect(within(sessionBar()).queryByTestId('execution-session-permission')).toBeNull()
+    expect(within(sessionBar()).queryByRole('button', { name: '重新开始会话' })).toBeNull()
+
+    pickAgent(/codexer/)
+    await waitFor(() => expect(api.getIssueSession).toHaveBeenCalledWith('i1', 'a2'))
+    await waitFor(() =>
+      expect(within(sessionBar()).getByTestId('execution-session-provider').textContent).toBe('Codex'),
+    )
+    expect(within(sessionBar()).getByTestId('execution-session-state').textContent).toBe('可恢复')
+    expect(within(sessionBar()).getByTestId('execution-session-permission').textContent).toBe(
+      CODEX_PERMISSION_NOTICE,
+    )
+    expect(within(sessionBar()).getByRole('button', { name: '重新开始会话' })).toBeTruthy()
+  })
+
+  it('treats 404 as an absent session, keeps the historical engine, and refreshes when related changes', async () => {
+    realtimeStore.upsertRuntime(runtime({ id: 'rt1', device_name: 'Mac-Studio' }))
+    api.getIssue.mockResolvedValue({
+      ...issue(),
+      comments: [comment({ id: 'c-member' })],
+      runs: [
+        run({
+          id: 'r-queued',
+          provider: 'codex',
+          status: 'queued',
+          target_runtime_id: 'rt1',
+          trigger_comment_id: 'c-member',
+        }),
+      ],
+    })
+    api.getIssueSession.mockRejectedValue(new ApiError('session not found', 404))
+    const view = renderDetail({ default_agent_id: 'a1' })
+    await waitFor(() => expect(api.getIssueSession).toHaveBeenCalledWith('i1', 'a1'))
+    await waitFor(() =>
+      expect(within(sessionBar()).getByTestId('execution-session-runtime').textContent).toBe(
+        '等待指定执行机：Mac-Studio',
+      ),
+    )
+    expect(within(sessionBar()).getByTestId('execution-session-provider').textContent).toBe('Codex')
+    await waitFor(() => expect(screen.queryByTestId('execution-session-loading')).toBeNull())
+    expect(screen.queryByTestId('execution-session-error')).toBeNull()
+    expect(screen.queryByRole('button', { name: '重新开始会话' })).toBeNull()
+
+    const before = api.getIssueSession.mock.calls.length
+    view.rerender(detailTree(issue({ default_agent_id: 'a1', title: '更新后的标题' })))
+    await waitFor(() => expect(api.getIssueSession.mock.calls.length).toBeGreaterThan(before))
+    await waitFor(() => expect(screen.queryByTestId('execution-session-loading')).toBeNull())
+    expect(screen.queryByTestId('execution-session-error')).toBeNull()
+  })
+
+  it('labels queued original / designated machines and execution machines, blocking manual restart while active', async () => {
+    realtimeStore.upsertRuntime(runtime({ id: 'rt-orig', device_name: 'Mac-Book' }))
+    realtimeStore.upsertRuntime(runtime({ id: 'rt-exec', device_name: 'Mac-Studio' }))
+    const comments = [
+      comment({ id: 'c-member' }),
+      comment({
+        id: 'c-result',
+        created_at: '2026-11-28T10:02:00Z',
+        author_type: 'agent',
+        type: 'run_result',
+        body: '改完了',
+        agent_id: 'a1',
+        source_task_id: 'r-done',
+      }),
+    ]
+    const completedRun = run({
+      id: 'r-done',
+      provider: 'codex',
+      runtime_id: 'rt-exec',
+      trigger_comment_id: 'c-member',
+    })
+    const queuedRun = run({
+      id: 'r-queued',
+      provider: 'codex',
+      status: 'queued',
+      target_runtime_id: 'rt-orig',
+      trigger_comment_id: 'c-member',
+    })
+    api.getIssue.mockResolvedValue({ ...issue(), comments, runs: [completedRun, queuedRun] })
+    api.getIssueSession.mockResolvedValue(
+      session({ provider: 'codex', agent_id: 'a1', generation: 5, state: 'confirmed', runtime_id: 'rt-orig' }),
+    )
+    renderDetail({ default_agent_id: 'a1' })
+    const bar = await screen.findByTestId('issue-session-bar')
+    await waitFor(() =>
+      expect(within(bar).getByTestId('execution-session-runtime').textContent).toBe('等待原机：Mac-Book'),
+    )
+    expect(within(bar).getByTestId('execution-session-provider').textContent).toBe('Codex')
+    expect(within(bar).getByTestId('execution-session-permission').textContent).toBe(
+      CODEX_PERMISSION_NOTICE,
+    )
+    expect(
+      (within(bar).getByRole('button', { name: '重新开始会话' }) as HTMLButtonElement).disabled,
+    ).toBe(true)
+    expect(within(bar).getByTestId('execution-session-restart-busy').textContent).toBe(
+      '有活跃任务，结束后可重开',
+    )
+
+    const sidebar = await screen.findByTestId('issue-runs-sidebar')
+    expect(within(sidebar).getByTestId('run-row-engine-r-done').textContent).toBe('Codex')
+    expect(within(sidebar).getByTestId('run-row-machine-r-done').textContent).toBe('执行机：Mac-Studio')
+    expect(within(sidebar).getByTestId('run-row-engine-r-queued').textContent).toBe('Codex')
+    expect(within(sidebar).getByTestId('run-row-machine-r-queued').textContent).toBe(
+      '等待指定执行机：Mac-Book',
+    )
+    expect(screen.getByTestId('run-block-engine-r-queued').textContent).toBe('Codex')
+    expect(screen.getByTestId('run-block-machine-r-queued').textContent).toBe(
+      '等待指定执行机：Mac-Book',
+    )
+    expect(screen.getByTestId('run-block-machine-r-done').textContent).toBe('执行机：Mac-Studio')
+
+    // The active task settles: activity refreshes and manual restart unlocks.
+    const before = api.getIssueSession.mock.calls.length
+    api.getIssue.mockResolvedValue({
+      ...issue(),
+      comments,
+      runs: [
+        completedRun,
+        run({
+          id: 'r-queued',
+          provider: 'codex',
+          status: 'completed',
+          runtime_id: 'rt-orig',
+          trigger_comment_id: 'c-member',
+        }),
+      ],
+    })
+    realtimeStore.upsertTask(
+      run({
+        id: 'r-queued',
+        provider: 'codex',
+        status: 'completed',
+        runtime_id: 'rt-orig',
+        trigger_comment_id: 'c-member',
+      }),
+    )
+    await waitFor(() =>
+      expect(
+        (within(sessionBar()).getByRole('button', { name: '重新开始会话' }) as HTMLButtonElement)
+          .disabled,
+      ).toBe(false),
+    )
+    await waitFor(() => expect(api.getIssueSession.mock.calls.length).toBeGreaterThan(before))
+    expect(within(sessionBar()).getByTestId('execution-session-runtime').textContent).toBe(
+      '原机：Mac-Book',
+    )
+  })
+
+  it('restarts with the current session generation, refreshes on success, and surfaces conflicts', async () => {
+    realtimeStore.upsertRuntime(runtime({ id: 'rt1', device_name: 'Mac-Studio' }))
+    api.getIssue.mockResolvedValue({
+      ...issue(),
+      comments: [comment({ id: 'c-member' })],
+      runs: [run({ id: 'r1', provider: 'codex', runtime_id: 'rt1', trigger_comment_id: 'c-member' })],
+    })
+    api.getIssueSession.mockResolvedValue(
+      session({ provider: 'codex', agent_id: 'a1', generation: 2, state: 'confirmed', runtime_id: 'rt1' }),
+    )
+    api.restartIssueSession.mockResolvedValueOnce(
+      session({ provider: 'codex', agent_id: 'a1', generation: 3, state: 'fresh', runtime_id: 'rt1' }),
+    )
+    renderDetail({ default_agent_id: 'a1' })
+    const bar = await screen.findByTestId('issue-session-bar')
+    await waitFor(() =>
+      expect(within(bar).getByTestId('execution-session-state').textContent).toBe('可恢复'),
+    )
+
+    fireEvent.click(within(bar).getByRole('button', { name: '重新开始会话' }))
+    expect(within(bar).getByText('新会话不会继承当前上下文，旧消息仍可查看。')).toBeTruthy()
+    api.getIssueSession.mockResolvedValue(
+      session({ provider: 'codex', agent_id: 'a1', generation: 3, state: 'fresh', runtime_id: 'rt1' }),
+    )
+    fireEvent.click(within(bar).getByRole('button', { name: '确认重开' }))
+    await waitFor(() => expect(api.restartIssueSession).toHaveBeenCalledWith('i1', 'a1', 2))
+    await waitFor(() => expect(toastSuccess).toHaveBeenCalledWith('已重新开始会话'))
+    await waitFor(() =>
+      expect(within(bar).getByTestId('execution-session-state').textContent).toBe('新会话'),
+    )
+
+    api.restartIssueSession.mockRejectedValueOnce(new ApiError('session busy', 409))
+    fireEvent.click(within(bar).getByRole('button', { name: '重新开始会话' }))
+    fireEvent.click(within(bar).getByRole('button', { name: '确认重开' }))
+    await waitFor(() => expect(toastError).toHaveBeenCalledWith('session busy'))
+    expect(api.restartIssueSession).toHaveBeenNthCalledWith(2, 'i1', 'a1', 3)
+  })
+
+  it('clears an unconfirmed restart when the session target changes with the Agent chip', async () => {
+    realtimeStore.upsertRuntime(runtime({ id: 'rt1', device_name: 'Mac-Studio' }))
+    realtimeStore.upsertAgent({ ...agent, id: 'a2', name: 'codexer', provider: 'codex' })
+    api.getIssue.mockResolvedValue({
+      ...issue(),
+      comments: [comment({ id: 'c-member' })],
+      runs: [run({ id: 'r1', provider: 'codex', runtime_id: 'rt1', trigger_comment_id: 'c-member' })],
+    })
+    api.getIssueSession.mockImplementation(async (_id: string, agentId: string) =>
+      session({ provider: 'codex', agent_id: agentId, generation: 2, state: 'confirmed', runtime_id: 'rt1' }),
+    )
+    renderDetail({ default_agent_id: 'a1' })
+    const bar = await screen.findByTestId('issue-session-bar')
+    await waitFor(() =>
+      expect(within(bar).getByRole('button', { name: '重新开始会话' })).toBeTruthy(),
+    )
+    fireEvent.click(within(bar).getByRole('button', { name: '重新开始会话' }))
+    expect(within(bar).getByRole('button', { name: '确认重开' })).toBeTruthy()
+
+    pickAgent(/codexer/)
+    await waitFor(() => expect(api.getIssueSession).toHaveBeenCalledWith('i1', 'a2'))
+    await waitFor(() =>
+      expect(within(sessionBar()).getByRole('button', { name: '重新开始会话' })).toBeTruthy(),
+    )
+    expect(within(sessionBar()).queryByRole('button', { name: '确认重开' })).toBeNull()
+
+    pickAgent(/继承 issue/)
+    await waitFor(() =>
+      expect(within(sessionBar()).getByRole('button', { name: '重新开始会话' })).toBeTruthy(),
+    )
+    expect(within(sessionBar()).queryByRole('button', { name: '确认重开' })).toBeNull()
+  })
+
+  it('warns to restart manually, refreshes to lost, and keeps the draft on 409 session_unrecoverable', async () => {
+    api.getIssue.mockResolvedValue({
+      ...issue(),
+      comments: [comment({ id: 'c-member' })],
+      runs: [run({ id: 'r1', provider: 'codex', trigger_comment_id: 'c-member' })],
+    })
+    api.getIssueSession
+      .mockResolvedValueOnce(session({ provider: 'codex', state: 'confirmed' }))
+      .mockResolvedValue(
+        session({
+          provider: 'codex',
+          state: 'lost',
+          blocked_reason: 'session_unrecoverable',
+        }),
+      )
+    api.createComment.mockRejectedValueOnce(new ApiError('session_unrecoverable', 409))
+    renderDetail({ default_agent_id: 'a1' })
+
+    const bar = await screen.findByTestId('issue-session-bar')
+    await waitFor(() =>
+      expect(within(bar).getByTestId('execution-session-state').textContent).toBe('可恢复'),
+    )
+    const before = api.getIssueSession.mock.calls.length
+    const textarea = screen.getByPlaceholderText('发言，agent 会接着推进') as HTMLTextAreaElement
+    fireEvent.change(textarea, { target: { value: '保留的草稿' } })
+    fireEvent.click(screen.getByRole('button', { name: '发送' }))
+
+    await waitFor(() =>
+      expect(toastWarning).toHaveBeenCalledWith('会话历史不可恢复，请手动重开会话'),
+    )
+    expect(toastError).not.toHaveBeenCalledWith('session_unrecoverable')
+    await waitFor(() => expect(api.getIssueSession.mock.calls.length).toBeGreaterThan(before))
+    await waitFor(() =>
+      expect(within(sessionBar()).getByTestId('execution-session-state').textContent).toBe(
+        '历史不可恢复',
+      ),
+    )
+    expect(textarea.value).toBe('保留的草稿')
   })
 })

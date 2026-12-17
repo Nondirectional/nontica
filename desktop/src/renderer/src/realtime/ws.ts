@@ -81,14 +81,16 @@ export class RealtimeClient {
   private unsubscribeStatus: (() => void) | null = null
   /** Guard against double POST /agents/nino while a snapshot-triggered
    *  bootstrap is still in flight (reconnect storms). Reset by retarget/close. */
-  private ninoBootstrapping = false
-  /** Last task id passed to subscribe() (11-30-fix-task-detail-message-replay):
-   *  the replay target on the next snapshot. The subscribe can happen BEFORE
-   *  the socket exists (RunBlock's expand effect runs while clientRef is
-   *  still null during the startup race), so the snapshot branch must find
-   *  the target here instead of reading any store-side selection — the store
-   *  no longer tracks a selected task (12-03-remove-tasks-view). */
-  private subscribedTaskId: string | null = null
+  private ninoBootstrap: symbol | null = null
+  /** Explicitly subscribed expanded runs, keyed by task id with reference
+   *  counts. Cleanup removes the entry; selected-conversation replay is kept
+   *  separate and never becomes permanent state. A subscribe can happen
+   *  before the socket exists, so the next snapshot replays this set. */
+  private subscribedTaskIds = new Map<string, number>()
+  private unsubscribeStore: (() => void) | null = null
+  private suppressSelectionSync = false
+  private observedConversationId: string | null = null
+  private observedTurnId: string | null = null
 
   constructor(private readonly opts: WSClientOptions) {
     this.schedule =
@@ -101,6 +103,7 @@ export class RealtimeClient {
 
   connect(): void {
     this.closedByUs = false
+    this.attachSelectionTracking()
     this.openSocket()
   }
 
@@ -131,9 +134,8 @@ export class RealtimeClient {
     this.opts.url = url
     this.opts.store.resetWsEverOpened()
     // A new target is a different server: forget the in-flight guard so the
-    // new target's snapshot can trigger a fresh bootstrap if needed. (A late
-    // answer from the old target is harmless — upsertAgent is idempotent.)
-    this.ninoBootstrapping = false
+    // new target's snapshot can trigger a fresh bootstrap if needed.
+    this.ninoBootstrap = null
     this.serverChanged()
     // A new target invalidates whatever the previous one last answered.
     resetApiErrorStatus()
@@ -144,7 +146,10 @@ export class RealtimeClient {
     this.clearTimer()
     this.socket?.close()
     this.socket = null
-    this.ninoBootstrapping = false
+    this.ninoBootstrap = null
+    this.subscribedTaskIds.clear()
+    this.unsubscribeStore?.()
+    this.unsubscribeStore = null
     this.unsubscribeStatus?.()
     this.unsubscribeStatus = null
   }
@@ -158,12 +163,23 @@ export class RealtimeClient {
     this.unsubscribeStatus = window.nontica.onStatus(onStatus)
   }
 
-  /** Ask the server to replay transcript rows with seq > afterSeq.
-   *  ui:subscribe is a stateless one-shot replay server-side, so calling this
-   *  repeatedly (RunBlock expansion, reconnect) has no server-side effect; the
-   *  id is remembered so the next snapshot replays the same task. */
-  subscribe(taskId: string, afterSeq: number): void {
-    this.subscribedTaskId = taskId
+  /** Ask the server to replay transcript rows with seq > afterSeq and retain
+   *  the subscription across reconnects until the returned cleanup runs. */
+  subscribe(taskId: string, afterSeq: number): () => void {
+    this.subscribedTaskIds.set(taskId, (this.subscribedTaskIds.get(taskId) ?? 0) + 1)
+    this.sendSubscribe(taskId, afterSeq)
+    let active = true
+    return () => {
+      if (!active) return
+      active = false
+      const count = this.subscribedTaskIds.get(taskId)
+      if (count === undefined) return
+      if (count <= 1) this.subscribedTaskIds.delete(taskId)
+      else this.subscribedTaskIds.set(taskId, count - 1)
+    }
+  }
+
+  private sendSubscribe(taskId: string, afterSeq: number): void {
     this.send({ type: EventUISubscribe, payload: { task_id: taskId, after_seq: afterSeq } })
   }
 
@@ -173,19 +189,23 @@ export class RealtimeClient {
   }
 
   private openSocket(): void {
+    this.closedByUs = false
     this.opts.store.setWsState(this.attempt === 0 ? 'connecting' : 'reconnecting')
     const ws = this.opts.socketFactory
       ? this.opts.socketFactory(this.opts.url)
       : (new WebSocket(this.opts.url) as unknown as FakeSocket)
+    const socketWorkspaceId = workspaceIdFromWsUrl(this.opts.url)
     this.socket = ws
 
     ws.onopen = () => {
+      if (this.socket !== ws) return
       this.attempt = 0
       this.opts.store.setWsState('open')
     }
 
     ws.onmessage = (ev) => {
-      this.handleRaw(ev.data)
+      if (this.socket !== ws) return
+      this.handleRaw(ev.data, socketWorkspaceId)
     }
 
     ws.onerror = () => {
@@ -213,7 +233,7 @@ export class RealtimeClient {
   }
 
   /** Parse one raw frame and route it to the store. */
-  handleRaw(data: unknown): void {
+  handleRaw(data: unknown, socketWorkspaceId: string | null = workspaceIdFromWsUrl(this.opts.url)): void {
     let frame: UIServerFrame
     try {
       const parsed = JSON.parse(String(data)) as { type?: string; payload?: unknown }
@@ -221,59 +241,73 @@ export class RealtimeClient {
     } catch {
       return
     }
-    this.handleFrame(frame)
+    this.handleFrame(frame, socketWorkspaceId)
   }
 
-  handleFrame(frame: UIServerFrame): void {
+  handleFrame(frame: UIServerFrame, socketWorkspaceId: string | null = workspaceIdFromWsUrl(this.opts.url)): void {
+    const inWorkspace =
+      socketWorkspaceId === null || this.opts.store.getCurrentWorkspaceId() === socketWorkspaceId
     switch (frame.type) {
       case EventUISnapshot:
         // The store drops snapshots describing a foreign workspace (a stale
         // frame from around a switch), so bootstrap must not fire either.
-        if (frame.payload.workspace_id !== this.opts.store.getCurrentWorkspaceId()) return
-        this.opts.store.applySnapshot(frame.payload)
+        if (!inWorkspace || frame.payload.workspace_id !== this.opts.store.getCurrentWorkspaceId()) return
+        const wasSuppressed = this.suppressSelectionSync
+        this.suppressSelectionSync = true
+        try {
+          this.opts.store.applySnapshot(frame.payload)
+        } finally {
+          this.suppressSelectionSync = wasSuppressed
+        }
         // The workspace agent may not exist yet (fresh workspace): the server
         // is the only owner of its identity, so a missing 'nino' row triggers
         // a single idempotent bootstrap POST. Silent failure: the next
         // snapshot (after reconnect) retries. ui:agent / upsertAgent are
         // idempotent.
         this.maybeBootstrapNino()
-        // After a (re)connect, backfill the transcript of the open task:
-        // the one we explicitly subscribe()d (a RunBlock expansion in the
-        // issue timeline, 12-03-remove-tasks-view). The store no longer has
-        // a selected-task fallback (11-30-fix-task-detail-message-replay:
-        // remembering the target here covers the before-the-socket race).
-        const selected = this.subscribedTaskId
-        if (selected) {
-          this.subscribe(selected, this.opts.store.lastSeq(selected))
+        // Replay every explicitly subscribed run plus the selected
+        // conversation's active turn (restored through active_turns). The
+        // selected turn is transient, never added to the cleanup-backed set.
+        // The store's contiguous-seq cursor backfills any gap; overlapping
+        // rows are idempotent in mergeMessages.
+        const conversationId = this.opts.store.getSelectedConversationId()
+        const turn = this.opts.store.getActiveConversationTurn(conversationId)
+        const replayIds = new Set(this.subscribedTaskIds.keys())
+        if (turn !== null) replayIds.add(turn.id)
+        for (const taskId of replayIds) {
+          this.sendSubscribe(taskId, this.opts.store.lastSeq(taskId))
         }
-        // The open conversation's live turn is not necessarily the subscribed task; backfill
-        // it too so deltas missed while disconnected are not lost.
-        const turn = this.opts.store.getActiveConversationTurn(this.opts.store.getSelectedConversationId())
-        if (turn && turn.id !== selected) {
-          this.subscribe(turn.id, this.opts.store.lastSeq(turn.id))
-        }
+        this.observedConversationId = conversationId
+        this.observedTurnId = turn?.id ?? null
         break
       case EventUITask:
+        if (!inWorkspace) break
         // Archived rows leave the active task map; live rows upsert as usual.
         if (frame.payload.archived) this.opts.store.removeTaskFromList(frame.payload.id)
         else this.opts.store.upsertTask(frame.payload)
         break
       case EventUIMessages:
+        if (!inWorkspace) break
         this.opts.store.appendMessages(frame.payload.task_id, frame.payload.messages)
         break
       case EventUIRuntime:
+        if (!inWorkspace) break
         this.opts.store.upsertRuntime(frame.payload)
         break
       case EventUIAgent:
+        if (!inWorkspace) break
         this.opts.store.upsertAgent(frame.payload)
         break
       case EventUIAgentDeleted:
+        if (!inWorkspace) break
         this.opts.store.removeAgent(frame.payload.id)
         break
       case EventUIIssue:
+        if (!inWorkspace) break
         this.opts.store.upsertIssue(frame.payload)
         break
       case EventUIIssueDeleted:
+        if (!inWorkspace) break
         this.opts.store.removeIssue(frame.payload.id)
         break
       // The four global frames arrive on every workspace socket: the workspace
@@ -297,10 +331,11 @@ export class RealtimeClient {
         this.opts.store.removeProject(frame.payload.id)
         break
       case EventUIConversation:
+        if (!inWorkspace) break
         // Mirror of the ui:task branch: an archived conversation leaves the
         // active list (clearing a matching selection), live rows upsert as
         // usual. Restore frames carry archived=false and still upsert.
-        if (frame.payload.conversation.archived) this.opts.store.removeConversationFromList(frame.payload.conversation.id)
+        if (frame.payload.conversation.archived) this.opts.store.removeConversationFromList(frame.payload.conversation)
         else this.opts.store.upsertConversation(frame.payload.conversation)
         break
       case EventUIComment: {
@@ -323,6 +358,7 @@ export class RealtimeClient {
         break
       }
       case EventUIFollowupSuggestions: {
+        if (!inWorkspace) break
         // Minimal shape guard: the store indexes by task_id and copies the
         // list; a malformed frame must not throw inside the socket handler.
         const payload: unknown = frame.payload
@@ -438,20 +474,53 @@ export class RealtimeClient {
 
   /** POST /agents/nino once when the snapshot lacks the workspace agent. */
   private maybeBootstrapNino(): void {
-    if (this.ninoBootstrapping) return
+    if (this.ninoBootstrap) return
     const store = this.opts.store
     if (store.getAgents().some((a) => a.system_key === 'nino')) return
     const api = getApi()
     if (api.getWorkspaceId() !== store.getCurrentWorkspaceId()) {
       api.setWorkspaceId(store.getCurrentWorkspaceId() ?? '')
     }
-    this.ninoBootstrapping = true
+    const request = Symbol()
+    this.ninoBootstrap = request
     api.bootstrapNino()
-      .then((agent) => store.upsertAgent(agent))
+      .then((agent) => {
+        // A bootstrap can finish after a workspace switch, or after a
+        // ui:agent frame already reported a newer engine for the same Nino.
+        if (this.ninoBootstrap !== request || agent.workspace_id !== store.getCurrentWorkspaceId()) return
+        if (!store.getAgents().some((a) => a.system_key === 'nino')) store.upsertAgent(agent)
+      })
       .catch(() => {})
       .finally(() => {
-        this.ninoBootstrapping = false
+        if (this.ninoBootstrap === request) this.ninoBootstrap = null
       })
+  }
+
+  /** Watch conversation selection because ui:snapshot only replays the turn
+   *  selected at connect time. A later switch to another active conversation
+   *  must still subscribe from its cached contiguous cursor to heal any gap
+   *  accumulated while it was not selected. */
+  private attachSelectionTracking(): void {
+    if (this.unsubscribeStore !== null) return
+    const capture = (): void => {
+      this.observedConversationId = this.opts.store.getSelectedConversationId()
+      this.observedTurnId =
+        this.observedConversationId === null
+          ? null
+          : (this.opts.store.getActiveConversationTurn(this.observedConversationId)?.id ?? null)
+    }
+    capture()
+    this.unsubscribeStore = this.opts.store.subscribe(() => {
+      if (this.suppressSelectionSync) return
+      const conversationId = this.opts.store.getSelectedConversationId()
+      const turn =
+        conversationId === null ? null : this.opts.store.getActiveConversationTurn(conversationId)
+      const turnId = turn?.id ?? null
+      if (conversationId === this.observedConversationId && turnId === this.observedTurnId) return
+      this.observedConversationId = conversationId
+      this.observedTurnId = turnId
+      if (turnId !== null) this.sendSubscribe(turnId, this.opts.store.lastSeq(turnId))
+    })
   }
 
   private send(frame: UIClientFrame): void {
@@ -510,9 +579,9 @@ export function connectRealtime(url: string, store: RealtimeStore, opts?: Partia
   })
   // Expanded run transcripts inside the issue timeline subscribe through
   // here (requestTaskSubscribe); see the channel's comment above.
-  const unsubscribeTaskSubscribe = onTaskSubscribe((taskId) => {
-    client.subscribe(taskId, store.lastSeq(taskId))
-  })
+  const unsubscribeTaskSubscribe = onTaskSubscribe((taskId) =>
+    client.subscribe(taskId, store.lastSeq(taskId)),
+  )
   const prevClose = client.close.bind(client)
   client.close = () => {
     unsubscribeTaskSubscribe()
@@ -541,23 +610,41 @@ export function requestRealtimeRedial(): void {
 
 // Out-of-band task subscribe channel (12-03-issue-as-thread): the run
 // transcript inside an issue timeline expands without changing the app's
-// store-level task selection, so the RunBlock must ask the CURRENT client to subscribe —
-// but it cannot reach App's clientRef. This mirrors the redial channel:
-// connectRealtime registers the live client, subscribers unsubscribe on
-// cleanup so a StrictMode remount cannot leave a stale handler behind. On a
-// reconnect the client re-subscribes its subscribedTaskId automatically
-// (the snapshot branch), so an expanded transcript survives a redial.
-let taskSubscribeHandler: ((taskId: string) => void) | null = null
+// store-level task selection, so the RunBlock must ask the CURRENT client to
+// subscribe — but it cannot reach App's clientRef. This mirrors the redial
+// channel: connectRealtime registers the live client, and its cleanup removes
+// the handler so a StrictMode remount cannot leave a stale one behind. The
+// request returns the subscription's cleanup; reconnect replay covers every
+// still-subscribed run plus the selected conversation's active turn.
+type TaskSubscribeHandler = (taskId: string) => (() => void) | void
 
-export function onTaskSubscribe(handler: (taskId: string) => void): () => void {
+let taskSubscribeHandler: TaskSubscribeHandler | null = null
+
+export function onTaskSubscribe(handler: TaskSubscribeHandler): () => void {
   taskSubscribeHandler = handler
   return () => {
     if (taskSubscribeHandler === handler) taskSubscribeHandler = null
   }
 }
 
-export function requestTaskSubscribe(taskId: string): void {
-  taskSubscribeHandler?.(taskId)
+export function requestTaskSubscribe(taskId: string): () => void {
+  const cleanup = taskSubscribeHandler?.(taskId)
+  return typeof cleanup === 'function' ? cleanup : () => {}
+}
+
+/** Workspace id encoded in the socket path, or null for unscoped test URLs. */
+function workspaceIdFromWsUrl(url: string): string | null {
+  try {
+    const match = /\/api\/workspaces\/([^/]+)\/ws\/?$/.exec(new URL(url).pathname)
+    return match?.[1] ? decodeURIComponent(match[1]) : null
+  } catch {
+    return null
+  }
+}
+
+/** The WS URL with the ?token= query (if any) blanked — for logs only. */
+export function redactToken(url: string): string {
+  return url.replace(/([?&]token=)[^&]*/, '$1<redacted>')
 }
 
 /**
@@ -567,11 +654,6 @@ export function requestTaskSubscribe(taskId: string): void {
  * client's workspaceId is kept in sync here — it is the single choke point
  * both the ws client and every dialog go through.
  */
-/** The WS URL with the ?token= query (if any) blanked — for logs only. */
-export function redactToken(url: string): string {
-  return url.replace(/([?&]token=)[^&]*/, '$1<redacted>')
-}
-
 export function switchWorkspace(store: RealtimeStore, workspaceId: string): RealtimeClient | null {
   // setCurrentWorkspace owns persistence (bare key + per-server key), so the
   // '' case clears both slots for the current server scope.

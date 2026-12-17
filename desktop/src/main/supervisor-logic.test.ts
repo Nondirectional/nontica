@@ -285,6 +285,26 @@ describe('renderDaemonYaml', () => {
     expect(yaml).not.toContain('human_token')
     expect(yaml).not.toContain('private-value')
     expect(yaml).toContain('daemon_token: dt')
+    expect(yaml).toContain('providers: [pi]')
+    expect(yaml).toContain('codex_executable: codex')
+  })
+
+  it('renders an explicit Codex-only provider list and executable', async () => {
+    const { renderDaemonYaml } = await import('./config')
+    const { applyConfigDefaults } = await import('./config-merge')
+    const cfg = applyConfigDefaults({
+      daemon_token: 'dt',
+      max_concurrent: 2,
+      providers: ['codex'],
+      codex_executable: '/opt/Codex CLI/codex',
+      human_token: 'human-secret',
+    })
+    const yaml = renderDaemonYaml(cfg, 'http://127.0.0.1:1')
+    expect(yaml).toContain('providers: [codex]')
+    expect(yaml).toContain('codex_executable: "/opt/Codex CLI/codex"')
+    expect(yaml).not.toContain('[pi')
+    expect(yaml).not.toContain('human_token')
+    expect(yaml).not.toContain('human-secret')
   })
 })
 

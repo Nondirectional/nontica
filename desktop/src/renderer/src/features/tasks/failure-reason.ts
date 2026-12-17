@@ -64,6 +64,11 @@ const REASON_TEXT: Record<string, { label: string; what: string; action: string 
     what: '模型服务返回 429 / 额度不足',
     action: '等待额度恢复或更换模型后重新创建任务',
   },
+  session_unrecoverable: {
+    label: '历史不可恢复',
+    what: '原执行机上的 Codex 会话历史缺失或为空',
+    action: '检查执行机账号和 CODEX_HOME，确认后可手动重开会话',
+  },
   agent_error: {
     label: 'agent 自身错误',
     what: 'agent 进程异常退出或返回了无法解析的结果',
@@ -89,13 +94,28 @@ const REASON_TEXT: Record<string, { label: string; what: string; action: string 
  *   - agent_error / unknown                     → agent
  */
 export function failureReasonView(
-  task: Pick<Task, 'status' | 'failure_reason' | 'attempt' | 'max_attempts'>,
+  task: Pick<Task, 'status' | 'failure_reason' | 'attempt' | 'max_attempts' | 'provider' | 'cancel_requested_at'>,
 ): FailureReasonView | null {
   const reason = task.failure_reason
   if (typeof reason !== 'string' || reason === '') return null
   const retryAuto = isRetryableReason(reason)
   const meta = REASON_TEXT[reason]
   const attemptsExhausted = task.attempt >= task.max_attempts
+
+  // A retryable reason alone cannot prove a child exists. Codex refuses
+  // replay after submission, and a pending cancel rules it out as well.
+  if (retryAuto && !attemptsExhausted && (task.provider === 'codex' || task.cancel_requested_at)) {
+    return {
+      tier: 'infra',
+      label: meta?.label ?? reason,
+      tone: 'warning',
+      hint: task.cancel_requested_at
+        ? '已请求取消，不会自动重试。'
+        : '请查看后续任务确认重试状态。已提交到 Codex 会话的输入不会自动重发。',
+      retryAuto: false,
+      retried: false,
+    }
+  }
 
   if (retryAuto && !attemptsExhausted) {
     return {
@@ -109,6 +129,7 @@ export function failureReasonView(
   }
 
   switch (reason) {
+    case 'session_unrecoverable':
     case 'provider_auth':
       return {
         tier: 'config',

@@ -13,6 +13,25 @@ export type ResolvedTheme = 'light' | 'dark'
 /** Connection mode of the desktop app (desktop.json "mode"). */
 export type DesktopMode = 'local' | 'remote'
 
+/** Engines a locally hosted daemon may enable. */
+export const DESKTOP_PROVIDERS = ['pi', 'codex'] as const
+export type DesktopProvider = (typeof DESKTOP_PROVIDERS)[number]
+
+function isDesktopProvider(value: unknown): value is DesktopProvider {
+  return typeof value === 'string' && (DESKTOP_PROVIDERS as readonly string[]).includes(value)
+}
+
+/** Parse an explicit engine list; null means absent or invalid. */
+export function parseDesktopProviders(value: unknown): DesktopProvider[] | null {
+  if (!Array.isArray(value) || value.length === 0) return null
+  const providers: DesktopProvider[] = []
+  for (const item of value) {
+    if (!isDesktopProvider(item) || providers.includes(item)) return null
+    providers.push(item)
+  }
+  return providers
+}
+
 /** Supervisor process states, mirroring src/main/supervisor-logic.ts. */
 export type SupervisorState =
   | 'unavailable'
@@ -88,6 +107,8 @@ export interface PublicDesktopConfig {
   has_human_token: boolean
   max_concurrent: number
   pi_executable: string
+  codex_executable: string
+  providers: DesktopProvider[]
 }
 
 /** Fields the renderer may change through saveConfig(). daemon_token is fixed. */
@@ -100,6 +121,8 @@ export interface DesktopConfigPatch {
   human_token?: string
   max_concurrent?: number
   pi_executable?: string
+  codex_executable?: string
+  providers?: DesktopProvider[]
 }
 
 /** Upper bound on one task context file, decoded. Mirrors the server's

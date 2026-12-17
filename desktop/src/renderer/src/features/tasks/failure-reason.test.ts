@@ -95,3 +95,11 @@ describe('failureReasonView', () => {
     expect(v?.label).toBe('some_new_reason')
   })
 })
+
+it('distinguishes a lost session from an uncertain Codex network retry', () => {
+  const lost = failureReasonView(task({ provider: 'codex', failure_reason: 'session_unrecoverable' }))
+  expect(lost?.hint).toContain('手动重开')
+  const network = failureReasonView(task({ provider: 'codex', failure_reason: 'provider_network' }))
+  expect(network?.retried).toBe(false)
+  expect(network?.hint).toContain('不会自动重发')
+})

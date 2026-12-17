@@ -35,6 +35,7 @@ const (
 )
 
 type conversationResponse struct {
+	Provider    string `json:"provider,omitempty"`
 	ID          string `json:"id"`
 	WorkspaceID string `json:"workspace_id"`
 	// ProjectID is nil for a project-less (workspace) conversation (since
@@ -54,8 +55,9 @@ type conversationResponse struct {
 	ContextUsage *contextUsageSample `json:"context_usage,omitempty"`
 }
 
-func newConversationResponse(c db.Conversation) conversationResponse {
+func newConversationResponse(c db.Conversation, provider string) conversationResponse {
 	return conversationResponse{
+		Provider:     provider,
 		ID:           uuidString(c.ID),
 		WorkspaceID:  uuidString(c.WorkspaceID),
 		ProjectID:    uuidPtr(c.ProjectID),
@@ -97,6 +99,7 @@ type sendMessageRequest struct {
 
 // conversationTaskMessages is one task's slice of the replay.
 type conversationTaskMessages struct {
+	Provider string            `json:"provider"`
 	TaskID   string            `json:"task_id"`
 	Status   string            `json:"status"`
 	Messages []messageResponse `json:"messages"`
@@ -151,9 +154,18 @@ func truthyParam(r *http.Request, name string) bool {
 // exercise the truncation path.
 var conversationReplayLimit = 5000
 
-// notifyConversationUpserted pushes one conversation row to its workspace.
-func (h *Handler) notifyConversationUpserted(c db.Conversation) {
-	h.Notifier.NotifyConversationUpserted(uuidString(c.WorkspaceID), newConversationResponse(c))
+// The Agent may have changed engines since creation. The session trigger
+// fixes the owner even before the first message. Never guess from the Agent.
+func (h *Handler) conversationView(ctx context.Context, c db.Conversation) conversationResponse {
+	s, err := h.DB.GetConversationSession(ctx, db.GetConversationSessionParams{WorkspaceID: c.WorkspaceID, ConversationID: c.ID})
+	if err != nil {
+		slog.Warn("load conversation provider", "err", err, "conversation_id", uuidString(c.ID))
+	}
+	return newConversationResponse(c, s.Provider)
+}
+
+func (h *Handler) notifyConversationUpserted(view conversationResponse) {
+	h.Notifier.NotifyConversationUpserted(view.WorkspaceID, view)
 }
 
 // loadConversationInWorkspace is the plain (lock-free) read for GET / PATCH.
@@ -278,8 +290,9 @@ func (h *Handler) CreateConversation(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to create conversation")
 		return
 	}
-	h.notifyConversationUpserted(conv)
-	writeJSON(w, http.StatusCreated, newConversationResponse(conv))
+	view := h.conversationView(r.Context(), conv)
+	h.notifyConversationUpserted(view)
+	writeJSON(w, http.StatusCreated, view)
 }
 
 // ListConversations returns the unarchived conversations of the workspace,
@@ -330,7 +343,7 @@ func (h *Handler) ListConversations(w http.ResponseWriter, r *http.Request) {
 	}
 	out := make([]conversationResponse, 0, len(convs))
 	for _, c := range convs {
-		out = append(out, newConversationResponse(c))
+		out = append(out, newConversationResponse(c.Conversation, c.Provider))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"conversations": out})
 }
@@ -349,7 +362,7 @@ func (h *Handler) GetConversation(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	writeJSON(w, http.StatusOK, newConversationResponse(conv))
+	writeJSON(w, http.StatusOK, h.conversationView(r.Context(), conv))
 }
 
 // UpdateConversation renames a conversation. Title is the only mutable field:
@@ -383,8 +396,9 @@ func (h *Handler) UpdateConversation(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to update conversation")
 		return
 	}
-	h.notifyConversationUpserted(conv)
-	writeJSON(w, http.StatusOK, newConversationResponse(conv))
+	view := h.conversationView(r.Context(), conv)
+	h.notifyConversationUpserted(view)
+	writeJSON(w, http.StatusOK, view)
 }
 
 // ArchiveConversation soft-deletes a conversation (PRD D11). Refused while a
@@ -445,7 +459,7 @@ func (h *Handler) ArchiveConversation(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to archive conversation")
 		return
 	}
-	h.notifyConversationUpserted(archived)
+	h.notifyConversationUpserted(h.conversationView(ctx, archived))
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -475,8 +489,9 @@ func (h *Handler) RestoreConversation(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to restore conversation")
 		return
 	}
-	h.notifyConversationUpserted(restored)
-	writeJSON(w, http.StatusOK, newConversationResponse(restored))
+	view := h.conversationView(r.Context(), restored)
+	h.notifyConversationUpserted(view)
+	writeJSON(w, http.StatusOK, view)
 }
 
 // SendMessage appends one user message to a conversation: it creates the task
@@ -497,6 +512,7 @@ func (h *Handler) SendMessage(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSONLimit(w, r, &req, maxCreateTaskBodyBytes) {
 		return
 	}
+	req.ThinkingLevel = normalizeLevel(req.ThinkingLevel)
 	prompt := strings.TrimSpace(req.Prompt)
 	if prompt == "" {
 		writeError(w, http.StatusBadRequest, "prompt is required")
@@ -600,6 +616,9 @@ func (h *Handler) SendMessage(w http.ResponseWriter, r *http.Request) {
 	if !h.allowTaskInput(w, task) {
 		return
 	}
+	if (req.Model != "" || req.ThinkingLevel != "") && !h.allowOverride(w, ctx, q, task) {
+		return
+	}
 	// The first message names the conversation unless the user did: store the
 	// first-line fallback right away (the list never shows an empty title) and
 	// mark the row pending so the workspace's tool model may replace it once
@@ -625,7 +644,7 @@ func (h *Handler) SendMessage(w http.ResponseWriter, r *http.Request) {
 	}
 	h.notifyTaskQueued(ctx, uuidString(task.TargetRuntimeID), uuidString(task.ID))
 	h.notifyTaskUpserted(newTaskResponse(task))
-	h.notifyConversationUpserted(updated)
+	h.notifyConversationUpserted(newConversationResponse(updated, task.Provider))
 	writeJSON(w, http.StatusCreated, newTaskResponse(task))
 }
 
@@ -755,6 +774,7 @@ func (h *Handler) ConversationMessages(w http.ResponseWriter, r *http.Request) {
 			msgs[l], msgs[r] = msgs[r], msgs[l]
 		}
 		out.Tasks = append(out.Tasks, conversationTaskMessages{
+			Provider:            buf[i].task.Provider,
 			TaskID:              uuidString(buf[i].task.ID),
 			Status:              buf[i].task.Status,
 			Messages:            messageResponses(msgs),
@@ -897,7 +917,7 @@ func (h *Handler) ReportConversationTitle(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusInternalServerError, "failed to store conversation title")
 		return
 	}
-	h.notifyConversationUpserted(conv)
+	h.notifyConversationUpserted(newConversationResponse(conv, task.Provider))
 	writeJSON(w, http.StatusOK, protocol.ReportConversationTitleResponse{
 		ConversationID: uuidString(conv.ID),
 		Title:          conv.Title,
@@ -945,5 +965,5 @@ func (h *Handler) touchConversationByTask(ctx context.Context, task db.Task) {
 			}
 		}
 	}
-	h.notifyConversationUpserted(conv)
+	h.notifyConversationUpserted(newConversationResponse(conv, task.Provider))
 }

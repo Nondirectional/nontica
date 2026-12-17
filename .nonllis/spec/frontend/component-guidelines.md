@@ -191,12 +191,19 @@ The daemon persists **one row per pi delta** for `text` (`internal/agent/pi.go` 
   timeline (`GET /api/issues/:id` no longer lists it). Archive / restore frames are still routed by
   `realtime/ws.ts` (`removeTaskFromList`).
 
+## Execution engines and sessions
+
+- An omitted engine on legacy rows means Pi. Use the conversation, turn or task provider for history. Never relabel a conversation from the Agent’s current provider. Use the session’s machine and model for image capability, with same-engine catalog entries only. An omitted session model means runtime default even after Nino switches.
+- Configure `providers` and `codex_executable` in local mode. Only a missing list defaults to Pi. An invalid explicit list disables the managed daemon until corrected. Keep human credentials out of daemon YAML and environment. Scope a saved bearer to its target. Entering remote mode keeps the local credential private in `local_human_token`, changing remote URLs drops the old bearer, and returning restores the local one.
+- Ordinary Agent engines are fixed. For Nino, send `{provider: 'codex'}` to restore saved selectors. Sending the previous engine’s model by default can overwrite the destination. Only explicit reset adds `model: '', thinking_level: '', runtime_id: ''`. After a live catalog change block invalid new selections in create and edit forms, while preserving unchanged historical selectors for unrelated edits.
+- Show actual and bound machines separately. A queued target alone does not prove the machine has run this thread. Show manual YOLO file and network access, disabled idle Codex automation, and actionable blockers. `credentials_required` means the server needs distinct nonempty human and daemon tokens. Confirm a restart only on an idle Codex session, preserving transcript history.
+
 ## Settings form: one create / edit component, diff-only PATCH (`features/agents/AgentForm.tsx`)
 
 - Since 12-09-agents-master-detail the agent form is **an embedded settings form, not a dialog**:
   `AgentForm` takes `mode: 'create' | 'edit'` + `agent: Agent | null` + `runtimes` + `onSaved(agent)`
   (+ `onCancel` in create mode, `onDelete?: (agent) => Promise<void>` in edit mode) and is
-  mounted by `AgentsPage` with `key={agent.id}` / `key="new"`. A switch therefore **remounts** and
+  mounted by `AgentsPage` with a key combining Agent ID and provider / `key="new"`. A switch therefore **remounts** and
   `useState(() => formFromAgent(agent))` re-primes — there is deliberately **no `[open, entity]`
   effect**: an unrelated `ui:agent` frame (e.g. an agent replayed because its runtime changed status)
   would re-prime the form under the user's fingers and drop the half-typed input. Keyed remount
@@ -245,11 +252,10 @@ The daemon persists **one row per pi delta** for `text` (`internal/agent/pi.go` 
   (`fromModelValue` / `toModelValue`); the form state and the wire value stay `''` = inherit.
   In `searchable` mode every option's `children` must be a **single string** (template literal
   is fine, JSX is not) or the kit stops filtering that item. Options come from
-  `modelOptions(runtimes, runtimeId)` — a runtime-bound form lists that runtime's models, an
-  unbound one the union of all online runtimes with a source suffix — and any select that can
+  `modelOptions(runtimes, runtimeId, provider)` — a runtime-bound form lists that runtime's models, an
+  unbound one the union of online runtimes for that engine with a source suffix — and any select that can
   change the runtime (runtime Select in `AgentForm`) must clear a picked
-  model the new runtime does not list (`modelBelongsTo`), because `/api/tasks` does not
-  validate. A stored model missing from the list is kept as an option labelled
+  model the new runtime does not list (`modelBelongsTo`). A stored model missing from the list is kept as an option labelled
   `（当前值，不在列表中）` so opening the form never silently rewrites it.
   Tests drive it as `click(getByRole('combobox', { name }))` → `click(await findByRole('option', { name: <label> }))`;
   the option's accessible name is the label, the value is the selector.
@@ -447,8 +453,7 @@ The daemon persists **one row per pi delta** for `text` (`internal/agent/pi.go` 
   `AgentForm`: an `h-12` title row (lines up with `PanelHeader` / the collapsed bar), a
   `min-h-0 flex-1 overflow-y-auto` field area (`max-w-3xl` inside), and an `h-12` bottom action bar holding
   what used to be the dialog footer (重新连接 / 保存). There is **no 关闭 button and no close call** — a page
-  has no close semantics. Form logic, field ids (`conn-mode` / `conn-remote-url` / `conn-token`) and every
-  string are unchanged from the dialog era; the tests moved with it (`ConnectionPanel.test.tsx`).
+  has no close semantics. Keep the existing field IDs (`conn-mode` / `conn-remote-url` / `conn-token`). Test both modes in `ConnectionPanel.test.tsx`.
 - **Re-priming is the mount.** The `getConfig()` effect has `[]` deps and the `cancelled` guard: the panel
   is remounted on every entry to the settings page, so each entry re-reads the config and unsaved edits
   are lost — the same「reload on every open」the dialog had, not a regression. Do not add an

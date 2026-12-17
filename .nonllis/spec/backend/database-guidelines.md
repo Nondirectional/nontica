@@ -105,6 +105,9 @@ The regression this prevents was real: the first cut mapped `runtime_id: ""` to 
 
 ### Task routing
 
+- Validate explicit overrides in the write transaction after the trigger fixes the session owner. A coalesced queued comment needs the same check as a new queued run. Roll back both comment and prompt edits on rejection. Existing Pi glob support remains.
+- Claim checks the selected Codex model and effort on the same machine. Normalize legacy effort whitespace and case as the adapter does. For inherited models, use that machine’s designated default if known. Without an acknowledged catalog, stop dispatch. See `TestClientEngineSelection` and `TestCoalescedOverrideChecksCurrentCatalog`.
+
 Migration `023_task_provider` defaults existing rows to Pi. Apply it before upgrading the server.
 Keep the routing-aware server when disabling Codex. The down migration refuses any Codex Agent,
 runtime or task, including terminal history.

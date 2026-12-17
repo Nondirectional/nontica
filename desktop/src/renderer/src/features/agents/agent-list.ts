@@ -5,7 +5,12 @@
 import type { Agent, Project, Runtime } from '../../../../shared/protocol'
 import type { StatusDotState } from '@non/ui'
 import { formatRelativeTime } from '../tasks/relative-time'
-import { runtimeLabel } from './model-options'
+import { providerLabel } from './model-options'
+import {
+  providerPermissionLabel,
+  runtimeReady,
+  runtimeStatusLabel,
+} from './runtime-hints'
 
 /** 工作区 agent（system_key）置顶，其余按名称 localeCompare——镜像服务端
  * 的 ORDER BY，但列表在本地排序，因为 store 只保留插入顺序。 */
@@ -31,24 +36,29 @@ export function projectLabel(agent: Agent, projectById: ReadonlyMap<string, Proj
  * / 其他 off。 */
 export function runtimeDot(runtime: Runtime | undefined): StatusDotState {
   if (runtime === undefined) return 'unknown'
-  return runtime.status === 'online' ? 'on' : 'off'
+  return runtimeReady(runtime) ? 'on' : 'off'
 }
 
 /** 行悬浮 title：完整信息多行列出（名称 / 项目 / 模型 / Thinking /
- * Runtime / 并发 / 更新时间），离线 runtime 加「（离线）」标注。 */
+ * 引擎 / Runtime / 并发 / 更新时间），Codex 注明当前人工 YOLO 权限和
+ * 尚未开放的闲时策略，离线或阻塞 runtime 附带原因。 */
 export function agentRowTitle(
   agent: Agent,
   projectName: string | null,
   runtime: Runtime | undefined,
 ): string {
+  const provider = providerLabel(agent.provider)
+  const permission = providerPermissionLabel(agent.provider)
   const lines = [
     agent.name,
     `项目：${projectName ?? '工作区级'}`,
+    `引擎：${provider}`,
+    ...(permission === null ? [] : [`权限：${permission}`]),
     `模型：${agent.model ?? '继承 runtime'}`,
     `Thinking：${agent.thinking_level ?? '继承 runtime'}`,
     runtime !== undefined
-      ? `Runtime：${runtimeLabel(runtime)}${runtime.status !== 'online' ? '（离线）' : ''}`
-      : 'Runtime：任意在线 runtime',
+      ? `Runtime：${runtimeStatusLabel(runtime)}`
+      : `Runtime：任意在线 ${provider} runtime`,
     `并发：${agent.max_concurrent_tasks}`,
     `更新于 ${formatRelativeTime(agent.updated_at ?? agent.created_at)}`,
   ]

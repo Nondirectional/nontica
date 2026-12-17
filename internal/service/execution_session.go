@@ -17,13 +17,21 @@ var (
 	ErrSessionProvider = errors.New("only Codex sessions can be restarted")
 )
 
+type RestartedSession struct {
+	db.ExecutionSession
+	ContextResetAt pgtype.Timestamptz
+}
+
 // RestartCodexSession serializes against task creation and first claim. An
 // explicit generation prevents a stale browser from resetting a newer thread.
-func (s *Service) RestartCodexSession(ctx context.Context, id pgtype.UUID, generation int64) (db.ExecutionSession, error) {
-	var updated db.ExecutionSession
+func (s *Service) RestartCodexSession(ctx context.Context, id pgtype.UUID, generation int64) (RestartedSession, error) {
+	var updated RestartedSession
 	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
 		q := db.New(tx)
 		if err := q.LockSessionConversation(ctx, id); err != nil {
+			return err
+		}
+		if err := q.LockSessionIssue(ctx, id); err != nil {
 			return err
 		}
 		current, err := q.LockExecutionSession(ctx, id)
@@ -43,15 +51,22 @@ func (s *Service) RestartCodexSession(ctx context.Context, id pgtype.UUID, gener
 		if active {
 			return ErrSessionBusy
 		}
+		// A timestamped null sample supersedes stale WS/REST samples even
+		// for clients that were offline at the generation change.
 		if current.ConversationID.Valid {
-			err = q.ClearConversationUsage(ctx, current.ConversationID)
+			sample, sampleErr := q.UpdateConversationContextUsage(ctx, db.UpdateConversationContextUsageParams{ID: current.ConversationID})
+			if sampleErr != nil {
+				return sampleErr
+			}
+			updated.ContextResetAt = sample.ContextSampledAt
 		} else {
-			err = q.ClearIssueUsage(ctx, db.ClearIssueUsageParams{IssueID: current.IssueID, AgentID: current.AgentID})
+			sample, sampleErr := q.UpsertIssueContextUsage(ctx, db.UpsertIssueContextUsageParams{IssueID: current.IssueID, AgentID: current.AgentID})
+			if sampleErr != nil {
+				return sampleErr
+			}
+			updated.ContextResetAt = sample.ContextSampledAt
 		}
-		if err != nil {
-			return err
-		}
-		updated, err = q.RestartCodexSession(ctx, db.RestartCodexSessionParams{ID: id, Generation: generation})
+		updated.ExecutionSession, err = q.RestartCodexSession(ctx, db.RestartCodexSessionParams{ID: id, Generation: generation})
 		return err
 	})
 	return updated, err

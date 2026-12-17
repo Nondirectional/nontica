@@ -10,7 +10,7 @@ import { ToastProvider, ConfirmProvider, TooltipProvider } from '@non/ui'
 import { AgentsPage } from './AgentsPage'
 import { ApiError } from '../../api/client'
 import { realtimeStore } from '../../store/realtime'
-import type { Agent, Project, Runtime } from '../../../../shared/protocol'
+import type { Agent, Project, Runtime, RuntimeModel } from '../../../../shared/protocol'
 
 const { createAgentMock, updateAgentMock, deleteAgentMock, toastError, toastSuccess, confirmMock } = vi.hoisted(() => ({
   createAgentMock: vi.fn(),
@@ -85,6 +85,19 @@ function rt(over: Partial<Runtime> = {}): Runtime {
   }
 }
 
+function rm(id: string, provider: string, over: Partial<RuntimeModel> = {}): RuntimeModel {
+  return {
+    id,
+    name: id.toUpperCase(),
+    provider,
+    api: 'openai-responses',
+    reasoning: true,
+    context_window: 400000,
+    max_tokens: 128000,
+    ...over,
+  }
+}
+
 function project(id: string, name: string): Project {
   return {
     id,
@@ -124,6 +137,11 @@ function listButtons(): HTMLElement[] {
   return within(screen.getByRole('list', { name: 'agent 列表' })).getAllByRole('button')
 }
 
+async function pickOption(combobox: HTMLElement, label: string | RegExp): Promise<void> {
+  fireEvent.click(combobox)
+  fireEvent.click(await screen.findByRole('option', { name: label }))
+}
+
 beforeEach(() => {
   cleanup()
   window.localStorage.removeItem('nontica.sidebar.agents')
@@ -157,11 +175,11 @@ describe('AgentsPage', () => {
     expect(screen.getAllByRole('button', { name: '新建 agent' })).toHaveLength(2)
   })
 
-  it('renders a two-line row: inherit placeholders and 任意在线 runtime when unbound', () => {
+  it('renders a two-line row with the engine and inherit placeholders when unbound', () => {
     realtimeStore.applySnapshot({ workspace_id: WID, tasks: [], runtimes: [], agents: [agent({ id: 'a-1' })] })
     renderPage()
     const r = row(/reviewer/)
-    expect(r.textContent).toContain('工作区级 · 继承 runtime')
+    expect(r.textContent).toContain('工作区级 · Pi · 继承 runtime')
     // 选中回落首行：首行渲染的是 agent 表单（名称字段有值）。
     expect(screen.getByLabelText(/^名称/)).toHaveValue('reviewer')
     // 未绑定的普通 agent 没有「工作区」徽章。
@@ -180,8 +198,8 @@ describe('AgentsPage', () => {
       ],
     })
     renderPage()
-    expect(row(/reviewer/).textContent).toContain('shop · openai/gpt-5')
-    expect(row(/free/).textContent).toContain('工作区级 · 继承 runtime')
+    expect(row(/reviewer/).textContent).toContain('shop · Pi · openai/gpt-5')
+    expect(row(/free/).textContent).toContain('工作区级 · Pi · 继承 runtime')
   })
 
   it('falls back to — in the second line when the bound project is no longer in the store', () => {
@@ -221,9 +239,10 @@ describe('AgentsPage', () => {
     expect(within(row(/Nino/)).getAllByText('工作区')).toHaveLength(1)
     const title = row(/Nino/).getAttribute('title') ?? ''
     expect(title).toContain('项目：工作区级')
+    expect(title).toContain('引擎：Pi')
     expect(title).toContain('模型：openai/gpt-5')
     expect(title).toContain('Thinking：high')
-    expect(title).toContain('Runtime：macbook')
+    expect(title).toContain('Runtime：macbook · Pi')
     expect(title).toContain('并发：3')
     expect(title).toContain('更新于 ')
     // 选中态由行自身设置（回落首行）。
@@ -267,8 +286,33 @@ describe('AgentsPage', () => {
     })
     renderPage()
     // StatusDot 的语义由 sr-only 文案承载（在线 / 离线 / 任意在线）。
-    expect(within(row(/reviewer/)).getByText('macbook（离线）')).toBeTruthy()
-    expect(row(/reviewer/).getAttribute('title') ?? '').toContain('Runtime：macbook（离线）')
+    expect(within(row(/reviewer/)).getByText('macbook · Pi（离线）')).toBeTruthy()
+    expect(row(/reviewer/).getAttribute('title') ?? '').toContain('Runtime：macbook · Pi（离线）')
+  })
+
+  it('shows Codex and a blocked reason in the list row and title', () => {
+    realtimeStore.applySnapshot({
+      workspace_id: WID,
+      tasks: [],
+      runtimes: [rt({ provider: 'codex', blocked_reason: 'credentials_required' })],
+      agents: [
+        agent({
+          id: 'a-codex',
+          name: 'codex-reviewer',
+          provider: 'codex',
+          runtime_id: 'rt-1',
+          model: 'gpt-5',
+        }),
+      ],
+    })
+    renderPage()
+    const r = row(/codex-reviewer/)
+    expect(r.textContent).toContain('工作区级 · Codex · gpt-5')
+    expect(within(r).getByText('macbook · Codex（服务端令牌未分离）')).toBeTruthy()
+    const title = r.getAttribute('title') ?? ''
+    expect(title).toContain('引擎：Codex')
+    expect(title).toContain('权限：人工 YOLO；闲时自动任务尚未开放（后续仅工作区可写）')
+    expect(title).toContain('Runtime：macbook · Codex（服务端令牌未分离）')
   })
 
   it('orders rows: workspace agent first, then alphabetical', () => {
@@ -417,6 +461,114 @@ describe('AgentsPage', () => {
     // 表单值保留，保存仍可用（可以修正后重试）。
     expect(screen.getByLabelText('并发上限')).toHaveValue(2)
     expect(screen.getByRole('button', { name: '保存' })).toBeEnabled()
+  })
+
+  it('WS provider change for the selected agent discards the old-engine draft and rebaselines the form', async () => {
+    const initial = agent({
+      id: 'a-1',
+      provider: 'pi',
+      instruction: 'initial pi instruction',
+      model: 'openai/gpt-5',
+      thinking_level: 'high',
+      runtime_id: 'rt-1',
+    })
+    realtimeStore.applySnapshot({
+      workspace_id: WID,
+      tasks: [],
+      runtimes: [rt(), rt({ id: 'rt-codex', provider: 'codex', device_name: 'codex-mac' })],
+      agents: [initial],
+    })
+    renderPage()
+    fireEvent.change(screen.getByLabelText(/^指令/), { target: { value: 'stale pi draft' } })
+    expect(screen.getByRole('button', { name: '保存' })).toBeEnabled()
+
+    const external = {
+      ...initial,
+      provider: 'codex',
+      instruction: 'server codex instruction',
+      model: 'gpt-5',
+      thinking_level: 'low',
+      runtime_id: 'rt-codex',
+    }
+    act(() => realtimeStore.upsertAgent(external))
+
+    expect(screen.getByRole('combobox', { name: '引擎' })).toHaveTextContent('Codex')
+    expect(screen.getByLabelText(/^指令/)).toHaveValue('server codex instruction')
+    expect(screen.getByRole('button', { name: '保存' })).toBeDisabled()
+
+    updateAgentMock.mockResolvedValueOnce({ ...external, name: 'after-codex' })
+    fireEvent.change(screen.getByLabelText(/^名称/), { target: { value: 'after-codex' } })
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    await waitFor(() => expect(updateAgentMock).toHaveBeenCalledWith('a-1', { name: 'after-codex' }))
+  })
+
+  it('WS updates for the same agent and provider keep the in-progress draft', async () => {
+    const initial = agent({ id: 'a-1', provider: 'pi', instruction: 'initial' })
+    realtimeStore.applySnapshot({
+      workspace_id: WID,
+      tasks: [],
+      runtimes: [],
+      agents: [initial],
+    })
+    renderPage()
+    fireEvent.change(screen.getByLabelText(/^指令/), { target: { value: 'local draft' } })
+
+    const unchangedProvider = { ...initial, max_concurrent_tasks: 4 }
+    act(() => realtimeStore.upsertAgent(unchangedProvider))
+    expect(screen.getByLabelText(/^指令/)).toHaveValue('local draft')
+    expect(screen.getByRole('button', { name: '保存' })).toBeEnabled()
+
+    updateAgentMock.mockResolvedValueOnce({ ...unchangedProvider, instruction: 'local draft' })
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    await waitFor(() => expect(updateAgentMock).toHaveBeenCalledWith('a-1', { instruction: 'local draft' }))
+  })
+
+  it('a successful Nino engine switch resets the form to the server-restored target config', async () => {
+    const piRuntime = rt({
+      id: 'rt-1',
+      provider: 'pi',
+      models: [rm('gpt-5', 'openai', { name: 'GPT-5', thinking_levels: ['high'] })],
+    })
+    const codexRuntime = rt({
+      id: 'rt-codex',
+      provider: 'codex',
+      device_name: 'codex-mac',
+      models: [rm('gpt-5', 'openai', { name: 'GPT-5', thinking_levels: ['low', 'high'] })],
+    })
+    const nino = agent({
+      id: 'a-nino',
+      name: 'Nino',
+      system_key: 'nino',
+      provider: 'pi',
+      instruction: 'workspace instruction',
+      model: 'openai/gpt-5',
+      thinking_level: 'high',
+      runtime_id: 'rt-1',
+    })
+    const restored = {
+      ...nino,
+      provider: 'codex',
+      model: 'gpt-5',
+      thinking_level: 'low',
+      runtime_id: 'rt-codex',
+    }
+    updateAgentMock.mockResolvedValueOnce(restored)
+    realtimeStore.applySnapshot({
+      workspace_id: WID,
+      tasks: [],
+      runtimes: [piRuntime, codexRuntime],
+      agents: [nino],
+    })
+    renderPage()
+
+    await pickOption(screen.getByRole('combobox', { name: '引擎' }), 'Codex')
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    await waitFor(() => expect(updateAgentMock).toHaveBeenCalledWith('a-nino', { provider: 'codex' }))
+    await waitFor(() => expect(screen.getByRole('combobox', { name: '引擎' })).toHaveTextContent('Codex'))
+    expect(screen.getByRole('combobox', { name: 'Runtime' })).toHaveTextContent('codex-mac · Codex')
+    expect(screen.getByRole('combobox', { name: '模型' })).toHaveTextContent('gpt-5 · 400K')
+    expect(screen.getByRole('combobox', { name: 'Thinking level' })).toHaveTextContent('low')
+    expect(screen.getByRole('button', { name: '保存' })).toBeDisabled()
   })
 
   it('delete: confirms, calls deleteAgent and the row stays until the frame', async () => {

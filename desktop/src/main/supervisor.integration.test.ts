@@ -14,7 +14,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 import type { SupervisorStatus } from '../shared/types'
 import { desktopConfigPath, loadDesktopConfig, renderDaemonYaml } from './config'
 import { AppLog } from './log'
@@ -36,7 +36,9 @@ const writeConfig = (cfg: Record<string, unknown>): void => {
 const psLines = (): string[] =>
   execFileSync('ps', ['-eo', 'pid,args'], { encoding: 'utf8' })
     .split('\n')
-    .filter((l) => (l.includes('/desktop/bin/nontica') || l.includes('nontica-migrate')) && !l.includes('ps -eo'))
+    // Only this fixture's actual executables. A parent shell's script can
+    // itself contain the path, including when building and testing together.
+    .filter((line) => line.replace(/^\s*\d+\s+/, '').startsWith(join(BIN, 'nontica')))
 
 const descendants = (): number[] => {
   // Only count processes whose parent chain leads to this test process.
@@ -66,9 +68,22 @@ describe.runIf(RUN)('supervisor with real binaries', () => {
     rmSync(home, { recursive: true, force: true })
     mkdirSync(home, { recursive: true })
     process.env.HOME = home
+    process.env.CODEX_HOME = join(home, '.codex')
+    process.env.PI_CODING_AGENT_DIR = join(home, '.pi', 'agent')
+    mkdirSync(process.env.CODEX_HOME, { recursive: true })
+    writeFileSync(join(process.env.CODEX_HOME, 'config.toml'), [
+      'model_provider = "localmock"',
+      '[model_providers.localmock]',
+      'name = "Local only"',
+      'wire_api = "responses"',
+      'base_url = "http://127.0.0.1:1/v1"',
+      'requires_openai_auth = false',
+    ].join('\n'))
     delete process.env.DATABASE_URL
     expect(existsSync(join(BIN, 'nontica-server'))).toBe(true)
   })
+
+  afterEach(async () => { await sup?.stop() })
 
   afterAll(async () => {
     await sup?.stop()
@@ -111,23 +126,23 @@ describe.runIf(RUN)('supervisor with real binaries', () => {
    * for weeks until 12-09-release-version-foundation). Resolve the first
    * workspace, creating one when the server is fresh.
    */
-  async function runtimeListPath(): Promise<string | null> {
+  async function runtimeListPath(): Promise<string | undefined> {
     try {
       const list = await http('/api/workspaces')
-      if (!list.ok) return null
-      let ws = ((await list.json()) as { id: string }[])[0]
+      if (!list.ok) return undefined
+      let ws = ((await list.json()) as { workspaces: { id: string }[] }).workspaces[0]
       if (!ws) {
         const created = await fetch(`http://127.0.0.1:${PORT}/api/workspaces`, {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
           body: JSON.stringify({ name: 'accept' }),
         })
-        if (!created.ok) return null
+        if (!created.ok) return undefined
         ws = (await created.json()) as { id: string }
       }
       return `/api/workspaces/${ws.id}/runtimes`
     } catch {
-      return null
+      return undefined
     }
   }
 
@@ -283,19 +298,51 @@ describe.runIf(RUN)('supervisor with real binaries', () => {
     await s.stop()
   })
 
+  for (const providers of [['codex'], ['pi', 'codex']]) {
+    it.runIf(process.env.NONTICA_CODEX_INTEGRATION === '1')(
+      `registers only the managed engines ${providers.join(' + ')}`,
+      { timeout: 45_000 },
+      async () => {
+        await waitPortFree()
+        const idPath = join(home, '.nontica', 'daemon.id')
+        rmSync(idPath, { force: true })
+        writeConfig({
+          database_url: DSN, port: PORT, providers,
+          pi_executable: providers.includes('pi') ? 'pi' : join(home, 'missing-pi'),
+        })
+        const s = newSupervisor()
+        await s.start(false, '', APP_PATH)
+        await waitFor(() => statuses.find((x) => x.state === 'running'), 'managed daemon')
+        const path = await waitFor(runtimeListPath, 'workspace')
+        const engines = await waitFor(async () => {
+          if (!existsSync(idPath)) return false
+          const id = readFileSync(idPath, 'utf8').trim()
+          const { runtimes } = await (await http(path)).json() as {
+            runtimes: { daemon_id: string; provider: string; status: string; models: unknown[] }[]
+          }
+          const own = runtimes.filter((rt) => rt.daemon_id === id && rt.status === 'online')
+          if (own.length < providers.length || !own.some((rt) => rt.provider === 'codex' && rt.models.length)) return false
+          return own.map((rt) => rt.provider).sort()
+        }, 'registered engines and Codex models')
+        expect(engines).toEqual([...providers].sort())
+      },
+    )
+  }
+
   it('no child process leaks and the port is released after stop()', { timeout: 90_000 }, async () => {
     await sup?.stop()
     await sleep(500)
     // Orphans are reparented to init, so match by executable rather than parentage.
-    const mine = psLines().filter((l) => l.includes(String(process.pid)) === false && (l.includes(`${BIN}/`) || l.includes(`desktop/bin/`)))
-    expect(mine).toEqual([])
+    expect(psLines()).toEqual([])
     expect(await portListening(PORT)).toBe(false)
   })
 
-  it('daemon yaml carries max_concurrent / pi_executable from config', { timeout: 90_000 }, async () => {
+  it('daemon yaml carries daemon engines and executables from config', { timeout: 90_000 }, async () => {
     const cfg = await loadDesktopConfig()
     const yaml = renderDaemonYaml(cfg, `http://127.0.0.1:${PORT}`)
     expect(yaml).toContain(`max_concurrent: ${cfg.max_concurrent}`)
     expect(yaml).toContain('pi_executable: pi')
+    expect(yaml).toContain(`providers: [${cfg.providers.join(', ')}]`)
+    expect(yaml).toContain(`codex_executable: ${cfg.codex_executable}`)
   })
 })

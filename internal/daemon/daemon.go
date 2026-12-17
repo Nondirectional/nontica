@@ -950,12 +950,27 @@ func (d *Daemon) executeTaskAttempt(
 	if e.backend == nil {
 		return nil, fmt.Errorf("unsupported task provider %q", task.Provider)
 	}
-	var supportsImages func(string) bool
+	var modelCapabilities func(string) (agent.CodexModelCapabilities, error)
 	if task.ExecutionProvider() == protocol.ProviderCodex {
 		d.mu.RLock()
-		catalog := d.runtimes[task.RuntimeID].models
+		registration, ok := d.runtimes[task.RuntimeID]
 		d.mu.RUnlock()
-		supportsImages = catalog.supportsImages
+		if ok && registration.Provider == protocol.ProviderCodex && registration.models != nil {
+			catalog := registration.models
+			modelCapabilities = func(model string) (agent.CodexModelCapabilities, error) {
+				d.mu.RLock()
+				defer d.mu.RUnlock()
+				current, exists := d.runtimes[task.RuntimeID]
+				if !exists || current != registration || current.models != catalog {
+					return agent.CodexModelCapabilities{}, errCatalogChanged
+				}
+				return catalog.modelCapabilities(model)
+			}
+		} else {
+			modelCapabilities = func(string) (agent.CodexModelCapabilities, error) {
+				return agent.CodexModelCapabilities{}, errCatalogChanged
+			}
+		}
 	}
 	// Persistent Codex threads survive the app-server process. Conversations
 	// and issues carry a session generation; standalone tasks stay on the
@@ -976,28 +991,28 @@ func (d *Daemon) executeTaskAttempt(
 		runMCPReady = bridge.discovered.Load
 	}
 	return e.backend.Execute(runCtx, task.Prompt, agent.ExecOptions{
-		Source:              task.Source,
-		CodexPersistent:     persistentCodex,
-		CodexThreadID:       task.CodexThreadID,
-		CodexThreadState:    task.CodexThreadState,
-		OnCodexThread:       onCodexThread,
-		CodexSupportsImages: supportsImages,
-		Cwd:                 workDir,
-		Model:               task.Model,
-		ThinkingLevel:       task.ThinkingLevel,
-		SessionPath:         sessionPath,
-		Timeout:             d.cfg.AgentTimeout,
-		Images:              images,
-		AppendSystemPrompts: promptFiles,
-		Skills:              task.AgentSkills,
-		Env:                 taskEnv,
-		MCPExtensionPath:    mcpExtPath,
-		RunMCPExecutable:    runMCPExecutable,
-		RunMCPReady:         runMCPReady,
-		RunMCPName:          runServerName(task.ID),
-		InheritPiMCP:        task.ExecutionProvider() == protocol.ProviderPi && task.AgentMCPInheritPi,
-		InheritPiExtensions: task.ExecutionProvider() == protocol.ProviderPi && task.AgentExtensionsInheritPi,
-		ExecutablePath:      e.executable,
+		Source:                 task.Source,
+		CodexPersistent:        persistentCodex,
+		CodexThreadID:          task.CodexThreadID,
+		CodexThreadState:       task.CodexThreadState,
+		OnCodexThread:          onCodexThread,
+		CodexModelCapabilities: modelCapabilities,
+		Cwd:                    workDir,
+		Model:                  task.Model,
+		ThinkingLevel:          task.ThinkingLevel,
+		SessionPath:            sessionPath,
+		Timeout:                d.cfg.AgentTimeout,
+		Images:                 images,
+		AppendSystemPrompts:    promptFiles,
+		Skills:                 task.AgentSkills,
+		Env:                    taskEnv,
+		MCPExtensionPath:       mcpExtPath,
+		RunMCPExecutable:       runMCPExecutable,
+		RunMCPReady:            runMCPReady,
+		RunMCPName:             runServerName(task.ID),
+		InheritPiMCP:           task.ExecutionProvider() == protocol.ProviderPi && task.AgentMCPInheritPi,
+		InheritPiExtensions:    task.ExecutionProvider() == protocol.ProviderPi && task.AgentExtensionsInheritPi,
+		ExecutablePath:         e.executable,
 		// The backend calls this on its stdout reader goroutine, so the HTTP
 		// report lives in its own goroutine: nothing on that reader may block.
 		OnContextUsage: func(usage agent.ContextUsage) {

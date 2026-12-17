@@ -23,8 +23,9 @@ import { ApiError, getApi } from '../../api/client'
 import { useAgents, useCurrentProjects, useRuntimes, useSelectedAgentId } from '../../store/hooks'
 import { realtimeStore } from '../../store/realtime'
 import { AgentForm } from './AgentForm'
-import { runtimeLabel } from './model-options'
+import { normalizeProvider, providerLabel } from './model-options'
 import { agentRowTitle, projectLabel, projectNameOrNull, runtimeDot, sortAgents } from './agent-list'
+import { runtimeStatusLabel } from './runtime-hints'
 
 function AgentRow({
   agent,
@@ -39,7 +40,7 @@ function AgentRow({
   selected: boolean
   onSelect: (id: string) => void
 }) {
-  const offline = runtime !== undefined && runtime.status !== 'online'
+  const provider = providerLabel(agent.provider)
   // 第二行与 title 的项目文案同源（projectNameOrNull）；title 对 null 渲染
   // 「工作区级」，行内由 projectLabel 给出同一文案。
   const projectName = projectNameOrNull(agent, projectById)
@@ -63,16 +64,15 @@ function AgentRow({
       </span>
       <span className="flex min-w-0 items-center gap-1.5">
         <span className="min-w-0 flex-1 truncate">
-          {projectLabel(agent, projectById)} · {agent.model ?? '继承 runtime'}
+          {projectLabel(agent, projectById)} · {provider} · {agent.model ?? '继承 runtime'}
         </span>
-        {/* 离线的文字标注只进 title（窄栏放不下）；状态语义由 sr-only
-            label 承载。 */}
+        {/* 离线与阻塞原因不进窄栏可见文案；title 与 sr-only label 承载语义。 */}
         <StatusDot
           state={runtimeDot(runtime)}
           label={
             runtime !== undefined
-              ? `${runtimeLabel(runtime)}${offline ? '（离线）' : ''}`
-              : '任意在线 runtime'
+              ? runtimeStatusLabel(runtime)
+              : `任意在线 ${provider} runtime`
           }
         />
       </span>
@@ -209,8 +209,10 @@ export function AgentsPage() {
         {creating ? (
           <AgentForm key="new" mode="create" agent={null} runtimes={runtimes} onSaved={handleSaved} onCancel={() => setCreating(false)} />
         ) : selected !== null ? (
+          // 外部切换 provider 时重挂载以丢弃旧引擎草稿；同 provider 的 WS
+          // 更新保持实例，让用户正在编辑的字段不被冲掉。
           <AgentForm
-            key={selected.id}
+            key={`${selected.id}:${normalizeProvider(selected.provider)}`}
             mode="edit"
             agent={selected}
             runtimes={runtimes}

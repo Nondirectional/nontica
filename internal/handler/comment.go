@@ -103,6 +103,7 @@ func (h *Handler) CreateComment(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSONLimit(w, r, &req, maxCreateTaskBodyBytes) {
 		return
 	}
+	req.ThinkingLevel = normalizeLevel(req.ThinkingLevel)
 	body := strings.TrimSpace(req.Body)
 	if body == "" {
 		writeError(w, http.StatusBadRequest, "body is required")
@@ -196,6 +197,9 @@ func (h *Handler) CreateComment(w http.ResponseWriter, r *http.Request) {
 	if task != nil && !h.allowTaskInput(w, *task) {
 		return
 	}
+	if task != nil && task.Status == "queued" && (req.Model != "" || req.ThinkingLevel != "") && !h.allowOverride(w, ctx, q, *task) {
+		return
+	}
 	if err := commitWorkspaceWrite(ctx, tx); err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to create comment")
 		return
@@ -278,7 +282,7 @@ func (h *Handler) dispatchComment(ctx context.Context, q *db.Queries, ws db.Work
 		t := &active[i]
 		if t.Source == taskSourceAuto || t.ExecutionSessionID != owner.ID || t.Provider != owner.Provider ||
 			t.SessionGeneration != owner.Generation || (req.Model != "" && req.Model != t.Model.String) ||
-			(req.ThinkingLevel != "" && req.ThinkingLevel != t.ThinkingLevel.String) {
+			(req.ThinkingLevel != "" && req.ThinkingLevel != normalizeLevel(t.ThinkingLevel.String)) {
 			continue
 		}
 		switch t.Status {
@@ -337,6 +341,12 @@ func (h *Handler) dispatchComment(ctx context.Context, q *db.Queries, ws db.Work
 			})
 			if err != nil {
 				return db.IssueComment{}, nil, fmt.Errorf("mark comment coalesced: %w", err)
+			}
+			// A sibling may have bound the session since this run was
+			// queued. Use the locked owner for validation and notification,
+			// without changing the persisted task snapshot.
+			if owner.RuntimeID.Valid {
+				updated.TargetRuntimeID = owner.RuntimeID
 			}
 			return comment, &updated, nil
 		}

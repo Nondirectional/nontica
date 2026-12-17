@@ -40,6 +40,8 @@ const baseConfig: PublicDesktopConfig = {
   has_human_token: false,
   max_concurrent: 4,
   pi_executable: 'pi',
+  codex_executable: 'codex',
+  providers: ['pi'],
 }
 
 const SIDEBAR_KEY = 'nontica.sidebar.settings'
@@ -127,6 +129,8 @@ describe('SettingsPage', () => {
     await waitFor(() => {
       expect(screen.getByLabelText(/模式/)).toBeInTheDocument()
     })
+    expect(screen.getByRole('checkbox', { name: 'Pi' })).toBeChecked()
+    expect(screen.getByText(/daemon 配置中的凭据只有 daemon_token/)).toBeInTheDocument()
     expect(screen.queryByRole('radiogroup', { name: '主题' })).not.toBeInTheDocument()
 
     // 再点「通用」→ 回到通用详情，连接表单卸载。

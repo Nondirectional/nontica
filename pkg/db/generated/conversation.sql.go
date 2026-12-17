@@ -216,6 +216,89 @@ func (q *Queries) GetFirstTaskID(ctx context.Context, conversationID pgtype.UUID
 	return id, err
 }
 
+const listActiveConversationTurns = `-- name: ListActiveConversationTurns :many
+SELECT id, agent_id, workspace_id, project_id, conversation_id, provider,
+       runtime_id, target_runtime_id, session_generation, status, source,
+       prompt, cwd, priority, model, thinking_level, attempt, max_attempts,
+       created_at, dispatched_at, started_at, cancel_requested_at
+FROM task WHERE workspace_id = $1
+  AND conversation_id IS NOT NULL AND status IN ('queued','dispatched','running')
+ORDER BY created_at, id
+`
+
+type ListActiveConversationTurnsRow struct {
+	ID                pgtype.UUID
+	AgentID           pgtype.UUID
+	WorkspaceID       pgtype.UUID
+	ProjectID         pgtype.UUID
+	ConversationID    pgtype.UUID
+	Provider          string
+	RuntimeID         pgtype.UUID
+	TargetRuntimeID   pgtype.UUID
+	SessionGeneration int64
+	Status            string
+	Source            string
+	Prompt            string
+	Cwd               string
+	Priority          int32
+	Model             pgtype.Text
+	ThinkingLevel     pgtype.Text
+	Attempt           int32
+	MaxAttempts       int32
+	CreatedAt         pgtype.Timestamptz
+	DispatchedAt      pgtype.Timestamptz
+	StartedAt         pgtype.Timestamptz
+	CancelRequestedAt pgtype.Timestamptz
+}
+
+// Reconnect must restore live controls without loading closed transcripts or
+// mixing conversation history into the paged task list.
+// Full attachment metadata comes from the selected conversation's REST
+// replay. Keep context_files (base64), result and suggestions out of this
+// workspace-wide query, including the transfer from Postgres.
+func (q *Queries) ListActiveConversationTurns(ctx context.Context, workspaceID pgtype.UUID) ([]ListActiveConversationTurnsRow, error) {
+	rows, err := q.db.Query(ctx, listActiveConversationTurns, workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListActiveConversationTurnsRow{}
+	for rows.Next() {
+		var i ListActiveConversationTurnsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.AgentID,
+			&i.WorkspaceID,
+			&i.ProjectID,
+			&i.ConversationID,
+			&i.Provider,
+			&i.RuntimeID,
+			&i.TargetRuntimeID,
+			&i.SessionGeneration,
+			&i.Status,
+			&i.Source,
+			&i.Prompt,
+			&i.Cwd,
+			&i.Priority,
+			&i.Model,
+			&i.ThinkingLevel,
+			&i.Attempt,
+			&i.MaxAttempts,
+			&i.CreatedAt,
+			&i.DispatchedAt,
+			&i.StartedAt,
+			&i.CancelRequestedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listConversationTasks = `-- name: ListConversationTasks :many
 SELECT id, agent_id, runtime_id, source, status, priority, prompt, cwd, model, thinking_level, session_id, work_dir, attempt, max_attempts, parent_task_id, failure_reason, result, error, created_at, dispatched_at, started_at, completed_at, cancel_requested_at, context_files, issue_id, project_id, workspace_id, conversation_id, followup_suggestions, followup_suggestions_at, archived_at, trigger_comment_id, coalesced_comment_ids, provider, execution_session_id, session_generation, target_runtime_id, codex_submitted FROM task WHERE conversation_id = $1 ORDER BY created_at, id
 `
@@ -348,12 +431,13 @@ func (q *Queries) ListConversationTasksDesc(ctx context.Context, conversationID 
 }
 
 const listConversations = `-- name: ListConversations :many
-SELECT id, workspace_id, project_id, agent_id, title, archived_at, created_at, updated_at, title_state, context_tokens, context_window, context_sampled_at FROM conversation
-WHERE workspace_id = $1
+SELECT c.id, c.workspace_id, c.project_id, c.agent_id, c.title, c.archived_at, c.created_at, c.updated_at, c.title_state, c.context_tokens, c.context_window, c.context_sampled_at, s.provider FROM conversation c
+JOIN execution_session s ON s.conversation_id = c.id AND s.workspace_id = c.workspace_id
+WHERE c.workspace_id = $1
   AND (($2::boolean IS NULL AND archived_at IS NULL)
        OR ($2::boolean IS NOT NULL AND (archived_at IS NOT NULL) = $2::boolean))
   AND ($3::uuid IS NULL OR project_id = $3::uuid)
-ORDER BY CASE WHEN $2::boolean IS TRUE THEN archived_at END DESC NULLS LAST, updated_at DESC, id
+ORDER BY CASE WHEN $2::boolean IS TRUE THEN archived_at END DESC NULLS LAST, updated_at DESC, c.id
 LIMIT $5 OFFSET $4
 `
 
@@ -365,13 +449,18 @@ type ListConversationsParams struct {
 	Lim         int32
 }
 
+type ListConversationsRow struct {
+	Conversation Conversation
+	Provider     string
+}
+
 // Conversations of one workspace, most recently active first; project_id is an
 // optional filter for the sidebar. archived is a tri-state since 013 and its
 // UNSET default differs from ListTasks on purpose: NULL lists only active rows
 // (every existing caller — the desktop sidebar and ui snapshot — expects
 // exactly that), false is the same, true lists only archived rows
 // newest-archived-first (restore picker and CLI --archived).
-func (q *Queries) ListConversations(ctx context.Context, arg ListConversationsParams) ([]Conversation, error) {
+func (q *Queries) ListConversations(ctx context.Context, arg ListConversationsParams) ([]ListConversationsRow, error) {
 	rows, err := q.db.Query(ctx, listConversations,
 		arg.WorkspaceID,
 		arg.Archived,
@@ -383,22 +472,23 @@ func (q *Queries) ListConversations(ctx context.Context, arg ListConversationsPa
 		return nil, err
 	}
 	defer rows.Close()
-	items := []Conversation{}
+	items := []ListConversationsRow{}
 	for rows.Next() {
-		var i Conversation
+		var i ListConversationsRow
 		if err := rows.Scan(
-			&i.ID,
-			&i.WorkspaceID,
-			&i.ProjectID,
-			&i.AgentID,
-			&i.Title,
-			&i.ArchivedAt,
-			&i.CreatedAt,
-			&i.UpdatedAt,
-			&i.TitleState,
-			&i.ContextTokens,
-			&i.ContextWindow,
-			&i.ContextSampledAt,
+			&i.Conversation.ID,
+			&i.Conversation.WorkspaceID,
+			&i.Conversation.ProjectID,
+			&i.Conversation.AgentID,
+			&i.Conversation.Title,
+			&i.Conversation.ArchivedAt,
+			&i.Conversation.CreatedAt,
+			&i.Conversation.UpdatedAt,
+			&i.Conversation.TitleState,
+			&i.Conversation.ContextTokens,
+			&i.Conversation.ContextWindow,
+			&i.Conversation.ContextSampledAt,
+			&i.Provider,
 		); err != nil {
 			return nil, err
 		}
@@ -630,7 +720,7 @@ const updateConversationContextUsage = `-- name: UpdateConversationContextUsage 
 UPDATE conversation
 SET context_tokens = $1::bigint,
     context_window = $2::bigint,
-    context_sampled_at = now()
+    context_sampled_at = clock_timestamp()
 WHERE id = $3
 RETURNING id, workspace_id, project_id, agent_id, title, archived_at, created_at, updated_at, title_state, context_tokens, context_window, context_sampled_at
 `
@@ -645,7 +735,7 @@ type UpdateConversationContextUsageParams struct {
 // The daemon asks pi for get_session_stats while a run is alive and reports the
 // contextUsage block here. NULL tokens/window is a real value — pi reports null
 // right after compaction until a fresh assistant response lands — so the sample
-// overwrites whatever was there and the stamp always advances with now().
+// overwrites whatever was there and the stamp is taken after acquiring session locks.
 func (q *Queries) UpdateConversationContextUsage(ctx context.Context, arg UpdateConversationContextUsageParams) (Conversation, error) {
 	row := q.db.QueryRow(ctx, updateConversationContextUsage, arg.ContextTokens, arg.ContextWindow, arg.ID)
 	var i Conversation

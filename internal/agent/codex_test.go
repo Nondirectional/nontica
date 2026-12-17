@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -244,6 +245,132 @@ func TestCodexResumeFromManualResetsPolicy(t *testing.T) {
 	opts.Source = "unknown"
 	if _, err := NewCodexBackend().Execute(t.Context(), "test", opts); err == nil || !strings.Contains(err.Error(), "source") {
 		t.Fatalf("unknown task origin accepted: %v", err)
+	}
+}
+
+func TestCodexUnsupportedThinkingStopsBeforeTurnStart(t *testing.T) {
+	opts := codexPeer(t, "complete")
+	opts.ThinkingLevel = "high"
+	var lookedUp string
+	opts.CodexModelCapabilities = func(model string) (CodexModelCapabilities, error) {
+		lookedUp = model
+		return CodexModelCapabilities{ThinkingLevelsKnown: true}, nil
+	}
+
+	result := codexTestResult(t, codexTestSession(t, t.Context(), opts), StatusFailed)
+	if lookedUp != "demo" {
+		t.Fatalf("thinking capability looked up for model %q, want actual thread model", lookedUp)
+	}
+	if result.FailureReason != "agent_error" {
+		t.Fatalf("FailureReason = %q, want non-retryable agent_error", result.FailureReason)
+	}
+	if !strings.Contains(result.Error, `codex model "demo" does not support thinking level "high"`) {
+		t.Fatalf("error = %q, want unsupported model/effort diagnostic", result.Error)
+	}
+}
+
+func TestCodexLocalCapabilityErrorsStayAgentError(t *testing.T) {
+	const model = "network-demo/401"
+	image := ImageContent{Type: "image", Data: "YWJj", MimeType: "image/png"}
+	for _, tc := range []struct {
+		name string
+		opts ExecOptions
+	}{
+		{
+			name: "unsupported thinking level",
+			opts: ExecOptions{
+				ThinkingLevel: "high",
+				CodexModelCapabilities: func(string) (CodexModelCapabilities, error) {
+					return CodexModelCapabilities{ThinkingLevels: []string{"low"}, ThinkingLevelsKnown: true}, nil
+				},
+			},
+		},
+		{
+			name: "unsupported image",
+			opts: ExecOptions{
+				Images: []ImageContent{image},
+				CodexModelCapabilities: func(string) (CodexModelCapabilities, error) {
+					return CodexModelCapabilities{}, nil
+				},
+			},
+		},
+		{
+			name: "unknown thinking level",
+			opts: ExecOptions{ThinkingLevel: "ultra"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			opts := tc.opts
+			opts.Source = "api"
+			opts.Cwd = "/tmp/work"
+			opts.Model = model
+			_, err := codexTurnParams(codexTestThreadID, "hello", opts)
+			if err == nil {
+				t.Fatal("local unsupported capability accepted")
+			}
+			if !errors.Is(err, errCodexCapabilityUnsupported) {
+				t.Fatalf("error = %v, want capability-unsupported marker", err)
+			}
+			result := codexFailure(Result{}, err)
+			if result.Status != StatusFailed || result.FailureReason != "agent_error" {
+				t.Fatalf("result = %+v, want failed agent_error for %q", result, err)
+			}
+		})
+	}
+}
+
+func TestCodexUnsupportedImageStaysAgentError(t *testing.T) {
+	opts := codexPeer(t, "complete")
+	opts.Images = []ImageContent{{Type: "image", Data: "YWJj", MimeType: "image/png"}}
+	var lookedUp string
+	opts.CodexModelCapabilities = func(model string) (CodexModelCapabilities, error) {
+		lookedUp = model
+		return CodexModelCapabilities{}, nil
+	}
+
+	result := codexTestResult(t, codexTestSession(t, t.Context(), opts), StatusFailed)
+	if lookedUp != "demo" {
+		t.Fatalf("image capability looked up for model %q, want actual thread model", lookedUp)
+	}
+	if result.FailureReason != "agent_error" {
+		t.Fatalf("FailureReason = %q, want non-retryable agent_error", result.FailureReason)
+	}
+	if !strings.Contains(result.Error, "does not support images") {
+		t.Fatalf("error = %q, want unsupported image diagnostic", result.Error)
+	}
+}
+
+func TestCodexCatalogInvalidationStopsBeforeTurnStart(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		level  string
+		images []ImageContent
+	}{
+		{name: "default text"},
+		{name: "explicit thinking", level: "high"},
+		{name: "images", images: []ImageContent{{Type: "image", Data: "YWJj", MimeType: "image/png"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			opts := codexPeer(t, "complete")
+			opts.ThinkingLevel = tc.level
+			opts.Images = tc.images
+			lookups := 0
+			opts.CodexModelCapabilities = func(string) (CodexModelCapabilities, error) {
+				lookups++
+				return CodexModelCapabilities{}, ErrCodexCatalogChanged
+			}
+
+			result := codexTestResult(t, codexTestSession(t, t.Context(), opts), StatusFailed)
+			if lookups != 1 {
+				t.Fatalf("catalog lookups = %d, want 1", lookups)
+			}
+			if result.FailureReason != "runtime_recovery" {
+				t.Fatalf("FailureReason = %q, want runtime_recovery", result.FailureReason)
+			}
+			if !strings.Contains(result.Error, ErrCodexCatalogChanged.Error()) {
+				t.Fatalf("error = %q, want catalog invalidation diagnostic", result.Error)
+			}
+		})
 	}
 }
 

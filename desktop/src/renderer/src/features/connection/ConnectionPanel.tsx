@@ -1,6 +1,7 @@
 // Connection panel (设置页右侧详情, 12-10-settings-master-detail): the old
 // ConnectionSettings dialog re-homed as an embedded page panel — mode /
-// server URL / human token, connection probe, save. It is mounted by
+// remote server URL / human token, local daemon providers and Codex
+// executable, connection probe, save. It is mounted by
 // SettingsPage with NO props; every mount (= entering the 设置页) re-reads
 // window.nontica.getConfig() and re-primes the form, so unsaved edits are
 // lost on leaving — the same "reload on every open" behavior the dialog had.
@@ -9,13 +10,13 @@
 // There is no 关闭 button: leaving the page = switching to another view.
 
 import { useEffect, useState } from 'react'
-import { Banner, Button, FormField, Input, Select, SelectItem, useToast } from '@non/ui'
+import { Banner, Button, Checkbox, FormField, Input, Select, SelectItem, useToast } from '@non/ui'
 import { probeConnection, validateRemoteUrl } from './probe-connection'
 import { requestRealtimeRedial } from '../../realtime/ws'
 import { useAlive } from '../shared/useAlive'
 import type { ProbeResult } from './probe-connection'
-import type { DesktopConfigPatch, PublicDesktopConfig } from '../../../../shared/types'
-import type { DesktopMode } from '../../../../shared/types'
+import { DESKTOP_PROVIDERS, parseDesktopProviders } from '../../../../shared/types'
+import type { DesktopConfigPatch, DesktopMode, DesktopProvider, PublicDesktopConfig } from '../../../../shared/types'
 
 type ProbeState =
   | { kind: 'idle' }
@@ -28,6 +29,19 @@ const PROBE_COPY: Record<ProbeResult, string> = {
   unreachable: '无法连接到该地址（网络不可达或被浏览器策略拦截）',
 }
 
+const PROVIDER_COPY: Record<DesktopProvider, string> = {
+  pi: 'Pi',
+  codex: 'Codex',
+}
+
+function storedProviders(value: unknown): DesktopProvider[] {
+  return value === undefined ? ['pi'] : parseDesktopProviders(value) ?? []
+}
+
+function storedCodexExecutable(value: unknown): string {
+  return typeof value === 'string' && value.trim() !== '' ? value.trim() : 'codex'
+}
+
 export function ConnectionPanel() {
   const toast = useToast()
 
@@ -37,8 +51,11 @@ export function ConnectionPanel() {
   // 重启 supervisor；toast 文案也靠它判断是否发生了模式切换。
   const [savedMode, setSavedMode] = useState<DesktopMode>('local')
   const [remoteUrl, setRemoteUrl] = useState('')
+  const [savedUrl, setSavedUrl] = useState('')
   const [token, setToken] = useState('')
   const [hasHumanToken, setHasHumanToken] = useState(false)
+  const [providers, setProviders] = useState<DesktopProvider[]>(['pi'])
+  const [codexExecutable, setCodexExecutable] = useState('codex')
   const [loaded, setLoaded] = useState(false)
   const [probe, setProbe] = useState<ProbeState>({ kind: 'idle' })
   const [saving, setSaving] = useState(false)
@@ -61,8 +78,11 @@ export function ConnectionPanel() {
       setMode(cfg.mode === 'remote' ? 'remote' : 'local')
       setSavedMode(cfg.mode === 'remote' ? 'remote' : 'local')
       setRemoteUrl(cfg.remote_url)
+      setSavedUrl(cfg.remote_url)
       setHasHumanToken(cfg.has_human_token)
       setToken('')
+      setProviders(storedProviders(cfg.providers))
+      setCodexExecutable(storedCodexExecutable(cfg.codex_executable))
       setLoaded(true)
     })
     return () => {
@@ -70,8 +90,20 @@ export function ConnectionPanel() {
     }
   }, [])
 
+  const tokenHint = mode === 'local' && savedMode === 'remote'
+    ? '留空恢复本机令牌'
+    : mode === 'remote' && (savedMode !== mode || remoteUrl.trim().replace(/\/+$/, '') !== savedUrl)
+      ? '新地址不会沿用原令牌，请按需填写'
+      : hasHumanToken ? '已设置，留空保持不变' : '未设置'
   const urlError = validateRemoteUrl(remoteUrl, mode)
-  const canSave = loaded && urlError === null && !saving
+  const providersError =
+    loaded && mode === 'local' && providers.length === 0 ? '请至少启用一个执行引擎' : undefined
+  const codexExecutableError =
+    loaded && mode === 'local' && providers.includes('codex') && codexExecutable.trim() === ''
+      ? '请填写 Codex 可执行文件'
+      : undefined
+  const canSave =
+    loaded && urlError === null && providersError === undefined && codexExecutableError === undefined && !saving
 
   const handleProbe = (): void => {
     if (probe.kind === 'probing') return
@@ -92,9 +124,15 @@ export function ConnectionPanel() {
     const patch: DesktopConfigPatch = {
       mode,
       remote_url: mode === 'remote' ? remoteUrl : '',
-      // Empty token = keep the stored one (only remote mode offers the field;
-      // a first-time set always comes through this panel).
-      ...(mode === 'remote' && token !== '' ? { human_token: token } : {}),
+      // The main process keeps credentials scoped to the saved target.
+      ...(token.trim() !== '' ? { human_token: token.trim() } : {}),
+      // 远程模式不覆盖本机 daemon 的引擎配置；切回本机时沿用当前表单值。
+      ...(mode === 'local'
+        ? {
+            providers: [...providers],
+            ...(codexExecutable.trim() !== '' ? { codex_executable: codexExecutable.trim() } : {}),
+          }
+        : {}),
     }
     setSaving(true)
     void window.nontica
@@ -121,6 +159,13 @@ export function ConnectionPanel() {
         // A remote→remote address edit only re-emits status; a token change
         // still needs the explicit redial.
         setSavedMode(mode)
+        setSavedUrl(result.remote_url)
+        setHasHumanToken(result.has_human_token)
+        setToken('')
+        if (mode === 'local') {
+          setProviders(storedProviders(result.providers))
+          setCodexExecutable(storedCodexExecutable(result.codex_executable))
+        }
       })
       .catch(() => toast.error('保存失败'))
       .finally(() => {
@@ -141,6 +186,15 @@ export function ConnectionPanel() {
         requestRealtimeRedial()
       })
       .catch(() => toast.error('重新连接失败'))
+  }
+
+  const handleProviderChange = (provider: DesktopProvider, checked: boolean): void => {
+    setProviders((current) =>
+      DESKTOP_PROVIDERS.filter((candidate) =>
+        candidate === provider ? checked : current.includes(candidate),
+      ),
+    )
+    setSavedPatch(null)
   }
 
   // 三段式内嵌面板（对齐 AgentForm / PanelHeader：头部 h-12 与折叠条同高，
@@ -164,6 +218,7 @@ export function ConnectionPanel() {
               value={mode}
               onValueChange={(v) => {
                 setMode(v === 'remote' ? 'remote' : 'local')
+                setToken('')
                 setProbe({ kind: 'idle' })
                 setSavedPatch(null)
               }}
@@ -171,6 +226,20 @@ export function ConnectionPanel() {
               <SelectItem value="local">本机托管</SelectItem>
               <SelectItem value="remote">远程客户端</SelectItem>
             </Select>
+          </FormField>
+
+          <FormField
+            label="human token"
+            htmlFor="conn-token"
+            hint={tokenHint}
+          >
+            <Input
+              id="conn-token"
+              type="password"
+              value={token}
+              onChange={(e) => setToken(e.target.value)}
+              placeholder={tokenHint}
+            />
           </FormField>
 
           {mode === 'remote' && (
@@ -181,20 +250,6 @@ export function ConnectionPanel() {
                   value={remoteUrl}
                   onChange={(e) => setRemoteUrl(e.target.value)}
                   placeholder="http://10.147.17.1:8080"
-                />
-              </FormField>
-
-              <FormField
-                label="human token"
-                htmlFor="conn-token"
-                hint={hasHumanToken ? '已设置，留空保持不变' : '未设置'}
-              >
-                <Input
-                  id="conn-token"
-                  type="password"
-                  value={token}
-                  onChange={(e) => setToken(e.target.value)}
-                  placeholder={hasHumanToken ? '已设置，留空保持不变' : '未设置'}
                 />
               </FormField>
 
@@ -218,9 +273,58 @@ export function ConnectionPanel() {
           )}
 
           {mode === 'local' && (
-            <p className="text-sm text-fg-muted">
-              本机托管模式将自动启动 migrate / server / daemon，配置请直接编辑 ~/.nontica/desktop.json。
-            </p>
+            <>
+              <FormField label="执行引擎" error={providersError}>
+                <div className="flex flex-wrap items-center gap-6">
+                  {DESKTOP_PROVIDERS.map((provider) => (
+                    <div key={provider} className="flex items-center gap-2">
+                      <Checkbox
+                        id={`conn-provider-${provider}`}
+                        aria-label={PROVIDER_COPY[provider]}
+                        checked={providers.includes(provider)}
+                        onCheckedChange={(checked) => handleProviderChange(provider, checked === true)}
+                      />
+                      <label htmlFor={`conn-provider-${provider}`} className="text-sm text-fg">
+                        {PROVIDER_COPY[provider]}
+                      </label>
+                    </div>
+                  ))}
+                </div>
+              </FormField>
+
+              {providers.includes('codex') && (
+                <FormField
+                  label="Codex 可执行文件"
+                  htmlFor="conn-codex-executable"
+                  required
+                  error={codexExecutableError}
+                  hint="默认从 PATH 调用 codex；仅启用 Codex 时不会探测或启动 Pi。"
+                >
+                  <Input
+                    id="conn-codex-executable"
+                    value={codexExecutable}
+                    onChange={(e) => {
+                      setCodexExecutable(e.target.value)
+                      setSavedPatch(null)
+                    }}
+                    placeholder="codex"
+                  />
+                </FormField>
+              )}
+
+              <Banner tone="info">
+                <div className="space-y-1">
+                  <p>
+                    本机托管模式将自动启动 migrate / server / daemon。daemon
+                    配置中的凭据只有 daemon_token，桌面 human_token 不会传给 daemon。
+                  </p>
+                  <p>
+                    Codex 使用执行机本地登录，Pi 使用本机 Pi 配置；账号凭据不会经桌面复制。启用 Codex 或内置管理工具时，请设置 human token，并确保
+                    HUMAN_TOKEN 与 DAEMON_TOKEN 不同且非空。
+                  </p>
+                </div>
+              </Banner>
+            </>
           )}
         </div>
       </div>

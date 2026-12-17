@@ -9,9 +9,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { RunBlock, runBlockCancelSummary, runBlockDuration } from './RunBlock'
 import { realtimeStore } from '../../store/realtime'
-import type { Task } from '../../../../shared/protocol'
+import type { Runtime, Task } from '../../../../shared/protocol'
 
-const { subscribeSpy } = vi.hoisted(() => ({ subscribeSpy: vi.fn() }))
+const { subscribeSpy, cleanupSpy } = vi.hoisted(() => ({
+  subscribeSpy: vi.fn(),
+  cleanupSpy: vi.fn(),
+}))
 
 vi.mock('../../realtime/ws', () => ({
   requestTaskSubscribe: subscribeSpy,
@@ -52,10 +55,23 @@ function run(partial: Partial<Task> & { id: string }): Task {
   }
 }
 
+function runtime(partial: Partial<Runtime> & { id: string }): Runtime {
+  return {
+    daemon_id: 'd1',
+    provider: 'codex',
+    status: 'online',
+    max_concurrent_tasks: 1,
+    created_at: '2026-11-28T10:00:00Z',
+    ...partial,
+  }
+}
+
 beforeEach(() => {
   cleanup()
   realtimeStore.reset()
   subscribeSpy.mockClear()
+  cleanupSpy.mockClear()
+  subscribeSpy.mockReturnValue(cleanupSpy)
 })
 
 afterEach(() => {
@@ -119,6 +135,58 @@ describe('RunBlock (render)', () => {
     fireEvent.click(screen.getByTestId('run-block-toggle-r-live'))
     expect(subscribeSpy).toHaveBeenCalledWith('r-live')
     expect(screen.getByTestId('run-block-transcript-r-live').textContent).toContain('stream:r-live')
+  })
+
+  it('shows the engine badge and execution / waiting-target machine labels', () => {
+    realtimeStore.upsertRuntime(runtime({ id: 'rt-exec', device_name: 'Mac-Studio' }))
+    realtimeStore.upsertRuntime(runtime({ id: 'rt-orig', device_name: 'Build-Mac', status: 'offline' }))
+    render(<RunBlock task={run({ id: 'r-codex', provider: 'codex', runtime_id: 'rt-exec' })} />)
+    expect(screen.getByTestId('run-block-engine-r-codex').textContent).toBe('Codex')
+    expect(screen.getByTestId('run-block-machine-r-codex').textContent).toBe('执行机：Mac-Studio')
+
+    cleanup()
+    render(
+      <RunBlock
+        task={run({
+          id: 'r-queued',
+          provider: 'codex',
+          status: 'queued',
+          target_runtime_id: 'rt-orig',
+        })}
+      />,
+    )
+    expect(screen.getByTestId('run-block-engine-r-queued').textContent).toBe('Codex')
+    expect(screen.getByTestId('run-block-machine-r-queued').textContent).toBe(
+      '等待指定执行机：Build-Mac（离线）',
+    )
+
+    cleanup()
+    // Legacy tasks without an explicit provider are Pi; no runtime means no
+    // machine line.
+    render(<RunBlock task={run({ id: 'r-pi' })} />)
+    expect(screen.getByTestId('run-block-engine-r-pi').textContent).toBe('Pi')
+    expect(screen.queryByTestId('run-block-machine-r-pi')).toBeNull()
+  })
+
+  it('unsubscribes on collapse, task switch, and unmount through the returned cleanup', () => {
+    const first = run({ id: 'r-one', status: 'running' })
+    const second = run({ id: 'r-two', status: 'running' })
+    const { rerender, unmount } = render(<RunBlock task={first} expanded />)
+    expect(subscribeSpy).toHaveBeenCalledWith('r-one')
+    expect(cleanupSpy).not.toHaveBeenCalled()
+
+    rerender(<RunBlock task={second} expanded />)
+    expect(cleanupSpy).toHaveBeenCalledTimes(1)
+    expect(subscribeSpy).toHaveBeenLastCalledWith('r-two')
+
+    rerender(<RunBlock task={second} expanded={false} />)
+    expect(cleanupSpy).toHaveBeenCalledTimes(2)
+    unmount()
+    expect(cleanupSpy).toHaveBeenCalledTimes(2)
+
+    const mounted = render(<RunBlock task={first} expanded />)
+    mounted.unmount()
+    expect(cleanupSpy).toHaveBeenCalledTimes(3)
   })
 
   it('offers cancel only for active, non-pending, non-cancelling runs', () => {
@@ -225,7 +293,8 @@ describe('RunBlock expanded details (12-03-remove-tasks-view, AC4)', () => {
     expect(screen.queryByTestId('run-block-transcript-r-ctl')).toBeNull()
     rerender(<RunBlock task={run({ id: 'r-ctl' })} expanded onExpandedChange={onExpandedChange} />)
     expect(screen.getByTestId('run-block-transcript-r-ctl')).toBeTruthy()
-    // Collapsing reports null and unsubscribes nothing (one-shot replay).
+    // Collapsing reports false; the parent applying expanded=false runs the
+    // subscription cleanup.
     fireEvent.click(screen.getByTestId('run-block-toggle-r-ctl'))
     expect(onExpandedChange).toHaveBeenLastCalledWith(false)
   })

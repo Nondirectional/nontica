@@ -1,9 +1,10 @@
 package handler
 
 import (
+	"context"
 	"errors"
+	"log/slog"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -32,50 +33,70 @@ type executionSessionResponse struct {
 	ThinkingLevel  *string `json:"thinking_level,omitempty"`
 	State          string  `json:"state"`
 	BlockedReason  string  `json:"blocked_reason,omitempty"`
+	ContextResetAt string  `json:"context_reset_at,omitempty"`
 }
 
 // The public status never includes a local path or a Codex thread identifier.
-func (h *Handler) writeExecutionSession(w http.ResponseWriter, r *http.Request, s db.ExecutionSession) {
-	out := executionSessionResponse{Provider: s.Provider, AgentID: uuidString(s.AgentID), Generation: s.Generation,
+func (h *Handler) writeExecutionSession(w http.ResponseWriter, r *http.Request, s db.ExecutionSession, resetAt string) {
+	out := executionSessionResponse{Provider: s.Provider, AgentID: uuidString(s.AgentID), Generation: s.Generation, ContextResetAt: resetAt,
 		RuntimeID: uuidPtr(s.RuntimeID), BoundRuntimeID: uuidPtr(s.BoundRuntimeID), Model: textPtr(s.Model),
 		ThinkingLevel: textPtr(s.ThinkingLevel), State: s.ThreadState}
+	reason, err := h.sessionBlockedReason(r.Context(), s)
+	if err != nil {
+		writeError(w, 500, "failed to load session runtime")
+		return
+	}
+	out.BlockedReason = reason
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (h *Handler) sessionBlockedReason(ctx context.Context, s db.ExecutionSession) (string, error) {
+	if s.ThreadState == "lost" {
+		return "session_unrecoverable", nil
+	}
 	target := s.RuntimeID
 	if !target.Valid {
 		target = s.BoundRuntimeID
 	}
-	if s.ThreadState == "lost" {
-		out.BlockedReason = "session_unrecoverable"
-	} else if target.Valid {
-		rt, err := h.DB.GetAgentRuntime(r.Context(), target)
+	var runtimes []db.AgentRuntime
+	if target.Valid {
+		rt, err := h.DB.GetAgentRuntime(ctx, target)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			writeError(w, 500, "failed to load session runtime")
-			return
+			return "", err
 		}
-		if err != nil || rt.Status != "online" || !rt.LastSeenAt.Valid || time.Since(rt.LastSeenAt.Time).Seconds() > h.Cfg.RuntimeStaleSeconds {
-			out.BlockedReason = "bound_runtime_offline"
+		if err != nil || !h.runtimeOnline(rt) {
 			if s.RuntimeID.Valid {
-				out.BlockedReason = "original_runtime_offline"
+				return "original_runtime_offline", nil
 			}
-		} else if rt.Provider != s.Provider {
-			out.BlockedReason = "runtime_provider_mismatch"
-		} else if s.Provider == protocol.ProviderCodex {
-			effective, modelErr := h.DB.GetNextSessionModel(r.Context(), db.GetNextSessionModelParams{ExecutionSessionID: s.ID, SessionGeneration: s.Generation})
-			if errors.Is(modelErr, pgx.ErrNoRows) {
-				effective = s.Model
-			} else if modelErr != nil {
-				writeError(w, 500, "failed to load queued model")
-				return
-			}
-			out.BlockedReason = "model_unavailable"
-			for _, model := range decodeRuntimeModels(rt.Models) {
-				if strings.TrimSpace(model.ID) != "" && (!effective.Valid || model.ID == effective.String) {
-					out.BlockedReason = ""
-					break
-				}
-			}
+			return "bound_runtime_offline", nil
+		}
+		if rt.Provider != s.Provider {
+			return "runtime_provider_mismatch", nil
+		}
+		runtimes = []db.AgentRuntime{rt}
+	} else {
+		var err error
+		runtimes, err = h.onlineRuntimes(ctx, h.DB, s.Provider)
+		if err != nil {
+			return "", err
 		}
 	}
-	writeJSON(w, http.StatusOK, out)
+	if s.Provider != protocol.ProviderCodex {
+		if len(runtimes) == 0 {
+			return "runtime_offline", nil
+		}
+		return "", nil
+	}
+	if !h.Cfg.HasSeparateCredentials() {
+		return "credentials_required", nil
+	}
+	next, err := h.DB.GetNextSessionModel(ctx, db.GetNextSessionModelParams{ExecutionSessionID: s.ID, SessionGeneration: s.Generation})
+	if errors.Is(err, pgx.ErrNoRows) {
+		next.Model, next.ThinkingLevel = s.Model, s.ThinkingLevel
+	} else if err != nil {
+		return "", err
+	}
+	return codexBlock(runtimes, next.Model.String, next.ThinkingLevel.String), nil
 }
 
 func (h *Handler) loadExecutionSession(w http.ResponseWriter, r *http.Request) (db.ExecutionSession, bool) {
@@ -111,7 +132,7 @@ func (h *Handler) loadExecutionSession(w http.ResponseWriter, r *http.Request) (
 
 func (h *Handler) GetExecutionSession(w http.ResponseWriter, r *http.Request) {
 	if s, ok := h.loadExecutionSession(w, r); ok {
-		h.writeExecutionSession(w, r, s)
+		h.writeExecutionSession(w, r, s, "")
 	}
 }
 
@@ -139,7 +160,28 @@ func (h *Handler) RestartExecutionSession(w http.ResponseWriter, r *http.Request
 	case err != nil:
 		writeError(w, http.StatusInternalServerError, "failed to restart session")
 	default:
-		h.writeExecutionSession(w, r, updated)
+		// Restart clears the previous context sample even when no new task
+		// follows. Invalidate the same entity other clients already watch.
+		if updated.ConversationID.Valid {
+			conv, loadErr := h.DB.GetConversation(r.Context(), updated.ConversationID)
+			if loadErr == nil {
+				h.notifyConversationUpserted(newConversationResponse(conv, updated.Provider))
+			} else {
+				slog.Warn("reload restarted conversation", "err", loadErr)
+			}
+		} else {
+			h.notifyIssueChanged(r.Context(), updated.IssueID)
+		}
+		reset := protocol.UIContextUsagePayload{
+			WorkspaceID: uuidString(updated.WorkspaceID), AgentID: uuidString(updated.AgentID), SampledAt: timestamp(updated.ContextResetAt),
+		}
+		if updated.ConversationID.Valid {
+			reset.ConversationID = uuidString(updated.ConversationID)
+		} else {
+			reset.IssueID = uuidString(updated.IssueID)
+		}
+		h.Notifier.NotifyContextUsage(reset.WorkspaceID, reset)
+		h.writeExecutionSession(w, r, updated.ExecutionSession, reset.SampledAt)
 	}
 }
 

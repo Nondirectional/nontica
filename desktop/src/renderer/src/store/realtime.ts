@@ -26,12 +26,16 @@ export type WsState = 'connecting' | 'open' | 'reconnecting'
 
 const ACTIVE_STATUSES = new Set(['dispatched', 'running'])
 
-/** Epoch milliseconds of an RFC3339 stamp（context-usage 的 sampled_at、命令目录的
+/** Epoch microseconds of an RFC3339 stamp（context-usage 的 sampled_at、命令目录的
  *  fetched_at）。无法解析的时间戳按 -Infinity 处理：它永远「不比别人新」，所以既
  *  不会覆盖真实数据，也不会因为一条脏 stamp 把去旧逻辑整个短路。 */
-function stampMs(stamp: string): number {
+function stampMicros(stamp: string): number {
   const ms = Date.parse(stamp)
-  return Number.isNaN(ms) ? Number.NEGATIVE_INFINITY : ms
+  if (Number.isNaN(ms)) return Number.NEGATIVE_INFINITY
+  // Date.parse truncates PostgreSQL timestamps. A null reset sample and
+  // the previous generation's final sample can share a millisecond.
+  const micros = /\.\d{3}(\d{1,3})/.exec(stamp)?.[1] ?? ''
+  return ms * 1000 + Number(micros.padEnd(3, '0'))
 }
 
 /** Store key of a conversation's context-window sample: a conversation owns
@@ -510,13 +514,6 @@ export class RealtimeStore {
     )
   }
 
-  /**
-   * Switch the active workspace: persists the id and clears every
-   * workspace-scoped collection (the old socket's snapshot must not leak into
-   * the new workspace's view; the ws layer reconnects right after). `''`
-   * normalises to null (the deleted-workspace path back into onboarding).
-   * Messages go too — transcripts are workspace-scoped via their tasks.
-   */
   /** Bind the selection to a server (status.httpUrl). A scope change means a
    * different server: in-memory rows and the selection are dropped and the
    * selection persisted for that server — if any — is restored. Returns true
@@ -535,6 +532,15 @@ export class RealtimeStore {
     return this.serverScope
   }
 
+  /**
+   * Switch the active workspace: persists the id and clears every cached
+   * collection (the old socket's snapshot must not leak into the new
+   * workspace's view; the ws layer reconnects right after). `''` normalises
+   * to null (the deleted-workspace path back into onboarding). Messages go
+   * too — transcripts are workspace-scoped via their tasks. Runtimes are
+   * global, but are also cleared so model pickers never flash the previous
+   * workspace's options; the new snapshot restores them.
+   */
   setCurrentWorkspace(workspaceId: string): void {
     const id = workspaceId === '' ? null : workspaceId
     writeStoredWorkspaceId(id, this.serverScope)
@@ -547,6 +553,7 @@ export class RealtimeStore {
       followupSuggestions: new Map(),
       followupPending: new Map(),
       agents: new Map(),
+      runtimes: new Map(),
       issues: new Map(),
       projects: new Map(this.state.projects),
       conversations: new Map(),
@@ -562,7 +569,7 @@ export class RealtimeStore {
     // 选中的三个 revision 一并 bump：getSelectedAgentId / getSelectedProjectId
     // 直读 state 不走缓存，功能上任何 bump 都会让订阅者重读，但 bump 列表
     // 应如实反映「哪些东西变了」（与 removeAgent / removeProject 的先例一致）。
-    this.bump('tasks', 'task', 'messages', 'followup', 'agents', 'agentSelection', 'projectSelection', 'issues', 'conversations', 'comments', 'conversation', 'contextUsage', 'commands', 'currentWorkspace', 'projects', 'workspaces')
+    this.bump('tasks', 'task', 'messages', 'followup', 'runtimes', 'online', 'agents', 'agentSelection', 'projectSelection', 'issues', 'conversations', 'comments', 'conversation', 'contextUsage', 'commands', 'currentWorkspace', 'projects', 'workspaces')
   }
 
   /** ui:snapshot replaces the workspace-scoped maps wholesale (对账). A frame
@@ -571,6 +578,7 @@ export class RealtimeStore {
   applySnapshot(payload: {
     workspace_id: string
     tasks: Task[]
+    active_turns?: Task[]
     runtimes: Runtime[]
     agents: Agent[]
     issues?: Issue[]
@@ -579,6 +587,15 @@ export class RealtimeStore {
     if (payload.workspace_id !== this.state.currentWorkspaceId) return
     const tasks = new Map<string, Task>()
     for (const t of payload.tasks) tasks.set(t.id, t)
+    // Conversation turns are hidden from the regular task list; the snapshot
+    // carries still-active ones separately so reconnect can resume their
+    // transcript subscriptions (and getActiveConversationTurn keeps working).
+    for (const t of payload.active_turns ?? []) {
+      // Snapshot rows omit attachments. An input is immutable for the
+      // lifetime of the task, so retain known metadata until REST returns.
+      const cached = this.state.tasks.get(t.id)?.context_files
+      tasks.set(t.id, !t.context_files && cached ? { ...t, context_files: cached } : t)
+    }
     const runtimes = new Map<string, Runtime>()
     for (const r of payload.runtimes) runtimes.set(r.id, r)
     const agents = new Map<string, Agent>()
@@ -760,21 +777,27 @@ export class RealtimeStore {
     if (!sample) return usage
     const key = conversationUsageKey(conversation.id)
     const previous = usage.get(key)
-    if (previous && stampMs(previous.sampled_at) >= stampMs(sample.sampled_at)) return usage
+    if (previous && stampMicros(previous.sampled_at) >= stampMicros(sample.sampled_at)) return usage
     const next = new Map(usage)
     next.set(key, sample)
     return next
   }
 
-  /** Replace the whole list from GET /conversations (the view's initial
-   * load). Rows pushed by ui:conversation in the meantime are kept when the
-   * load does not know them yet (archived rows). */
-  setConversations(conversations: Conversation[]): void {
+  /** Reconcile a REST list with changes pushed while the request was in flight.
+   * Row identity is stable until an upsert or archive replaces it. */
+  setConversations(
+    conversations: Conversation[],
+    beforeLoad: ReadonlyMap<string, Conversation> = this.state.conversations,
+  ): void {
     const wid = this.state.currentWorkspaceId
     const next = new Map<string, Conversation>()
-    for (const c of conversations) next.set(c.id, c)
+    for (const c of conversations) {
+      if (beforeLoad.has(c.id) && !this.state.conversations.has(c.id)) continue
+      next.set(c.id, c)
+    }
     for (const [id, c] of this.state.conversations) {
-      if (c.workspace_id === wid && c.archived && !next.has(id)) next.set(id, c)
+      if (c.workspace_id !== wid) continue
+      if (beforeLoad.get(id) !== c || (c.archived && !next.has(id))) next.set(id, c)
     }
     // One copy for the whole page, not one per row: a list refresh carries a
     // sample for every conversation.
@@ -786,7 +809,7 @@ export class RealtimeStore {
       if (!sample) continue
       const key = conversationUsageKey(c.id)
       const previous = contextUsage.get(key)
-      if (previous && stampMs(previous.sampled_at) >= stampMs(sample.sampled_at)) continue
+      if (previous && stampMicros(previous.sampled_at) >= stampMicros(sample.sampled_at)) continue
       keys.push(key)
       fresh.push(sample)
     }
@@ -795,7 +818,12 @@ export class RealtimeStore {
       for (let i = 0; i < keys.length; i++) copy.set(keys[i], fresh[i])
       contextUsage = copy
     }
-    this.state = { ...this.state, conversations: next, contextUsage }
+    // A previously known row absent from the new list may have been archived
+    // offline. Leave a pending selection alone until its first row arrives.
+    const selected = this.state.selectedConversationId
+    const selectedConversationId =
+      selected !== null && beforeLoad.has(selected) && !next.has(selected) ? null : selected
+    this.state = { ...this.state, conversations: next, contextUsage, selectedConversationId }
     this.bump('conversations', 'conversation', 'contextUsage')
   }
 
@@ -804,8 +832,12 @@ export class RealtimeStore {
    *  an open chat can still render it as read-only (ConversationView's
    *  defence path) — and a matching selection is cleared so the page falls
    *  back to the first active row (D8). */
-  removeConversationFromList(id: string): void {
-    const existing = this.state.conversations.get(id)
+  removeConversationFromList(row: Conversation | string): void {
+    // The first archive may precede the initial REST response. Retain its row
+    // even without a cached copy so the older response cannot revive it.
+    const id = typeof row === 'string' ? row : row.id
+    const existing = typeof row === 'string' ? this.state.conversations.get(id) : row
+    if (existing && existing.workspace_id !== this.state.currentWorkspaceId) return
     const conversations = new Map(this.state.conversations)
     if (existing) conversations.set(id, { ...existing, archived: true })
     else conversations.delete(id)
@@ -884,7 +916,7 @@ export class RealtimeStore {
     // Compare instants, not strings: an RFC3339 stamp without a fractional
     // part ('…:01Z') sorts after '…:01.5Z' as text, which would invert a
     // microsecond-apart pair.
-    if (previous && stampMs(previous.sampled_at) >= stampMs(sample.sampled_at)) return
+    if (previous && stampMicros(previous.sampled_at) >= stampMicros(sample.sampled_at)) return
     const contextUsage = new Map(this.state.contextUsage)
     contextUsage.set(key, sample)
     this.state = { ...this.state, contextUsage }
@@ -937,7 +969,7 @@ export class RealtimeStore {
     catalog: { commands: CommandInfo[]; fetchedAt: string; runtimeId: string; piVersion: string },
   ): void {
     const previous = this.state.commandsByKey.get(key)
-    if (previous && stampMs(previous.fetchedAt) > stampMs(catalog.fetchedAt)) return
+    if (previous && stampMicros(previous.fetchedAt) > stampMicros(catalog.fetchedAt)) return
     const commandsByKey = new Map(this.state.commandsByKey)
     commandsByKey.set(key, { ...catalog, loading: false })
     this.state = { ...this.state, commandsByKey }
@@ -1166,10 +1198,19 @@ export class RealtimeStore {
     this.bump('followup')
   }
 
-  /** Highest seq we hold for a task — used for the subscribe after_seq. */
+  /** Highest contiguous seq from 1 — used for the subscribe after_seq.
+   * A gap (or a replay window that starts above 1) makes the cursor fall
+   * back to the last row before it, so reconnect replays the missing range;
+   * mergeMessages then dedupes any overlap. */
   lastSeq(taskId: string): number {
     const msgs = this.state.messagesByTask.get(taskId)
-    return maxSeq(msgs ?? []) ?? 0
+    let cursor = 0
+    for (const msg of msgs ?? []) {
+      if (msg.seq <= cursor) continue
+      if (msg.seq !== cursor + 1) break
+      cursor = msg.seq
+    }
+    return cursor
   }
 
   /** Test helper: replace everything (and clear the persisted selection —

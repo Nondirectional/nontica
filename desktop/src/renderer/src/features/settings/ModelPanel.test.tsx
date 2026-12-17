@@ -85,11 +85,11 @@ function runtime(over: Partial<Runtime> = {}): Runtime {
 
 function seed(ws: Workspace | null, ...runtimes: Runtime[]): void {
   realtimeStore.reset()
-  for (const rt of runtimes) realtimeStore.upsertRuntime(rt)
   if (ws !== null) {
     realtimeStore.upsertWorkspace(ws)
     realtimeStore.setCurrentWorkspace(ws.id)
   }
+  for (const rt of runtimes) realtimeStore.upsertRuntime(rt)
 }
 
 function toolModelSelect(): HTMLElement {

@@ -94,29 +94,6 @@ func (q *Queries) CheckpointCodexSession(ctx context.Context, arg CheckpointCode
 	return i, err
 }
 
-const clearConversationUsage = `-- name: ClearConversationUsage :exec
-UPDATE conversation SET context_tokens=NULL,context_window=NULL,context_sampled_at=NULL WHERE id = $1
-`
-
-func (q *Queries) ClearConversationUsage(ctx context.Context, id pgtype.UUID) error {
-	_, err := q.db.Exec(ctx, clearConversationUsage, id)
-	return err
-}
-
-const clearIssueUsage = `-- name: ClearIssueUsage :exec
-DELETE FROM issue_context_usage WHERE issue_id = $1 AND agent_id = $2
-`
-
-type ClearIssueUsageParams struct {
-	IssueID pgtype.UUID
-	AgentID pgtype.UUID
-}
-
-func (q *Queries) ClearIssueUsage(ctx context.Context, arg ClearIssueUsageParams) error {
-	_, err := q.db.Exec(ctx, clearIssueUsage, arg.IssueID, arg.AgentID)
-	return err
-}
-
 const getConversationSession = `-- name: GetConversationSession :one
 SELECT id, workspace_id, conversation_id, issue_id, agent_id, provider, model, thinking_level, bound_runtime_id, runtime_id, generation, last_task_id, thread_id, thread_state FROM execution_session WHERE conversation_id = $1 AND workspace_id = $2
 `
@@ -208,7 +185,7 @@ func (q *Queries) GetIssueAgentSession(ctx context.Context, arg GetIssueAgentSes
 }
 
 const getNextSessionModel = `-- name: GetNextSessionModel :one
-SELECT model FROM task
+SELECT model, thinking_level FROM task
 WHERE execution_session_id = $1 AND session_generation = $2
   AND status = 'queued'
 ORDER BY priority DESC, created_at, id LIMIT 1
@@ -219,13 +196,18 @@ type GetNextSessionModelParams struct {
 	SessionGeneration  int64
 }
 
+type GetNextSessionModelRow struct {
+	Model         pgtype.Text
+	ThinkingLevel pgtype.Text
+}
+
 // Match the first queued task's selector and claim order, including a
 // per-turn override that differs from the default stored on the session.
-func (q *Queries) GetNextSessionModel(ctx context.Context, arg GetNextSessionModelParams) (pgtype.Text, error) {
+func (q *Queries) GetNextSessionModel(ctx context.Context, arg GetNextSessionModelParams) (GetNextSessionModelRow, error) {
 	row := q.db.QueryRow(ctx, getNextSessionModel, arg.ExecutionSessionID, arg.SessionGeneration)
-	var model pgtype.Text
-	err := row.Scan(&model)
-	return model, err
+	var i GetNextSessionModelRow
+	err := row.Scan(&i.Model, &i.ThinkingLevel)
+	return i, err
 }
 
 const lockExecutionSession = `-- name: LockExecutionSession :one
@@ -262,6 +244,18 @@ WHERE s.id = $1 FOR UPDATE OF c
 // Match SendMessage's conversation -> session lock order before usage writes.
 func (q *Queries) LockSessionConversation(ctx context.Context, id pgtype.UUID) error {
 	_, err := q.db.Exec(ctx, lockSessionConversation, id)
+	return err
+}
+
+const lockSessionIssue = `-- name: LockSessionIssue :exec
+SELECT i.id FROM issue i JOIN execution_session s ON s.issue_id=i.id
+WHERE s.id = $1 FOR UPDATE OF i
+`
+
+// A first usage sample also takes a key share lock via the Issue FK. Match
+// comment dispatch by locking this parent before the session.
+func (q *Queries) LockSessionIssue(ctx context.Context, id pgtype.UUID) error {
+	_, err := q.db.Exec(ctx, lockSessionIssue, id)
 	return err
 }
 

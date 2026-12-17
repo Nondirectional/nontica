@@ -309,7 +309,7 @@ func (d *Daemon) claimTargets() (ids, capabilities []string) {
 	return ids, capabilities
 }
 
-var errCatalogChanged = errors.New("codex model catalog changed during dispatch")
+var errCatalogChanged = agent.ErrCodexCatalogChanged
 
 // validateCodexSession checks the persisted session a conversation/issue
 // Codex task carries. The server only hands out a generation greater than

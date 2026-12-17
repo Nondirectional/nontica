@@ -30,12 +30,13 @@ SELECT * FROM conversation WHERE id = @id AND workspace_id = @workspace_id FOR U
 -- (every existing caller — the desktop sidebar and ui snapshot — expects
 -- exactly that), false is the same, true lists only archived rows
 -- newest-archived-first (restore picker and CLI --archived).
-SELECT * FROM conversation
-WHERE workspace_id = @workspace_id
+SELECT sqlc.embed(c), s.provider FROM conversation c
+JOIN execution_session s ON s.conversation_id = c.id AND s.workspace_id = c.workspace_id
+WHERE c.workspace_id = @workspace_id
   AND ((sqlc.narg('archived')::boolean IS NULL AND archived_at IS NULL)
        OR (sqlc.narg('archived')::boolean IS NOT NULL AND (archived_at IS NOT NULL) = sqlc.narg('archived')::boolean))
   AND (sqlc.narg('project_id')::uuid IS NULL OR project_id = sqlc.narg('project_id')::uuid)
-ORDER BY CASE WHEN sqlc.narg('archived')::boolean IS TRUE THEN archived_at END DESC NULLS LAST, updated_at DESC, id
+ORDER BY CASE WHEN sqlc.narg('archived')::boolean IS TRUE THEN archived_at END DESC NULLS LAST, updated_at DESC, c.id
 LIMIT @lim OFFSET @off;
 
 -- name: ListConversationTasks :many
@@ -143,10 +144,24 @@ SELECT EXISTS (
 -- The daemon asks pi for get_session_stats while a run is alive and reports the
 -- contextUsage block here. NULL tokens/window is a real value — pi reports null
 -- right after compaction until a fresh assistant response lands — so the sample
--- overwrites whatever was there and the stamp always advances with now().
+-- overwrites whatever was there and the stamp is taken after acquiring session locks.
 UPDATE conversation
 SET context_tokens = sqlc.narg('context_tokens')::bigint,
     context_window = sqlc.narg('context_window')::bigint,
-    context_sampled_at = now()
+    context_sampled_at = clock_timestamp()
 WHERE id = @id
 RETURNING *;
+
+-- name: ListActiveConversationTurns :many
+-- Reconnect must restore live controls without loading closed transcripts or
+-- mixing conversation history into the paged task list.
+-- Full attachment metadata comes from the selected conversation's REST
+-- replay. Keep context_files (base64), result and suggestions out of this
+-- workspace-wide query, including the transfer from Postgres.
+SELECT id, agent_id, workspace_id, project_id, conversation_id, provider,
+       runtime_id, target_runtime_id, session_generation, status, source,
+       prompt, cwd, priority, model, thinking_level, attempt, max_attempts,
+       created_at, dispatched_at, started_at, cancel_requested_at
+FROM task WHERE workspace_id = @workspace_id
+  AND conversation_id IS NOT NULL AND status IN ('queued','dispatched','running')
+ORDER BY created_at, id;

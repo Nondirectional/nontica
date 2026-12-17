@@ -9,7 +9,16 @@ import { ApiError } from '../../api/client'
 import { ConversationView } from './ConversationView'
 import { conversationUsageKey, realtimeStore } from '../../store/realtime'
 import { _resetCommandRequestsForTests } from '../composer/command-requests'
-import type { Agent, Conversation, ConversationMessagesResponse, Message, Runtime, Task } from '../../../../shared/protocol'
+import type {
+  Agent,
+  Conversation,
+  ConversationMessagesResponse,
+  ExecutionSession,
+  Message,
+  Runtime,
+  Task,
+} from '../../../../shared/protocol'
+import { CODEX_PERMISSION_NOTICE } from '../agents/runtime-hints'
 
 const { api, toast, bridge } = vi.hoisted(() => ({
   bridge: {
@@ -23,6 +32,9 @@ const { api, toast, bridge } = vi.hoisted(() => ({
     conversationMessages: vi.fn(),
     sendMessage: vi.fn(),
     cancelTask: vi.fn().mockResolvedValue(undefined),
+    steerTask: vi.fn(),
+    getConversationSession: vi.fn(),
+    restartConversationSession: vi.fn(),
     listConversations: vi.fn().mockResolvedValue([]),
     // 斜杠命令（12-13）：首屏读缓存 + 发起探测。默认「从未探测过」。
     listCommands: vi.fn().mockResolvedValue(null),
@@ -195,6 +207,15 @@ describe('ConversationView', () => {
     bridge.readClipboardImage.mockResolvedValue(null)
     bridge.readContextImage.mockResolvedValue(null)
     api.conversationMessages.mockResolvedValue(replay)
+    api.getConversationSession.mockReset()
+    api.getConversationSession.mockResolvedValue({
+      provider: 'pi',
+      agent_id: 'a1',
+      generation: 1,
+      state: 'confirmed',
+    })
+    api.restartConversationSession.mockReset()
+    api.steerTask.mockReset().mockResolvedValue(undefined)
   })
   afterEach(() => cleanup())
 
@@ -287,13 +308,18 @@ describe('ConversationView', () => {
     realtimeStore.appendMessages('t2', [msg(1, 'user', '再来', 't2'), msg(2, 'text', '正在想', 't2')])
     expect(await screen.findByText('正在想')).toBeTruthy()
     expect(screen.getByTestId('conversation-active-status').textContent).toContain('运行中')
-    // Composer is busy: Enter does not send.
+    // While the turn runs, Enter steers it (插话) instead of starting a new
+    // message — the 409 busy path only applies when the turn is not running.
     const textbox = screen.getByPlaceholderText('给 Agent 发消息')
     fireEvent.change(textbox, { target: { value: 'x' } })
     fireEvent.keyDown(textbox, { key: 'Enter' })
+    await waitFor(() => expect(api.steerTask).toHaveBeenCalledWith('t2', 'x'))
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith('已发送插话'))
     expect(api.sendMessage).not.toHaveBeenCalled()
+    expect(textbox).toHaveProperty('value', '')
     fireEvent.click(screen.getByRole('button', { name: '停止' }))
     await waitFor(() => expect(api.cancelTask).toHaveBeenCalledWith('t2'))
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith('已请求取消，等待本轮结束'))
   })
 
   it('shows the live turn\'s attachments from the store row (before the replay refetches)', async () => {
@@ -310,6 +336,83 @@ describe('ConversationView', () => {
     realtimeStore.appendMessages('t4', [msg(1, 'user', '再来', 't4')])
     expect(await screen.findByText('再来')).toBeTruthy()
     expect(screen.getByTestId('user-attachment').getAttribute('data-path')).toBe('notes.txt')
+  })
+
+  it('merges replay rows and live deltas for an active turn on first open', async () => {
+    realtimeStore.upsertTask(runningTurn('t2', 'c1'))
+    realtimeStore.appendMessages('t2', [
+      msg(2, 'text', '回放中段', 't2'),
+      msg(4, 'text', '实时尾段', 't2'),
+    ])
+    api.conversationMessages.mockResolvedValue({
+      conversation_id: 'c1',
+      tasks: [
+        replay.tasks[0],
+        {
+          task_id: 't2',
+          status: 'running',
+          provider: 'pi',
+          cwd: '/repo',
+          messages: [msg(1, 'user', '继续', 't2'), msg(2, 'text', '回放中段', 't2')],
+          context_files: [{ path: 'notes.txt', size: 5 }],
+        },
+      ],
+      truncated: false,
+    } satisfies ConversationMessagesResponse)
+    render(<ConversationView conversation={conversation('c1')} />)
+
+    expect(await screen.findByText('继续')).toBeTruthy()
+    // seq 2 is present in both sources and must not be duplicated; seq 4 is
+    // live-only and must survive the replay merge.
+    expect(screen.getByText('回放中段实时尾段')).toBeTruthy()
+    expect(screen.getByTestId('user-attachment').getAttribute('data-path')).toBe('notes.txt')
+  })
+
+  it('keeps the active turn\'s replayed history and attachments across a reconnect snapshot', async () => {
+    const activeTask: Task = { ...runningTurn('t3', 'c1'), provider: 'pi', runtime_id: 'r1' }
+    realtimeStore.upsertTask(activeTask)
+    realtimeStore.appendMessages('t3', [
+      msg(2, 'text', '回放补全', 't3'),
+      msg(4, 'text', '实时额外', 't3'),
+    ])
+    const reconnected: ConversationMessagesResponse = {
+      conversation_id: 'c1',
+      tasks: [
+        replay.tasks[0],
+        {
+          task_id: 't3',
+          status: 'running',
+          provider: 'pi',
+          cwd: '/repo',
+          messages: [
+            msg(1, 'user', '运行轮问题', 't3'),
+            msg(2, 'text', '回放补全', 't3'),
+            msg(3, 'text', '重连补回', 't3'),
+          ],
+          context_files: [{ path: 'reconnect.txt', size: 7 }],
+        },
+      ],
+      truncated: false,
+    }
+    api.conversationMessages.mockReset()
+    api.conversationMessages.mockResolvedValueOnce(replay).mockResolvedValueOnce(reconnected)
+    render(<ConversationView conversation={conversation('c1')} />)
+    expect(await screen.findByText('你好')).toBeTruthy()
+    expect(screen.getByText('回放补全实时额外')).toBeTruthy()
+
+    act(() => {
+      realtimeStore.applySnapshot({
+        workspace_id: WID,
+        tasks: [],
+        active_turns: [activeTask],
+        runtimes: [],
+        agents: [],
+      })
+    })
+    await waitFor(() => expect(api.conversationMessages).toHaveBeenCalledTimes(2))
+    expect(await screen.findByText('运行轮问题')).toBeTruthy()
+    expect(screen.getByText('回放补全重连补回实时额外')).toBeTruthy()
+    expect(screen.getByTestId('user-attachment').getAttribute('data-path')).toBe('reconnect.txt')
   })
 
   it('shows the queued turn as soon as it exists, before any message row arrives', async () => {
@@ -334,6 +437,10 @@ describe('ConversationView', () => {
     api.sendMessage.mockRejectedValueOnce(new ApiError('conversation is busy', 409))
     fireEvent.keyDown(textbox, { key: 'Enter' })
     await waitFor(() => expect(toast.warning).toHaveBeenCalledWith('上一条消息还在处理，请等它结束'))
+    api.sendMessage.mockRejectedValueOnce(new ApiError('conversation is archived', 409))
+    fireEvent.keyDown(textbox, { key: 'Enter' })
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith('conversation is archived'))
+    expect(toast.warning).toHaveBeenCalledTimes(1)
     api.sendMessage.mockRejectedValueOnce(new ApiError('workspace not found', 404))
     fireEvent.keyDown(textbox, { key: 'Enter' })
     await waitFor(() => expect(toast.error).toHaveBeenCalledWith('workspace not found'))
@@ -851,6 +958,16 @@ describe('ConversationView 斜杠命令菜单（12-13）', () => {
     const sendMock = api.sendMessage.mockResolvedValue({})
     realtimeStore.upsertAgent(agent('a1', 'openai/gpt-4o'))
     realtimeStore.upsertRuntime(runtime('r1', [{ model: 'gpt-4o', provider: 'openai', input: ['text'] }]))
+    // The session snapshot fixes the model for this conversation (it does not
+    // follow the Agent's later model edits).
+    api.getConversationSession.mockResolvedValue({
+      provider: 'pi',
+      agent_id: 'a1',
+      generation: 1,
+      state: 'confirmed',
+      model: 'openai/gpt-4o',
+      runtime_id: 'r1',
+    })
     // This describe has no store reset of its own (it rides on the previous
     // describe's last state), so the model rows are removed here rather than
     // leaking a "no vision" verdict into the paste cases below.
@@ -1028,5 +1145,685 @@ describe('ConversationView 斜杠命令菜单（12-13）', () => {
     // 读不到内容（本机没有这个文件）→ 图片退化成文件 chip，而不是一个破图。
     await waitFor(() => expect(chips[0].getAttribute('data-kind')).toBe('file'))
     expect(chips[0].getAttribute('data-fallback')).toBe('true')
+  })
+})
+
+// 12-17-codex-05-clients: conversation session state, manual restart, original
+// machine / blockers / permission notice, historical engine, image capability
+// by the effective engine/model, steering and cancellation.
+describe('ConversationView 会话状态与运行时（12-17）', () => {
+  function piSession(overrides: Partial<ExecutionSession> = {}): ExecutionSession {
+    return { provider: 'pi', agent_id: 'a1', generation: 1, state: 'confirmed', ...overrides }
+  }
+
+  function codexConversation(id = 'c1'): Conversation {
+    return { ...conversation(id), provider: 'codex' }
+  }
+
+  function codexAgent(id = 'a1', model = 'gpt-5-codex'): Agent {
+    return { ...agent(id, ''), provider: 'codex', model, runtime_id: 'r1' }
+  }
+
+  function codexRuntime(id = 'r1', input: string[] = ['text']): Runtime {
+    return {
+      ...runtime(id, [{ model: 'gpt-5-codex', provider: 'openai', input }]),
+      provider: 'codex',
+    }
+  }
+
+  function pasteImage(target: HTMLElement): Event {
+    const event = new Event('paste', { bubbles: true, cancelable: true })
+    Object.assign(event, { clipboardData: { files: [new File(['x'], 'shot.png', { type: 'image/png' })] } })
+    target.dispatchEvent(event)
+    return event
+  }
+
+  beforeEach(() => {
+    realtimeStore.reset()
+    realtimeStore.setCurrentWorkspace(WID)
+    _resetCommandRequestsForTests()
+    vi.clearAllMocks()
+    window.nontica = bridge as unknown as typeof window.nontica
+    bridge.pathForDroppedFile.mockReturnValue('')
+    bridge.selectFiles.mockResolvedValue([])
+    bridge.readClipboardImage.mockResolvedValue(null)
+    bridge.readContextImage.mockResolvedValue(null)
+    api.conversationMessages.mockReset().mockResolvedValue(replay)
+    api.sendMessage.mockReset()
+    api.cancelTask.mockReset().mockResolvedValue(undefined)
+    api.steerTask.mockReset().mockResolvedValue(undefined)
+    api.getConversationSession.mockReset().mockResolvedValue(piSession())
+    api.restartConversationSession.mockReset()
+  })
+  afterEach(() => cleanup())
+
+  it('shows the Codex state, original machine, blockers, model and permission notice', async () => {
+    realtimeStore.upsertRuntime({
+      ...codexRuntime('r1', []),
+      device_name: 'mac-mini',
+      status: 'offline',
+      blocked_reason: 'models_unavailable',
+    })
+    api.getConversationSession.mockResolvedValue(
+      piSession({
+        provider: 'codex',
+        generation: 4,
+        state: 'confirmed',
+        runtime_id: 'r1',
+        model: 'gpt-5-codex',
+        blocked_reason: 'original_runtime_offline',
+      }),
+    )
+    api.conversationMessages.mockResolvedValue({
+      ...replay,
+      tasks: [{ ...replay.tasks[0], provider: 'codex' }],
+    })
+    render(<ConversationView conversation={codexConversation()} />)
+    expect(await screen.findByText('在的')).toBeTruthy()
+    await waitFor(() => expect(screen.getByTestId('execution-session-state').textContent).toBe('可恢复'))
+    expect(screen.getByTestId('execution-session-status').getAttribute('data-provider')).toBe('codex')
+    expect(screen.getByTestId('execution-session-provider').textContent).toBe('Codex')
+    const machine = screen.getByTestId('execution-session-runtime').textContent ?? ''
+    expect(machine).toContain('原机：mac-mini')
+    expect(machine).toContain('离线')
+    const blocker = screen.getByTestId('execution-session-blocked-original_runtime_offline')
+    expect(blocker.textContent).toContain('原执行机离线')
+    expect(blocker.textContent).toContain('原执行机离线，排队任务会等待它上线')
+    expect(screen.getByTestId('execution-session-blocked-models_unavailable').textContent).toContain('未上报模型列表')
+    expect(screen.getByTestId('execution-session-permission').textContent).toBe(CODEX_PERMISSION_NOTICE)
+    expect(screen.getByTestId('conversation-session-model').textContent).toContain('gpt-5-codex')
+    expect(screen.getByTestId('conversation-turn-provider').textContent).toBe('Codex')
+  })
+
+  it('shows a queued turn waiting for the original machine and refreshes on task/runtime changes', async () => {
+    const macBook: Runtime = {
+      ...codexRuntime('r1', []),
+      device_name: 'Mac-Book',
+      status: 'online',
+    }
+    realtimeStore.upsertRuntime(macBook)
+    api.getConversationSession.mockResolvedValue(
+      piSession({ provider: 'codex', runtime_id: 'r1' }),
+    )
+    render(<ConversationView conversation={codexConversation()} />)
+    await screen.findByText('你好')
+    await waitFor(() => expect(api.getConversationSession).toHaveBeenCalledTimes(1))
+
+    act(() => {
+      realtimeStore.upsertTask({
+        ...runningTurn('t2', 'c1'),
+        status: 'queued',
+        provider: 'codex',
+        target_runtime_id: 'r1',
+        prompt: '等待原机',
+      })
+    })
+    expect(await screen.findByText('等待原机')).toBeTruthy()
+    await waitFor(() => expect(api.getConversationSession).toHaveBeenCalledTimes(2))
+    // Waiting for the original machine on an online daemon is not itself
+    // "waiting" in the label; only the offline suffix is appended.
+    expect(screen.getByTestId('execution-session-runtime').textContent).toBe('等待原机：Mac-Book')
+
+    act(() => realtimeStore.upsertRuntime({ ...macBook, status: 'offline' }))
+    await waitFor(() => expect(api.getConversationSession).toHaveBeenCalledTimes(3))
+    await waitFor(() =>
+      expect(screen.getByTestId('execution-session-runtime').textContent).toBe('等待原机：Mac-Book（离线）'),
+    )
+  })
+
+  it('shows Pi without the Codex YOLO notice or a restart button', async () => {
+    render(<ConversationView conversation={conversation('c1')} />)
+    await screen.findByText('你好')
+    expect(screen.getByTestId('execution-session-provider').textContent).toBe('Pi')
+    expect(screen.queryByTestId('execution-session-permission')).toBeNull()
+    expect(screen.queryByRole('button', { name: '重新开始会话' })).toBeNull()
+  })
+
+  it('treats a missing conversation session (404) as absent without an error', async () => {
+    api.getConversationSession.mockRejectedValue(new ApiError('session not found', 404))
+    render(<ConversationView conversation={conversation('c1')} />)
+    await screen.findByText('你好')
+    await waitFor(() => expect(screen.queryByTestId('execution-session-loading')).toBeNull())
+    expect(screen.queryByTestId('execution-session-error')).toBeNull()
+    expect(screen.getByTestId('execution-session-provider').textContent).toBe('Pi')
+    expect(screen.queryByRole('button', { name: '重新开始会话' })).toBeNull()
+  })
+
+  it('shows a session read error and retries on demand', async () => {
+    api.getConversationSession
+      .mockRejectedValueOnce(new ApiError('boom', 500))
+      .mockResolvedValue(piSession({ provider: 'codex' }))
+    render(<ConversationView conversation={codexConversation()} />)
+    await screen.findByText('你好')
+    const err = await screen.findByTestId('execution-session-error')
+    expect(err.textContent).toContain('boom')
+    fireEvent.click(screen.getByRole('button', { name: '重试' }))
+    await waitFor(() => expect(screen.queryByTestId('execution-session-error')).toBeNull())
+    expect(api.getConversationSession).toHaveBeenCalledTimes(2)
+    await waitFor(() => expect(screen.getByTestId('execution-session-state').textContent).toBe('可恢复'))
+  })
+
+  it('refreshes when the conversation row is replaced or a related runtime changes', async () => {
+    const offline: Runtime = { ...codexRuntime('r1', []), device_name: 'mac-mini', status: 'offline' }
+    realtimeStore.upsertRuntime(offline)
+    api.getConversationSession
+      .mockResolvedValueOnce(piSession({ provider: 'codex', runtime_id: 'r1', blocked_reason: 'original_runtime_offline' }))
+      .mockResolvedValueOnce(piSession({ provider: 'codex', runtime_id: 'r1', blocked_reason: 'original_runtime_offline' }))
+      .mockResolvedValue(piSession({ provider: 'codex', runtime_id: 'r1' }))
+    const { rerender } = render(<ConversationView conversation={codexConversation()} />)
+    await screen.findByText('你好')
+    expect(await screen.findByTestId('execution-session-blocked-original_runtime_offline')).toBeTruthy()
+    expect(api.getConversationSession).toHaveBeenCalledTimes(1)
+
+    // ui:conversation replaces the row: new object identity triggers a GET.
+    rerender(<ConversationView conversation={{ ...codexConversation(), title: '重命名' }} />)
+    await waitFor(() => expect(api.getConversationSession).toHaveBeenCalledTimes(2))
+
+    // A runtime status push on the bound machine refreshes the session state.
+    act(() => realtimeStore.upsertRuntime({ ...offline, status: 'online' }))
+    await waitFor(() => expect(api.getConversationSession).toHaveBeenCalledTimes(3))
+    await waitFor(() => expect(screen.queryByTestId('execution-session-blocked-original_runtime_offline')).toBeNull())
+  })
+
+  it('restarts a Codex session through the confirm step and keeps the old history', async () => {
+    const before = piSession({
+      provider: 'codex',
+      generation: 2,
+      state: 'confirmed',
+      runtime_id: 'r1',
+      model: 'gpt-5-codex',
+      blocked_reason: 'session_unrecoverable',
+    })
+    const after = piSession({ provider: 'codex', generation: 3, state: 'fresh' })
+    api.getConversationSession.mockResolvedValueOnce(before).mockResolvedValue(after)
+    api.restartConversationSession.mockResolvedValue(after)
+    render(<ConversationView conversation={codexConversation()} />)
+    await waitFor(() => expect(screen.getByTestId('execution-session-state').textContent).toBe('可恢复'))
+    expect(screen.getByTestId('execution-session-blocked-session_unrecoverable').textContent).toContain('历史不可恢复')
+
+    fireEvent.click(screen.getByRole('button', { name: '重新开始会话' }))
+    expect(api.restartConversationSession).not.toHaveBeenCalled()
+    expect(await screen.findByTestId('execution-session-restart-confirm')).toBeTruthy()
+    // Replayed history is still on screen while confirming.
+    expect(screen.getByText('你好')).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: '确认重开' }))
+    await waitFor(() => expect(api.restartConversationSession).toHaveBeenCalledWith('c1', 2))
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith('会话已重新开始'))
+    await waitFor(() => expect(screen.getByTestId('execution-session-state').textContent).toBe('新会话'))
+    expect(screen.queryByTestId('execution-session-blocked-session_unrecoverable')).toBeNull()
+    expect(api.getConversationSession).toHaveBeenCalledTimes(2)
+    // Restart never drops the transcript.
+    expect(screen.getByText('你好')).toBeTruthy()
+    expect(screen.getByText('在的')).toBeTruthy()
+  })
+
+  it('toasts a failed restart and leaves the old session and history in place', async () => {
+    api.getConversationSession.mockResolvedValue(
+      piSession({ provider: 'codex', generation: 5, state: 'confirmed', runtime_id: 'r1', model: 'gpt-5-codex' }),
+    )
+    api.restartConversationSession.mockRejectedValue(new ApiError('stale session', 409))
+    render(<ConversationView conversation={codexConversation()} />)
+    await waitFor(() => expect(screen.getByTestId('execution-session-state').textContent).toBe('可恢复'))
+    fireEvent.click(screen.getByRole('button', { name: '重新开始会话' }))
+    fireEvent.click(await screen.findByRole('button', { name: '确认重开' }))
+    await waitFor(() => expect(api.restartConversationSession).toHaveBeenCalledWith('c1', 5))
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith('stale session'))
+    expect(screen.getByText('你好')).toBeTruthy()
+    expect(screen.getByTestId('execution-session-state').textContent).toBe('可恢复')
+  })
+
+  it('disables manual restart while an active turn exists', async () => {
+    api.getConversationSession.mockResolvedValue(
+      piSession({ provider: 'codex', generation: 1, state: 'confirmed', runtime_id: 'r1' }),
+    )
+    render(<ConversationView conversation={codexConversation()} />)
+    await screen.findByText('你好')
+    realtimeStore.upsertTask({ ...runningTurn('t2', 'c1'), provider: 'codex', target_runtime_id: 'r1' })
+    realtimeStore.appendMessages('t2', [msg(1, 'user', '再来', 't2')])
+    await screen.findByText('再来')
+    const button = await screen.findByRole('button', { name: '重新开始会话' })
+    expect(button).toBeDisabled()
+    expect(screen.getByTestId('execution-session-restart-busy').textContent).toContain('有活跃任务')
+    fireEvent.click(button)
+    expect(screen.queryByTestId('execution-session-restart-confirm')).toBeNull()
+    expect(api.restartConversationSession).not.toHaveBeenCalled()
+  })
+
+  it('resets the pending restart confirmation when the conversation target changes', async () => {
+    api.getConversationSession.mockImplementation((id: string) =>
+      Promise.resolve(piSession({ provider: 'codex', generation: id === 'c1' ? 1 : 2 })),
+    )
+    const { rerender } = render(<ConversationView conversation={codexConversation('c1')} />)
+    await waitFor(() => expect(screen.getByRole('button', { name: '重新开始会话' })).toBeTruthy())
+    fireEvent.click(screen.getByRole('button', { name: '重新开始会话' }))
+    expect(screen.getByTestId('execution-session-restart-confirm')).toBeTruthy()
+
+    rerender(<ConversationView conversation={codexConversation('c2')} />)
+    await waitFor(() => expect(api.getConversationSession).toHaveBeenCalledWith('c2'))
+    await waitFor(() => expect(screen.queryByTestId('execution-session-restart-confirm')).toBeNull())
+    expect(screen.getByRole('button', { name: '重新开始会话' })).toBeTruthy()
+  })
+
+  it('replays REST history on a reconnect snapshot even when the active turn id is unchanged', async () => {
+    const activeTask: Task = { ...runningTurn('t3', 'c1'), provider: 'pi', runtime_id: 'r1' }
+    realtimeStore.upsertTask(activeTask)
+    realtimeStore.appendMessages('t3', [msg(1, 'user', '继续这一轮', 't3')])
+    const secondReplay: ConversationMessagesResponse = {
+      conversation_id: 'c1',
+      tasks: [
+        replay.tasks[0],
+        {
+          task_id: 't2',
+          status: 'completed',
+          provider: 'pi',
+          cwd: '/repo',
+          messages: [msg(1, 'user', '断线时结束的一轮', 't2'), msg(2, 'text', '补回的历史回复', 't2')],
+        },
+      ],
+      truncated: false,
+    }
+    api.conversationMessages.mockReset()
+    api.conversationMessages.mockResolvedValueOnce(replay).mockResolvedValue(secondReplay)
+    render(<ConversationView conversation={conversation('c1')} />)
+    expect(await screen.findByText('你好')).toBeTruthy()
+    expect(screen.getByText('继续这一轮')).toBeTruthy()
+    expect(api.conversationMessages).toHaveBeenCalledTimes(1)
+
+    act(() => {
+      realtimeStore.applySnapshot({
+        workspace_id: WID,
+        tasks: [],
+        active_turns: [activeTask],
+        runtimes: [],
+        agents: [],
+      })
+    })
+    await waitFor(() => expect(api.conversationMessages).toHaveBeenCalledTimes(2))
+    expect(await screen.findByText('补回的历史回复')).toBeTruthy()
+    // activeId never changed; the live turn and its store messages survive.
+    expect(screen.getByText('继续这一轮')).toBeTruthy()
+    expect(screen.getByTestId('conversation-active-status').textContent).toContain('运行中')
+  })
+
+  it('ignores an older replay response that arrives after a newer one', async () => {
+    let resolveFirst!: (value: ConversationMessagesResponse) => void
+    let resolveSecond!: (value: ConversationMessagesResponse) => void
+    api.conversationMessages.mockReset()
+    api.conversationMessages
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveFirst = resolve }))
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveSecond = resolve }))
+    render(<ConversationView conversation={conversation('c1')} />)
+    await waitFor(() => expect(api.conversationMessages).toHaveBeenCalledTimes(1))
+    act(() => {
+      realtimeStore.applySnapshot({ workspace_id: WID, tasks: [], runtimes: [], agents: [] })
+    })
+    await waitFor(() => expect(api.conversationMessages).toHaveBeenCalledTimes(2))
+    await act(async () => {
+      resolveSecond({
+        conversation_id: 'c1',
+        tasks: [{ task_id: 't2', status: 'completed', cwd: '/repo', messages: [msg(1, 'user', '重连后', 't2'), msg(2, 'text', '最新回复', 't2')] }],
+        truncated: false,
+      })
+    })
+    expect(await screen.findByText('最新回复')).toBeTruthy()
+    await act(async () => {
+      resolveFirst({
+        conversation_id: 'c1',
+        tasks: [{ task_id: 't1', status: 'completed', cwd: '/repo', messages: [msg(1, 'user', '旧的请求', 't1'), msg(2, 'text', '过期结果', 't1')] }],
+        truncated: false,
+      })
+    })
+    expect(screen.queryByText('过期结果')).toBeNull()
+    expect(screen.getByText('最新回复')).toBeTruthy()
+  })
+
+  it('shows each historical turn engine and defaults legacy rows to Pi', async () => {
+    api.getConversationSession.mockRejectedValue(new ApiError('session not found', 404))
+    realtimeStore.upsertAgent(codexAgent())
+    api.conversationMessages.mockResolvedValue({
+      conversation_id: 'c1',
+      tasks: [
+        { task_id: 't1', status: 'completed', provider: 'pi', cwd: '/repo', messages: [msg(1, 'user', '第一轮', 't1'), msg(2, 'text', '老的 Pi 回复', 't1')] },
+        { task_id: 't2', status: 'failed', provider: 'codex', cwd: '/repo', messages: [], prompt: '失败的 Codex 轮', error: 'boom' },
+        { task_id: 't3', status: 'completed', cwd: '/repo', messages: [msg(1, 'user', '第三轮', 't3'), msg(2, 'text', '旧服务端回复', 't3')] },
+      ],
+      truncated: false,
+    })
+    render(<ConversationView conversation={conversation('c1')} />)
+    expect(await screen.findByText('老的 Pi 回复')).toBeTruthy()
+    await waitFor(() => expect(screen.getAllByTestId('conversation-turn-provider')).toHaveLength(3))
+    const shown = screen.getAllByTestId('conversation-turn-provider').map((el) => [el.textContent, el.getAttribute('data-provider')])
+    expect(shown).toEqual([['Pi', 'pi'], ['Codex', 'codex'], ['Pi', 'pi']])
+    expect(screen.getByTestId('conversation-turn-note').textContent).toContain('这一轮执行失败')
+    expect(screen.getByTestId('conversation-turn-error').textContent).toContain('boom')
+  })
+
+  it('keeps failure_reason and terminal error for a failed turn that has a transcript, without duplicating its error row', async () => {
+    api.conversationMessages.mockResolvedValue({
+      conversation_id: 'c1',
+      tasks: [
+        {
+          task_id: 't1',
+          status: 'failed',
+          provider: 'pi',
+          cwd: '/repo',
+          messages: [msg(1, 'user', '跑一下', 't1'), msg(2, 'error', 'quota exhausted', 't1')],
+          failure_reason: 'provider_quota',
+          error: 'quota exhausted',
+        },
+      ],
+      truncated: false,
+    } satisfies ConversationMessagesResponse)
+    render(<ConversationView conversation={conversation('c1')} />)
+    expect(await screen.findByText('跑一下')).toBeTruthy()
+
+    const note = screen.getByTestId('conversation-turn-note')
+    expect(note.textContent).toContain('这一轮执行失败')
+    const reason = screen.getByTestId('conversation-turn-failure-reason')
+    expect(reason.textContent).toBe('用量耗尽')
+    expect(reason.getAttribute('data-reason')).toBe('provider_quota')
+    expect(screen.getByTestId('conversation-turn-failure-hint').textContent).toContain('额度')
+    expect(screen.queryByTestId('conversation-turn-error')).toBeNull()
+    expect(screen.getAllByText('quota exhausted')).toHaveLength(1)
+  })
+
+  it('shows the terminal error as well when a failed turn with transcript has no matching error row', async () => {
+    api.conversationMessages.mockResolvedValue({
+      conversation_id: 'c1',
+      tasks: [
+        {
+          task_id: 't1',
+          status: 'failed',
+          provider: 'pi',
+          cwd: '/repo',
+          messages: [msg(1, 'user', '跑一下', 't1'), msg(2, 'text', '已输出部分', 't1')],
+          failure_reason: 'provider_quota',
+          error: 'provider returned 429',
+        },
+      ],
+      truncated: false,
+    } satisfies ConversationMessagesResponse)
+    render(<ConversationView conversation={conversation('c1')} />)
+    expect(await screen.findByText('已输出部分')).toBeTruthy()
+    expect(screen.getByTestId('conversation-turn-failure-reason').textContent).toBe('用量耗尽')
+    expect(screen.getByTestId('conversation-turn-error').textContent).toContain('provider returned 429')
+  })
+
+  it('resolves image support from the Codex session model using its bare id', async () => {
+    realtimeStore.upsertAgent(codexAgent())
+    realtimeStore.upsertRuntime(codexRuntime('r1', ['text']))
+    api.getConversationSession.mockResolvedValue(
+      piSession({ provider: 'codex', runtime_id: 'r1', model: 'gpt-5-codex' }),
+    )
+    bridge.pathForDroppedFile.mockReturnValue('/repo/shot.png')
+    bridge.readFileBase64.mockResolvedValue({ path: '/repo/shot.png', size: 3, contentBase64: 'YWJj' })
+    render(<ConversationView conversation={codexConversation()} />)
+    await screen.findByText('你好')
+    await waitFor(() => expect(screen.queryByTestId('execution-session-loading')).toBeNull())
+    pasteImage(screen.getByPlaceholderText('给 Agent 发消息'))
+    const chip = await screen.findByTestId('composer-attachment')
+    expect(chip.getAttribute('data-kind')).toBe('file')
+    expect(toast.warning).toHaveBeenCalledWith('当前模型不支持图片，图片将作为文件附带')
+    expect(bridge.readFileBase64).toHaveBeenCalledWith('/repo/shot.png')
+  })
+
+  it('treats an omitted session model as the runtime default instead of the Agent model', async () => {
+    realtimeStore.upsertAgent(agent('a1', 'openai/gpt-4o'))
+    realtimeStore.upsertRuntime(runtime('r1', [{ model: 'gpt-4o', provider: 'openai', input: ['text'] }]))
+    // Go omitempty: model absent = inherit the runtime default, not the Agent's
+    // (possibly changed) model.
+    api.getConversationSession.mockResolvedValue(piSession({ runtime_id: 'r1' }))
+    bridge.pathForDroppedFile.mockReturnValue('/repo/shot.png')
+    bridge.readFileBase64.mockResolvedValue({ path: '/repo/shot.png', size: 3, contentBase64: 'YWJj' })
+    render(<ConversationView conversation={conversation('c1')} />)
+    await screen.findByText('你好')
+    await waitFor(() => expect(screen.queryByTestId('execution-session-loading')).toBeNull())
+    pasteImage(screen.getByPlaceholderText('给 Agent 发消息'))
+    const chip = await screen.findByTestId('composer-attachment')
+    expect(chip.getAttribute('data-kind')).toBe('image')
+    expect(bridge.readFileBase64).toHaveBeenCalledWith('/repo/shot.png', 5 << 20)
+  })
+
+  it('falls back to the Agent model only on a legacy server with no session or recorded provider', async () => {
+    realtimeStore.upsertAgent({ ...agent('a1', 'openai/gpt-4o'), provider: 'pi' })
+    realtimeStore.upsertRuntime(runtime('r1', [{ model: 'gpt-4o', provider: 'openai', input: ['text'] }]))
+    api.getConversationSession.mockRejectedValue(new ApiError('session not found', 404))
+    api.conversationMessages.mockResolvedValue({
+      ...replay,
+      tasks: replay.tasks.map((t) => ({ ...t, provider: undefined })),
+    })
+    bridge.pathForDroppedFile.mockReturnValue('/repo/shot.png')
+    bridge.readFileBase64.mockResolvedValue({ path: '/repo/shot.png', size: 3, contentBase64: 'YWJj' })
+    render(<ConversationView conversation={conversation('c1')} />)
+    await screen.findByText('你好')
+    await waitFor(() => expect(screen.queryByTestId('execution-session-loading')).toBeNull())
+    pasteImage(screen.getByPlaceholderText('给 Agent 发消息'))
+    const chip = await screen.findByTestId('composer-attachment')
+    expect(chip.getAttribute('data-kind')).toBe('file')
+    expect(toast.warning).toHaveBeenCalledWith('当前模型不支持图片，图片将作为文件附带')
+  })
+
+  it('refreshes the session and keeps draft and attachments on 409 session_unrecoverable', async () => {
+    realtimeStore.upsertAgent(codexAgent())
+    realtimeStore.upsertRuntime(codexRuntime('r1', ['image']))
+    const first = piSession({
+      provider: 'codex',
+      generation: 3,
+      state: 'confirmed',
+      runtime_id: 'r1',
+      model: 'gpt-5-codex',
+    })
+    const refreshed = piSession({
+      provider: 'codex',
+      generation: 3,
+      state: 'confirmed',
+      runtime_id: 'r1',
+      model: 'gpt-5-codex',
+      blocked_reason: 'session_unrecoverable',
+    })
+    api.getConversationSession.mockResolvedValueOnce(first).mockResolvedValueOnce(refreshed)
+    api.sendMessage.mockRejectedValueOnce(new ApiError('session_unrecoverable', 409))
+    bridge.pathForDroppedFile.mockReturnValue('/repo/shot.png')
+    bridge.readFileBase64.mockResolvedValue({ path: '/repo/shot.png', size: 3, contentBase64: 'YWJj' })
+    render(<ConversationView conversation={codexConversation()} />)
+    await screen.findByText('你好')
+    await waitFor(() => expect(screen.getByRole('button', { name: '重新开始会话' })).toBeTruthy())
+
+    const textbox = screen.getByPlaceholderText('给 Agent 发消息') as HTMLTextAreaElement
+    pasteImage(textbox)
+    expect((await screen.findByTestId('composer-attachment')).getAttribute('data-kind')).toBe('image')
+    fireEvent.change(textbox, { target: { value: '保留的草稿' } })
+    fireEvent.keyDown(textbox, { key: 'Enter' })
+
+    await waitFor(() => expect(api.sendMessage).toHaveBeenCalledWith('c1', {
+      prompt: '保留的草稿',
+      context_files: [{ path: 'shot.png', content_base64: 'YWJj', kind: 'image' }],
+    }))
+    await waitFor(() => expect(toast.warning).toHaveBeenCalledWith('会话历史不可恢复，请手动重开会话'))
+    await waitFor(() => expect(api.getConversationSession).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(screen.getByTestId('execution-session-blocked-session_unrecoverable')).toBeTruthy())
+    expect(textbox.value).toBe('保留的草稿')
+    expect(screen.getByTestId('composer-attachment').getAttribute('data-kind')).toBe('image')
+  })
+
+  it('re-checks image support after a delayed session query and degrades within plain-file limits', async () => {
+    let resolveSession!: (session: ExecutionSession) => void
+    api.getConversationSession.mockReturnValue(
+      new Promise<ExecutionSession>((resolve) => {
+        resolveSession = resolve
+      }),
+    )
+    realtimeStore.upsertRuntime(
+      runtime('r1', [
+        { model: 'vision', provider: 'openai', input: ['text', 'image'] },
+        { model: 'text-only', provider: 'openai', input: ['text'] },
+      ]),
+    )
+    api.sendMessage.mockResolvedValue({})
+    bridge.pathForDroppedFile.mockReturnValue('/repo/shot.png')
+    bridge.readFileBase64.mockResolvedValue({ path: '/repo/shot.png', size: 3, contentBase64: 'YWJj' })
+    render(<ConversationView conversation={conversation('c1')} />)
+    await screen.findByText('你好')
+
+    const textbox = screen.getByPlaceholderText('给 Agent 发消息') as HTMLTextAreaElement
+    pasteImage(textbox)
+    expect((await screen.findByTestId('composer-attachment')).getAttribute('data-kind')).toBe('image')
+
+    await act(async () => {
+      resolveSession(piSession({ runtime_id: 'r1', model: 'openai/text-only' }))
+    })
+    await waitFor(() =>
+      expect(screen.getByTestId('conversation-session-model').textContent).toContain('openai/text-only'),
+    )
+    fireEvent.change(textbox, { target: { value: '看看这张图' } })
+    fireEvent.keyDown(textbox, { key: 'Enter' })
+
+    await waitFor(() =>
+      expect(api.sendMessage).toHaveBeenCalledWith('c1', {
+        prompt: '看看这张图',
+        context_files: [{ path: 'shot.png', content_base64: 'YWJj' }],
+      }),
+    )
+    expect(toast.warning).toHaveBeenCalledWith('当前模型不支持图片，图片将作为普通文件发送')
+  })
+
+  it('re-checks image support after an active turn override ends and blocks an oversized downgrade', async () => {
+    realtimeStore.upsertRuntime(
+      runtime('r1', [
+        { model: 'vision', provider: 'openai', input: ['text', 'image'] },
+        { model: 'text-only', provider: 'openai', input: ['text'] },
+      ]),
+    )
+    api.getConversationSession.mockResolvedValue(
+      piSession({ runtime_id: 'r1', model: 'openai/text-only' }),
+    )
+    bridge.pathForDroppedFile.mockReturnValue('/repo/shot.png')
+    bridge.readFileBase64.mockResolvedValue({
+      path: '/repo/shot.png',
+      size: 2 << 20,
+      contentBase64: 'YWJj',
+    })
+    render(<ConversationView conversation={conversation('c1')} />)
+    await screen.findByText('你好')
+    await waitFor(() =>
+      expect(screen.getByTestId('conversation-session-model').textContent).toContain('openai/text-only'),
+    )
+
+    const active: Task = {
+      ...runningTurn('t6', 'c1'),
+      provider: 'pi',
+      model: 'openai/vision',
+      runtime_id: 'r1',
+    }
+    act(() => realtimeStore.upsertTask(active))
+    await waitFor(() => expect(screen.getByTestId('conversation-active-status')).toBeTruthy())
+    const textbox = screen.getByPlaceholderText('给 Agent 发消息') as HTMLTextAreaElement
+    pasteImage(textbox)
+    expect((await screen.findByTestId('composer-attachment')).getAttribute('data-kind')).toBe('image')
+    fireEvent.change(textbox, { target: { value: '发这张大图' } })
+
+    act(() => realtimeStore.upsertTask({ ...active, status: 'completed' }))
+    await waitFor(() => expect(screen.queryByTestId('conversation-active-status')).toBeNull())
+    fireEvent.keyDown(textbox, { key: 'Enter' })
+
+    await waitFor(() => expect(toast.warning).toHaveBeenCalledWith(expect.stringContaining('1 MiB')))
+    expect(toast.warning).toHaveBeenCalledWith(expect.stringContaining('移除'))
+    expect(api.sendMessage).not.toHaveBeenCalled()
+    expect(textbox.value).toBe('发这张大图')
+    expect(screen.getByTestId('composer-attachment').getAttribute('data-kind')).toBe('image')
+  })
+
+  it('steers a running turn with Enter and keeps the draft when the turn already ended', async () => {
+    render(<ConversationView conversation={conversation('c1')} />)
+    await screen.findByText('你好')
+    realtimeStore.upsertTask(runningTurn('t2', 'c1'))
+    realtimeStore.appendMessages('t2', [msg(1, 'user', '再来', 't2')])
+    await screen.findByText('再来')
+    const textbox = screen.getByPlaceholderText('给 Agent 发消息') as HTMLTextAreaElement
+    api.steerTask.mockRejectedValueOnce(new ApiError('task is not running', 409))
+    fireEvent.change(textbox, { target: { value: '先别改这个文件' } })
+    fireEvent.keyDown(textbox, { key: 'Enter' })
+    await waitFor(() => expect(api.steerTask).toHaveBeenCalledWith('t2', '先别改这个文件'))
+    await waitFor(() => expect(toast.warning).toHaveBeenCalledWith('本轮已结束，请重新发送'))
+    expect(api.sendMessage).not.toHaveBeenCalled()
+    expect(textbox.value).toBe('先别改这个文件')
+  })
+
+  it('does not steer while the active turn is still queued', async () => {
+    render(<ConversationView conversation={conversation('c1')} />)
+    await screen.findByText('你好')
+    realtimeStore.upsertTask({ ...runningTurn('t2', 'c1'), status: 'queued', prompt: '排队中' })
+    await screen.findByText('排队中')
+    const textbox = screen.getByPlaceholderText('给 Agent 发消息') as HTMLTextAreaElement
+    fireEvent.change(textbox, { target: { value: '补充' } })
+    fireEvent.keyDown(textbox, { key: 'Enter' })
+    await waitFor(() => expect(toast.warning).toHaveBeenCalledWith('本轮尚未开始运行，开始后再插话'))
+    expect(api.steerTask).not.toHaveBeenCalled()
+    expect(api.sendMessage).not.toHaveBeenCalled()
+    expect(textbox.value).toBe('补充')
+  })
+
+  it('keeps the draft and attachments when a steer cannot carry an attachment', async () => {
+    render(<ConversationView conversation={conversation('c1')} />)
+    await screen.findByText('你好')
+    realtimeStore.upsertTask(runningTurn('t2', 'c1'))
+    realtimeStore.appendMessages('t2', [msg(1, 'user', '再来', 't2')])
+    await screen.findByText('再来')
+    bridge.pathForDroppedFile.mockReturnValue('/repo/shot.png')
+    bridge.readFileBase64.mockResolvedValue({ path: '/repo/shot.png', size: 3, contentBase64: 'YWJj' })
+    const textbox = screen.getByPlaceholderText('给 Agent 发消息') as HTMLTextAreaElement
+    pasteImage(textbox)
+    expect((await screen.findByTestId('composer-attachment')).getAttribute('data-kind')).toBe('image')
+    fireEvent.change(textbox, { target: { value: '先看这张图' } })
+    fireEvent.keyDown(textbox, { key: 'Enter' })
+    await waitFor(() => expect(toast.warning).toHaveBeenCalledWith('插话暂不支持附件，请等本轮结束后再发送'))
+    expect(api.steerTask).not.toHaveBeenCalled()
+    expect(api.sendMessage).not.toHaveBeenCalled()
+    expect(textbox.value).toBe('先看这张图')
+    expect(screen.getByTestId('composer-attachment')).toBeTruthy()
+  })
+
+  it('ignores a second stop click in flight and reports a cancel failure without dropping the turn', async () => {
+    let rejectCancel!: (reason: unknown) => void
+    api.cancelTask.mockReset().mockImplementationOnce(
+      () => new Promise((_, reject) => { rejectCancel = reject }),
+    )
+    render(<ConversationView conversation={conversation('c1')} />)
+    await screen.findByText('你好')
+    realtimeStore.upsertTask(runningTurn('t2', 'c1'))
+    realtimeStore.appendMessages('t2', [msg(1, 'user', '再来', 't2')])
+    await screen.findByText('再来')
+    const stop = screen.getByRole('button', { name: '停止' })
+    fireEvent.click(stop)
+    fireEvent.click(stop)
+    expect(api.cancelTask).toHaveBeenCalledTimes(1)
+    await act(async () => rejectCancel(new ApiError('cannot cancel', 500)))
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith('cannot cancel'))
+    expect(screen.getByText('再来')).toBeTruthy()
+    // The guard resets after a failure, so the user can try again.
+    api.cancelTask.mockResolvedValueOnce(undefined)
+    fireEvent.click(stop)
+    await waitFor(() => expect(api.cancelTask).toHaveBeenCalledTimes(2))
+  })
+
+  it('refuses to steer or cancel again once cancellation is already requested', async () => {
+    render(<ConversationView conversation={conversation('c1')} />)
+    await screen.findByText('你好')
+    realtimeStore.upsertTask({
+      ...runningTurn('t2', 'c1'),
+      cancel_requested_at: '2026-11-30T02:01:00Z',
+    })
+    realtimeStore.appendMessages('t2', [msg(1, 'user', '再来', 't2')])
+    await screen.findByText('再来')
+    expect(screen.getByTestId('conversation-active-status').textContent).toContain('取消中')
+    fireEvent.click(screen.getByRole('button', { name: '停止' }))
+    expect(api.cancelTask).not.toHaveBeenCalled()
+    const textbox = screen.getByPlaceholderText('给 Agent 发消息') as HTMLTextAreaElement
+    fireEvent.change(textbox, { target: { value: '还在吗' } })
+    fireEvent.keyDown(textbox, { key: 'Enter' })
+    await waitFor(() => expect(toast.warning).toHaveBeenCalledWith('本轮正在取消，等它结束再发送'))
+    expect(api.steerTask).not.toHaveBeenCalled()
+    expect(textbox.value).toBe('还在吗')
   })
 })

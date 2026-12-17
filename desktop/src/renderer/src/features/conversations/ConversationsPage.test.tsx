@@ -162,6 +162,58 @@ describe('ConversationsPage (12-03-restore-new-conversation-entry)', () => {
     expect(listProps.selectedId).toBe('c2')
   })
 
+  it('syncs the default and archived-fallback conversation into the store', async () => {
+    api.listConversations.mockResolvedValue([conversation('c1'), conversation('c2')])
+    renderPage()
+    await waitFor(() => expect(realtimeStore.getSelectedConversationId()).toBe('c1'))
+    expect(listProps.selectedId).toBe('c1')
+
+    act(() => realtimeStore.removeConversationFromList('c1'))
+    await waitFor(() => expect(realtimeStore.getSelectedConversationId()).toBe('c2'))
+    expect(listProps.selectedId).toBe('c2')
+  })
+
+  it('subscribes to the fallback after a missed archive while disconnected', async () => {
+    realtimeStore.upsertConversation(conversation('gone'))
+    realtimeStore.selectConversation('gone')
+    api.listConversations.mockResolvedValue([conversation('remaining')])
+    renderPage()
+    await waitFor(() => expect(listProps.selectedId).toBe('remaining'))
+    expect(realtimeStore.getSelectedConversationId()).toBe('remaining')
+  })
+
+  it('keeps a newly selected live row when an older REST list arrives late', async () => {
+    let resolveList!: (rows: Conversation[]) => void
+    api.listConversations.mockReturnValue(new Promise<Conversation[]>((resolve) => { resolveList = resolve }))
+    renderPage()
+    act(() => {
+      realtimeStore.upsertConversation(conversation('new'))
+      realtimeStore.selectConversation('new')
+    })
+    await act(async () => resolveList([conversation('old')]))
+    expect(listProps.selectedId).toBe('new')
+    expect(realtimeStore.getSelectedConversationId()).toBe('new')
+  })
+
+  it('does not overwrite an explicit selection while the list is still arriving', async () => {
+    let resolveList!: (rows: Conversation[]) => void
+    api.listConversations.mockReturnValue(
+      new Promise<Conversation[]>((resolve) => {
+        resolveList = resolve
+      }),
+    )
+    realtimeStore.selectConversation('c2')
+    renderPage()
+
+    await act(async () => resolveList([conversation('c1')]))
+    await waitFor(() => expect(listProps.selectedId).toBe('c1'))
+    expect(realtimeStore.getSelectedConversationId()).toBe('c2')
+
+    act(() => realtimeStore.upsertConversation(conversation('c2')))
+    await waitFor(() => expect(listProps.selectedId).toBe('c2'))
+    expect(realtimeStore.getSelectedConversationId()).toBe('c2')
+  })
+
   // Folding hides the panel (<aside aria-hidden inert>), so the button that
   // remains reachable is the SidebarCollapsedBar copy of the same actions.
   it('keeps 新建对话 on the collapsed bar after folding with projects present', () => {

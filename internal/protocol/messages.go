@@ -88,6 +88,7 @@ type UISnapshotPayload struct {
 	Agents      []json.RawMessage `json:"agents"`
 	Issues      []json.RawMessage `json:"issues"`
 	Projects    []json.RawMessage `json:"projects,omitempty"`
+	ActiveTurns []json.RawMessage `json:"active_turns,omitempty"`
 }
 
 // UIWorkspacePayload carries one workspace row (the human-API DTO shape).
@@ -186,6 +187,11 @@ type RuntimeModel struct {
 	ContextWindow int64    `json:"context_window"`
 	MaxTokens     int64    `json:"max_tokens"`
 	Input         []string `json:"input,omitempty"`
+	Default       bool     `json:"default,omitempty"`
+	// ThinkingLevels is nil when an older runtime did not report the
+	// capability. A non-nil pointer may point to an empty slice, which
+	// explicitly reports that the model supports no thinking level.
+	ThinkingLevels *[]string `json:"thinking_levels,omitempty"`
 }
 
 // Selector is the pi --model value for this model.

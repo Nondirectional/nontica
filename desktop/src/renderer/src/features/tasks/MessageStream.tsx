@@ -428,6 +428,8 @@ export function RoundSegmentsView({
   cwd?: string
   taskId?: string
 }) {
+  // Files belong to the initial input. Steers add user rows without files.
+  const inputIndex = rounds.findIndex((round) => round.user !== null)
   const lastIndex = rounds.length - 1
   return (
     <div className="flex flex-col gap-2">
@@ -437,7 +439,7 @@ export function RoundSegmentsView({
           segment={segment}
           streaming={streaming === true && index === lastIndex && segment.result !== ''}
           live={running === true && index === lastIndex}
-          attachments={attachments}
+          attachments={index === inputIndex ? attachments : undefined}
           cwd={cwd}
           taskId={taskId}
         />

@@ -51,6 +51,8 @@ const baseConfig: PublicDesktopConfig = {
   has_human_token: false,
   max_concurrent: 4,
   pi_executable: 'pi',
+  codex_executable: 'codex',
+  providers: ['pi'],
 }
 
 vi.stubGlobal('fetch', probeFetchMock)
@@ -104,6 +106,63 @@ describe('ConnectionPanel', () => {
     expect(screen.getByLabelText(/模式/)).toBeInTheDocument()
     expect(screen.queryByLabelText(/server 地址/)).not.toBeInTheDocument()
     expect(screen.getByText(/本机托管模式将自动启动/)).toBeInTheDocument()
+    expect(screen.getByRole('checkbox', { name: 'Pi' })).toBeChecked()
+    expect(screen.getByRole('checkbox', { name: 'Codex' })).not.toBeChecked()
+    expect(screen.queryByLabelText(/Codex 可执行文件/)).not.toBeInTheDocument()
+  })
+
+  it('falls back to legacy Pi-only when an older main omits the new runtime fields', async () => {
+    const legacy: Record<string, unknown> = { ...baseConfig }
+    delete legacy.providers
+    delete legacy.codex_executable
+    getConfigMock.mockResolvedValue(legacy)
+    renderPanel()
+    await waitFor(() => expect(screen.getByRole('button', { name: '保存' })).toBeEnabled())
+    expect(screen.getByRole('checkbox', { name: 'Pi' })).toBeChecked()
+    expect(screen.getByRole('checkbox', { name: 'Codex' })).not.toBeChecked()
+  })
+
+  it('saves explicit Codex-only providers and codex_executable without Pi', async () => {
+    mockBridge({ mode: 'local', remote_url: '', providers: ['pi'], codex_executable: 'codex' })
+    saveConfigMock.mockResolvedValue({
+      ...baseConfig,
+      mode: 'local',
+      providers: ['codex'],
+      codex_executable: '/opt/codex',
+    })
+    renderPanel()
+    await waitFor(() => expect(screen.getByRole('button', { name: '保存' })).toBeEnabled())
+
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Pi' }))
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Codex' }))
+    fireEvent.change(screen.getByLabelText(/human token/), { target: { value: 'local-test-human' } })
+    fireEvent.change(screen.getByLabelText(/Codex 可执行文件/), { target: { value: ' /opt/codex ' } })
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+
+    await waitFor(() => expect(saveConfigMock).toHaveBeenCalledTimes(1))
+    expect(saveConfigMock.mock.calls[0][0]).toEqual({
+      mode: 'local',
+      remote_url: '',
+      human_token: 'local-test-human',
+      providers: ['codex'],
+      codex_executable: '/opt/codex',
+    })
+  })
+
+  it('requires at least one local engine and a Codex executable when Codex is enabled', async () => {
+    mockBridge({ mode: 'local', remote_url: '', providers: ['pi'], codex_executable: 'codex' })
+    renderPanel()
+    await waitFor(() => expect(screen.getByRole('button', { name: '保存' })).toBeEnabled())
+
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Pi' }))
+    expect(screen.getByText('请至少启用一个执行引擎')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '保存' })).toBeDisabled()
+
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Codex' }))
+    fireEvent.change(screen.getByLabelText(/Codex 可执行文件/), { target: { value: ' ' } })
+    expect(screen.getByText('请填写 Codex 可执行文件')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '保存' })).toBeDisabled()
+    expect(saveConfigMock).not.toHaveBeenCalled()
   })
 
   it('switching to remote reveals URL + token fields', async () => {
@@ -280,7 +339,12 @@ describe('ConnectionPanel', () => {
   })
 
   it('a save failure landing after unmount still toasts the error', async () => {
-    saveConfigMock.mockReturnValueOnce(new Promise<PublicDesktopConfig | null>((_, reject) => setTimeout(() => reject(new Error('boom')), 0)))
+    saveConfigMock.mockImplementationOnce(
+      () =>
+        new Promise<PublicDesktopConfig | null>((_, reject) =>
+          setTimeout(() => reject(new Error('boom')), 0),
+        ),
+    )
     mockBridge({ mode: 'remote', remote_url: 'http://10.147.17.1:8080' })
     const { unmount } = renderPanel()
     await waitFor(() => expect(screen.getByRole('button', { name: '保存' })).toBeEnabled())

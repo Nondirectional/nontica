@@ -3,6 +3,7 @@ package handler
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -660,7 +661,7 @@ func TestConversationMessagesReplay(t *testing.T) {
 }
 
 // TestConversationIsolation pins AC7: the conversation's task is hidden from
-// GET /tasks and the snapshot unless include_conversations is set; an agent
+// GET /tasks and the snapshot task list unless include_conversations is set; an agent
 // with unarchived conversations cannot be deleted; a conversation of another
 // workspace is unreachable through its routes.
 func TestConversationIsolation(t *testing.T) {
@@ -696,14 +697,21 @@ func TestConversationIsolation(t *testing.T) {
 	if len(listed.Tasks) != 1 || listed.Tasks[0].ID != task.ID {
 		t.Fatalf("include_conversations list = %+v", listed.Tasks)
 	}
-	// Snapshot excludes it too.
+	// Only the reconnect channel carries active turns.
 	h := &Handler{DB: db.New(pool), Cfg: config.Config{RuntimeStaleSeconds: 150, RuntimeReconnectGraceSeconds: 150, RunningStaleSeconds: 150}}
 	snap, err := h.buildSnapshot(context.Background(), uuidString(env.WS.ID))
 	if err != nil {
 		t.Fatalf("snapshot: %v", err)
 	}
-	if strings.Contains(string(snap), task.ID) {
-		t.Fatal("conversation turn present in snapshot")
+	var frame struct {
+		Payload protocol.UISnapshotPayload `json:"payload"`
+	}
+	if err := json.Unmarshal(snap, &frame); err != nil {
+		t.Fatal(err)
+	}
+	if len(frame.Payload.Tasks) != 0 || len(frame.Payload.ActiveTurns) != 1 ||
+		!strings.Contains(string(frame.Payload.ActiveTurns[0]), task.ID) {
+		t.Fatalf("conversation turn leaked into the task list or missing from active_turns: %s", snap)
 	}
 
 	// DeleteAgent guard: unarchived conversation → 409.

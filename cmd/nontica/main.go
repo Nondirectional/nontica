@@ -27,6 +27,14 @@ func main() {
 	}
 }
 
+const (
+	// humanTokenEnvVar is read only by the CLI's human API client. Never copy
+	// it into daemon configuration or an agent child environment.
+	humanTokenEnvVar = "NONTICA_HUMAN_TOKEN"
+	// legacyDaemonTokenEnvVar remains a fallback for existing CLI setups.
+	legacyDaemonTokenEnvVar = "NONTICA_DAEMON_TOKEN"
+)
+
 func newRootCmd() *cobra.Command {
 	root := &cobra.Command{
 		Use:           "nontica",
@@ -51,7 +59,7 @@ func newRootCmd() *cobra.Command {
 	})
 
 	root.PersistentFlags().String("server", defaultServerURL(), "nontica server URL")
-	root.PersistentFlags().String("token", os.Getenv("NONTICA_DAEMON_TOKEN"), "daemon bearer token")
+	root.PersistentFlags().String("token", "", "human API bearer token (default: NONTICA_HUMAN_TOKEN, else NONTICA_DAEMON_TOKEN)")
 	root.PersistentFlags().String("workspace", os.Getenv(workspaceEnvVar), "workspace id or name (default: NONTICA_WORKSPACE, else the only workspace on the server)")
 
 	root.AddCommand(newDaemonCmd(), newWorkspaceCmd(), newProjectCmd(), newTaskCmd(), newIssueCmd(), newConversationCmd(), newAgentCmd(), newRuntimeCmd(), newMCPCmd())
@@ -67,11 +75,23 @@ func defaultServerURL() string {
 
 func newAPIClient(cmd *cobra.Command) *apiClient {
 	server, _ := cmd.Flags().GetString("server")
-	token, _ := cmd.Flags().GetString("token")
+	token := humanAPITokenFromEnv()
+	if flag := cmd.Flags().Lookup("token"); flag != nil && flag.Changed {
+		token = flag.Value.String()
+	}
 	if server == "" {
 		server = defaultServerURL()
 	}
 	return newAPIClientFor(server, token)
+}
+
+// humanAPITokenFromEnv prefers the dedicated human credential and falls back
+// to the legacy daemon-named CLI variable. An explicit --token overrides both.
+func humanAPITokenFromEnv() string {
+	if token := os.Getenv(humanTokenEnvVar); token != "" {
+		return token
+	}
+	return os.Getenv(legacyDaemonTokenEnvVar)
 }
 
 // wsBase is the prefix of every workspace-scoped human API route.

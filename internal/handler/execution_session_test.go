@@ -165,7 +165,7 @@ func TestCodexSessionCheckpointsAndManualRestart(t *testing.T) {
 		t.Fatal("accepted usage from prior generation")
 	}
 	row, err := q.GetConversation(ctx, cid)
-	if err != nil || row.ContextTokens.Valid {
+	if err != nil || row.ContextTokens.Valid || row.ContextWindow.Valid || !row.ContextSampledAt.Valid {
 		t.Fatalf("stale context after restart: %v %v", row.ContextTokens, err)
 	}
 	history, err := q.ListConversationTasks(ctx, cid)
@@ -207,7 +207,25 @@ func TestCodexIssueSessionAndAutoAfterSwitch(t *testing.T) {
 	if _, err = h.EnqueueAutoRun(ctx, env.WS, issue); err != errAutoRunCodexDisabled {
 		t.Fatalf("automatic task crossed providers: %v", err)
 	}
-	requireStatus(t, postJSON(t, router, path+"/restart", `{"generation":1}`), 200)
+	if _, err = pool.Exec(ctx, `INSERT INTO issue_context_usage(issue_id,agent_id,context_tokens,context_window) VALUES($1,$2,7200,8000),($1,$3,100,200)`, issue.ID, nino.ID, env.Agent.ID); err != nil {
+		t.Fatal(err)
+	}
+	restart := postJSON(t, router, path+"/restart", `{"generation":1}`)
+	requireStatus(t, restart, 200)
+	stamp := decodeBody[executionSessionResponse](t, restart).ContextResetAt
+	samples, err := q.ListIssueContextUsage(ctx, issue.ID)
+	if err != nil || len(samples) != 2 || stamp == "" {
+		t.Fatalf("missing reset: %s %v %v", stamp, samples, err)
+	}
+	for _, u := range samples {
+		if u.AgentID == nino.ID {
+			if timestamp(u.ContextSampledAt) != stamp || u.ContextTokens.Valid || u.ContextWindow.Valid {
+				t.Fatalf("stale usage: %+v", u)
+			}
+		} else if u.ContextTokens.Int64 != 100 {
+			t.Fatal("another session was reset")
+		}
+	}
 	s := decodeBody[executionSessionResponse](t, getJSON(t, router, path))
 	if s.Provider != "codex" || s.Generation != 2 {
 		t.Fatalf("wrong issue owner %+v", s)
@@ -275,7 +293,17 @@ func TestSessionBlockedReasonUsesQueuedOverride(t *testing.T) {
 		rec := postJSON(t, router, wsPrefix(env)+"/conversations", fmt.Sprintf(`{"project_id":%q,"agent_id":%q}`, uuidString(env.Project.ID), uuidString(a.ID)))
 		requireStatus(t, rec, http.StatusCreated)
 		path := wsPrefix(env) + "/conversations/" + decodeBody[conversationResponse](t, rec).ID
+		// An explicit override has to exist at enqueue. The catalog can
+		// subsequently shrink while the turn waits on the original machine.
+		setCatalog := func(raw string) {
+			t.Helper()
+			if updateErr := q.UpdateRuntimeModels(ctx, db.UpdateRuntimeModelsParams{ID: rt.ID, Models: []byte(raw)}); updateErr != nil {
+				t.Fatal(updateErr)
+			}
+		}
+		setCatalog(`[{"id":"available"},{"id":"missing"}]`)
 		requireStatus(t, postJSON(t, router, path+"/messages", fmt.Sprintf(`{"prompt":"next","model":%q}`, tc.override)), 201)
+		setCatalog(`[{"id":"available"}]`)
 		s := decodeBody[executionSessionResponse](t, getJSON(t, router, path+"/session"))
 		if s.BlockedReason != tc.want || s.Model == nil || *s.Model != tc.model {
 			t.Fatalf("override %s got %+v", tc.override, s)
@@ -362,4 +390,63 @@ func TestIssueCommentSerializesClaimAndFirstSample(t *testing.T) {
 	if got := claim(); len(got) != 1 || got[0].ID != active[0].ID {
 		t.Fatal("failed to claim after commit")
 	}
+}
+
+func TestRestartWaitsForIssueBeforeFirstResetSample(t *testing.T) {
+	pool := newTestPool(t)
+	h, q, router := newUIHandler(t, pool, &fakeNotifier{})
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	defer cancel()
+	env := seedEnv(t, q, 1, 1)
+	a, err := q.CreateAgent(ctx, db.CreateAgentParams{WorkspaceID: env.WS.ID, Provider: "codex", Name: "test", MaxConcurrentTasks: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	issue := seedIssueFor(t, q, env, a.ID, "restart vs comment")
+	first := commentOn(t, router, env, issue.ID, "first")
+	if _, err = q.CancelQueuedTask(ctx, parseUUIDMust(t, first.Run.ID)); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	locked := db.New(tx)
+	if _, err = locked.GetIssueForUpdate(ctx, db.GetIssueForUpdateParams{ID: issue.ID, WorkspaceID: env.WS.ID}); err != nil {
+		t.Fatal(err)
+	}
+	path := wsPrefix(env) + "/issues/" + uuidString(issue.ID) + "/sessions/" + uuidString(a.ID) + "/restart"
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequestWithContext(ctx, http.MethodPost, path, strings.NewReader(`{"generation":1}`))
+		router.ServeHTTP(rec, req)
+		done <- rec
+	}()
+	for {
+		var waiting bool
+		if err = tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_locks WHERE NOT granted AND pg_backend_pid()=ANY(pg_blocking_pids(pid)))`).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		if waiting {
+			break
+		}
+		select {
+		case rec := <-done:
+			t.Fatalf("did not wait for comment: %d", rec.Code)
+		case <-time.After(5 * time.Millisecond):
+		}
+	}
+	comment, err := locked.InsertIssueComment(ctx, db.InsertIssueCommentParams{IssueID: issue.ID, AuthorType: service.CommentAuthorMember, Type: service.CommentTypeComment, Body: "next", Dispatch: service.CommentDispatchNone})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err = h.dispatchComment(ctx, locked, env.WS, issue, comment, createCommentRequest{Body: "next"}); err != nil {
+		t.Fatal(err)
+	}
+	if err = tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	requireStatus(t, <-done, http.StatusConflict)
 }

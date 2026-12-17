@@ -5,9 +5,11 @@ import { describe, expect, it, vi, afterEach } from 'vitest'
 import type { Agent, Runtime } from '../../../../shared/protocol'
 import {
   MAX_FILE_ATTACHMENTS,
+  MAX_CONTEXT_FILES_TOTAL_BYTES,
   MAX_IMAGE_ATTACHMENTS,
   clipboardImagePath,
   contextFilesFromAttachments,
+  contextFilesForSend,
   decodedBase64Size,
   isImagePath,
   mimeFromPath,
@@ -122,6 +124,52 @@ describe('contextFilesFromAttachments', () => {
   })
 })
 
+describe('contextFilesForSend', () => {
+  it('keeps images as images while the latest model supports them', () => {
+    const result = contextFilesForSend([attachment('shot.png', 'image')], true)
+    expect(result).toEqual({
+      ok: true,
+      degradedImages: 0,
+      files: [{ path: 'shot.png', content_base64: 'YWJj', kind: 'image' }],
+    })
+  })
+
+  it('degrades images to plain files when the latest model no longer supports images', () => {
+    const result = contextFilesForSend([attachment('shot.png', 'image'), attachment('notes.md')], false)
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(result.degradedImages).toBe(1)
+    expect(result.files).toEqual([
+      { path: 'shot.png', content_base64: 'YWJj' },
+      { path: 'notes.md', content_base64: 'YWJj' },
+    ])
+    expect(result.files.every((file) => !Object.prototype.hasOwnProperty.call(file, 'kind'))).toBe(true)
+  })
+
+  it('blocks an image larger than the 1 MiB plain-file cap instead of sending an invalid file', () => {
+    const oversized = { ...attachment('large.png', 'image'), size: (1 << 20) + 1 }
+    const result = contextFilesForSend([oversized], false)
+    expect(result.ok).toBe(false)
+    if (result.ok) return
+    expect(result.message).toContain('不支持图片')
+    expect(result.message).toContain('1 MiB')
+    expect(result.message).toContain('移除')
+  })
+
+  it('blocks when degraded images would push plain files over the 8 MiB total cap', () => {
+    expect(MAX_CONTEXT_FILES_TOTAL_BYTES).toBe(8 << 20)
+    const files = Array.from({ length: 8 }, (_, i) => ({
+      ...attachment(`file-${i}.txt`),
+      size: 1 << 20,
+    }))
+    const result = contextFilesForSend([...files, attachment('shot.png', 'image')], false)
+    expect(result.ok).toBe(false)
+    if (result.ok) return
+    expect(result.message).toContain('8 MiB')
+    expect(result.message).toContain('移除')
+  })
+})
+
 describe('decodedBase64Size', () => {
   it('counts decoded bytes with padding', () => {
     expect(decodedBase64Size('')).toBe(0)
@@ -202,5 +250,148 @@ describe('modelSupportsImage', () => {
   it('reads the model input list when it is there', () => {
     expect(modelSupportsImage(agent({ model: 'p/m1', runtime_id: 'r1' }), [runtime([vision, textOnly])])).toBe(true)
     expect(modelSupportsImage(agent({ model: 'p/m2', runtime_id: 'r1' }), [runtime([vision, textOnly])])).toBe(false)
+  })
+
+  // 12-17-codex-05-clients: the engine-specific selector plus the effective
+  // session selection. Codex models are bare ids; Pi keeps provider/id.
+  const codexRuntime = (models?: Runtime['models']): Runtime => ({
+    ...runtime(models),
+    id: 'r2',
+    provider: 'codex',
+  })
+  const codexVision = { id: 'gpt-5-codex', name: 'gpt-5-codex', provider: 'openai', api: 'responses', reasoning: true, context_window: 200000, max_tokens: 8192, input: ['text', 'image'] }
+  const codexTextOnly = { id: 'gpt-5-codex-mini', name: 'gpt-5-codex-mini', provider: 'openai', api: 'responses', reasoning: true, context_window: 200000, max_tokens: 8192, input: ['text'] }
+
+  it('uses the bare model id for Codex instead of piecing together provider/id', () => {
+    const codexAgent = agent({ provider: 'codex', model: 'gpt-5-codex-mini', runtime_id: 'r2' })
+    expect(modelSupportsImage(codexAgent, [codexRuntime([codexVision, codexTextOnly])])).toBe(false)
+    expect(
+      modelSupportsImage(agent({ provider: 'codex', model: 'gpt-5-codex', runtime_id: 'r2' }), [
+        codexRuntime([codexVision, codexTextOnly]),
+      ]),
+    ).toBe(true)
+    // A Pi-style `provider/id` selector never matches a Codex model id.
+    expect(
+      modelSupportsImage(agent({ provider: 'codex', model: 'openai/gpt-5-codex-mini', runtime_id: 'r2' }), [
+        codexRuntime([codexTextOnly]),
+      ]),
+    ).toBe(true)
+  })
+
+  it('prefers the effective session/turn selection over the Agent row', () => {
+    // Agent now selects a text-only model, but the conversation snapshot fixed
+    // a vision model on the bound Codex runtime: images stay multimodal.
+    const agentTextOnly = agent({ provider: 'codex', model: 'gpt-5-codex-mini', runtime_id: 'r2' })
+    expect(
+      modelSupportsImage(agentTextOnly, [codexRuntime([codexVision, codexTextOnly])], {
+        provider: 'codex',
+        model: 'gpt-5-codex',
+        runtimeId: 'r2',
+      }),
+    ).toBe(true)
+    // Reverse: the session runtime/model is text-only even though the Agent
+    // row points at a vision model.
+    const agentVision = agent({ provider: 'pi', model: 'p/m1', runtime_id: 'r1' })
+    expect(
+      modelSupportsImage(agentVision, [runtime([vision, textOnly])], {
+        provider: 'pi',
+        model: 'p/m2',
+        runtimeId: 'r1',
+      }),
+    ).toBe(false)
+  })
+
+  it('checks every runtime when the session is not bound to one machine', () => {
+    const r1 = runtime([textOnly])
+    const r2 = { ...runtime([textOnly]), id: 'r9', status: 'offline' }
+    const r3 = { ...runtime([vision]), id: 'r10' }
+    // Only the online same-engine runtime that lists the model contributes.
+    expect(modelSupportsImage(agent({ model: 'p/m2', runtime_id: '' }), [r1, r2])).toBe(false)
+    // A text-only verdict on r1 stands even when another runtime does not list
+    // the model; the offline r2 is ignored either way.
+    expect(modelSupportsImage(agent({ model: 'p/m2', runtime_id: '' }), [r1, r3])).toBe(false)
+    // The vision model is listed by r3; an explicit vision verdict wins.
+    expect(modelSupportsImage(agent({ model: 'p/m1', runtime_id: '' }), [r1, r3])).toBe(true)
+    // Unknown model on every runtime stays allowed.
+    expect(modelSupportsImage(agent({ model: 'p/unknown', runtime_id: '' }), [r1, r3])).toBe(true)
+    // A runtime whose model omits `input` is unknown, not text-only.
+    expect(modelSupportsImage(agent({ model: 'p/m2', runtime_id: '' }), [{ ...r1, models: [noInputField] }])).toBe(true)
+    // An offline runtime's text-only listing must not block images.
+    expect(modelSupportsImage(agent({ model: 'p/m2', runtime_id: '' }), [{ ...r1, status: 'offline' }])).toBe(true)
+  })
+
+  it('distinguishes an explicit empty selection from an omitted field', () => {
+    const piVisionAgent = agent({ provider: 'pi', model: 'p/m1', runtime_id: 'r1' })
+    // selection.model === '' means "runtime default": it must not fall back to
+    // the Agent's vision model and must not judge capability at all.
+    expect(modelSupportsImage(piVisionAgent, [runtime([vision])], { provider: 'pi', model: '', runtimeId: 'r1' })).toBe(true)
+    // selection.runtimeId === '' means "unbound": it must not fall back to the
+    // Agent's bound runtime; the unbound loop then uses online same-engine rows.
+    expect(
+      modelSupportsImage(agent({ provider: 'pi', model: 'p/m2', runtime_id: 'r1' }), [runtime([textOnly])], {
+        provider: 'pi',
+        model: 'p/m2',
+        runtimeId: '',
+      }),
+    ).toBe(false)
+    // While truly omitted fields still fall back to the Agent row.
+    expect(modelSupportsImage(agent({ provider: 'pi', model: 'p/m2', runtime_id: 'r1' }), [runtime([textOnly])])).toBe(false)
+    // Null means the caller did not know the value, so it also falls back.
+    expect(
+      modelSupportsImage(agent({ provider: 'pi', model: 'p/m2', runtime_id: 'r1' }), [runtime([textOnly])], {
+        provider: null,
+        model: null,
+        runtimeId: null,
+      }),
+    ).toBe(false)
+  })
+
+  it('can judge from the selection even when the Agent row is not loaded yet', () => {
+    expect(
+      modelSupportsImage(null, [codexRuntime([codexVision, codexTextOnly])], {
+        provider: 'codex',
+        model: 'gpt-5-codex-mini',
+        runtimeId: 'r2',
+      }),
+    ).toBe(false)
+    expect(
+      modelSupportsImage(undefined, [runtime([vision, textOnly])], {
+        provider: 'pi',
+        model: 'p/m1',
+        runtimeId: 'r1',
+      }),
+    ).toBe(true)
+    // No Agent and no selection model -> unknown -> allowed.
+    expect(modelSupportsImage(null, [runtime([textOnly])])).toBe(true)
+  })
+
+  it('rejects a bound runtime of another engine and same-name matching across engines', () => {
+    // Bound runtime r2 is Codex, but the effective engine is Pi: unknown.
+    expect(
+      modelSupportsImage(agent({ provider: 'pi', model: 'p/m2' }), [codexRuntime([codexTextOnly])], {
+        provider: 'pi',
+        model: 'p/m2',
+        runtimeId: 'r2',
+      }),
+    ).toBe(true)
+    // Unbound: a Pi runtime listing `p/m2` (selector `p/m2`) is not matched by
+    // a Codex bare id of the same shape; only online Codex runtimes count.
+    const piSameName = { ...runtime([textOnly]), provider: 'pi' }
+    const codexOffline = { ...codexRuntime([codexTextOnly]), status: 'offline' }
+    expect(
+      modelSupportsImage(null, [piSameName, codexOffline], {
+        provider: 'codex',
+        model: 'p/m2',
+        runtimeId: '',
+      }),
+    ).toBe(true)
+    // Once an online Codex runtime lists the bare id as text-only, it blocks.
+    expect(
+      modelSupportsImage(null, [piSameName, codexRuntime([codexTextOnly])], {
+        provider: 'codex',
+        model: 'gpt-5-codex-mini',
+        runtimeId: '',
+      }),
+    ).toBe(false)
   })
 })

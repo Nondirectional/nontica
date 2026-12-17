@@ -258,6 +258,10 @@ func codexFailure(result Result, err error) Result {
 	result.Status = StatusFailed
 	result.Error = codexBoundedText(err.Error(), codexErrorMaxBytes)
 	switch {
+	case errors.Is(err, ErrCodexCatalogChanged):
+		result.FailureReason = "runtime_recovery"
+	case errors.Is(err, errCodexCapabilityUnsupported):
+		result.FailureReason = "agent_error"
 	case errors.Is(err, ErrSessionUnrecoverable):
 		result.FailureReason = SessionUnrecoverableReason
 	case errors.Is(err, errCodexTurnInProgress):

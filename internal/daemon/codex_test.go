@@ -3,11 +3,13 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -21,7 +23,12 @@ func TestCodexExecutionRequiresIndependentTaskAndCurrentCatalog(t *testing.T) {
 	backend := &followupBackend{}
 	d.engines["codex"] = mockEngine("codex", backend)
 	models := newRuntimeModels()
-	models.setModels([]protocol.RuntimeModel{{ID: "vision", Input: []string{"text", "image"}}, {ID: "text"}})
+	thinking := []string{"high"}
+	noThinking := []string{}
+	models.setModels([]protocol.RuntimeModel{
+		{ID: "vision", Input: []string{"text", "image"}, ThinkingLevels: &thinking},
+		{ID: "text", ThinkingLevels: &noThinking},
+	})
 	models.markModelsReported(models.pendingModels())
 	d.installRuntime(Runtime{ID: "r", Provider: "codex", models: models})
 	task := protocol.ClaimedTask{Provider: "codex", RuntimeID: "r", Source: "api", Prompt: "test", ThinkingLevel: "high"}
@@ -36,8 +43,20 @@ func TestCodexExecutionRequiresIndependentTaskAndCurrentCatalog(t *testing.T) {
 		t.Fatal(err)
 	}
 	opts := backend.turnOpts
-	if opts.Source != "api" || opts.ThinkingLevel != "high" || len(opts.AppendSystemPrompts) != 1 || opts.CodexSupportsImages == nil || !opts.CodexSupportsImages("vision") || opts.CodexSupportsImages("text") || opts.CodexSupportsImages("missing") {
+	if opts.Source != "api" || opts.ThinkingLevel != "high" || len(opts.AppendSystemPrompts) != 1 ||
+		opts.CodexModelCapabilities == nil {
 		t.Fatalf("execution options %+v", opts)
+	}
+	if caps, err := opts.CodexModelCapabilities("vision"); err != nil || !caps.SupportsImages ||
+		!caps.ThinkingLevelsKnown || len(caps.ThinkingLevels) != 1 || caps.ThinkingLevels[0] != "high" {
+		t.Fatalf("vision capabilities = %+v, %v", caps, err)
+	}
+	if caps, err := opts.CodexModelCapabilities("text"); err != nil || caps.SupportsImages ||
+		!caps.ThinkingLevelsKnown || len(caps.ThinkingLevels) != 0 {
+		t.Fatalf("text capabilities = %+v, %v, want known empty thinking levels", caps, err)
+	}
+	if _, err := opts.CodexModelCapabilities("missing"); !errors.Is(err, errCatalogChanged) {
+		t.Fatalf("missing capability error = %v, want catalog changed", err)
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -45,8 +64,201 @@ func TestCodexExecutionRequiresIndependentTaskAndCurrentCatalog(t *testing.T) {
 		cancel()
 		return nil, agent.ErrCodexLoginRequired
 	}), "codex", time.Hour)
-	if opts.CodexSupportsImages("vision") || d.validateRoute(task) == nil || string(models.pendingModels()) != "[]" {
+	staleCapabilities, staleCapabilityErr := opts.CodexModelCapabilities("vision")
+	if staleCapabilities.SupportsImages || staleCapabilities.ThinkingLevelsKnown || staleCapabilities.ThinkingLevels != nil ||
+		!errors.Is(staleCapabilityErr, errCatalogChanged) ||
+		d.validateRoute(task) == nil || string(models.pendingModels()) != "[]" {
 		t.Fatal("stale Codex catalog after logout")
+	}
+}
+
+type controlledCodexThreadRun struct {
+	result        agent.Result
+	daemon        *Daemon
+	models        *runtimeModels
+	turnSubmitted string
+}
+
+// runControlledCodexThreadStart holds the fake app-server's thread/start
+// response until onThreadStart completes, making registration and catalog
+// changes deterministic at the point capability validation runs.
+func runControlledCodexThreadStart(
+	t *testing.T,
+	task protocol.ClaimedTask,
+	images []agent.ImageContent,
+	onThreadStart func(*Daemon, *runtimeModels) error,
+) controlledCodexThreadRun {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("shell-script fake codex is unix only")
+	}
+	dir := t.TempDir()
+	executable := filepath.Join(dir, "codex")
+	threadStarted := filepath.Join(dir, "thread-started")
+	release := filepath.Join(dir, "release")
+	turnSubmitted := filepath.Join(dir, "turn-submitted")
+	t.Setenv("TEST_CODEX_THREAD_STARTED", threadStarted)
+	t.Setenv("TEST_CODEX_RELEASE", release)
+	t.Setenv("TEST_CODEX_TURN_SUBMITTED", turnSubmitted)
+	script := `#!/bin/sh
+read -r init || exit 1
+id=$(printf '%s' "$init" | sed -n 's/.*"id"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')
+printf '{"id":"%s","result":{"userAgent":"test"}}\n' "$id"
+read -r initialized || exit 1
+read -r thread || exit 1
+case "$thread" in
+  *'"method":"thread/start"'*) ;;
+  *) exit 2 ;;
+esac
+: > "$TEST_CODEX_THREAD_STARTED"
+while [ ! -f "$TEST_CODEX_RELEASE" ]; do sleep 0.01; done
+id=$(printf '%s' "$thread" | sed -n 's/.*"id"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')
+printf '{"id":"%s","result":{"thread":{"id":"thread-1"},"approvalPolicy":"never","sandbox":{"type":"dangerFullAccess"},"model":"demo"}}\n' "$id"
+if IFS= read -r next; then
+  case "$next" in
+    *'"method":"turn/start"'*)
+      : > "$TEST_CODEX_TURN_SUBMITTED"
+      id=$(printf '%s' "$next" | sed -n 's/.*"id"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')
+      printf '{"id":"%s","result":{"turn":{"id":"turn-1"}}}\n' "$id"
+      printf '{"method":"turn/completed","params":{"threadId":"thread-1","turn":{"id":"turn-1","status":"completed"}}}\n'
+      ;;
+  esac
+fi
+`
+	if err := os.WriteFile(executable, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	levels := []string{"high"}
+	models := newRuntimeModels()
+	models.setModels([]protocol.RuntimeModel{{
+		ID: "demo", Name: "Demo", Input: []string{"text", "image"}, ThinkingLevels: &levels,
+	}})
+	models.markModelsReported(models.pendingModels())
+	d := New(Config{Providers: []string{"codex"}}, nil, nil)
+	d.engines["codex"] = engine{backend: agent.NewCodexBackend(), executable: executable}
+	d.installRuntime(Runtime{ID: "r", Provider: "codex", models: models})
+	task.ID = "task"
+	task.Provider = "codex"
+	task.RuntimeID = "r"
+	if task.Source == "" {
+		task.Source = "api"
+	}
+	if task.Prompt == "" {
+		task.Prompt = "hello"
+	}
+
+	changed := make(chan error, 1)
+	go func() {
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			if _, err := os.Stat(threadStarted); err == nil {
+				break
+			}
+			if time.Now().After(deadline) {
+				_ = os.WriteFile(release, []byte("release"), 0o600)
+				changed <- errors.New("fake codex did not receive thread/start")
+				return
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		actionErr := onThreadStart(d, models)
+		releaseErr := os.WriteFile(release, []byte("release"), 0o600)
+		switch {
+		case actionErr != nil:
+			changed <- actionErr
+		case releaseErr != nil:
+			changed <- releaseErr
+		default:
+			changed <- nil
+		}
+	}()
+
+	session, err := d.executeTaskAttempt(t.Context(), task, t.TempDir(), "", nil, "", nil, nil, images)
+	if actionErr := <-changed; actionErr != nil {
+		t.Fatal(actionErr)
+	}
+	if err != nil {
+		t.Fatalf("executeTaskAttempt: %v", err)
+	}
+	var result agent.Result
+	select {
+	case result = <-session.Result:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for Codex result")
+	}
+	return controlledCodexThreadRun{result: result, daemon: d, models: models, turnSubmitted: turnSubmitted}
+}
+
+func TestCodexCatalogRefreshDuringThreadStartStopsBeforeTurn(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		taskModel     string
+		thinkingLevel string
+		images        []agent.ImageContent
+	}{
+		{name: "explicit thinking", taskModel: "demo", thinkingLevel: "high"},
+		{
+			name:      "images without thinking override",
+			taskModel: "demo",
+			images:    []agent.ImageContent{{Type: "image", Data: "YWJj", MimeType: "image/png"}},
+		},
+		{name: "default text without overrides"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			run := runControlledCodexThreadStart(t, protocol.ClaimedTask{
+				Model: tc.taskModel, ThinkingLevel: tc.thinkingLevel,
+			}, tc.images, func(_ *Daemon, models *runtimeModels) error {
+				nextLevels := []string{"low"}
+				if !models.setModels([]protocol.RuntimeModel{{
+					ID: "demo", Name: "Demo", Input: []string{"text", "image"}, ThinkingLevels: &nextLevels,
+				}}) {
+					return errors.New("catalog refresh was not recorded")
+				}
+				return nil
+			})
+			if run.result.Status != agent.StatusFailed || run.result.FailureReason != "runtime_recovery" {
+				t.Fatalf("result = %+v, want failed runtime_recovery", run.result)
+			}
+			if !strings.Contains(run.result.Error, errCatalogChanged.Error()) {
+				t.Fatalf("error = %q, want catalog invalidation diagnostic", run.result.Error)
+			}
+			if _, err := os.Stat(run.turnSubmitted); err == nil || !os.IsNotExist(err) {
+				t.Fatalf("turn/start was submitted after catalog invalidation (stat err=%v)", err)
+			}
+			if pending := run.models.pendingModels(); len(pending) == 0 || !strings.Contains(string(pending), `"low"`) {
+				t.Fatalf("pending refreshed catalog = %s, want low", pending)
+			}
+		})
+	}
+}
+
+func TestCodexRegistrationRemovedDuringThreadStartStopsBeforeTurn(t *testing.T) {
+	run := runControlledCodexThreadStart(t, protocol.ClaimedTask{Model: "demo", ThinkingLevel: "high"}, nil,
+		func(d *Daemon, models *runtimeModels) error {
+			if models.pendingModels() != nil {
+				return errors.New("old catalog was not acknowledged before removal")
+			}
+			d.mu.Lock()
+			delete(d.runtimes, "r")
+			d.mu.Unlock()
+			d.runtimeChanged()
+			return nil
+		})
+	if run.result.Status != agent.StatusFailed || run.result.FailureReason != "runtime_recovery" {
+		t.Fatalf("result = %+v, want failed runtime_recovery", run.result)
+	}
+	if !strings.Contains(run.result.Error, errCatalogChanged.Error()) {
+		t.Fatalf("error = %q, want registration invalidation diagnostic", run.result.Error)
+	}
+	if _, err := os.Stat(run.turnSubmitted); err == nil || !os.IsNotExist(err) {
+		t.Fatalf("turn/start was submitted after registration removal (stat err=%v)", err)
+	}
+	run.daemon.mu.RLock()
+	_, exists := run.daemon.runtimes["r"]
+	run.daemon.mu.RUnlock()
+	if exists {
+		t.Fatal("simulated registration removal did not delete the runtime")
 	}
 }
 

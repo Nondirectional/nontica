@@ -15,6 +15,9 @@ import { IconChevronDown, IconChevronRight, IconX } from '@non/ui'
 import type { ReactNode } from 'react'
 import type { Task } from '../../../../shared/protocol'
 import { requestTaskSubscribe } from '../../realtime/ws'
+import { useRuntimes } from '../../store/hooks'
+import { normalizeProvider, providerLabel } from '../agents/model-options'
+import { executionTaskMachineLabel } from '../shared/ExecutionSession'
 import { taskStatusView, isCancelRequested } from '../tasks/task-status'
 import { failureReasonView } from '../tasks/failure-reason'
 import { parseUsage, UsageTable } from '../tasks/usage-summary'
@@ -107,6 +110,9 @@ export function RunBlock({ task, onCancel, cancelPending = false, expanded, onEx
   const status = taskStatusView(task)
   const failure = failureReasonView(task)
   const duration = runBlockDuration(task)
+  const runtimes = useRuntimes()
+  const engine = normalizeProvider(task.provider)
+  const machine = executionTaskMachineLabel(task, runtimes)
   // Uncontrolled fallback; controlled mode (expanded prop) wins whenever it
   // is provided (the standard controlled-state pattern).
   const [innerExpanded, setInnerExpanded] = useState(false)
@@ -121,13 +127,11 @@ export function RunBlock({ task, onCancel, cancelPending = false, expanded, onEx
     (task.status === 'queued' || task.status === 'dispatched' || task.status === 'running') &&
     !isCancelRequested(task)
 
-  // Expanding the transcript subscribes this task's live frames. Subscribed
-  // tasks survive reconnects: the client remembers subscribedTaskId and
-  // re-subscribes on every snapshot. No unsubscribe — the server's replay is
-  // a one-shot and the frames are harmless once read.
+  // Expanding the transcript subscribes this task's live frames. The returned
+  // cleanup unsubscribes when collapsing, switching task, or unmounting.
   useEffect(() => {
     if (!expandedState) return
-    requestTaskSubscribe(task.id)
+    return requestTaskSubscribe(task.id)
   }, [expandedState, task.id])
 
   return (
@@ -143,6 +147,12 @@ export function RunBlock({ task, onCancel, cancelPending = false, expanded, onEx
           {expandedState ? <IconChevronDown size={14} className="shrink-0 text-fg-subtle" /> : <IconChevronRight size={14} className="shrink-0 text-fg-subtle" />}
           <StatusDot state={status.dot} label={status.label} />
           <Badge variant={status.badge}>{status.label}</Badge>
+          <Badge
+            variant={engine === 'codex' ? 'accent' : 'neutral'}
+            data-testid={`run-block-engine-${task.id}`}
+          >
+            {providerLabel(engine)}
+          </Badge>
           <span className="min-w-0 flex-1 truncate font-mono text-xs text-fg-muted" title={task.id}>
             run {task.id.slice(0, 8)}
           </span>
@@ -154,6 +164,11 @@ export function RunBlock({ task, onCancel, cancelPending = false, expanded, onEx
           </IconButton>
         ) : null}
       </div>
+      {machine !== null ? (
+        <div className="mt-1 text-xs text-fg-muted" data-testid={`run-block-machine-${task.id}`}>
+          {machine}
+        </div>
+      ) : null}
       {failure !== null ? (
         <div className="mt-1 flex items-start gap-2 text-xs text-fg-muted">
           <Badge variant={failure.tone === 'danger' ? 'danger' : failure.tone === 'warning' ? 'warning' : 'accent'}>

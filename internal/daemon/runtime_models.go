@@ -21,11 +21,23 @@ func (codexModelProbe) ListModels(ctx context.Context, executable string) ([]pro
 	if err != nil {
 		return nil, err
 	}
+	return codexRuntimeModels(entries), nil
+}
+
+func codexRuntimeModels(entries []agent.CodexModel) []protocol.RuntimeModel {
 	out := make([]protocol.RuntimeModel, 0, len(entries))
 	for _, m := range entries {
-		out = append(out, protocol.RuntimeModel{ID: m.ID, Name: m.Name, API: "codex-app-server", Reasoning: m.Reasoning, Input: m.Input})
+		out = append(out, protocol.RuntimeModel{
+			ID:             m.ID,
+			Name:           m.Name,
+			API:            "codex-app-server",
+			Reasoning:      m.Reasoning,
+			Input:          m.Input,
+			Default:        m.Default,
+			ThinkingLevels: m.ThinkingLevels,
+		})
 	}
-	return out, nil
+	return out
 }
 
 // runtimeModels owns the model state of one registered runtime. Runtimes can
@@ -33,10 +45,11 @@ func (codexModelProbe) ListModels(ctx context.Context, executable string) ([]pro
 // id prevents a heartbeat for one runtime from marking another runtime's list
 // as reported.
 type runtimeModels struct {
-	mu       sync.Mutex
-	json     []byte
-	modelIDs map[string]bool // bare ID -> image support
-	sent     bool
+	mu           sync.Mutex
+	json         []byte
+	modelIDs     map[string]bool      // bare ID -> image support
+	thinkingByID map[string]*[]string // bare ID -> acknowledged thinking levels
+	sent         bool
 }
 
 func newRuntimeModels() *runtimeModels {
@@ -62,6 +75,7 @@ func (r *runtimeModels) setModels(models []protocol.RuntimeModel) bool {
 	}
 	r.json = raw
 	r.modelIDs = validModelIDs(models)
+	r.thinkingByID = validThinkingLevels(models)
 	r.sent = false
 	return true
 }
@@ -104,6 +118,20 @@ func validModelIDs(models []protocol.RuntimeModel) map[string]bool {
 	return ids
 }
 
+func validThinkingLevels(models []protocol.RuntimeModel) map[string]*[]string {
+	levelsByID := make(map[string]*[]string, len(models))
+	for _, model := range models {
+		id := strings.TrimSpace(model.ID)
+		if id == "" || model.ThinkingLevels == nil {
+			continue
+		}
+		levels := make([]string, len(*model.ThinkingLevels))
+		copy(levels, *model.ThinkingLevels)
+		levelsByID[id] = &levels
+	}
+	return levelsByID
+}
+
 // codexReady reports whether a Codex task may claim using this runtime's
 // confirmed model list. A list is usable only after the heartbeat has
 // acknowledged it; otherwise a locally probed model could claim before the
@@ -126,14 +154,32 @@ func (r *runtimeModels) codexReady(model string) bool {
 	return ok
 }
 
-// The actual model for an implicit selection is known only after thread/start.
-func (r *runtimeModels) supportsImages(model string) bool {
+// modelCapabilities returns one copy of the acknowledged catalog entry for the
+// actual thread model. A missing/unusable catalog is an error so execution
+// stops instead of treating invalidated state as an old capability report.
+func (r *runtimeModels) modelCapabilities(model string) (agent.CodexModelCapabilities, error) {
 	if r == nil {
-		return false
+		return agent.CodexModelCapabilities{}, errCatalogChanged
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.sent && r.modelIDs[model]
+	if r.json == nil || !r.sent {
+		return agent.CodexModelCapabilities{}, errCatalogChanged
+	}
+	supportsImages, ok := r.modelIDs[model]
+	if !ok {
+		return agent.CodexModelCapabilities{}, errCatalogChanged
+	}
+	capabilities := agent.CodexModelCapabilities{SupportsImages: supportsImages}
+	reported, ok := r.thinkingByID[model]
+	if !ok || reported == nil {
+		return capabilities, nil
+	}
+	levels := make([]string, len(*reported))
+	copy(levels, *reported)
+	capabilities.ThinkingLevels = levels
+	capabilities.ThinkingLevelsKnown = true
+	return capabilities, nil
 }
 
 // hasModel reports whether the last probe offers selector and whether a probe

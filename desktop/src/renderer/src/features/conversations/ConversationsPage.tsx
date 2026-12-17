@@ -48,11 +48,12 @@ export function ConversationsPage() {
   useEffect(() => {
     if (workspaceId === null) return
     let cancelled = false
+    const beforeLoad = new Map(realtimeStore.getConversations().map((row) => [row.id, row]))
     getApi()
       .listConversations()
       .then((rows) => {
         if (cancelled || realtimeStore.getCurrentWorkspaceId() !== workspaceId) return
-        realtimeStore.setConversations(rows)
+        realtimeStore.setConversations(rows, beforeLoad)
       })
       .catch((err: unknown) => {
         if (cancelled) return
@@ -71,6 +72,22 @@ export function ConversationsPage() {
   // the pane falls back (D8).
   const selected = useMemo(() => conversations.find((c) => c.id === storeSelectedId && !c.archived) ?? null, [conversations, storeSelectedId])
   const effective = selected ?? conversations.find((c) => !c.archived) ?? null
+
+  // Keep the store's selection aligned with the conversation actually shown,
+  // including the default-first and archive-fallback paths: the WS client
+  // watches `selectedConversationId` to subscribe to the active turn. Do not
+  // overwrite an explicit selection that has not arrived in the list yet (the
+  // REST load / WS frames can race).
+  useEffect(() => {
+    if (effective === null) return
+    const current = realtimeStore.getSelectedConversationId()
+    if (current === effective.id) return
+    if (current !== null) {
+      const currentRow = conversations.find((c) => c.id === current)
+      if (currentRow === undefined || !currentRow.archived) return
+    }
+    realtimeStore.selectConversation(effective.id)
+  }, [conversations, effective, storeSelectedId])
 
   const sidebar = useSidebarState('nontica.sidebar.conversations')
   const newAction = (

@@ -522,7 +522,7 @@ func mgmtAgentBodyFromInput(action string, input map[string]any) (map[string]any
 			}
 		}
 	}
-	if thinking, ok := body["thinking_level"].(string); ok && thinking != "" && !mgmtValidThinkingLevel(thinking) {
+	if thinking, ok := body["thinking_level"].(string); ok && thinking != "" && !protocol.ValidThinkingLevel(thinking) {
 		return nil, errors.New(`thinking_level must be one of off, minimal, low, medium, high, xhigh (or "" to clear)`)
 	}
 	return body, nil
@@ -642,15 +642,6 @@ func mgmtParseNumberString(raw string) (float64, bool) {
 		return 0, false
 	}
 	return number, true
-}
-
-func mgmtValidThinkingLevel(level string) bool {
-	switch level {
-	case "off", "minimal", "low", "medium", "high", "xhigh":
-		return true
-	default:
-		return false
-	}
 }
 
 func mgmtCanonicalUUID(raw, message string) (string, error) {

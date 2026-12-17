@@ -1075,6 +1075,7 @@ func TestNotifyConversationUpsertedFrameShape(t *testing.T) {
 	notifier := NewHubNotifier(nil, hub)
 	notifier.NotifyConversationUpserted("ws-a", conversationResponse{
 		ID:          "conv-1",
+		Provider:    "codex",
 		WorkspaceID: "ws-a",
 		AgentID:     "agent-1",
 		Title:       "新建对话",
@@ -1100,7 +1101,7 @@ func TestNotifyConversationUpsertedFrameShape(t *testing.T) {
 	if err := json.Unmarshal(payload.Conversation, &row); err != nil {
 		t.Fatalf("unmarshal conversation row %s: %v", payload.Conversation, err)
 	}
-	if row.ID != "conv-1" || row.WorkspaceID != "ws-a" || row.Title != "新建对话" {
+	if row.Provider != "codex" || row.ID != "conv-1" || row.WorkspaceID != "ws-a" || row.Title != "新建对话" {
 		t.Fatalf("conversation row = %+v", row)
 	}
 	_ = pool

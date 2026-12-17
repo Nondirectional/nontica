@@ -57,8 +57,8 @@ func (h *Handler) buildSnapshot(ctx context.Context, workspaceID string) ([]byte
 		return nil, errors.New("snapshot requires a workspace id")
 	}
 
-	// Conversation turns are not part of the snapshot (PRD D10): the
-	// conversation view loads them on demand through its own endpoints.
+	// The regular task list excludes conversations. Restore only their
+	// active turns separately so a reconnect can resume subscriptions.
 	tasks, err := h.DB.ListTasks(ctx, db.ListTasksParams{
 		WorkspaceID:       workspaceUUID,
 		Lim:               snapshotTaskLimit,
@@ -68,6 +68,10 @@ func (h *Handler) buildSnapshot(ctx context.Context, workspaceID string) ([]byte
 		// REST list instead of riding every snapshot.
 		Archived: pgtype.Bool{Bool: false, Valid: true},
 	})
+	if err != nil {
+		return nil, err
+	}
+	turns, err := h.DB.ListActiveConversationTurns(ctx, workspaceUUID)
 	if err != nil {
 		return nil, err
 	}
@@ -96,9 +100,24 @@ func (h *Handler) buildSnapshot(ctx context.Context, workspaceID string) ([]byte
 		}
 		taskRows = append(taskRows, raw)
 	}
+	activeTurns := make([]json.RawMessage, 0, len(turns))
+	for _, t := range turns {
+		active := db.Task{
+			ID: t.ID, AgentID: t.AgentID, WorkspaceID: t.WorkspaceID, ProjectID: t.ProjectID,
+			ConversationID: t.ConversationID, Provider: t.Provider, RuntimeID: t.RuntimeID,
+			TargetRuntimeID: t.TargetRuntimeID, SessionGeneration: t.SessionGeneration,
+			Status: t.Status, Source: t.Source, Prompt: t.Prompt, Cwd: t.Cwd, Priority: t.Priority,
+			Model: t.Model, ThinkingLevel: t.ThinkingLevel, Attempt: t.Attempt, MaxAttempts: t.MaxAttempts,
+			CreatedAt: t.CreatedAt, DispatchedAt: t.DispatchedAt, StartedAt: t.StartedAt, CancelRequestedAt: t.CancelRequestedAt,
+		}
+		if raw, err = json.Marshal(newTaskResponse(active)); err != nil {
+			return nil, err
+		}
+		activeTurns = append(activeTurns, raw)
+	}
 	runtimeRows := make([]json.RawMessage, 0, len(runtimes))
 	for _, rt := range runtimes {
-		if raw, err = json.Marshal(newRuntimeResponse(rt)); err != nil {
+		if raw, err = json.Marshal(h.runtimeView(rt)); err != nil {
 			return nil, err
 		}
 		runtimeRows = append(runtimeRows, raw)
@@ -130,6 +149,7 @@ func (h *Handler) buildSnapshot(ctx context.Context, workspaceID string) ([]byte
 		Payload: mustMarshalRaw(protocol.UISnapshotPayload{
 			WorkspaceID: workspaceID,
 			Tasks:       taskRows,
+			ActiveTurns: activeTurns,
 			Runtimes:    runtimeRows,
 			Agents:      agentRows,
 			Issues:      issueRows,

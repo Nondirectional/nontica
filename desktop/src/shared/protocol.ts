@@ -114,9 +114,11 @@ export interface MCPServerConfig {
   timeout?: number
 }
 
-/** One model a runtime's pi reports via RPC get_available_models (mirrors Go protocol.RuntimeModel).
- * The pi --model selector for it is `${provider}/${id}`. */
+/** Model vendor is distinct from the runtime engine. Pi uses vendor/id, Codex uses id. */
 export interface RuntimeModel {
+  /** Missing on legacy daemons. An explicit empty list allows only the default effort. */
+  thinking_levels?: string[]
+  default?: boolean
   id: string
   name: string
   provider: string
@@ -128,18 +130,19 @@ export interface RuntimeModel {
 }
 
 export interface Runtime {
+  blocked_reason?: string
   id: string
   daemon_id: string
   provider: string
   device_name?: string | null
   cli_version?: string | null
-  /** nontica 自身版本；`cli_version` 是 pi 版本（R2.4，desktop 本任务不渲染） */
+  /** nontica 自身版本；`cli_version` 是所选引擎的版本 */
   daemon_version?: string | null
   status: string
   last_seen_at?: string | null
   max_concurrent_tasks: number
   created_at: string
-  /** pi 模型列表，由 daemon 探测后随 ui:runtime 上报；[] = 未知 */
+  /** 执行机上报的引擎模型目录，[] 清空上次结果 */
   models?: RuntimeModel[]
 }
 
@@ -165,6 +168,9 @@ export interface TaskContextFileInput {
 }
 
 export interface Task {
+  provider?: string
+  target_runtime_id?: string
+  session_generation?: number
   id: string
   agent_id: string
   /** Ownership columns: one workspace; one project except for the turns of a
@@ -216,6 +222,8 @@ export interface Task {
  * turns are ordinary tasks (conversation_id set) that share a pi session, so
  * the agent remembers earlier turns. Delete = archive (archived=true). */
 export interface Conversation {
+  /** Fixed at creation, independent of subsequent Nino changes. */
+  provider?: string
   id: string
   workspace_id: string
   project_id: string | null
@@ -400,6 +408,7 @@ export interface UISnapshotPayload {
   /** The workspace this snapshot describes; the store drops foreign frames. */
   workspace_id: string
   tasks: Task[]
+  active_turns?: Task[]
   runtimes: Runtime[]
   agents: Agent[]
   /** Absent from servers older than 004_issue; the store treats it as []. */
@@ -506,6 +515,7 @@ export interface UICommentPayload {
 
 /** One turn's transcript inside a conversation replay. */
 export interface ConversationTurnMessages {
+  provider?: string
   task_id: string
   status: string
   messages: Message[]
@@ -572,3 +582,18 @@ export type UIServerFrame =
 export type UIClientFrame =
   | { type: typeof EventUISubscribe; payload: UISubscribePayload }
   | { type: typeof EventUIPong; payload?: Record<string, never> }
+
+/** Public execution_session projection. Engine-local thread handles stay private. */
+export interface ExecutionSession {
+  /** Server timestamp of the null usage sample committed with a restart. */
+  context_reset_at?: string
+  provider: string
+  agent_id: string
+  generation: number
+  state: string
+  runtime_id?: string
+  bound_runtime_id?: string
+  model?: string
+  thinking_level?: string
+  blocked_reason?: string
+}

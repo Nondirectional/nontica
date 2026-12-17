@@ -14,11 +14,11 @@ import {
 import { AppRail, type ShellView } from './components/shell/AppRail'
 import { MainCanvas } from './components/shell/MainCanvas'
 import { StatusReadout, ToolbarButton, WindowToolbar } from './components/shell/WindowToolbar'
+import { RuntimeStatus } from './components/shell/RuntimeStatus'
 import { WorkspaceSwitcher } from './components/shell/WorkspaceSwitcher'
 import {
   useWsState,
   useWsEverOpened,
-  useOnline,
   useLogOpen,
   useLastApiErrorStatus,
   useView,
@@ -70,7 +70,6 @@ export default function App() {
   const wsState = useWsState()
   const wsEverOpened = useWsEverOpened()
   const lastApiError = useLastApiErrorStatus()
-  const online = useOnline()
   const logOpen = useLogOpen()
   const workspaces = useWorkspaces()
   const workspaceId = useCurrentWorkspaceId()
@@ -380,7 +379,7 @@ export default function App() {
         <WindowToolbar status={
           <>
             <WorkspaceSwitcher onSwitch={handleSwitchWorkspace} />
-            <StatusReadout state={online ? 'on' : 'off'} label={online ? 'runtime 在线' : 'runtime 离线'} text={online ? '在线' : '离线'} />
+            <RuntimeStatus />
             {status && (
               <span className="flex items-center gap-1.5 text-xs text-fg-muted">
                 服务：
@@ -460,13 +459,13 @@ export default function App() {
               <EmptyState title="选择一个 workspace" description="在顶栏切换器中选择要使用的 workspace" />
             </div>
           ) : view === 'issues' ? (
-            <IssuesPage />
+            <IssuesPage key={workspaceId} />
           ) : view === 'conversations' ? (
-            <ConversationsPage />
+            <ConversationsPage key={workspaceId} />
           ) : view === 'projects' ? (
             <ProjectsPage />
           ) : view === 'agents' ? (
-            <AgentsPage />
+            <AgentsPage key={workspaceId} />
           ) : null}
         </MainCanvas>
       </div>

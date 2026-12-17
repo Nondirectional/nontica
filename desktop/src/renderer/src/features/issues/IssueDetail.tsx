@@ -37,9 +37,9 @@ import {
   useStickToBottom,
 } from '@non/ui'
 import { useConfirm, useToast } from '@non/ui'
-import type { Issue, IssueDetail as IssueDetailType, Task } from '../../../../shared/protocol'
+import type { Issue, IssueDetail as IssueDetailType, Runtime, Task } from '../../../../shared/protocol'
 import { ApiError, getApi } from '../../api/client'
-import { useAgents, useIssueComments, useIssueContextUsage, useProject, useTasksRevision } from '../../store/hooks'
+import { useAgents, useIssueComments, useIssueContextUsage, useProject, useRuntimes, useTasksRevision } from '../../store/hooks'
 import { issueUsageKey, realtimeStore } from '../../store/realtime'
 import { isCancelRequested, taskStatusView } from '../tasks/task-status'
 import { failureReasonView } from '../tasks/failure-reason'
@@ -50,8 +50,12 @@ import { jumpScrollToBottom } from '../tasks/scroll-to-bottom'
 import { FloatingMenu } from '../../components/FloatingMenu'
 import { ContextRing } from '../../components/ContextRing'
 import { NO_AGENT, agentIdFromSelect } from '../agent-select'
+import { normalizeProvider, providerLabel } from '../agents/model-options'
 import { ComposerCommandMenu } from '../composer/ComposerCommandMenu'
 import { useSlashCommandMenu } from '../composer/useSlashCommandMenu'
+import { executionTaskMachineLabel } from '../shared/ExecutionSession'
+import { ExecutionSessionStatus } from '../shared/ExecutionSessionStatus'
+import { useExecutionSession } from '../shared/useExecutionSession'
 import { CommentTimeline } from './CommentTimeline'
 import { runBlockCancelSummary } from './RunBlock'
 import { issueActions, issueStatusView } from './issue-status'
@@ -93,6 +97,10 @@ function summarize(text: string): string {
   return line.length > 80 ? line.slice(0, 80) + '…' : line
 }
 
+function isActiveTaskStatus(status: string): boolean {
+  return status === 'queued' || status === 'dispatched' || status === 'running'
+}
+
 /** Floating mode-bar chip shape: h-6 pill, single-line label, kit tokens only. */
 const chipBase = 'inline-flex h-6 min-w-0 max-w-64 shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-md border px-2 text-xs font-medium transition-colors'
 /** Inherit / inactive chip: transparent border, muted label, hover + open highlight. */
@@ -104,8 +112,15 @@ export function IssueDetail({ issue }: IssueDetailProps) {
   const toast = useToast()
   const { confirm } = useConfirm()
   const agents = useAgents()
+  const runtimes = useRuntimes()
   const comments = useIssueComments(issue.id)
-  const [runs, setRuns] = useState<Task[]>([])
+  const [runsState, setRunsState] = useState<{ issueId: string; runs: Task[]; loaded: boolean }>({
+    issueId: issue.id,
+    runs: [],
+    loaded: false,
+  })
+  const runs = runsState.issueId === issue.id ? runsState.runs : []
+  const runsLoaded = runsState.issueId === issue.id && runsState.loaded
   const [runsLoading, setRunsLoading] = useState(false)
   const [composerText, setComposerText] = useState('')
   const [composerAgentId, setComposerAgentId] = useState('') // '' = inherit
@@ -165,7 +180,7 @@ export function IssueDetail({ issue }: IssueDetailProps) {
       .getIssue(id)
       .then((detail: IssueDetailType) => {
         if (seq !== requestSeq.current || issueIdRef.current !== id) return
-        setRuns(detail.runs ?? [])
+        setRunsState({ issueId: id, runs: detail.runs ?? [], loaded: true })
         // Context-window samples per agent (12-13-context-usage-ring): merged
         // by sampled_at, so a ui:context_usage frame that landed while this
         // request was in flight stays the newer value.
@@ -187,13 +202,11 @@ export function IssueDetail({ issue }: IssueDetailProps) {
 
   // The snapshot only carries issues; runs and comments are fetched per
   // issue. A task frame for a run of this issue means the local copy is
-  // stale → reload. Tasks are bumped on every ui:task, so watching the
-  // tasks revision is a cheap "something changed" signal.
+  // stale → reload. Keep the existing runs during a same-issue reload so a
+  // history-only agent never briefly falls back to the project default/Nino.
+  // runsState is owner-tagged, so switching issues hides the old runs at once.
   const tasksRev = useTasksRevision()
   useEffect(() => {
-    // Another issue: drop the previous timeline immediately instead of
-    // showing the old runs until the new response arrives.
-    setRuns([])
     loadIssue()
   }, [loadIssue, tasksRev])
 
@@ -211,40 +224,75 @@ export function IssueDetail({ issue }: IssueDetailProps) {
   const status = issueStatusView(issue.status)
   const actions = issueActions(issue.status)
   const totalUsage = runsUsageTotal(runs)
-  // An issue without a default agent resolves its runs to the workspace agent
-  // (server-side resolveAgent); show its name when the store knows it.
-  const ninoId = agents.find((a) => a.system_key === 'nino')?.id
-  const defaultAgentName = issue.default_agent_id
-    ? agentsById.get(issue.default_agent_id)
-    : ninoId !== undefined
-      ? agentsById.get(ninoId)
-      : undefined
-  // Owning project: the name from the store, falling back to the raw id.
+  // Owning project: supplies the project-default agent fallback.
   const project = useProject(issue.project_id ?? null)
+  // The inherited agent for the next run: issue default, then the earliest
+  // run's agent (preserves its session), then the project default, then the
+  // workspace agent (Nino). Mirrors the server's resolution (with history
+  // ahead of the project fallback) so display never disagrees with what runs.
+  const ninoId = agents.find((a) => a.system_key === 'nino')?.id
+  const inheritedAgentId =
+    issue.default_agent_id || runs[0]?.agent_id || project?.default_agent_id || ninoId || ''
+  const defaultAgentName =
+    inheritedAgentId === '' ? undefined : (agentsById.get(inheritedAgentId) ?? inheritedAgentId)
   // Chip label for the picked agent: the name from the store, or the raw id
   // when the agent row has not landed yet.
   const composerAgentName = composerAgentId ? (agentsById.get(composerAgentId) ?? composerAgentId) : null
 
-  // Default agent for the next run: the issue's default, else the agent of
-  // the latest run, else '' (scheduler picks).
-  const nextAgentId = composerAgentId || issue.default_agent_id || runs[0]?.agent_id || ''
+  // Agent pinned explicitly on send: composer pick, issue default or the
+  // earliest run's agent. When all are empty the POST omits agent_id and the
+  // server keeps its original project-default -> Nino inheritance rule; the
+  // display-only fallbacks below must not turn inheritance into a pin.
+  const sendAgentId = composerAgentId || issue.default_agent_id || runs[0]?.agent_id || ''
+  // Effective agent for the session strip, context ring and slash menu.
+  const effectiveAgentId = composerAgentId || inheritedAgentId
+  const nextAgentRuns =
+    effectiveAgentId === '' ? [] : runs.filter((task) => task.agent_id === effectiveAgentId)
+  const activeSessionTasks = nextAgentRuns.filter((task) => isActiveTaskStatus(task.status))
+  const activeSessionTask =
+    activeSessionTasks.find((task) => task.status === 'running') ??
+    activeSessionTasks.find((task) => task.status === 'dispatched') ??
+    activeSessionTasks.find((task) => task.status === 'queued') ??
+    null
+  // The hook refreshes its REST projection when active task activity changes.
+  // Including the active task identities (and becoming '' when the last one
+  // settles) covers appearance, transitions and disappearance without
+  // rescanning the whole run history.
+  const sessionActivityKey = activeSessionTasks
+    .map((task) => [task.id, task.status, task.runtime_id ?? '', task.target_runtime_id ?? ''].join(':'))
+    .join('|')
+  // Historical runs reflect the session's actual engine even if the agent's
+  // current default engine changed later.
+  const latestSessionRun = nextAgentRuns[nextAgentRuns.length - 1]
+  const sessionAgent = agents.find((agentRow) => agentRow.id === effectiveAgentId)
+  const sessionProvider =
+    latestSessionRun !== undefined
+      ? normalizeProvider(latestSessionRun.provider)
+      : sessionAgent?.provider
+  const sessionController = useExecutionSession(
+    effectiveAgentId === '' ? null : { kind: 'issue', issueId: issue.id, agentId: effectiveAgentId },
+    {
+      related: issue,
+      activityKey: sessionActivityKey,
+      targetRuntimeId: activeSessionTask?.target_runtime_id ?? null,
+    },
+  )
   // An issue's pi session is per (issue, agent), so the gauge follows the agent
   // the composer targets — switching the Agent chip switches the ring.
-  const contextUsage = useIssueContextUsage(issue.id, nextAgentId || null)
+  const contextUsage = useIssueContextUsage(issue.id, effectiveAgentId || null)
   // /note prefix hint: typing it means record-only regardless of the toggle.
   const noteMode = composerText.startsWith('/note ')
   // 斜杠命令（12-13-composer-slash-commands）。issue 的 pi 会话按 agent 分，所以
-  // key 是 (issue, 真正要跑的那个 agent)：`nextAgentId` 为空串（继承）时按调度
-  // 规则依次退到 issue 默认 agent → Nino → 空。有活跃 run 时 busy=true，扩展
+  // key 是 (issue, 真正要跑的那个 agent)：显式选择 → issue 默认/历史 →
+  // 项目默认 → Nino；都未知时为空串。有活跃 run 时 busy=true，扩展
   // 命令置灰（design D8：pi 的 steer / follow_up 不接受扩展命令）。
   const hasActiveRun = runs.some((t) => t.status === 'queued' || t.status === 'dispatched' || t.status === 'running')
-  const slashAgentId = nextAgentId || issue.default_agent_id || ninoId || ''
   const slashMenu = useSlashCommandMenu({
     value: composerText,
     scope: 'issue',
     busy: hasActiveRun || submitting,
-    commandKey: issueUsageKey(issue.id, slashAgentId),
-    agentId: slashAgentId,
+    commandKey: issueUsageKey(issue.id, effectiveAgentId),
+    agentId: effectiveAgentId,
     projectId: issue.project_id ?? null,
     onChangeText: setComposerText,
   })
@@ -252,10 +300,18 @@ export function IssueDetail({ issue }: IssueDetailProps) {
   const submit = (text: string): void => {
     const body = text.trim()
     if (body === '' || submitting) return
+    // Without issue default or a manual pick, the earliest run owns the next
+    // turn. Until this issue's first detail lands, omitting agent_id would let
+    // the server fall back to the project default / Nino and misroute history.
+    const recordOnly = notifyOnly || noteMode
+    if (composerAgentId === '' && !issue.default_agent_id && !recordOnly && !runsLoaded) {
+      toast.warning('Issue 历史尚未就绪，请稍候，或手动选择 Agent / 仅记录')
+      return
+    }
     // Speaking from a scrolled-up state must still show the user's own
     // bubble: force the follow before the request goes out.
     jumpToBottom()
-    const agentId = nextAgentId
+    const agentId = sendAgentId
     setSubmitting(true)
     getApi()
       .createComment(issue.id, {
@@ -271,6 +327,11 @@ export function IssueDetail({ issue }: IssueDetailProps) {
         setComposerText('')
       })
       .catch((err: unknown) => {
+        if (err instanceof ApiError && err.status === 409 && err.message.trim() === 'session_unrecoverable') {
+          toast.warning('会话历史不可恢复，请手动重开会话')
+          sessionController.retry()
+          return
+        }
         toast.error(err instanceof Error ? err.message : '发送失败')
       })
       .finally(() => setSubmitting(false))
@@ -323,6 +384,17 @@ export function IssueDetail({ issue }: IssueDetailProps) {
         })
         .finally(() => setCancelPendingTaskId(null))
     })
+  }
+
+  const restartSession = (): void => {
+    void sessionController
+      .restart()
+      .then(() => toast.success('已重新开始会话'))
+      .catch((err: unknown) => {
+        toast.error(
+          err instanceof ApiError ? err.message : err instanceof Error ? err.message : '重新开始会话失败',
+        )
+      })
   }
 
   const timeline = (
@@ -402,6 +474,25 @@ export function IssueDetail({ issue }: IssueDetailProps) {
           </Disclosure>
         </div>
       </div>
+
+      {effectiveAgentId !== '' ? (
+        <div className="border-b border-border px-5 py-2" data-testid="issue-session-bar">
+          <ExecutionSessionStatus
+            key={`${issue.id}:${effectiveAgentId}`}
+            session={sessionController.session}
+            provider={sessionProvider}
+            runtimes={runtimes}
+            activeTask={activeSessionTask}
+            busy={activeSessionTask !== null}
+            loading={sessionController.loading}
+            refreshing={sessionController.refreshing}
+            error={sessionController.error}
+            restarting={sessionController.restarting}
+            onRestart={restartSession}
+            onRetry={sessionController.retry}
+          />
+        </div>
+      ) : null}
 
       {/* Two columns: timeline (left) + runs sidebar (right) */}
       <div className="flex min-h-0 flex-1">
@@ -536,6 +627,7 @@ export function IssueDetail({ issue }: IssueDetailProps) {
                 <RunRow
                   key={task.id}
                   task={task}
+                  runtimes={runtimes}
                   onCancelRun={cancelRun}
                   cancelPending={cancelPendingTaskId === task.id}
                   onExpand={() => setExpandedRunId(expandedRunId === task.id ? null : task.id)}
@@ -556,12 +648,14 @@ export function IssueDetail({ issue }: IssueDetailProps) {
  * cancel affordance swallows the click so it does not expand. */
 function RunRow({
   task,
+  runtimes,
   onCancelRun,
   cancelPending,
   onExpand,
   expanded,
 }: {
   task: Task
+  runtimes: readonly Runtime[]
   onCancelRun: (task: Task) => void
   cancelPending: boolean
   onExpand: () => void
@@ -570,6 +664,8 @@ function RunRow({
   const status = taskStatusView(task)
   const failure = failureReasonView(task)
   const duration = runDuration(task)
+  const engine = normalizeProvider(task.provider)
+  const machine = executionTaskMachineLabel(task, runtimes)
   const active =
     (task.status === 'queued' || task.status === 'dispatched' || task.status === 'running') &&
     !isCancelRequested(task) &&
@@ -610,6 +706,19 @@ function RunRow({
           >
             <IconX size={14} />
           </IconButton>
+        ) : null}
+      </div>
+      <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-fg-muted">
+        <Badge
+          variant={engine === 'codex' ? 'accent' : 'neutral'}
+          data-testid={`run-row-engine-${task.id}`}
+        >
+          {providerLabel(engine)}
+        </Badge>
+        {machine !== null ? (
+          <span data-testid={`run-row-machine-${task.id}`} className="min-w-0 break-words">
+            {machine}
+          </span>
         ) : null}
       </div>
       {failure !== null ? (

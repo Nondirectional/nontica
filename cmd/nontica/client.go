@@ -13,9 +13,9 @@ import (
 )
 
 // apiClient talks to the human HTTP API. The bearer token is sent whenever one
-// is configured (--token / NONTICA_DAEMON_TOKEN), which is what the server's
-// optional HUMAN_TOKEN check expects; with no token the CLI works against an
-// unauthenticated local server.
+// is configured (--token, NONTICA_HUMAN_TOKEN, or legacy NONTICA_DAEMON_TOKEN),
+// which is what the server's optional HUMAN_TOKEN check expects; with no token
+// the CLI works against an unauthenticated local server.
 type apiClient struct {
 	baseURL string
 	token   string

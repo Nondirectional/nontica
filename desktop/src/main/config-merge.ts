@@ -1,7 +1,8 @@
 // Pure desktop-config helpers: defaults merge, sanitization, patch parsing.
 // No electron / node APIs so vitest can exercise every rule.
 
-import type { DesktopMode } from '../shared/types'
+import { parseDesktopProviders } from '../shared/types'
+import type { DesktopMode, DesktopProvider } from '../shared/types'
 
 export interface DesktopConfig {
   database_url: string
@@ -11,8 +12,12 @@ export interface DesktopConfig {
   remote_url: string
   daemon_token: string
   human_token: string
+  // Only present while connected to a remote. Never expose it to IPC.
+  local_human_token?: string
   max_concurrent: number
   pi_executable: string
+  codex_executable: string
+  providers: DesktopProvider[]
 }
 
 export interface PublicDesktopConfig {
@@ -25,6 +30,8 @@ export interface PublicDesktopConfig {
   has_human_token: boolean
   max_concurrent: number
   pi_executable: string
+  codex_executable: string
+  providers: DesktopProvider[]
 }
 
 const DEFAULTS: DesktopConfig = {
@@ -37,6 +44,8 @@ const DEFAULTS: DesktopConfig = {
   human_token: '',
   max_concurrent: 4,
   pi_executable: 'pi',
+  codex_executable: 'codex',
+  providers: ['pi'],
 }
 
 function asString(v: unknown): string | undefined {
@@ -87,11 +96,18 @@ export function applyConfigDefaults(raw: unknown): DesktopConfig {
     remote_url: mode === 'remote' ? remoteUrl : DEFAULTS.remote_url,
     daemon_token: asString(src.daemon_token) ?? DEFAULTS.daemon_token,
     human_token: asString(src.human_token) ?? DEFAULTS.human_token,
+    ...(mode === 'remote' && asString(src.local_human_token)
+      ? { local_human_token: asString(src.local_human_token) }
+      : {}),
     max_concurrent:
       maxConcurrent !== undefined && maxConcurrent >= 1 && maxConcurrent <= 64
         ? Math.trunc(maxConcurrent)
         : DEFAULTS.max_concurrent,
     pi_executable: asString(src.pi_executable) || DEFAULTS.pi_executable,
+    codex_executable: (asString(src.codex_executable) ?? '').trim() || DEFAULTS.codex_executable,
+    // Only an absent field means legacy Pi. Preserve an invalid selection
+    // as disabled until the user explicitly selects an engine.
+    providers: src.providers === undefined ? [...DEFAULTS.providers] : parseDesktopProviders(src.providers) ?? [],
   }
 }
 
@@ -107,6 +123,8 @@ export function sanitizeConfig(cfg: DesktopConfig): PublicDesktopConfig {
     has_human_token: cfg.human_token !== '',
     max_concurrent: cfg.max_concurrent,
     pi_executable: cfg.pi_executable,
+    codex_executable: cfg.codex_executable,
+    providers: [...cfg.providers],
   }
 }
 
@@ -120,6 +138,8 @@ export interface ConfigPatchInput {
   human_token?: unknown
   max_concurrent?: unknown
   pi_executable?: unknown
+  codex_executable?: unknown
+  providers?: unknown
 }
 
 /**
@@ -152,7 +172,7 @@ export function isRemoteUrl(v: string): boolean {
 export function parseConfigPatch(cfg: DesktopConfig, patch: unknown): DesktopConfig | null {
   if (typeof patch !== 'object' || patch === null) return null
   const src = patch as ConfigPatchInput
-  const next: DesktopConfig = { ...cfg }
+  const next: DesktopConfig = { ...cfg, providers: [...cfg.providers] }
 
   if (src.database_url !== undefined) {
     if (typeof src.database_url !== 'string') return null
@@ -188,6 +208,15 @@ export function parseConfigPatch(cfg: DesktopConfig, patch: unknown): DesktopCon
   }
   // A remote client without a target cannot start.
   if (next.mode === 'remote' && next.remote_url === '') return null
+  // A blank token only retains the credential for the same server. In
+  // particular, never send a local YOLO-capable bearer to a remote host.
+  if (next.mode === 'remote') {
+    if (cfg.mode === 'local' && cfg.human_token) next.local_human_token = cfg.human_token
+    if (cfg.mode !== 'remote' || cfg.remote_url !== next.remote_url) next.human_token = ''
+  } else if (cfg.mode === 'remote') {
+    next.human_token = cfg.local_human_token ?? ''
+    delete next.local_human_token
+  }
   if (src.human_token !== undefined) {
     if (typeof src.human_token !== 'string') return null
     next.human_token = src.human_token.trim()
@@ -200,6 +229,15 @@ export function parseConfigPatch(cfg: DesktopConfig, patch: unknown): DesktopCon
   if (src.pi_executable !== undefined) {
     if (typeof src.pi_executable !== 'string' || src.pi_executable.trim() === '') return null
     next.pi_executable = src.pi_executable.trim()
+  }
+  if (src.codex_executable !== undefined) {
+    if (typeof src.codex_executable !== 'string' || src.codex_executable.trim() === '') return null
+    next.codex_executable = src.codex_executable.trim()
+  }
+  if (src.providers !== undefined) {
+    const providers = parseDesktopProviders(src.providers)
+    if (providers === null) return null
+    next.providers = providers
   }
   return next
 }

@@ -13,6 +13,12 @@ WHERE workspace_id = @workspace_id AND issue_id = @issue_id AND agent_id = @agen
 SELECT c.id FROM conversation c JOIN execution_session s ON s.conversation_id=c.id
 WHERE s.id = @id FOR UPDATE OF c;
 
+-- name: LockSessionIssue :exec
+-- A first usage sample also takes a key share lock via the Issue FK. Match
+-- comment dispatch by locking this parent before the session.
+SELECT i.id FROM issue i JOIN execution_session s ON s.issue_id=i.id
+WHERE s.id = @id FOR UPDATE OF i;
+
 -- name: LockExecutionSession :one
 SELECT * FROM execution_session WHERE id = @id FOR UPDATE;
 
@@ -48,19 +54,13 @@ RETURNING *;
 -- name: MarkCodexSubmitted :exec
 UPDATE task SET codex_submitted = TRUE WHERE id = @id;
 
--- name: ClearConversationUsage :exec
-UPDATE conversation SET context_tokens=NULL,context_window=NULL,context_sampled_at=NULL WHERE id = @id;
-
--- name: ClearIssueUsage :exec
-DELETE FROM issue_context_usage WHERE issue_id = @issue_id AND agent_id = @agent_id;
-
 -- name: LockTaskForCheckpoint :one
 SELECT * FROM task WHERE id = @id FOR UPDATE;
 
 -- name: GetNextSessionModel :one
 -- Match the first queued task's selector and claim order, including a
 -- per-turn override that differs from the default stored on the session.
-SELECT model FROM task
+SELECT model, thinking_level FROM task
 WHERE execution_session_id = @execution_session_id AND session_generation = @session_generation
   AND status = 'queued'
 ORDER BY priority DESC, created_at, id LIMIT 1;

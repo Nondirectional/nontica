@@ -8,8 +8,16 @@ import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, fireEvent, cleanup, waitFor } from '@testing-library/react'
 import { ToastProvider, ConfirmProvider } from '@non/ui'
 import { AgentForm } from './AgentForm'
-import { NO_PROJECT, diffAgentForm, emptyForm, parseMaxConcurrent, type FormState } from './agent-form'
-import { INHERIT_MODEL } from './model-options'
+import {
+  NO_PROJECT,
+  clearEngineSettings,
+  diffAgentForm,
+  emptyForm,
+  parseMaxConcurrent,
+  withoutEngineSettings,
+  type FormState,
+} from './agent-form'
+import { INHERIT_MODEL, INHERIT_THINKING, NO_RUNTIME } from './model-options'
 import type { Agent, Project, Runtime, RuntimeModel } from '../../../../shared/protocol'
 import { realtimeStore } from '../../store/realtime'
 
@@ -84,6 +92,21 @@ const runtimeOther: Runtime = {
   device_name: 'mini',
   models: [rm('gemini-3', 'google', { name: 'Gemini 3' })],
 }
+const runtimeCodex: Runtime = {
+  ...runtimeOnline,
+  id: 'rt-codex',
+  provider: 'codex',
+  device_name: 'codex-mac',
+  models: [
+    rm('gpt-5', 'openai', {
+      name: 'GPT-5',
+      default: true,
+      thinking_levels: ['none', 'low', 'high'],
+    }),
+    rm('o3', 'openai', { name: 'o3 (OpenAI)', thinking_levels: ['medium'] }),
+    rm('plain', 'openai', { name: 'plain', thinking_levels: [] }),
+  ],
+}
 
 const loaded: Agent = {
   id: 'ag-1',
@@ -124,20 +147,26 @@ function project(id: string, name: string): Project {
  *  on, so success is observed through onSaved instead of dialog closing. */
 function renderForm(agent: Agent | null, runtimes: Runtime[] = [runtimeOnline, runtimeOffline]) {
   const onSaved = vi.fn()
-  render(
+  const ui = (nextAgent: Agent | null, nextRuntimes: Runtime[]) => (
     <ToastProvider>
       <ConfirmProvider>
         <AgentForm
-          mode={agent === null ? 'create' : 'edit'}
-          agent={agent}
-          runtimes={runtimes}
+          mode={nextAgent === null ? 'create' : 'edit'}
+          agent={nextAgent}
+          runtimes={nextRuntimes}
           onSaved={onSaved}
           onCancel={() => {}}
         />
       </ConfirmProvider>
-    </ToastProvider>,
+    </ToastProvider>
   )
-  return { onSaved }
+  const result = render(ui(agent, runtimes))
+  return {
+    onSaved,
+    rerender: (nextRuntimes: Runtime[], nextAgent: Agent | null = agent): void => {
+      result.rerender(ui(nextAgent, nextRuntimes))
+    },
+  }
 }
 
 /** The model field is a searchable Select: the trigger is role=combobox, the
@@ -146,9 +175,25 @@ function modelCombobox(): HTMLElement {
   return screen.getByRole('combobox', { name: '模型' })
 }
 
-async function pickModel(label: string | RegExp): Promise<void> {
-  fireEvent.click(modelCombobox())
+function providerCombobox(): HTMLElement {
+  return screen.getByRole('combobox', { name: '引擎' })
+}
+
+function runtimeCombobox(): HTMLElement {
+  return screen.getByRole('combobox', { name: 'Runtime' })
+}
+
+function thinkingCombobox(): HTMLElement {
+  return screen.getByRole('combobox', { name: 'Thinking level' })
+}
+
+async function pickOption(combobox: HTMLElement, label: string | RegExp): Promise<void> {
+  fireEvent.click(combobox)
   fireEvent.click(await screen.findByRole('option', { name: label }))
+}
+
+async function pickModel(label: string | RegExp): Promise<void> {
+  await pickOption(modelCombobox(), label)
 }
 
 beforeEach(() => {
@@ -194,6 +239,9 @@ describe('AgentForm helpers (agent-form.ts)', () => {
       maxConcurrent: '1',
     }
     expect(diffAgentForm(initial, initial)).toEqual({})
+    expect(diffAgentForm(initial, { ...initial, provider: 'codex' })).toEqual({
+      provider: 'codex',
+    })
     expect(diffAgentForm(initial, { ...initial, model: '' })).toEqual({ model: '' })
     expect(diffAgentForm(initial, { ...initial, runtimeId: '' })).toEqual({ runtime_id: '' })
     // 改绑 / 解绑都在 patch 里按 pointer 语义呈现：非空 = 改绑，'' = 解绑。
@@ -204,6 +252,39 @@ describe('AgentForm helpers (agent-form.ts)', () => {
       max_concurrent_tasks: 2,
     })
     expect(diffAgentForm(initial, { ...initial, name: 'reviewer-2' })).toEqual({ name: 'reviewer-2' })
+  })
+
+  it('withoutEngineSettings drops outgoing engine settings without mutating the patch', () => {
+    const patch = {
+      name: 'renamed',
+      provider: 'codex',
+      model: 'gpt-5',
+      thinking_level: 'high',
+      runtime_id: 'rt-codex',
+    }
+    const result = withoutEngineSettings(patch)
+    expect(result).toEqual({ name: 'renamed', provider: 'codex' })
+    expect(patch).toHaveProperty('model')
+    expect(patch).toHaveProperty('thinking_level')
+    expect(patch).toHaveProperty('runtime_id')
+  })
+
+  it('clearEngineSettings explicitly sends all three empty target fields', () => {
+    expect(
+      clearEngineSettings({
+        instruction: 'updated',
+        provider: 'codex',
+        model: 'gpt-5',
+        thinking_level: 'high',
+        runtime_id: 'rt-codex',
+      }),
+    ).toEqual({
+      instruction: 'updated',
+      provider: 'codex',
+      model: '',
+      thinking_level: '',
+      runtime_id: '',
+    })
   })
 })
 
@@ -230,6 +311,7 @@ describe('AgentForm create', () => {
     expect(createAgentMock).toHaveBeenCalledWith({
       name: 'bot',
       instruction: 'be brief',
+      provider: 'pi',
       model: '',
       thinking_level: '',
       runtime_id: '',
@@ -244,6 +326,137 @@ describe('AgentForm create', () => {
     }
     await waitFor(() => expect(onSaved).toHaveBeenCalledWith(expect.objectContaining({ id: 'ag-new', name: 'bot' })))
     expect(toastSuccess).toHaveBeenCalledWith('agent 已创建')
+  })
+
+  it('create: Codex filters runtime/model/thinking by engine and maps none to off', async () => {
+    renderForm(null, [runtimeOnline, runtimeCodex])
+    fireEvent.change(screen.getByLabelText(/^名称/), { target: { value: 'codex-bot' } })
+
+    await pickOption(providerCombobox(), 'Codex')
+    fireEvent.click(runtimeCombobox())
+    expect(await screen.findByRole('option', { name: 'codex-mac · Codex' })).toBeTruthy()
+    expect(screen.queryByRole('option', { name: /macbook · Pi/ })).toBeNull()
+    fireEvent.click(screen.getByRole('option', { name: 'codex-mac · Codex' }))
+
+    await pickModel('gpt-5 · 400K')
+    expect(screen.getByText('模型 ID；留空继承 runtime 默认')).toBeTruthy()
+    fireEvent.click(thinkingCombobox())
+    expect(await screen.findByRole('option', { name: 'off' })).toBeTruthy()
+    expect(screen.queryByRole('option', { name: 'none' })).toBeNull()
+    expect(screen.queryByRole('option', { name: 'medium' })).toBeNull()
+    fireEvent.click(screen.getByRole('option', { name: 'off' }))
+
+    fireEvent.click(screen.getByRole('button', { name: '创建' }))
+    await waitFor(() => expect(createAgentMock).toHaveBeenCalledTimes(1))
+    expect(createAgentMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        provider: 'codex',
+        runtime_id: 'rt-codex',
+        model: 'gpt-5',
+        thinking_level: 'off',
+      }),
+    )
+  })
+
+  it('create: changing model clears an unsupported thinking level; explicit [] leaves only blank', async () => {
+    renderForm(null, [runtimeCodex])
+    fireEvent.change(screen.getByLabelText(/^名称/), { target: { value: 'codex-bot' } })
+    await pickOption(providerCombobox(), 'Codex')
+    await pickOption(runtimeCombobox(), 'codex-mac · Codex')
+    await pickModel('gpt-5 · 400K')
+    await pickOption(thinkingCombobox(), 'high')
+    expect(thinkingCombobox()).toHaveTextContent('high')
+
+    await pickModel('o3 · o3 (OpenAI) · 400K')
+    expect(thinkingCombobox()).toHaveTextContent('继承 runtime 默认')
+    expect(thinkingCombobox()).toBeEnabled()
+
+    await pickModel('plain · 400K')
+    expect(thinkingCombobox()).toHaveTextContent('继承 runtime 默认')
+    expect(thinkingCombobox()).toBeDisabled()
+    expect(screen.getByText('当前模型仅支持留空（继承 runtime 默认）')).toBeTruthy()
+  })
+
+  it('create: engine and all optional runtime settings may be left blank', async () => {
+    renderForm(null)
+    fireEvent.change(screen.getByLabelText(/^名称/), { target: { value: 'blank-codex' } })
+    await pickOption(providerCombobox(), 'Codex')
+    fireEvent.click(screen.getByRole('button', { name: '创建' }))
+    await waitFor(() =>
+      expect(createAgentMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          provider: 'codex',
+          runtime_id: '',
+          model: '',
+          thinking_level: '',
+        }),
+      ),
+    )
+  })
+
+  it('create: switching engines in both directions clears runtime, model, and thinking, including colliding selectors', async () => {
+    const piShared: Runtime = {
+      ...runtimeOnline,
+      id: 'rt-pi-shared',
+      device_name: 'pi-mac',
+      models: [
+        rm('shared', 'openai', {
+          name: 'shared',
+          thinking_levels: ['high'],
+        }),
+      ],
+    }
+    const codexShared: Runtime = {
+      ...runtimeCodex,
+      id: 'rt-codex-shared',
+      device_name: 'codex-mac',
+      models: [
+        rm('openai/shared', 'openai', {
+          name: 'openai/shared',
+          thinking_levels: ['low'],
+        }),
+      ],
+    }
+    renderForm(null, [piShared, codexShared])
+    fireEvent.change(screen.getByLabelText(/^名称/), { target: { value: 'switch-bot' } })
+
+    await pickOption(runtimeCombobox(), 'pi-mac · Pi')
+    await pickModel('shared · 400K')
+    await pickOption(thinkingCombobox(), 'high')
+    expect(runtimeCombobox()).toHaveTextContent('pi-mac · Pi')
+    expect(modelCombobox()).toHaveTextContent('shared · 400K')
+    expect(thinkingCombobox()).toHaveTextContent('high')
+
+    // Pi's selector `openai/shared` and Codex's bare id `openai/shared` collide
+    // as strings. An engine switch must still start from blank engine settings.
+    await pickOption(providerCombobox(), 'Codex')
+    expect(runtimeCombobox()).toHaveTextContent('任意在线 runtime')
+    expect(modelCombobox()).toHaveTextContent('继承 runtime 默认')
+    expect(thinkingCombobox()).toHaveTextContent('继承 runtime 默认')
+
+    await pickOption(runtimeCombobox(), 'codex-mac · Codex')
+    await pickModel('openai/shared · 400K')
+    await pickOption(thinkingCombobox(), 'low')
+    expect(runtimeCombobox()).toHaveTextContent('codex-mac · Codex')
+    expect(modelCombobox()).toHaveTextContent('openai/shared · 400K')
+    expect(thinkingCombobox()).toHaveTextContent('low')
+
+    await pickOption(providerCombobox(), 'Pi')
+    expect(runtimeCombobox()).toHaveTextContent('任意在线 runtime')
+    expect(modelCombobox()).toHaveTextContent('继承 runtime 默认')
+    expect(thinkingCombobox()).toHaveTextContent('继承 runtime 默认')
+
+    fireEvent.click(screen.getByRole('button', { name: '创建' }))
+    await waitFor(() =>
+      expect(createAgentMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          provider: 'pi',
+          runtime_id: '',
+          model: '',
+          thinking_level: '',
+        }),
+      ),
+    )
   })
 
   it('sends parsed skills and has no MCP server controls', async () => {
@@ -531,6 +744,194 @@ describe('AgentForm edit', () => {
   })
 })
 
+describe('AgentForm engine and Nino switching', () => {
+  it('locks the engine for an ordinary agent', () => {
+    renderForm(loaded)
+    expect(providerCombobox()).toBeDisabled()
+    expect(screen.getByText('普通 agent 的执行引擎创建后不可更改')).toBeTruthy()
+  })
+
+  it('Nino switch sends only provider and re-primes from the restored server config', async () => {
+    const nino: Agent = { ...loaded, id: 'ag-nino', name: 'Nino', system_key: 'nino' }
+    updateAgentMock.mockResolvedValueOnce({
+      ...nino,
+      provider: 'codex',
+      model: 'gpt-5',
+      thinking_level: 'high',
+      runtime_id: 'rt-codex',
+    })
+    renderForm(nino, [runtimeOnline, runtimeCodex])
+
+    expect(providerCombobox()).toBeEnabled()
+    await pickOption(providerCombobox(), 'Codex')
+    expect(screen.getByText(/保存后将切换到 Codex/)).toBeTruthy()
+    expect(runtimeCombobox()).toBeDisabled()
+    expect(modelCombobox()).toBeDisabled()
+    expect(thinkingCombobox()).toBeDisabled()
+
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    await waitFor(() => expect(updateAgentMock).toHaveBeenCalledWith('ag-nino', { provider: 'codex' }))
+    expect(updateAgentMock.mock.calls[0][1]).not.toHaveProperty('model')
+    expect(updateAgentMock.mock.calls[0][1]).not.toHaveProperty('thinking_level')
+    expect(updateAgentMock.mock.calls[0][1]).not.toHaveProperty('runtime_id')
+
+    await waitFor(() => expect(modelCombobox()).toHaveTextContent('gpt-5 · 400K'))
+    expect(runtimeCombobox()).toHaveTextContent('codex-mac · Codex')
+    expect(thinkingCombobox()).toHaveTextContent('high')
+    expect(providerCombobox()).toHaveTextContent('Codex')
+    expect(screen.getByRole('button', { name: '保存' })).toBeDisabled()
+  })
+
+  it('Nino round-trip restores each engine from the server response without locally carrying settings over', async () => {
+    const nino: Agent = { ...loaded, id: 'ag-nino', name: 'Nino', system_key: 'nino' }
+    const restoredCodex: Agent = {
+      ...nino,
+      provider: 'codex',
+      model: 'gpt-5',
+      thinking_level: 'low',
+      runtime_id: 'rt-codex',
+    }
+    const restoredPi: Agent = {
+      ...nino,
+      provider: 'pi',
+      model: 'openai/gpt-5',
+      thinking_level: 'high',
+      runtime_id: 'rt-1',
+    }
+    updateAgentMock.mockResolvedValueOnce(restoredCodex).mockResolvedValueOnce(restoredPi)
+    renderForm(nino, [runtimeOnline, runtimeCodex])
+
+    await pickOption(providerCombobox(), 'Codex')
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    await waitFor(() => expect(thinkingCombobox()).toHaveTextContent('low'))
+    expect(runtimeCombobox()).toHaveTextContent('codex-mac · Codex')
+
+    await pickOption(providerCombobox(), 'Pi')
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    await waitFor(() => expect(runtimeCombobox()).toHaveTextContent('macbook · Pi'))
+    expect(modelCombobox()).toHaveTextContent('gpt-5 · 400K')
+    expect(thinkingCombobox()).toHaveTextContent('high')
+    expect(updateAgentMock.mock.calls).toEqual([
+      ['ag-nino', { provider: 'codex' }],
+      ['ag-nino', { provider: 'pi' }],
+    ])
+  })
+
+  it('Nino switch keeps shared edits in the diff PATCH without engine-specific keys', async () => {
+    const nino: Agent = { ...loaded, id: 'ag-nino', name: 'Nino', system_key: 'nino' }
+    renderForm(nino, [runtimeOnline, runtimeCodex])
+    fireEvent.change(screen.getByLabelText(/^指令/), { target: { value: 'new instruction' } })
+    await pickOption(providerCombobox(), 'Codex')
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+
+    await waitFor(() =>
+      expect(updateAgentMock).toHaveBeenCalledWith('ag-nino', {
+        instruction: 'new instruction',
+        provider: 'codex',
+      }),
+    )
+    const patch = updateAgentMock.mock.calls[0][1] as Record<string, unknown>
+    expect(patch).not.toHaveProperty('model')
+    expect(patch).not.toHaveProperty('thinking_level')
+    expect(patch).not.toHaveProperty('runtime_id')
+  })
+
+  it('Nino switch drops edited old-engine model, thinking, and runtime before the PATCH', async () => {
+    const nino: Agent = { ...loaded, id: 'ag-nino', name: 'Nino', system_key: 'nino' }
+    updateAgentMock.mockResolvedValueOnce({
+      ...nino,
+      provider: 'codex',
+      model: 'gpt-5',
+      thinking_level: 'high',
+      runtime_id: 'rt-codex',
+    })
+    renderForm(nino, [runtimeOnline, runtimeOffline, runtimeCodex])
+
+    await pickModel('claude-sonnet-4-5 · Claude Sonnet 4.5 · 400K')
+    await pickOption(thinkingCombobox(), 'medium')
+    await pickOption(runtimeCombobox(), 'box · Pi（离线）')
+    await pickOption(providerCombobox(), 'Codex')
+    expect(screen.getByRole('button', { name: '保存' })).toBeEnabled()
+
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    await waitFor(() => expect(updateAgentMock).toHaveBeenCalledWith('ag-nino', { provider: 'codex' }))
+    const patch = updateAgentMock.mock.calls[0][1] as Record<string, unknown>
+    expect(patch).not.toHaveProperty('model')
+    expect(patch).not.toHaveProperty('thinking_level')
+    expect(patch).not.toHaveProperty('runtime_id')
+  })
+
+  it('Nino switch offers explicit target clearing after a failed restore and retries with empty fields', async () => {
+    const nino: Agent = { ...loaded, id: 'ag-nino', name: 'Nino', system_key: 'nino' }
+    updateAgentMock
+      .mockRejectedValueOnce(new Error('thinking_level is not supported by the selected model'))
+      .mockResolvedValueOnce({
+        ...nino,
+        provider: 'codex',
+        model: '',
+        thinking_level: '',
+        runtime_id: '',
+      })
+    renderForm(nino, [runtimeOnline, runtimeCodex])
+
+    expect(screen.queryByRole('checkbox', { name: /清空目标引擎/ })).toBeNull()
+    await pickOption(providerCombobox(), 'Codex')
+    const clearTarget = screen.getByRole('checkbox', {
+      name: '清空目标引擎已保存的执行机、模型和推理强度',
+    })
+    expect(clearTarget).not.toBeChecked()
+
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    await waitFor(() =>
+      expect(toastError).toHaveBeenCalledWith('thinking_level is not supported by the selected model'),
+    )
+    await waitFor(() => expect(screen.getByRole('button', { name: '保存' })).toBeEnabled())
+    expect(updateAgentMock).toHaveBeenNthCalledWith(1, 'ag-nino', { provider: 'codex' })
+    expect(clearTarget).not.toBeChecked()
+
+    fireEvent.click(clearTarget)
+    expect(clearTarget).toBeChecked()
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    await waitFor(() =>
+      expect(updateAgentMock).toHaveBeenNthCalledWith(2, 'ag-nino', {
+        provider: 'codex',
+        model: '',
+        thinking_level: '',
+        runtime_id: '',
+      }),
+    )
+    await waitFor(() => expect(runtimeCombobox()).toHaveTextContent('任意在线 runtime'))
+    expect(modelCombobox()).toHaveTextContent('继承 runtime 默认')
+    expect(thinkingCombobox()).toHaveTextContent('继承 runtime 默认')
+    expect(screen.queryByRole('checkbox', { name: /清空目标引擎/ })).toBeNull()
+  })
+
+  it('shows Codex YOLO permissions while marking idle auto-runs as not yet open', async () => {
+    renderForm(null, [runtimeCodex])
+    expect(screen.queryByText(/人工发起的 Codex 任务使用 YOLO/)).toBeNull()
+    await pickOption(providerCombobox(), 'Codex')
+    const notice = screen.getByText(/人工发起的 Codex 任务使用 YOLO/)
+    expect(notice.textContent).toContain('闲时自动任务尚未开放')
+    expect(notice.textContent).toContain('工作区可写沙箱')
+  })
+
+  it('surfaces credentials_required from matching machines even when no runtime is bound', async () => {
+    renderForm(null, [{ ...runtimeCodex, blocked_reason: 'credentials_required' }])
+    await pickOption(providerCombobox(), 'Codex')
+    const notice = screen.getByText(/HUMAN_TOKEN/)
+    expect(notice.textContent).toContain('DAEMON_TOKEN')
+    expect(notice.textContent).not.toContain('Codex 登录')
+  })
+
+  it('warns when the selected runtime is offline', () => {
+    renderForm(
+      { ...loaded, provider: 'codex', runtime_id: 'rt-codex' },
+      [{ ...runtimeCodex, status: 'offline' }],
+    )
+    expect(screen.getByText('执行机离线，新任务会排队等待上线。')).toBeTruthy()
+  })
+})
+
 describe('AgentForm model selector', () => {
   it('is a searchable combobox listing the bound runtime models, filterable by keyword', async () => {
     renderForm(loaded)
@@ -554,8 +955,10 @@ describe('AgentForm model selector', () => {
     fireEvent.change(screen.getByLabelText(/^名称/), { target: { value: 'bot' } })
     fireEvent.click(modelCombobox())
     await screen.findByRole('option', { name: '继承 runtime 默认' })
-    expect(screen.getByRole('option', { name: 'gpt-5 · 400K · macbook' })).toBeTruthy()
-    expect(screen.getByRole('option', { name: 'gemini-3 · Gemini 3 · 400K · mini' })).toBeTruthy()
+    expect(screen.getByRole('option', { name: 'gpt-5 · 400K · macbook · Pi' })).toBeTruthy()
+    expect(
+      screen.getByRole('option', { name: 'gemini-3 · Gemini 3 · 400K · mini · Pi' }),
+    ).toBeTruthy()
     expect(screen.queryByRole('option', { name: /box/ })).toBeNull()
   })
 
@@ -563,7 +966,7 @@ describe('AgentForm model selector', () => {
     renderForm(loaded, [runtimeOnline, runtimeOther])
     expect(modelCombobox()).toHaveTextContent('gpt-5 · 400K')
     fireEvent.click(screen.getByRole('combobox', { name: 'Runtime' }))
-    fireEvent.click(await screen.findByRole('option', { name: 'mini' }))
+    fireEvent.click(await screen.findByRole('option', { name: 'mini · Pi' }))
     expect(modelCombobox()).toHaveTextContent('继承 runtime 默认')
     fireEvent.click(screen.getByRole('button', { name: '保存' }))
     await waitFor(() => expect(updateAgentMock).toHaveBeenCalledWith('ag-1', { runtime_id: 'rt-3', model: '' }))
@@ -572,7 +975,7 @@ describe('AgentForm model selector', () => {
   it('switching the runtime keeps a model both runtimes list', async () => {
     renderForm(loaded, [runtimeOnline, { ...runtimeOther, models: [rm('gpt-5', 'openai')] }])
     fireEvent.click(screen.getByRole('combobox', { name: 'Runtime' }))
-    fireEvent.click(await screen.findByRole('option', { name: 'mini' }))
+    fireEvent.click(await screen.findByRole('option', { name: 'mini · Pi' }))
     expect(modelCombobox()).toHaveTextContent('gpt-5 · 400K')
     fireEvent.click(screen.getByRole('button', { name: '保存' }))
     await waitFor(() => expect(updateAgentMock).toHaveBeenCalledWith('ag-1', { runtime_id: 'rt-3' }))
@@ -585,6 +988,8 @@ describe('AgentForm model selector', () => {
     // openai/gpt-5 is still offered by the online runtime → kept.
     expect(modelCombobox()).toHaveTextContent('gpt-5 · 400K')
     expect(screen.getByText('provider/id；留空继承 runtime 默认')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    await waitFor(() => expect(updateAgentMock).toHaveBeenCalledWith('ag-1', { runtime_id: '' }))
   })
 
   it('an agent model missing from the list is kept verbatim as "（当前值，不在列表中）" and not patched', async () => {
@@ -607,15 +1012,24 @@ describe('AgentForm model selector', () => {
     const bare: Runtime = { ...runtimeOnline, models: [] }
     renderForm(null, [bare])
     expect(modelCombobox()).toBeDisabled()
-    expect(screen.getByText('runtime 未上报模型列表')).toBeTruthy()
+    expect(screen.getByText('Pi runtime 未上报模型列表')).toBeTruthy()
     expect(screen.queryByText('provider/id；留空继承 runtime 默认')).toBeNull()
+  })
+
+  it('an online but blocked runtime without models still reports missing models, not missing runtime', async () => {
+    renderForm(null, [{ ...runtimeCodex, models: [], blocked_reason: 'credentials_required' }])
+    await pickOption(providerCombobox(), 'Codex')
+    expect(modelCombobox()).toBeDisabled()
+    expect(screen.getByText('Codex runtime 未上报模型列表')).toBeTruthy()
+    expect(screen.queryByText('没有在线的 Codex runtime')).toBeNull()
+    expect(screen.getByText(/服务端需要相互独立且非空的 HUMAN_TOKEN 与 DAEMON_TOKEN/)).toBeTruthy()
   })
 
   it('disables the Select with no runtimes at all (old server: models absent)', () => {
     const { models: _ignored, ...legacy } = runtimeOnline
     renderForm(null, [legacy])
     expect(modelCombobox()).toBeDisabled()
-    expect(screen.getByText('runtime 未上报模型列表')).toBeTruthy()
+    expect(screen.getByText('Pi runtime 未上报模型列表')).toBeTruthy()
   })
 
   it('keeps the Select enabled when the list is empty but the agent already has a model', async () => {
@@ -627,6 +1041,158 @@ describe('AgentForm model selector', () => {
     expect(screen.getByText('provider/id；留空继承 runtime 默认')).toBeTruthy()
   })
 
+  it('create: a cleared catalog blocks stale model/thinking until both are cleared to blank', async () => {
+    const { rerender } = renderForm(null, [runtimeCodex])
+    fireEvent.change(screen.getByLabelText(/^名称/), { target: { value: 'bot' } })
+    await pickOption(providerCombobox(), 'Codex')
+    await pickOption(runtimeCombobox(), 'codex-mac · Codex')
+    await pickModel('gpt-5 · 400K')
+    await pickOption(thinkingCombobox(), 'high')
+    expect(screen.getByRole('button', { name: '创建' })).toBeEnabled()
+
+    rerender([{ ...runtimeCodex, models: [] }])
+    expect(
+      screen.getByText('当前选择的模型或推理强度已不在可用目录中；请重新选择或留空后再创建。'),
+    ).toBeTruthy()
+    expect(screen.getByRole('button', { name: '创建' })).toBeDisabled()
+    fireEvent.click(screen.getByRole('button', { name: '创建' }))
+    expect(createAgentMock).not.toHaveBeenCalled()
+
+    await pickModel('继承 runtime 默认')
+    expect(modelCombobox()).toHaveTextContent('继承 runtime 默认')
+    expect(thinkingCombobox()).toHaveTextContent('继承 runtime 默认')
+    expect(screen.queryByText(/已不在可用目录中/)).toBeNull()
+    expect(screen.getByRole('button', { name: '创建' })).toBeEnabled()
+    fireEvent.click(screen.getByRole('button', { name: '创建' }))
+    await waitFor(() =>
+      expect(createAgentMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          provider: 'codex',
+          runtime_id: 'rt-codex',
+          model: '',
+          thinking_level: '',
+        }),
+      ),
+    )
+  })
+
+  it('create: an invalidated thinking level blocks submit until a supported choice is selected', async () => {
+    const { rerender } = renderForm(null, [runtimeCodex])
+    fireEvent.change(screen.getByLabelText(/^名称/), { target: { value: 'bot' } })
+    await pickOption(providerCombobox(), 'Codex')
+    await pickOption(runtimeCombobox(), 'codex-mac · Codex')
+    await pickModel('gpt-5 · 400K')
+    await pickOption(thinkingCombobox(), 'high')
+
+    rerender([
+      {
+        ...runtimeCodex,
+        models: [
+          rm('gpt-5', 'openai', {
+            name: 'GPT-5',
+            default: true,
+            thinking_levels: ['low'],
+          }),
+        ],
+      },
+    ])
+    expect(screen.getByText(/已不在可用目录中/)).toBeTruthy()
+    expect(screen.getByRole('button', { name: '创建' })).toBeDisabled()
+
+    await pickOption(thinkingCombobox(), 'low')
+    expect(screen.getByRole('button', { name: '创建' })).toBeEnabled()
+    fireEvent.click(screen.getByRole('button', { name: '创建' }))
+    await waitFor(() =>
+      expect(createAgentMock).toHaveBeenCalledWith(
+        expect.objectContaining({ model: 'gpt-5', thinking_level: 'low' }),
+      ),
+    )
+  })
+
+  it('edit: catalog clearing does not block unrelated edits to an existing agent', async () => {
+    const { rerender } = renderForm(loaded, [runtimeOnline])
+    fireEvent.change(screen.getByLabelText(/^名称/), { target: { value: 'renamed' } })
+    rerender([{ ...runtimeOnline, models: [] }])
+
+    expect(screen.queryByText(/已不在可用目录中/)).toBeNull()
+    expect(modelCombobox()).toHaveTextContent('openai/gpt-5（当前值，不在列表中）')
+    expect(screen.getByRole('button', { name: '保存' })).toBeEnabled()
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    await waitFor(() => expect(updateAgentMock).toHaveBeenCalledWith('ag-1', { name: 'renamed' }))
+  })
+
+  it('edit: a changed model invalidated by the catalog blocks save until cleared', async () => {
+    const { rerender } = renderForm(loaded, [runtimeOnline])
+    await pickModel('claude-sonnet-4-5 · Claude Sonnet 4.5 · 400K')
+    expect(screen.getByRole('button', { name: '保存' })).toBeEnabled()
+
+    rerender([
+      {
+        ...runtimeOnline,
+        models: [rm('gpt-5', 'openai', { name: 'GPT-5', thinking_levels: ['high'] })],
+      },
+    ])
+    expect(screen.getByText(/已不在可用目录中/)).toBeTruthy()
+    expect(screen.getByRole('button', { name: '保存' })).toBeDisabled()
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    expect(updateAgentMock).not.toHaveBeenCalled()
+
+    await pickModel('继承 runtime 默认')
+    expect(screen.queryByText(/已不在可用目录中/)).toBeNull()
+    expect(screen.getByRole('button', { name: '保存' })).toBeEnabled()
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    await waitFor(() => expect(updateAgentMock).toHaveBeenCalledWith('ag-1', { model: '' }))
+  })
+
+  it('edit: a changed runtime whose catalog becomes empty blocks save until unbound', async () => {
+    const secondRuntime: Runtime = {
+      ...runtimeOnline,
+      id: 'rt-2',
+      device_name: 'box2',
+      models: [rm('gpt-5', 'openai', { name: 'GPT-5', thinking_levels: ['high'] })],
+    }
+    const { rerender } = renderForm(loaded, [runtimeOnline, secondRuntime])
+    await pickOption(runtimeCombobox(), 'box2 · Pi')
+    expect(modelCombobox()).toHaveTextContent('gpt-5 · 400K')
+    expect(screen.getByRole('button', { name: '保存' })).toBeEnabled()
+
+    rerender([runtimeOnline, { ...secondRuntime, models: [] }])
+    expect(screen.getByText(/已不在可用目录中/)).toBeTruthy()
+    expect(screen.getByRole('button', { name: '保存' })).toBeDisabled()
+
+    await pickOption(runtimeCombobox(), '任意在线 runtime')
+    expect(screen.queryByText(/已不在可用目录中/)).toBeNull()
+    expect(screen.getByRole('button', { name: '保存' })).toBeEnabled()
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    await waitFor(() => expect(updateAgentMock).toHaveBeenCalledWith('ag-1', { runtime_id: '' }))
+  })
+
+  it('edit: a changed thinking level unsupported after a catalog update blocks save until reselected', async () => {
+    const { rerender } = renderForm(loaded, [runtimeOnline])
+    await pickOption(thinkingCombobox(), 'medium')
+    expect(screen.getByRole('button', { name: '保存' })).toBeEnabled()
+
+    rerender([
+      {
+        ...runtimeOnline,
+        models: [
+          rm('gpt-5', 'openai', {
+            name: 'GPT-5',
+            thinking_levels: ['low'],
+          }),
+        ],
+      },
+    ])
+    expect(screen.getByText(/已不在可用目录中/)).toBeTruthy()
+    expect(screen.getByRole('button', { name: '保存' })).toBeDisabled()
+
+    await pickOption(thinkingCombobox(), 'low')
+    expect(screen.queryByText(/已不在可用目录中/)).toBeNull()
+    expect(screen.getByRole('button', { name: '保存' })).toBeEnabled()
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    await waitFor(() => expect(updateAgentMock).toHaveBeenCalledWith('ag-1', { thinking_level: 'low' }))
+  })
+
   it('create: the picked selector lands in the create payload', async () => {
     renderForm(null)
     fireEvent.change(screen.getByLabelText(/^名称/), { target: { value: 'bot' } })
@@ -636,9 +1202,24 @@ describe('AgentForm model selector', () => {
     expect(createAgentMock).toHaveBeenCalledWith(expect.objectContaining({ model: 'openai/o3', runtime_id: '' }))
   })
 
+  it('thinking can be left blank (and cleared) through the sentinel option', async () => {
+    renderForm(loaded)
+    expect(thinkingCombobox()).toHaveTextContent('high')
+    await pickOption(thinkingCombobox(), 'minimal')
+    expect(thinkingCombobox()).toHaveTextContent('minimal')
+    await pickOption(thinkingCombobox(), '继承 runtime 默认')
+    expect(thinkingCombobox()).toHaveTextContent('继承 runtime 默认')
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    await waitFor(() =>
+      expect(updateAgentMock).toHaveBeenCalledWith('ag-1', { thinking_level: '' }),
+    )
+  })
+
   it('sentinel round trip: INHERIT_MODEL is never sent as a selector', async () => {
     renderForm({ ...loaded, model: '' })
     expect(modelCombobox()).toHaveTextContent('继承 runtime 默认')
     expect(INHERIT_MODEL).not.toBe('')
+    expect(INHERIT_THINKING).not.toBe('')
+    expect(NO_RUNTIME).not.toBe('')
   })
 })

@@ -9,9 +9,7 @@
 import type { Agent } from '../../../../shared/protocol'
 import type { UpdateAgentInput } from '../../api/client'
 import { parseSkills, skillsText } from './AgentCapabilities'
-
-/** Matches pi --thinking levels; '' means "inherit the runtime default". */
-export const AGENT_THINKING_LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh'] as const
+import { DEFAULT_PROVIDER, normalizeProvider } from './model-options'
 
 /** 哨兵值：kit Select 在 Radix 路径上会吞掉 ''（永远不会回调空串），所以
  * 「不绑定」选项必须用非空哨兵表达，在边界上映射回表单里的 ''。与
@@ -25,6 +23,8 @@ export interface FormState {
    * 表达，边界上映射回 ''。 */
   projectId: string
   instruction: string
+  /** Execution engine: 'pi' (legacy default) or 'codex'. */
+  provider: string
   model: string
   thinking: string
   runtimeId: string
@@ -39,6 +39,7 @@ export function emptyForm(): FormState {
     name: '',
     projectId: '',
     instruction: '',
+    provider: DEFAULT_PROVIDER,
     model: '',
     thinking: '',
     runtimeId: '',
@@ -54,6 +55,7 @@ export function formFromAgent(agent: Agent | null): FormState {
     name: agent.name,
     projectId: agent.project_id ?? '',
     instruction: agent.instruction ?? '',
+    provider: normalizeProvider(agent.provider),
     model: agent.model ?? '',
     thinking: agent.thinking_level ?? '',
     runtimeId: agent.runtime_id ?? '',
@@ -69,6 +71,7 @@ export function diffAgentForm(initial: FormState, current: FormState): UpdateAge
   const patch: UpdateAgentInput = {}
   if (current.name.trim() !== initial.name) patch.name = current.name.trim()
   if (current.instruction !== initial.instruction) patch.instruction = current.instruction
+  if (current.provider !== initial.provider) patch.provider = current.provider
   if (current.model !== initial.model) patch.model = current.model
   if (current.thinking !== initial.thinking) patch.thinking_level = current.thinking
   if (current.runtimeId !== initial.runtimeId) patch.runtime_id = current.runtimeId
@@ -87,6 +90,28 @@ export function diffAgentForm(initial: FormState, current: FormState): UpdateAge
     patch.followup_suggestions = current.followupSuggestions
   }
   return patch
+}
+
+/** A Nino engine switch is exchanged for server-side settings: never send the
+ * outgoing engine's model / thinking / runtime, even when they were edited
+ * before the switch, or they would overwrite the target's saved config. */
+export function withoutEngineSettings(patch: UpdateAgentInput): UpdateAgentInput {
+  const next = { ...patch }
+  delete next.model
+  delete next.thinking_level
+  delete next.runtime_id
+  return next
+}
+
+/** Explicitly clear the target engine's saved settings in the same PATCH as
+ * a Nino switch, for when the restored server configuration has gone stale. */
+export function clearEngineSettings(patch: UpdateAgentInput): UpdateAgentInput {
+  return {
+    ...withoutEngineSettings(patch),
+    model: '',
+    thinking_level: '',
+    runtime_id: '',
+  }
 }
 
 export function sameList<T>(a: T[], b: T[], key: (item: T) => string = (item) => String(item)): boolean {

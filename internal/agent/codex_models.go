@@ -14,6 +14,9 @@ var (
 	// ErrCodexLoginRequired is distinct from a transport or protocol failure:
 	// account/read reported that OpenAI authentication is required.
 	ErrCodexLoginRequired = errors.New("codex login required")
+	// ErrCodexCatalogChanged means the acknowledged model catalog became
+	// unusable before a turn was submitted. The task is safe to retry.
+	ErrCodexCatalogChanged = errors.New("codex model catalog changed during dispatch")
 
 	errCodexAccountFieldMissing = errors.New("codex account/read response has no requiresOpenaiAuth")
 	errCodexModelIDMissing      = errors.New("codex model/list returned a model without an id")
@@ -23,11 +26,12 @@ var (
 // CodexModel is one entry of the app-server's model catalog. ID is the bare
 // value for thread/start; Name is the human-readable display name.
 type CodexModel struct {
-	ID        string
-	Name      string
-	Input     []string
-	Reasoning bool
-	Default   bool
+	ID             string
+	Name           string
+	Input          []string
+	Reasoning      bool
+	Default        bool
+	ThinkingLevels *[]string
 }
 
 type codexAccountResponse struct {
@@ -41,14 +45,16 @@ type codexAccountResponse struct {
 type codexRPCModel struct {
 	// The generated v2 schema has both id and model as required strings.
 	// model is the catalog slug; id is the opaque bare selector.
-	ID               string   `json:"id"`
-	Model            string   `json:"model"`
-	DisplayName      string   `json:"displayName"`
-	InputModalities  []string `json:"inputModalities"`
-	IsDefault        bool     `json:"isDefault"`
-	ReasoningEfforts []struct {
-		ReasoningEffort string `json:"reasoningEffort"`
-	} `json:"supportedReasoningEfforts"`
+	ID               string                  `json:"id"`
+	Model            string                  `json:"model"`
+	DisplayName      string                  `json:"displayName"`
+	InputModalities  []string                `json:"inputModalities"`
+	IsDefault        bool                    `json:"isDefault"`
+	ReasoningEfforts *[]codexReasoningEffort `json:"supportedReasoningEfforts"`
+}
+
+type codexReasoningEffort struct {
+	ReasoningEffort string `json:"reasoningEffort"`
 }
 
 type codexModelPage struct {
@@ -59,6 +65,31 @@ type codexModelPage struct {
 type codexModelListParams struct {
 	Cursor *string `json:"cursor,omitempty"`
 	Limit  int     `json:"limit"`
+}
+
+var codexThinkingLevelOrder = []string{"off", "minimal", "low", "medium", "high", "xhigh"}
+
+func codexThinkingLevels(efforts *[]codexReasoningEffort) *[]string {
+	if efforts == nil {
+		return nil
+	}
+	supported := make(map[string]bool, len(*efforts))
+	for _, effort := range *efforts {
+		value := strings.ToLower(strings.TrimSpace(effort.ReasoningEffort))
+		for _, level := range codexThinkingLevelOrder {
+			if codexThinkingEffort[level] == value {
+				supported[level] = true
+				break
+			}
+		}
+	}
+	levels := make([]string, 0, len(supported))
+	for _, level := range codexThinkingLevelOrder {
+		if supported[level] {
+			levels = append(levels, level)
+		}
+	}
+	return &levels
 }
 
 // ListCodexModels probes one app-server in a temporary neutral cwd so repo
@@ -133,11 +164,12 @@ func ListCodexModels(ctx context.Context, executable string) ([]CodexModel, erro
 			input := append([]string(nil), item.InputModalities...)
 			sort.Strings(input)
 			models = append(models, CodexModel{
-				ID:        id,
-				Name:      name,
-				Input:     input,
-				Reasoning: len(item.ReasoningEfforts) > 0,
-				Default:   item.IsDefault,
+				ID:             id,
+				Name:           name,
+				Input:          input,
+				Reasoning:      item.ReasoningEfforts != nil && len(*item.ReasoningEfforts) > 0,
+				Default:        item.IsDefault,
+				ThinkingLevels: codexThinkingLevels(item.ReasoningEfforts),
 			})
 		}
 		if page.NextCursor == nil || *page.NextCursor == "" {

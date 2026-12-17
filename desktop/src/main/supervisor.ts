@@ -72,6 +72,8 @@ export class Supervisor {
     human_token: '',
     max_concurrent: 4,
     pi_executable: 'pi',
+    codex_executable: 'codex',
+    providers: ['pi'],
   }
   private binDir = ''
   private serverOwned = false
@@ -272,6 +274,11 @@ export class Supervisor {
     }
 
     this.setState('starting-daemon')
+    if (cfg.providers.length === 0) {
+      this.hooks.log.app('执行引擎配置无效，请在连接设置选择 Pi 或 Codex 后重新连接')
+      this.setState('degraded', 'daemon-exited')
+      return
+    }
     const daemonOk = await this.spawnDaemon(port, host)
     if (!daemonOk) return
     this.setState('running')
@@ -478,8 +485,12 @@ export class Supervisor {
         .then(() => {
           let child: ChildProcess
           try {
+            const env = baseEnv()
+            // Only the server and human client should receive human credentials.
+            delete env.HUMAN_TOKEN
+            delete env.NONTICA_HUMAN_TOKEN
             child = spawn(bin, ['daemon', 'start', '--foreground', '--config', yamlPath], {
-              env: baseEnv(),
+              env,
               stdio: ['ignore', 'pipe', 'pipe'],
               detached: false,
             })

@@ -200,6 +200,36 @@ function renderApp(): void {
 }
 
 describe('App view switch (11-28-desktop-agent-settings)', () => {
+  it.each([false, true])('drops Codex drafts and late saves on workspace switch (sent=%s)', async (send) => {
+    const other = { id: 'new-workspace', name: 'other', created_at: agent.created_at, updated_at: agent.updated_at }
+    realtimeStore.upsertWorkspace(other)
+    const workspaces = realtimeStore.getWorkspaces()
+    fetchMock.mockImplementation(async () => new Response(JSON.stringify({ workspaces })))
+    snapshot({ runtimes: [{ ...runtime, provider: 'codex' }] })
+    renderApp()
+    fireEvent.click(screen.getByRole('tab', { name: 'Agents' }))
+    fireEvent.click(screen.getAllByRole('button', { name: '新建 agent' })[0])
+    fireEvent.change(screen.getByLabelText(/^名称/), { target: { value: 'other-coder' } })
+    fireEvent.click(screen.getByRole('combobox', { name: '引擎' }))
+    fireEvent.click(await screen.findByRole('option', { name: 'Codex' }))
+    let finish!: (value: Agent) => void
+    const request = new Promise<Agent>((resolve) => { finish = resolve })
+    const create = vi.spyOn(getApi(), 'createAgent').mockReturnValue(request)
+    try {
+      if (send) {
+        fireEvent.click(screen.getByRole('button', { name: '创建' }))
+        expect(create).toHaveBeenCalledWith(expect.objectContaining({ provider: 'codex' }))
+      }
+      act(() => realtimeStore.setCurrentWorkspace(other.id))
+      expect(screen.queryByDisplayValue('other-coder')).toBeNull()
+      await act(async () => finish({ ...agent, name: 'other-coder', provider: 'codex' }))
+      expect(realtimeStore.getAgents()).toEqual([])
+      expect(realtimeStore.getSelectedAgentId()).toBeNull()
+    } finally {
+      create.mockRestore()
+    }
+  })
+
   it('switches to the Agents page and back to the default Issues canvas', () => {
     snapshot({ runtimes: [runtime], agents: [{ ...agent, id: 'ag-x', name: 'reviewer' }] })
     renderApp()

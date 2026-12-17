@@ -3,7 +3,17 @@
 // workspace/project frames, ping/pong and server-restart reconnect.
 
 import { describe, expect, it, beforeEach, vi } from 'vitest'
-import { onRealtimeRedial, RealtimeClient, connectRealtime, requestRealtimeRedial, switchWorkspace, workspaceWsUrl, type WSClientOptions } from './ws'
+import {
+  onRealtimeRedial,
+  onTaskSubscribe,
+  RealtimeClient,
+  connectRealtime,
+  requestRealtimeRedial,
+  requestTaskSubscribe,
+  switchWorkspace,
+  workspaceWsUrl,
+  type WSClientOptions,
+} from './ws'
 import { RealtimeStore, WORKSPACE_STORAGE_KEY, conversationUsageKey, issueUsageKey, realtimeStore } from '../store/realtime'
 import { _resetCommandRequestsForTests, COMMAND_LOADING_FALLBACK_MS, loadCommandCatalog, rememberPendingCatalog, requestCommands } from '../features/composer/command-requests'
 import {
@@ -20,10 +30,12 @@ import {
   EventUISubscribe,
   EventUIIssue,
   EventUIIssueDeleted,
+  EventUIConversation,
   EventUIWorkspace,
   EventUIWorkspaceDeleted,
   EventUIProject,
   EventUIProjectDeleted,
+  EventUIAgent,
   type Agent,
   type CommandInfo,
   type Comment,
@@ -306,7 +318,9 @@ describe('frames', () => {
     const store = env.store
     store.setCurrentWorkspace(WID_A)
     store.appendMessages('t-42', [
-      { id: 'm1', task_id: 't-42', seq: 3, type: 'text', content: 'x', created_at: '2026-11-26T10:00:00Z' },
+      { id: 'm1', task_id: 't-42', seq: 1, type: 'text', content: 'a', created_at: '2026-11-26T10:00:00Z' },
+      { id: 'm2', task_id: 't-42', seq: 2, type: 'text', content: 'b', created_at: '2026-11-26T10:00:00Z' },
+      { id: 'm3', task_id: 't-42', seq: 3, type: 'text', content: 'x', created_at: '2026-11-26T10:00:00Z' },
     ])
     const client = new RealtimeClient(env.opts(`ws://x/api/workspaces/${WID_A}/ws`))
     client.connect()
@@ -353,9 +367,17 @@ describe('frames', () => {
     store.setCurrentWorkspace(WID_A)
     // Cached rows up to seq 5 (live frames that already arrived): the
     // snapshot replay must resume incrementally from the store's cache.
-    store.appendMessages('t-explicit', [
-      { id: 'm5', task_id: 't-explicit', seq: 5, type: 'text', content: 'x', created_at: '2026-11-26T10:00:00Z' },
-    ])
+    store.appendMessages(
+      't-explicit',
+      Array.from({ length: 5 }, (_, i) => ({
+        id: `m${i + 1}`,
+        task_id: 't-explicit',
+        seq: i + 1,
+        type: 'text',
+        content: `m${i + 1}`,
+        created_at: '2026-11-26T10:00:00Z',
+      })),
+    )
     const client = new RealtimeClient(env.opts(`ws://x/api/workspaces/${WID_A}/ws`))
     client.connect()
     const socket = FakeSocket.instances[0]
@@ -368,6 +390,231 @@ describe('frames', () => {
     const sent = JSON.parse(socket.sent[0]) as { type: string; payload: { task_id: string; after_seq: number } }
     expect(sent.type).toBe(EventUISubscribe)
     expect(sent.payload).toEqual({ task_id: 't-explicit', after_seq: 5 })
+  })
+
+  it('re-subscribes every remembered task after reconnect with its contiguous cursor', () => {
+    const env = makeEnv()
+    const store = env.store
+    store.setCurrentWorkspace(WID_A)
+    store.appendMessages('t-a', [
+      { id: 'a1', task_id: 't-a', seq: 1, type: 'text', content: '1', created_at: '2026-11-26T10:00:00Z' },
+      { id: 'a2', task_id: 't-a', seq: 2, type: 'text', content: '2', created_at: '2026-11-26T10:00:00Z' },
+    ])
+    // seq 2 is missing locally: replay from 1 and dedupe seq 3 on arrival.
+    store.appendMessages('t-b', [
+      { id: 'b1', task_id: 't-b', seq: 1, type: 'text', content: '1', created_at: '2026-11-26T10:00:00Z' },
+      { id: 'b3', task_id: 't-b', seq: 3, type: 'text', content: '3', created_at: '2026-11-26T10:00:00Z' },
+    ])
+    const client = new RealtimeClient(env.opts(`ws://x/api/workspaces/${WID_A}/ws`))
+    client.connect()
+    const socket = FakeSocket.instances[0]
+    socket.open()
+    client.subscribe('t-a', 0)
+    client.subscribe('t-b', 0)
+    socket.sent.length = 0
+
+    socket.receive(snapshotFrame([]))
+    expect(socket.sent.map((raw) => JSON.parse(raw))).toEqual([
+      { type: EventUISubscribe, payload: { task_id: 't-a', after_seq: 2 } },
+      { type: EventUISubscribe, payload: { task_id: 't-b', after_seq: 1 } },
+    ])
+
+    // Overlapping replay rows are idempotent and heal the hole.
+    socket.receive({
+      type: EventUIMessages,
+      payload: {
+        task_id: 't-b',
+        messages: [
+          { id: 'b2', task_id: 't-b', seq: 2, type: 'text', content: '2', created_at: '2026-11-26T10:00:00Z' },
+          { id: 'b3', task_id: 't-b', seq: 3, type: 'text', content: '3', created_at: '2026-11-26T10:00:00Z' },
+        ],
+      },
+    })
+    expect(store.getMessages('t-b').map((m) => m.seq)).toEqual([1, 2, 3])
+  })
+
+  it('replays active_turns only for the selected conversation and keeps it transient', () => {
+    const env = makeEnv()
+    const store = env.store
+    store.setCurrentWorkspace(WID_A)
+    store.upsertConversation(conversationRow('c1', 'a1', 'p1'))
+    store.upsertConversation(conversationRow('c2', 'a1', 'p1'))
+    store.upsertConversation(conversationRow('c3', 'a1', 'p1'))
+    store.selectConversation('c1')
+    store.appendMessages('turn-c2', [
+      { id: 'm1', task_id: 'turn-c2', seq: 1, type: 'text', content: '1', created_at: '2026-11-26T10:00:00Z' },
+      { id: 'm3', task_id: 'turn-c2', seq: 3, type: 'text', content: '3', created_at: '2026-11-26T10:00:00Z' },
+    ])
+    store.appendMessages('turn-c3', [
+      { id: 'n1', task_id: 'turn-c3', seq: 1, type: 'text', content: '1', created_at: '2026-11-26T10:00:00Z' },
+    ])
+    const client = new RealtimeClient(env.opts(`ws://x/api/workspaces/${WID_A}/ws`))
+    client.connect()
+    const socket = FakeSocket.instances[0]
+    socket.open()
+
+    const snapshot = {
+      type: EventUISnapshot,
+      payload: {
+        workspace_id: WID_A,
+        tasks: [],
+        active_turns: [
+          { ...task('turn-c2', 'running'), conversation_id: 'c2' },
+          { ...task('turn-c3', 'running'), conversation_id: 'c3' },
+        ],
+        runtimes: [],
+        agents: [],
+      },
+    }
+    socket.receive(snapshot)
+    expect(store.getActiveConversationTurn('c2')?.id).toBe('turn-c2')
+    store.selectConversation('c2')
+    expect(socket.sent).toEqual([
+      JSON.stringify({
+        type: EventUISubscribe,
+        payload: { task_id: 'turn-c2', after_seq: 1 },
+      }),
+    ])
+    expect(store.getActiveConversationTurn('c2')?.id).toBe('turn-c2')
+
+    socket.sent.length = 0
+    store.selectConversation('c3')
+    expect(socket.sent).toEqual([
+      JSON.stringify({
+        type: EventUISubscribe,
+        payload: { task_id: 'turn-c3', after_seq: 1 },
+      }),
+    ])
+
+    // A reconnect replays only the currently selected conversation, never c2.
+    socket.sent.length = 0
+    socket.receive(snapshot)
+    expect(socket.sent).toEqual([
+      JSON.stringify({
+        type: EventUISubscribe,
+        payload: { task_id: 'turn-c3', after_seq: 1 },
+      }),
+    ])
+  })
+
+  it('requestTaskSubscribe returns cleanup that removes explicit subscriptions from replay', () => {
+    const env = makeEnv()
+    const store = env.store
+    store.setCurrentWorkspace(WID_A)
+    const client = new RealtimeClient(env.opts(`ws://x/api/workspaces/${WID_A}/ws`))
+    client.connect()
+    const socket = FakeSocket.instances[0]
+    socket.open()
+    const unsubscribeHandler = onTaskSubscribe((taskId) =>
+      client.subscribe(taskId, store.lastSeq(taskId)),
+    )
+    const cleanupA = requestTaskSubscribe('t-a')
+    const cleanupB = requestTaskSubscribe('t-b')
+    try {
+      socket.sent.length = 0
+      socket.receive(snapshotFrame([]))
+      expect(socket.sent.map((raw) => (JSON.parse(raw) as { payload: { task_id: string } }).payload.task_id)).toEqual([
+        't-a',
+        't-b',
+      ])
+
+      cleanupA()
+      socket.sent.length = 0
+      socket.receive(snapshotFrame([]))
+      expect(socket.sent.map((raw) => (JSON.parse(raw) as { payload: { task_id: string } }).payload.task_id)).toEqual([
+        't-b',
+      ])
+
+      cleanupB()
+      socket.sent.length = 0
+      socket.receive(snapshotFrame([]))
+      expect(socket.sent).toEqual([])
+    } finally {
+      cleanupA()
+      cleanupB()
+      unsubscribeHandler()
+    }
+
+    const noop = requestTaskSubscribe('t-without-client')
+    expect(noop).toEqual(expect.any(Function))
+    noop()
+  })
+
+  it('drops stale workspace-scoped frames after switching workspaces', () => {
+    const env = makeEnv()
+    const store = env.store
+    store.setCurrentWorkspace(WID_A)
+    const client = new RealtimeClient(env.opts(`ws://x/api/workspaces/${WID_A}/ws`))
+    client.connect()
+    const socket = FakeSocket.instances[0]
+    socket.open()
+
+    store.setCurrentWorkspace(WID_B)
+    socket.receive({ type: EventUITask, payload: task('stale-task', 'running') })
+    socket.receive({
+      type: EventUIMessages,
+      payload: {
+        task_id: 'stale-task',
+        messages: [{ id: 'm1', task_id: 'stale-task', seq: 1, type: 'text', content: 'x', created_at: 'x' }],
+      },
+    })
+    socket.receive({ type: EventUIAgent, payload: ninoAgent() })
+    socket.receive({ type: EventUIRuntime, payload: { id: 'old', provider: 'codex' } })
+    expect(store.getRuntimes()).toEqual([])
+    socket.receive({ type: EventUIIssue, payload: issueRow('stale-issue') })
+    socket.receive({ type: EventUIConversation, payload: { conversation: conversationRow('stale-conv', 'a1', 'p1') } })
+    socket.receive({
+      type: EventUIFollowupSuggestions,
+      payload: { task_id: 'stale-task', followup_suggestions: [{ label: 'stale', prompt: 'stale' }] },
+    })
+
+    expect(store.getTasks()).toEqual([])
+    expect(store.getMessages('stale-task')).toEqual([])
+    expect(store.getAgents()).toEqual([])
+    expect(store.getIssues()).toEqual([])
+    expect(store.getConversations()).toEqual([])
+    expect(store.getFollowupSuggestions('stale-task')).toEqual([])
+
+    // The newly scoped socket's own task frames still land.
+    const next = new RealtimeClient(env.opts(`ws://x/api/workspaces/${WID_B}/ws`))
+    next.connect()
+    FakeSocket.instances[1].receive({
+      type: EventUITask,
+      payload: { ...task('fresh-task', 'running'), workspace_id: WID_B },
+    })
+    expect(store.getTask('fresh-task')?.id).toBe('fresh-task')
+  })
+
+  it('clears cached runtimes on workspace switch and restores them from the new snapshot', () => {
+    const env = makeEnv()
+    const store = env.store
+    store.setCurrentWorkspace(WID_A)
+    const runtime = {
+      id: 'r1',
+      daemon_id: 'd',
+      provider: 'codex',
+      status: 'online',
+      max_concurrent_tasks: 4,
+      created_at: 'x',
+    }
+    store.upsertRuntime(runtime)
+    store.setCurrentWorkspace(WID_B)
+    expect(store.getRuntimes()).toEqual([])
+    expect(store.runtimeOnline()).toBe(false)
+
+    const client = new RealtimeClient(env.opts(`ws://x/api/workspaces/${WID_B}/ws`))
+    client.connect()
+    FakeSocket.instances[0].receive({
+      type: EventUISnapshot,
+      payload: {
+        workspace_id: WID_B,
+        tasks: [],
+        runtimes: [{ ...runtime, models: [] }],
+        agents: [],
+      },
+    })
+    expect(store.getRuntimes()).toEqual([{ ...runtime, models: [] }])
+    expect(store.runtimeOnline()).toBe(true)
   })
 
   it('drops a snapshot for a foreign workspace without applying it or bootstrapping', () => {
@@ -413,6 +660,45 @@ describe('frames', () => {
       },
     })
     expect(store.getMessages('t1').map((m) => m.seq)).toEqual([1, 2])
+  })
+
+  it('clears runtime models immediately when a ui:runtime frame carries []', () => {
+    const env = makeEnv()
+    const store = env.store
+    store.setCurrentWorkspace(WID_A)
+    const client = new RealtimeClient(env.opts(`ws://x/api/workspaces/${WID_A}/ws`))
+    client.connect()
+    const socket = FakeSocket.instances[0]
+    socket.open()
+    const runtime = {
+      id: 'r1',
+      daemon_id: 'd',
+      provider: 'codex',
+      status: 'online',
+      max_concurrent_tasks: 4,
+      created_at: 'x',
+    }
+    socket.receive({
+      type: EventUIRuntime,
+      payload: {
+        ...runtime,
+        models: [
+          {
+            id: 'gpt-5',
+            name: 'GPT-5',
+            provider: 'openai',
+            api: 'openai-responses',
+            reasoning: true,
+            context_window: 400000,
+            max_tokens: 128000,
+          },
+        ],
+      },
+    })
+    expect(store.getRuntimes()[0]?.models?.map((m) => m.id)).toEqual(['gpt-5'])
+
+    socket.receive({ type: EventUIRuntime, payload: { ...runtime, models: [] } })
+    expect(store.getRuntimes()[0]?.models).toEqual([])
   })
 
   it('routes a ui:followup_suggestions frame to the store and drops malformed ones', () => {
@@ -840,6 +1126,21 @@ describe('server restart', () => {
     expect(env.store.getWsState()).toBe('open')
   })
 
+  it('serverChanged() keeps reconnecting when the replacement socket later drops', () => {
+    const env = makeEnv()
+    const client = new RealtimeClient(env.opts(`ws://x/api/workspaces/${WID_A}/ws`))
+    client.connect()
+    FakeSocket.instances[0].open()
+
+    client.serverChanged()
+    const second = FakeSocket.instances[1]
+    second.open()
+    second.close()
+
+    expect(env.store.getWsState()).toBe('reconnecting')
+    expect(env.scheduled).toHaveLength(1)
+  })
+
   it('a closed socket while disconnected schedules exactly one reconnect', () => {
     const env = makeEnv()
     const client = new RealtimeClient(env.opts(`ws://x/api/workspaces/${WID_A}/ws`))
@@ -870,6 +1171,24 @@ describe('retarget', () => {
     second.open()
     expect(env.store.getWsState()).toBe('open')
     expect(env.store.getWsEverOpened()).toBe(true)
+  })
+
+  it('ignores frames still queued on the superseded socket', () => {
+    const env = makeEnv()
+    const store = env.store
+    store.setCurrentWorkspace(WID_A)
+    const client = new RealtimeClient(env.opts(`ws://old/api/workspaces/${WID_A}/ws`))
+    client.connect()
+    const oldSocket = FakeSocket.instances[0]
+    oldSocket.open()
+
+    client.retarget(`ws://new/api/workspaces/${WID_A}/ws`)
+    const newSocket = FakeSocket.instances[1]
+    newSocket.open()
+    oldSocket.receive({ type: EventUITask, payload: task('stale', 'running') })
+    expect(store.getTask('stale')).toBeNull()
+    newSocket.receive({ type: EventUITask, payload: task('fresh', 'running') })
+    expect(store.getTask('fresh')?.id).toBe('fresh')
   })
 
   it('a pending reconnect timer is cancelled by retarget', () => {
@@ -996,6 +1315,22 @@ describe('status channel semantics', () => {
 })
 
 describe('nino bootstrap', () => {
+  it.each([true, false])('drops a stale Nino response after a WS change (workspace switch=%s)', async (switchAway) => {
+    const env = makeEnv()
+    env.store.setCurrentWorkspace(WID_A)
+    const client = new RealtimeClient(env.opts(`ws://x/api/workspaces/${WID_A}/ws`))
+    client.connect()
+    const socket = FakeSocket.instances[0]
+    socket.open()
+    socket.receive(snapshotWithAgents([]))
+    expect(bootstrapNinoMock).toHaveBeenCalledTimes(1)
+    if (switchAway) env.store.setCurrentWorkspace(WID_B)
+    else socket.receive({ type: EventUIAgent, payload: { ...ninoAgent(), provider: 'codex' } })
+    await Promise.resolve()
+    expect(env.store.getAgents().map((a) => a.provider)).toEqual(switchAway ? [] : ['codex'])
+    client.close()
+  })
+
   it('does not bootstrap when the snapshot already has the workspace agent', () => {
     const env = makeEnv()
     const store = env.store

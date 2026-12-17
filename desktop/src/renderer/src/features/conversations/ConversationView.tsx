@@ -30,23 +30,28 @@ import {
   useMessages,
   useProject,
   useRuntimes,
+  useSnapshotRevision,
 } from '../../store/hooks'
 import { ContextRing } from '../../components/ContextRing'
 import { conversationUsageKey, realtimeStore } from '../../store/realtime'
 import { formatRelativeTime } from '../tasks/relative-time'
-import { taskStatusView } from '../tasks/task-status'
+import { isCancelRequested, taskStatusView } from '../tasks/task-status'
+import { failureReasonView } from '../tasks/failure-reason'
 import { RoundSegmentsView, TaskTranscriptView } from '../tasks/MessageStream'
 import { jumpScrollToBottom } from '../tasks/scroll-to-bottom'
 import { layoutRounds, promptOnlySegment } from '../tasks/round-layout'
 import type { RoundSegment } from '../tasks/round-layout'
 import { pathsFromDrop } from '../tasks/context-attachments'
+import { normalizeProvider, providerLabel } from '../agents/model-options'
+import { ExecutionSessionStatus } from '../shared/ExecutionSessionStatus'
+import { useExecutionSession } from '../shared/useExecutionSession'
 import { FOLLOWUP_PENDING_MS, FollowupSuggestionsStrip } from './FollowupSuggestionsStrip'
-import { mergeTasks } from './replay-pages'
+import { mergeMessages, mergeTasks } from './replay-pages'
 import { ComposerCommandMenu } from '../composer/ComposerCommandMenu'
 import { useSlashCommandMenu } from '../composer/useSlashCommandMenu'
 import { ComposerAttachButton } from './ComposerAttachButton'
 import { ComposerAttachments } from './ComposerAttachments'
-import { contextFilesFromAttachments, modelSupportsImage } from './composer-attachments'
+import { contextFilesForSend, modelSupportsImage } from './composer-attachments'
 import { useComposerAttachments } from './useComposerAttachments'
 
 interface ConversationViewProps {
@@ -58,6 +63,9 @@ interface StitchedTurn {
   taskId: string
   status: string
   createdAt: string
+  /** Execution engine recorded for this turn. Missing on an older server /
+   * Pi-era row means Pi — never guess from the Agent's current engine. */
+  provider: string
   /** Live-layout identity for the stick-to-bottom dep (structure boundary). */
   nodeKey: string
   messages: ConversationTurnMessages['messages']
@@ -85,6 +93,52 @@ function errorMessage(err: unknown, fallback: string): string {
   return fallback
 }
 
+function TurnFailureNote({ turn }: { turn: StitchedTurn }) {
+  const error = turn.error?.trim() ?? ''
+  const failure =
+    turn.failureReason !== undefined && turn.failureReason !== null && turn.failureReason !== ''
+      ? failureReasonView({
+          status: turn.status,
+          failure_reason: turn.failureReason,
+          // The replay row is already terminal; one attempt makes retryable
+          // reasons read as "attempts exhausted" instead of promising a retry.
+          attempt: 1,
+          max_attempts: 1,
+          provider: turn.provider,
+          cancel_requested_at: null,
+        })
+      : null
+  // Transcript `error` rows already render through MessageStream; only show
+  // the task's terminal error here when it is not the same error row.
+  const errorInTranscript =
+    error !== '' &&
+    turn.messages.some((message) => message.type === 'error' && (message.content ?? '').trim() === error)
+  return (
+    <p className="text-xs text-fg-muted" data-testid="conversation-turn-note">
+      {turn.status === 'failed' ? '这一轮执行失败' : '这一轮已取消'}
+      {failure !== null ? (
+        <>
+          {'：'}
+          <span data-testid="conversation-turn-failure-reason" data-reason={turn.failureReason ?? undefined}>
+            {failure.label}
+          </span>
+          {failure.hint !== '' ? (
+            <span data-testid="conversation-turn-failure-hint">（{failure.hint}）</span>
+          ) : null}
+        </>
+      ) : null}
+      {!errorInTranscript && error !== '' ? (
+        <>
+          {'：'}
+          <span className="font-mono" data-testid="conversation-turn-error">
+            {error}
+          </span>
+        </>
+      ) : null}
+    </p>
+  )
+}
+
 /** 距底小于该值视为「在底部」，继续跟随新消息；向上滚远即暂停跟随。 */
 const BOTTOM_FOLLOW_THRESHOLD_PX = 80
 
@@ -98,19 +152,17 @@ export function ConversationView({ conversation }: ConversationViewProps) {
   const agents = useAgents()
   const project = useProject(conversation.project_id)
   const runtimes = useRuntimes()
+  const snapshotRevision = useSnapshotRevision()
   // 附件（12-13-conversation-attachments）。composer 的 cwd 与任务的 cwd 同源
   // ——项目根目录；工作区级对话（project_id 为 null）在 desktop 侧拿不到工作区
   // 目录，退回 ''（attachmentTargetPath 于是只保留 basename，服务端照样把文件
   // 落到任务自己的子目录）。
   const composerCwd = project?.root_path ?? ''
-  // 当前 agent 的模型是否吃图：未知一律允许（prd §4.3），只有 runtime 明确
-  // 上报 input 不含 image 时才降级成文件。
-  const supportsImage = modelSupportsImage(agents.find((a) => a.id === conversation.agent_id) ?? null, runtimes)
-  const files = useComposerAttachments(composerCwd, supportsImage)
   const [replay, setReplay] = useState<ConversationMessagesResponse | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [draft, setDraft] = useState('')
   const [sending, setSending] = useState(false)
+  const [cancelling, setCancelling] = useState(false)
   // Older-history pagination: non-null cursor = more older turns exist (the
   // last page said truncated); null = fully loaded. The merged raw turns are
   // kept here too (not only in `replay`) so a refetch — which replaces
@@ -125,19 +177,92 @@ export function ConversationView({ conversation }: ConversationViewProps) {
   // Hooks must be called unconditionally; the value is only used when active.
   const liveMessages = useMessages(activeId)
 
+  // Session state (12-17-codex-05-clients): REST first paint + refreshes on
+  // related WS changes (conversation row, active task, runtimes, snapshot).
+  // No polling; an older response can never overwrite a newer one (see hook).
+  const activeRuntimeId = active?.target_runtime_id ?? active?.runtime_id ?? null
+  const activityKey =
+    active === null
+      ? ''
+      : [
+          active.id,
+          active.status,
+          active.provider ?? '',
+          active.runtime_id ?? '',
+          active.target_runtime_id ?? '',
+        ].join(':')
+  const {
+    session,
+    loading: sessionLoading,
+    refreshing: sessionRefreshing,
+    error: sessionError,
+    restarting,
+    restart,
+    retry: retrySession,
+  } = useExecutionSession(
+    { kind: 'conversation', conversationId: conversation.id },
+    {
+      activityKey,
+      targetRuntimeId: activeRuntimeId,
+      related: conversation,
+    },
+  )
+  const conversationAgent = agents.find((a) => a.id === conversation.agent_id) ?? null
+  // Latest replayed window is already in display order (oldest → newest), so
+  // walk from its tail for the newest turn that recorded an engine. Only a
+  // fallback when the conversation/session DTO has no provider (old server).
+  const replayTurns = replay?.tasks ?? []
+  const latestReplayProvider = [...replayTurns].reverse().find((turn) => (turn.provider ?? '') !== '')?.provider
+  const explicitHistoryProvider = conversation.provider ?? latestReplayProvider
+  const statusProvider = explicitHistoryProvider ?? active?.provider ?? null
+  const effectiveProvider = normalizeProvider(session?.provider ?? statusProvider ?? undefined)
+  // 有效模型/机器按「本轮覆盖 → 会话快照」解析。Go omitempty 下
+  // session.model === undefined 就是「runtime 默认」，不能拿 Agent 当前配置
+  // 覆盖它。只有没有会话快照的旧服务端、引擎一致、又没有明确历史归属时，
+  // 才退回 Agent 的配置（未知能力仍按允许处理，不误拦）。
+  const legacyFallback =
+    session === null &&
+    explicitHistoryProvider === undefined &&
+    normalizeProvider(conversationAgent?.provider ?? effectiveProvider) === effectiveProvider
+  const effectiveModel =
+    (active?.model ?? '').trim() ||
+    (session?.model ?? '').trim() ||
+    (legacyFallback ? (conversationAgent?.model ?? '').trim() : '')
+  const effectiveRuntimeId =
+    (active?.runtime_id ?? '').trim() ||
+    (active?.target_runtime_id ?? '').trim() ||
+    (session?.runtime_id ?? '').trim() ||
+    (session?.bound_runtime_id ?? '').trim() ||
+    (legacyFallback ? (conversationAgent?.runtime_id ?? '').trim() : '')
+  // 当前有效模型是否吃图：未知一律允许（prd §4.3），只有 runtime 明确上报
+  // input 不含 image 时才降级成文件。Codex 的模型选择器是裸 id。
+  const supportsImage = modelSupportsImage(conversationAgent, runtimes, {
+    provider: effectiveProvider,
+    model: effectiveModel,
+    runtimeId: effectiveRuntimeId,
+  })
+  const files = useComposerAttachments(composerCwd, supportsImage)
+  const displayModel =
+    (active?.model ?? '').trim() ||
+    (session?.model ?? '').trim()
+
   // Initial replay. The component is keyed by conversation.id upstream, so
   // state resets on switch; this re-runs when the active turn changes (a turn
   // started or finished) so the finished turn's full transcript — including
   // rows that never hit the push stream — is read back as a whole. The
   // response merges into (not replaces) the loaded turns: the server's capped
   // window refreshes the newest turns while already-paged older history and
-  // its cursor survive untouched.
+  // its cursor survive untouched. A reconnect keeps the activeId unchanged,
+  // so the snapshot revision also re-runs this REST replay; a sequence plus
+  // the cancelled flag discard a response from an older effect.
+  const replaySeqRef = useRef(0)
   useEffect(() => {
     let cancelled = false
+    const seq = ++replaySeqRef.current
     getApi()
       .conversationMessages(conversation.id)
       .then((res) => {
-        if (cancelled) return
+        if (cancelled || seq !== replaySeqRef.current) return
         setReplay(res)
         setLoadedTasks((prev) => mergeTasks(prev, res.tasks, activeIdRef.current))
         realtimeStore.seedFollowupSuggestions(res.tasks)
@@ -145,12 +270,12 @@ export function ConversationView({ conversation }: ConversationViewProps) {
         setLoadError(null)
       })
       .catch((err: unknown) => {
-        if (!cancelled) setLoadError(errorMessage(err, '加载失败'))
+        if (!cancelled && seq === replaySeqRef.current) setLoadError(errorMessage(err, '加载失败'))
       })
     return () => {
       cancelled = true
     }
-  }, [conversation.id, activeId])
+  }, [conversation.id, activeId, snapshotRevision])
 
   const busy = active !== null
   // 斜杠命令（12-13-composer-slash-commands）：对话的 pi 会话 = 一个对话，
@@ -215,6 +340,7 @@ export function ConversationView({ conversation }: ConversationViewProps) {
           taskId: turn.task_id,
           status: turn.status,
           createdAt: '',
+          provider: normalizeProvider(turn.provider),
           nodeKey: '',
           messages: [],
           synthesized: prompt !== '' ? promptOnlySegment(prompt) : null,
@@ -237,11 +363,14 @@ export function ConversationView({ conversation }: ConversationViewProps) {
         taskId: turn.task_id,
         status: turn.status,
         createdAt: turn.messages[0]?.created_at ?? '',
+        provider: normalizeProvider(turn.provider),
         nodeKey: '',
         messages: turn.messages,
         synthesized: null,
         streaming: false,
         running: false,
+        error: turn.error ?? null,
+        failureReason: turn.failure_reason ?? null,
         attachments: turn.context_files,
         cwd: turn.cwd,
       })
@@ -249,12 +378,21 @@ export function ConversationView({ conversation }: ConversationViewProps) {
     // The active turn is always shown, even before the daemon reports the
     // first `user` row: otherwise "send" gives no feedback while queued.
     if (activeId !== null) {
-      const liveRounds = layoutRounds(liveMessages, { running: active?.status === 'running' })
+      const activeReplay =
+        replay?.tasks.find((turn) => turn.task_id === activeId) ?? undefined
+      // The REST window may already carry part of this turn (first open,
+      // reconnect), while the live store carries newer/overlapping rows.
+      // Merge by seq so neither source can erase history or duplicate deltas.
+      const activeMessages =
+        activeReplay === undefined ? liveMessages : mergeMessages(activeReplay.messages, liveMessages)
+      const liveRounds = layoutRounds(activeMessages, { running: active?.status === 'running' })
       // Queued-turn fallback: synthesize a user-only round from the prompt.
       // Rendered through the same RoundSegmentViews so the bubble is
-      // identical; dropped once the real user row arrives (liveRounds then
-      // non-empty).
-      const synthesized = liveRounds.length === 0 && active !== null && active.prompt.trim() !== '' ? promptOnlySegment(active.prompt) : null
+      // identical; dropped once the real/replayed user row arrives.
+      const synthesized =
+        activeMessages.length === 0 && active !== null && active.prompt.trim() !== ''
+          ? promptOnlySegment(active.prompt)
+          : null
       if (liveRounds.length > 0 || synthesized !== null) {
         const rounds = liveRounds.length > 0 ? liveRounds : (synthesized as RoundSegment[])
         const last = rounds[rounds.length - 1]
@@ -263,28 +401,46 @@ export function ConversationView({ conversation }: ConversationViewProps) {
             taskId: activeId,
             status: active?.status ?? 'running',
             createdAt: active?.created_at ?? '',
+            provider: normalizeProvider(
+              active?.provider ?? activeReplay?.provider ?? conversation.provider ?? session?.provider,
+            ),
             // Structure identity of the live turn: rounds + last round's
             // block count + result non-emptiness. It changes on every
             // structure boundary (new round / new block: a process or text
             // stretch), which is exactly when the stick-to-bottom should
             // re-fire.
             nodeKey: `${rounds.length}:${last.blocks.length}:${last.result !== '' ? 1 : 0}`,
-            messages: liveMessages,
+            messages: activeMessages,
             synthesized,
-            streaming: liveMessages.length > 0 && liveRounds.length > 0 && last.result !== '' && active?.status === 'running',
+            streaming:
+              activeMessages.length > 0 &&
+              liveRounds.length > 0 &&
+              last.result !== '' &&
+              active?.status === 'running',
             running: active?.status === 'running',
-            // The live turn is not in the replay, so its attachments come from
-            // the store's Task row (sendMessage returns it with context_files;
-            // ui:task frames keep it current). Without this the chips would
-            // only appear once the turn ended and the replay refetched.
-            attachments: active?.context_files,
-            cwd: active?.cwd,
+            // Prefer the live Task row (sendMessage / ui:task keep it current)
+            // and fall back to the same replay turn when the store has not
+            // received a task update yet.
+            attachments: active?.context_files ?? activeReplay?.context_files,
+            cwd: active?.cwd ?? activeReplay?.cwd,
           })
         }
       }
     }
     return out
-  }, [mergedTasks, activeId, liveMessages, active?.status, active?.created_at, active?.prompt, active])
+  }, [
+    mergedTasks,
+    activeId,
+    liveMessages,
+    active?.status,
+    active?.created_at,
+    active?.prompt,
+    active?.provider,
+    active,
+    replay,
+    conversation.provider,
+    session?.provider,
+  ])
 
   //「加载更早消息」: fetch the strictly-older page at the cursor and merge it in
   // front of the loaded turns. The cursor only ever moves older-wards: the
@@ -351,16 +507,59 @@ export function ConversationView({ conversation }: ConversationViewProps) {
   }, [replay, stick])
 
   const handleSend = (text: string): void => {
-    if (sending || busy || conversation.archived) return
+    if (sending || conversation.archived) return
     setSending(true)
+    // 插话（steer）：本轮 running 时 Enter 提交的是补充指令，不是新任务。
+    // 排队/已派发尚未被 daemon 消费，取消中则等终态；附件只能随新一轮发送。
+    if (active !== null) {
+      if (active.status !== 'running' || isCancelRequested(active)) {
+        setSending(false)
+        toast.warning(
+          active.status === 'queued' || active.status === 'dispatched'
+            ? '本轮尚未开始运行，开始后再插话'
+            : '本轮正在取消，等它结束再发送',
+        )
+        return
+      }
+      if (files.attachments.length > 0) {
+        setSending(false)
+        toast.warning('插话暂不支持附件，请等本轮结束后再发送')
+        return
+      }
+      getApi()
+        .steerTask(active.id, text)
+        .then(() => {
+          setDraft('')
+          jumpToBottom()
+          toast.success('已发送插话')
+        })
+        .catch((err: unknown) => {
+          if (err instanceof ApiError && err.status === 409) toast.warning('本轮已结束，请重新发送')
+          else toast.error(errorMessage(err, '插话发送失败'))
+        })
+        .finally(() => setSending(false))
+      return
+    }
     // 附件随消息一起提交：`context_files` 只在真的有附件时才进 body（AC8：
     // 不带附件的请求体与改动前逐字节一致）。成功后清空，失败则保留——用户改
     // 完 prompt 可以直接重发，不必重选文件。
     const pending = files.attachments
+    // Re-check against the latest effective session/turn selection at send
+    // time: an image may predate a delayed session response or an active turn
+    // that has since ended, so the kind chosen at paste time is not enough.
+    const prepared = contextFilesForSend(pending, supportsImage)
+    if (!prepared.ok) {
+      setSending(false)
+      toast.warning(prepared.message)
+      return
+    }
+    if (prepared.degradedImages > 0) {
+      toast.warning('当前模型不支持图片，图片将作为普通文件发送')
+    }
     getApi()
       .sendMessage(conversation.id, {
         prompt: text,
-        ...(pending.length > 0 ? { context_files: contextFilesFromAttachments(pending) } : {}),
+        ...(prepared.files.length > 0 ? { context_files: prepared.files } : {}),
       })
       .then(() => {
         setDraft('')
@@ -368,11 +567,28 @@ export function ConversationView({ conversation }: ConversationViewProps) {
         jumpToBottom()
       })
       .catch((err: unknown) => {
-        if (err instanceof ApiError && err.status === 409) toast.warning('上一条消息还在处理，请等它结束')
-        else toast.error(errorMessage(err, '发送失败'))
+        if (err instanceof ApiError && err.status === 409) {
+          const message = err.message.trim()
+          if (message === 'session_unrecoverable') {
+            toast.warning('会话历史不可恢复，请手动重开会话')
+            retrySession()
+          } else if (message === 'conversation is busy') {
+            toast.warning('上一条消息还在处理，请等它结束')
+          } else {
+            toast.error(message)
+          }
+        } else {
+          toast.error(errorMessage(err, '发送失败'))
+        }
       })
       .finally(() => setSending(false))
   }
+
+  const handleRestart = useCallback((): void => {
+    void restart()
+      .then(() => toast.success('会话已重新开始'))
+      .catch((err: unknown) => toast.error(errorMessage(err, '重新开始会话失败')))
+  }, [restart, toast])
 
   /** 粘贴出来的文件（截图、从文件管理器复制的图片）→ 附件。剪贴板里只有文本
    *  时**不** preventDefault：让文本正常粘贴进输入框（kit 的默认行为）。
@@ -399,12 +615,15 @@ export function ConversationView({ conversation }: ConversationViewProps) {
   }
 
   const handleStop = (): void => {
-    if (active === null) return
+    if (active === null || cancelling || isCancelRequested(active)) return
+    setCancelling(true)
     getApi()
       .cancelTask(active.id)
+      .then(() => toast.success('已请求取消，等待本轮结束'))
       .catch((err: unknown) => {
         toast.error(errorMessage(err, '取消失败'))
       })
+      .finally(() => setCancelling(false))
   }
 
   return (
@@ -424,6 +643,28 @@ export function ConversationView({ conversation }: ConversationViewProps) {
           </span>
         ) : null}
       </header>
+
+      <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-b border-border px-4 py-1.5">
+        <ExecutionSessionStatus
+          key={conversation.id}
+          session={session}
+          provider={statusProvider}
+          runtimes={runtimes}
+          activeTask={active}
+          busy={busy}
+          loading={sessionLoading}
+          refreshing={sessionRefreshing}
+          error={sessionError}
+          restarting={restarting}
+          onRestart={handleRestart}
+          onRetry={retrySession}
+        />
+        {displayModel !== '' ? (
+          <span className="text-xs text-fg-muted" data-testid="conversation-session-model">
+            模型：{displayModel}
+          </span>
+        ) : null}
+      </div>
 
       <div className="relative flex min-h-0 flex-1 flex-col">
       <div ref={stick.containerRef} onScroll={handleScroll} className="min-h-0 flex-1 overflow-y-auto px-4 py-3">
@@ -449,17 +690,7 @@ export function ConversationView({ conversation }: ConversationViewProps) {
             {turns.map((turn) => (
               <li key={turn.taskId} className="flex flex-col gap-1" data-turn-status={turn.status}>
                 {turn.status === 'failed' || turn.status === 'cancelled' ? (
-                  <p className="text-xs text-fg-muted" data-testid="conversation-turn-note">
-                    {turn.status === 'failed' ? '这一轮执行失败' : '这一轮已取消'}
-                    {turn.error != null && turn.error !== '' ? (
-                      <>
-                        {'：'}
-                        <span className="font-mono" data-testid="conversation-turn-error">
-                          {turn.error}
-                        </span>
-                      </>
-                    ) : null}
-                  </p>
+                  <TurnFailureNote turn={turn} />
                 ) : null}
                 {turn.synthesized !== null ? (
                   <RoundSegmentsView
@@ -478,6 +709,11 @@ export function ConversationView({ conversation }: ConversationViewProps) {
                     taskId={turn.taskId}
                   />
                 ) : null}
+                <p className="flex items-center gap-1 text-[11px] text-fg-subtle">
+                  <span data-testid="conversation-turn-provider" data-provider={turn.provider}>
+                    {providerLabel(turn.provider)}
+                  </span>
+                </p>
                 {turn.status === 'completed' ? (
                   <FollowupSuggestionsStrip taskId={turn.taskId} busy={busy} onPick={handleSend} />
                 ) : null}

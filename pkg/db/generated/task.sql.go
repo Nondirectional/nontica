@@ -151,12 +151,21 @@ WHERE id = (
                 AND EXISTS (
                     SELECT 1
                     FROM jsonb_array_elements(r.models) AS model(value)
+                    -- Go strings.TrimSpace uses Unicode White_Space. Old
+                    -- snapshots may still contain unnormalized selectors.
+                    CROSS JOIN LATERAL (SELECT NULLIF(lower(btrim(t.thinking_level,
+                        E' \t\n\r\f\013\u0085\u00A0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200A\u2028\u2029\u202F\u205F\u3000')), '') AS level) effort
                     WHERE value->>'id' IS NOT NULL
                       AND btrim(value->>'id') <> ''
-                      AND (
-                          t.model IS NULL
-                          OR value->>'id' = t.model
-                      )
+                      AND (t.model IS NULL OR value->>'id' = t.model)
+                      -- A legacy catalog omits effort metadata. A new catalog
+                      -- can explicitly declare no supported overrides ([]).
+                      AND (effort.level IS NULL OR (
+                          (t.model IS NOT NULL OR value->>'default' = 'true'
+                           OR NOT r.models @> '[{"default":true}]'::jsonb)
+                          AND (value->'thinking_levels' IS NULL
+                               OR value->'thinking_levels' @> to_jsonb(effort.level))
+                      ))
                 )
             ))
             AND r.status = 'online'

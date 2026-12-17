@@ -117,9 +117,9 @@ WHERE id = @issue_id;
 -- ring): an issue's pi session is per agent (issue.session_ref), so the ring on
 -- the issue page shows the selected agent's own session. NULL tokens/window is
 -- a real value (pi reports null right after compaction) and overwrites the old
--- one; a later sample of any age simply wins because the stamp is now().
+-- one; a later sample of any age simply wins because the stamp is taken after acquiring session locks.
 INSERT INTO issue_context_usage (issue_id, agent_id, context_tokens, context_window, context_sampled_at)
-VALUES (@issue_id, @agent_id, sqlc.narg('context_tokens')::bigint, sqlc.narg('context_window')::bigint, now())
+VALUES (@issue_id, @agent_id, sqlc.narg('context_tokens')::bigint, sqlc.narg('context_window')::bigint, clock_timestamp())
 ON CONFLICT (issue_id, agent_id) DO UPDATE
 SET context_tokens = EXCLUDED.context_tokens,
     context_window = EXCLUDED.context_window,

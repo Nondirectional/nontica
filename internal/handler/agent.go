@@ -51,6 +51,7 @@ func (h *Handler) CreateAgent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	req.ThinkingLevel = normalizeLevel(req.ThinkingLevel)
 	name := strings.TrimSpace(req.Name)
 	if name == "" {
 		writeError(w, http.StatusBadRequest, "name is required")
@@ -95,24 +96,10 @@ func (h *Handler) CreateAgent(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "runtime_id must be a UUID")
 			return
 		}
-		runtime, loadErr := h.DB.GetAgentRuntime(r.Context(), runtimeID)
-		if loadErr != nil {
-			if errors.Is(loadErr, pgx.ErrNoRows) {
-				writeError(w, http.StatusBadRequest, "runtime not found")
-				return
-			}
-			writeError(w, http.StatusInternalServerError, "failed to load runtime")
-			return
-		}
-		if runtime.Provider != provider {
-			writeError(w, http.StatusBadRequest, "runtime belongs to another provider")
-			return
-		}
-		if modelErr := validateAgentModel(runtime, req.Model); modelErr != nil {
-			writeError(w, http.StatusBadRequest, modelErr.Error())
-			return
-		}
 		params.RuntimeID = runtimeID
+	}
+	if !h.allowSelection(w, r.Context(), h.DB, provider, params.RuntimeID, req.Model, req.ThinkingLevel) {
+		return
 	}
 	if req.ProjectID != "" {
 		params.ProjectID, ok = h.projectIDInWorkspace(w, r, h.DB, ws.ID, req.ProjectID)
@@ -171,7 +158,7 @@ func updateAgentParams(req updateAgentRequest) (db.UpdateAgentParams, error) {
 		params.Model = nullableText(*req.Model, &params.ClearModel)
 	}
 	if req.ThinkingLevel != nil {
-		params.ThinkingLevel = nullableText(*req.ThinkingLevel, &params.ClearThinkingLevel)
+		params.ThinkingLevel = nullableText(normalizeLevel(*req.ThinkingLevel), &params.ClearThinkingLevel)
 	}
 	if req.Instruction != nil {
 		params.Instruction = nullableText(*req.Instruction, &params.ClearInstruction)
@@ -239,7 +226,7 @@ func validateAgentModel(runtime db.AgentRuntime, model string) error {
 			return nil
 		}
 	}
-	return errors.New("model must be one of the runtime's available models")
+	return errors.New(modelError)
 }
 
 // nullableText maps a PATCH string to a nullable column: the empty string
@@ -410,54 +397,26 @@ func (h *Handler) UpdateAgent(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// The runtime the agent will end up on after this patch: the explicitly
-	// bound one (restored from the target engine on a switch, or supplied in
-	// the request), else the current one when only the model changes. Zero
-	// value when the binding is removed.
-	var targetRuntime db.AgentRuntime
-	if !params.UnsetRuntime && params.RuntimeID.Valid {
-		loaded, loadErr := q.GetAgentRuntime(ctx, params.RuntimeID)
-		if loadErr != nil {
-			if errors.Is(loadErr, pgx.ErrNoRows) {
-				writeError(w, http.StatusBadRequest, "runtime not found")
-				return
-			}
-			writeError(w, http.StatusInternalServerError, "failed to load runtime")
+	// Only revalidate routing changes. A catalog refresh must not prevent an
+	// unrelated edit to an Agent whose model is temporarily unavailable.
+	routingChanged := params.Provider.Valid || req.RuntimeID != nil || req.Model != nil
+	if !routingChanged && effectiveProvider == protocol.ProviderPi && req.ThinkingLevel != nil {
+		if !allowLevel(w, params.ThinkingLevel.String) {
 			return
 		}
-		targetRuntime = loaded
-	}
-
-	// Model validation only matters when the model or the runtime changes:
-	// an untouched (model, runtime) pair was already valid when it was saved,
-	// and the stored model list may legitimately have shrunk since.
-	runtimeChanged := params.UnsetRuntime || params.RuntimeID.Valid
-	modelChanged := params.ClearModel || params.Model.Valid
-	if runtimeChanged || modelChanged {
-		// The patch may leave the model or the runtime alone: the effective
-		// pair comes from the current row for those pieces.
-		effectiveModel := ""
-		switch {
-		case params.ClearModel:
-		case params.Model.Valid:
-			effectiveModel = params.Model.String
-		default:
-			effectiveModel = current.Model.String
+	} else if routingChanged || req.ThinkingLevel != nil {
+		target := current.RuntimeID
+		if params.UnsetRuntime || params.RuntimeID.Valid {
+			target = params.RuntimeID
 		}
-		if !params.UnsetRuntime && !params.RuntimeID.Valid && current.RuntimeID.Valid {
-			loaded, loadErr := q.GetAgentRuntime(ctx, current.RuntimeID)
-			if loadErr != nil && !errors.Is(loadErr, pgx.ErrNoRows) {
-				writeError(w, http.StatusInternalServerError, "failed to load runtime")
-				return
-			}
-			targetRuntime = loaded
+		model, level := current.Model.String, current.ThinkingLevel.String
+		if params.ClearModel || params.Model.Valid {
+			model = params.Model.String
 		}
-		if targetRuntime.ID.Valid && targetRuntime.Provider != effectiveProvider {
-			writeError(w, http.StatusBadRequest, "runtime belongs to another provider")
-			return
+		if params.ClearThinkingLevel || params.ThinkingLevel.Valid {
+			level = params.ThinkingLevel.String
 		}
-		if modelErr := validateAgentModel(targetRuntime, effectiveModel); modelErr != nil {
-			writeError(w, http.StatusBadRequest, modelErr.Error())
+		if !h.allowSelection(w, ctx, q, effectiveProvider, target, model, level) {
 			return
 		}
 	}
@@ -550,7 +509,7 @@ func (h *Handler) ListRuntimes(w http.ResponseWriter, r *http.Request) {
 	}
 	out := make([]runtimeResponse, 0, len(runtimes))
 	for _, rt := range runtimes {
-		out = append(out, newRuntimeResponse(rt))
+		out = append(out, h.runtimeView(rt))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"runtimes": out})
 }

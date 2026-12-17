@@ -2,6 +2,7 @@ package agent
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -228,8 +229,11 @@ func TestCodexTurnParamsImages(t *testing.T) {
 		Cwd:    "/tmp/work",
 		Model:  "vision-model",
 		Images: []ImageContent{image},
-		CodexSupportsImages: func(model string) bool {
-			return model == "vision-model"
+		CodexModelCapabilities: func(model string) (CodexModelCapabilities, error) {
+			if model != "vision-model" {
+				t.Fatalf("lookup model = %q", model)
+			}
+			return CodexModelCapabilities{SupportsImages: true}, nil
 		},
 	})
 	if err != nil {
@@ -248,12 +252,151 @@ func TestCodexTurnParamsImages(t *testing.T) {
 		Cwd:    "/tmp/work",
 		Model:  "vision-model",
 		Images: []ImageContent{{Type: "image", Data: "YWJj", MimeType: "image/bmp"}},
-		CodexSupportsImages: func(string) bool {
-			return true
+		CodexModelCapabilities: func(string) (CodexModelCapabilities, error) {
+			return CodexModelCapabilities{SupportsImages: true}, nil
 		},
 	})
 	if err == nil {
 		t.Fatalf("unsupported image accepted: %#v", unsupported)
+	}
+}
+
+func TestCodexTurnParamsUsesOneModelCatalogSnapshot(t *testing.T) {
+	image := ImageContent{Type: "image", Data: "YWJj", MimeType: "image/png"}
+	for _, tc := range []struct {
+		name       string
+		model      string
+		level      string
+		images     []ImageContent
+		capability CodexModelCapabilities
+		lookupErr  error
+		calls      int
+		wantErr    string
+		catalogErr bool
+	}{
+		{
+			name:       "default text checks catalog",
+			model:      "demo",
+			capability: CodexModelCapabilities{},
+			calls:      1,
+		},
+		{
+			name:       "supported image",
+			model:      "demo",
+			images:     []ImageContent{image},
+			capability: CodexModelCapabilities{SupportsImages: true},
+			calls:      1,
+		},
+		{
+			name:       "image and thinking share one snapshot",
+			model:      "demo",
+			level:      "high",
+			images:     []ImageContent{image},
+			capability: CodexModelCapabilities{SupportsImages: true, ThinkingLevels: []string{"high"}, ThinkingLevelsKnown: true},
+			calls:      1,
+		},
+		{
+			name:       "known image unsupported",
+			model:      "demo",
+			images:     []ImageContent{image},
+			capability: CodexModelCapabilities{},
+			calls:      1,
+			wantErr:    "codex runtime does not support images for the selected model",
+		},
+		{
+			name:       "known thinking unsupported",
+			model:      "demo",
+			level:      "xhigh",
+			capability: CodexModelCapabilities{SupportsImages: true, ThinkingLevels: []string{"high"}, ThinkingLevelsKnown: true},
+			calls:      1,
+			wantErr:    `codex model "demo" does not support thinking level "xhigh"`,
+		},
+		{
+			name:       "known empty thinking capability",
+			model:      "text-only",
+			level:      "off",
+			capability: CodexModelCapabilities{ThinkingLevelsKnown: true},
+			calls:      1,
+			wantErr:    `codex model "text-only" does not support thinking level "off"`,
+		},
+		{
+			name:       "legacy missing thinking levels",
+			model:      "demo",
+			level:      "high",
+			capability: CodexModelCapabilities{},
+			calls:      1,
+		},
+		{
+			name:       "image catalog invalidated",
+			model:      "demo",
+			images:     []ImageContent{image},
+			lookupErr:  ErrCodexCatalogChanged,
+			calls:      1,
+			wantErr:    `codex model catalog for "demo": codex model catalog changed during dispatch`,
+			catalogErr: true,
+		},
+		{
+			name:       "default text catalog invalidated",
+			model:      "demo",
+			lookupErr:  ErrCodexCatalogChanged,
+			calls:      1,
+			wantErr:    `codex model catalog for "demo": codex model catalog changed during dispatch`,
+			catalogErr: true,
+		},
+		{
+			name:      "invalid image fails before catalog",
+			model:     "demo",
+			images:    []ImageContent{{Type: "image", Data: "YWJj", MimeType: "image/bmp"}},
+			lookupErr: ErrCodexCatalogChanged,
+			wantErr:   `unsupported codex image type "image" or MIME "image/bmp"`,
+		},
+		{
+			name:       "missing actual model",
+			capability: CodexModelCapabilities{},
+			wantErr:    "codex cannot verify model capabilities without a model",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			lookupCalls := 0
+			opts := ExecOptions{
+				Source:        "api",
+				Cwd:           "/tmp/work",
+				Model:         tc.model,
+				ThinkingLevel: tc.level,
+				Images:        tc.images,
+				CodexModelCapabilities: func(model string) (CodexModelCapabilities, error) {
+					lookupCalls++
+					if model != tc.model && tc.model != "" {
+						t.Fatalf("capability lookup model = %q, want %q", model, tc.model)
+					}
+					return tc.capability, tc.lookupErr
+				},
+			}
+			params, err := codexTurnParams(codexTestThreadID, "hello", opts)
+			if lookupCalls != tc.calls {
+				t.Fatalf("capability lookups = %d, want %d", lookupCalls, tc.calls)
+			}
+			if tc.wantErr != "" {
+				if err == nil || err.Error() != tc.wantErr {
+					t.Fatalf("error = %v, want %q", err, tc.wantErr)
+				}
+				if got := errors.Is(err, ErrCodexCatalogChanged); got != tc.catalogErr {
+					t.Fatalf("errors.Is(ErrCodexCatalogChanged) = %v, want %v for %v", got, tc.catalogErr, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("codexTurnParams: %v", err)
+			}
+			if tc.level != "" && params["effort"] == nil {
+				t.Fatalf("effort missing: %#v", params)
+			}
+			if tc.level == "" {
+				if _, ok := params["effort"]; ok {
+					t.Fatalf("inherited level emitted effort: %#v", params)
+				}
+			}
+		})
 	}
 }
 
@@ -271,8 +414,8 @@ func TestCodexTurnParamsFailClosed(t *testing.T) {
 			Cwd:    "/tmp/work",
 			Model:  "text-only",
 			Images: []ImageContent{{Type: "image", Data: "YWJj", MimeType: "image/png"}},
-			CodexSupportsImages: func(string) bool {
-				return false
+			CodexModelCapabilities: func(string) (CodexModelCapabilities, error) {
+				return CodexModelCapabilities{}, nil
 			},
 		}},
 	} {
@@ -287,8 +430,8 @@ func TestCodexTurnParamsFailClosed(t *testing.T) {
 	}
 }
 
-func TestCodexEffortMapping(t *testing.T) {
-	for level, want := range map[string]string{
+func TestCodexThinkingMapping(t *testing.T) {
+	for level, wantEffort := range map[string]string{
 		"":        "",
 		"off":     "none",
 		"minimal": "minimal",
@@ -297,14 +440,15 @@ func TestCodexEffortMapping(t *testing.T) {
 		"high":    "high",
 		"xhigh":   "xhigh",
 	} {
-		got, err := codexEffort(level)
-		if err != nil || got != want {
-			t.Fatalf("codexEffort(%q) = %q, %v; want %q", level, got, err, want)
+		canonical, effort, err := codexThinking(level)
+		wantCanonical := strings.ToLower(strings.TrimSpace(level))
+		if err != nil || canonical != wantCanonical || effort != wantEffort {
+			t.Fatalf("codexThinking(%q) = %q, %q, %v; want %q, %q", level, canonical, effort, err, wantCanonical, wantEffort)
 		}
 	}
 	for _, level := range []string{"ultra", "unknown"} {
-		if _, err := codexEffort(level); err == nil || !strings.Contains(err.Error(), "thinking level") {
-			t.Fatalf("codexEffort(%q) error = %v", level, err)
+		if _, _, err := codexThinking(level); err == nil || !strings.Contains(err.Error(), "thinking level") {
+			t.Fatalf("codexThinking(%q) error = %v", level, err)
 		}
 	}
 }

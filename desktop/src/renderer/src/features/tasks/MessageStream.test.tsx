@@ -16,7 +16,7 @@
 
 import { describe, expect, it, vi, beforeEach } from 'vitest'
 import { render, screen, fireEvent, cleanup } from '@testing-library/react'
-import { MessageStream } from './MessageStream'
+import { MessageStream, TaskTranscriptView } from './MessageStream'
 import { ACTIVITY_WINDOW } from './ActivityRollup'
 import type { Message } from '../../../../shared/protocol'
 import { realtimeStore } from '../../store/realtime'
@@ -886,4 +886,15 @@ describe('MessageStream finished-round fold', () => {
     expect(fold(container)?.contains(error as Node)).toBe(false)
     expect(container.querySelectorAll('[data-activity-fold] [data-activity]')).toHaveLength(0)
   })
+})
+
+it.each([true, false])('attaches files only to the initial input, never a steer (live=%s)', (running) => {
+  const messages = [
+    msg({ type: 'user', content: 'initial' }),
+    msg({ type: 'text', content: 'answer' }),
+    msg({ type: 'user', content: 'steer' }),
+  ]
+  render(<TaskTranscriptView messages={messages} running={running} attachments={[{ path: 'file.txt', size: 9 }]} />)
+  expect(screen.getAllByTestId('user-bubble')).toHaveLength(2)
+  expect(screen.getByTestId('user-attachment').closest('[data-turn="user"]')).toHaveTextContent('initial')
 })

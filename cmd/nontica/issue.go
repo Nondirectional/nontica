@@ -59,6 +59,7 @@ func newIssueCmd() *cobra.Command {
 		newIssueUpdateCmd(),
 		newIssueCloseCmd(),
 		newIssueReopenCmd(),
+		newIssueSessionCmd(),
 	)
 	return cmd
 }
@@ -222,11 +223,16 @@ func newIssueShowCmd() *cobra.Command {
 			fmt.Printf("runs (%d):\n", len(detail.Runs))
 			for _, run := range detail.Runs {
 				line := fmt.Sprintf("  %-36s %-10s %s", run.ID, run.Status, shortTime(run.CreatedAt))
+				line += fmt.Sprintf(" provider=%s runtime=%s policy=%s",
+					displayProvider(run.Provider), taskRuntimeColumn(run.taskView), taskPolicyShort(run.Provider, run.Source))
 				if run.FailureReason != nil {
 					line += " " + *run.FailureReason
 				}
 				if run.TriggerCommentID != nil && *run.TriggerCommentID != "" {
 					line += " " + id8(*run.TriggerCommentID)
+				}
+				if waiting := taskWaitingDetail(run.taskView); waiting != "" {
+					line += " wait=" + waiting
 				}
 				fmt.Println(line)
 			}

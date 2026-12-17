@@ -85,10 +85,11 @@ describe('projectLabel', () => {
 })
 
 describe('runtimeDot', () => {
-  it('undefined → unknown, online → on, otherwise → off', () => {
+  it('undefined → unknown, ready → on, offline or blocked → off', () => {
     expect(runtimeDot(undefined)).toBe('unknown')
     expect(runtimeDot(rt('online'))).toBe('on')
     expect(runtimeDot(rt('offline'))).toBe('off')
+    expect(runtimeDot({ ...rt('online'), blocked_reason: 'credentials_required' })).toBe('off')
   })
 })
 
@@ -107,19 +108,35 @@ describe('agentRowTitle', () => {
     const lines = title.split('\n')
     expect(lines[0]).toBe('reviewer')
     expect(title).toContain('项目：shop')
+    expect(title).toContain('引擎：Pi')
     expect(title).toContain('模型：openai/gpt-5')
     expect(title).toContain('Thinking：high')
-    expect(title).toContain('Runtime：macbook')
+    expect(title).toContain('Runtime：macbook · Pi')
     expect(title).not.toContain('（离线）')
     expect(title).toContain('并发：3')
     expect(title).toContain('更新于 ')
   })
 
-  it('unbound runtime reads 任意在线 runtime; an offline one is marked （离线）', () => {
+  it('unbound runtime includes the engine; an offline one is marked （离线）', () => {
     const unbound = agentRowTitle(agent(), null, undefined)
-    expect(unbound).toContain('Runtime：任意在线 runtime')
+    expect(unbound).toContain('Runtime：任意在线 Pi runtime')
     expect(unbound).toContain('项目：工作区级')
     const offline = agentRowTitle(agent(), null, rt('offline'))
-    expect(offline).toContain('Runtime：macbook（离线）')
+    expect(offline).toContain('Runtime：macbook · Pi（离线）')
+  })
+
+  it('shows Codex permission policy and blocked reason in the title', () => {
+    const title = agentRowTitle(
+      agent({ provider: 'codex', model: 'gpt-5' }),
+      null,
+      {
+        ...rt('online'),
+        provider: 'codex',
+        blocked_reason: 'credentials_required',
+      },
+    )
+    expect(title).toContain('引擎：Codex')
+    expect(title).toContain('权限：人工 YOLO；闲时自动任务尚未开放（后续仅工作区可写）')
+    expect(title).toContain('Runtime：macbook · Codex（服务端令牌未分离）')
   })
 })

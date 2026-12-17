@@ -49,7 +49,7 @@ func codexReadIDScript(name string) string {
 func TestListCodexModelsPaginatesAndMapsFields(t *testing.T) {
 	script := writeFakeCodexForModels(t, strings.Join(append(codexModelHandshakeScript(), []string{
 		codexAccountReadScript(`{"requiresOpenaiAuth":true,"account":{"type":"apiKey"}}`),
-		codexModelPageScript(`{"data":[{"id":"bare-5","model":"gpt-5","displayName":"GPT-5","inputModalities":["image","text"],"isDefault":true,"supportedReasoningEfforts":[{"reasoningEffort":"high","description":"high"}]}],"nextCursor":"p2"}`),
+		codexModelPageScript(`{"data":[{"id":"bare-5","model":"gpt-5","displayName":"GPT-5","inputModalities":["image","text"],"isDefault":true,"supportedReasoningEfforts":[{"reasoningEffort":"none","description":"none"},{"reasoningEffort":"high","description":"high"},{"reasoningEffort":"high","description":"duplicate"},{"reasoningEffort":"ultra","description":"unsupported"}]}],"nextCursor":"p2"}`),
 		codexModelPageScript(`{"data":[{"id":"bare-4","model":"gpt-4.1","displayName":"GPT-4.1","inputModalities":["text"]}]}`),
 	}...), "\n"))
 
@@ -57,12 +57,34 @@ func TestListCodexModelsPaginatesAndMapsFields(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListCodexModels: %v", err)
 	}
+	levels := []string{"off", "high"}
 	want := []CodexModel{
-		{ID: "bare-5", Name: "GPT-5", Input: []string{"image", "text"}, Reasoning: true, Default: true},
+		{ID: "bare-5", Name: "GPT-5", Input: []string{"image", "text"}, Reasoning: true, Default: true, ThinkingLevels: &levels},
 		{ID: "bare-4", Name: "GPT-4.1", Input: []string{"text"}},
 	}
 	if !reflect.DeepEqual(models, want) {
 		t.Fatalf("models = %+v, want %+v", models, want)
+	}
+}
+
+func TestListCodexModelsDistinguishesEmptyAndLegacyThinkingLevels(t *testing.T) {
+	script := writeFakeCodexForModels(t, strings.Join(append(codexModelHandshakeScript(), []string{
+		codexAccountReadScript(`{"requiresOpenaiAuth":false}`),
+		codexModelPageScript(`{"data":[{"id":"empty","model":"empty","displayName":"Empty","supportedReasoningEfforts":[]},{"id":"legacy","model":"legacy","displayName":"Legacy"}]}`),
+	}...), "\n"))
+
+	models, err := ListCodexModels(context.Background(), script)
+	if err != nil {
+		t.Fatalf("ListCodexModels: %v", err)
+	}
+	if len(models) != 2 {
+		t.Fatalf("len(models) = %d, want 2", len(models))
+	}
+	if models[0].ThinkingLevels == nil || len(*models[0].ThinkingLevels) != 0 {
+		t.Fatalf("explicit empty efforts = %#v, want non-nil empty slice", models[0].ThinkingLevels)
+	}
+	if models[1].ThinkingLevels != nil {
+		t.Fatalf("legacy missing efforts = %#v, want nil", models[1].ThinkingLevels)
 	}
 }
 

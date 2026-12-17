@@ -282,6 +282,35 @@ describe('snapshot replacement', () => {
     expect(store.getProjects().map((p) => p.id).sort()).toEqual(['p-b', 'p-kept'])
     expect(store.getCurrentProjects().map((p) => p.id)).toEqual(['p-kept'])
   })
+
+  it('merges active_turns into the task mirror and drops them on the next snapshot', () => {
+    const store = new RealtimeStore()
+    store.setCurrentWorkspace(WID_A)
+    const activeTurn = task({
+      id: 'turn-1',
+      conversation_id: 'c1',
+      project_id: null,
+      status: 'running',
+    })
+    store.applySnapshot({
+      workspace_id: WID_A,
+      tasks: [task({ id: 'issue-run' })],
+      active_turns: [activeTurn],
+      runtimes: [],
+      agents: [],
+    })
+    expect(store.getTask('turn-1')).toEqual(activeTurn)
+    const files = [{ path: 'guide.md', size: 3 }]
+    store.upsertTask({ ...activeTurn, context_files: files })
+    store.applySnapshot({ workspace_id: WID_A, tasks: [task({ id: 'issue-run' })], active_turns: [activeTurn], runtimes: [], agents: [] })
+    expect(store.getTask('turn-1')?.context_files).toEqual(files)
+    expect(store.getActiveConversationTurn('c1')?.id).toBe('turn-1')
+    expect(store.getTasks().map((t) => t.id).sort()).toEqual(['issue-run', 'turn-1'])
+
+    store.applySnapshot({ workspace_id: WID_A, tasks: [], runtimes: [], agents: [] })
+    expect(store.getTask('turn-1')).toBeNull()
+    expect(store.getActiveConversationTurn('c1')).toBeNull()
+  })
 })
 
 describe('upserts', () => {
@@ -325,6 +354,26 @@ describe('upserts', () => {
     store.upsertRuntime(runtime('r1', 'online'))
     expect(store.runtimeOnline()).toBe(true)
   })
+
+  it('upsertRuntime replaces models wholesale so an explicit clear removes stale options', () => {
+    const store = new RealtimeStore()
+    const model = {
+      id: 'gpt-5',
+      name: 'GPT-5',
+      provider: 'openai',
+      api: 'openai-responses',
+      reasoning: true,
+      context_window: 400000,
+      max_tokens: 128000,
+    }
+    store.upsertRuntime({ ...runtime('r1', 'online'), models: [model] })
+    const before = store.getRuntimes()
+    expect(before[0]?.models?.map((m) => m.id)).toEqual(['gpt-5'])
+
+    store.upsertRuntime({ ...runtime('r1', 'online'), models: [] })
+    expect(store.getRuntimes()).not.toBe(before)
+    expect(store.getRuntimes()[0]?.models).toEqual([])
+  })
 })
 
 describe('messages: seq dedupe and ordering', () => {
@@ -352,11 +401,16 @@ describe('messages: seq dedupe and ordering', () => {
     expect(store.getMessages('t1')).toHaveLength(3)
   })
 
-  it('lastSeq feeds the subscribe after_seq', () => {
+  it('lastSeq stops before the first gap so reconnect replay heals missing rows', () => {
     const store = new RealtimeStore()
     expect(store.lastSeq('t1')).toBe(0)
     store.appendMessages('t1', [msg(1), msg(7)])
+    expect(store.lastSeq('t1')).toBe(1)
+    store.appendMessages('t1', [msg(2), msg(3), msg(4), msg(5), msg(6)])
     expect(store.lastSeq('t1')).toBe(7)
+    // A partial window that starts above 1 must replay from the beginning.
+    store.appendMessages('t2', [msg(5, { task_id: 't2' })])
+    expect(store.lastSeq('t2')).toBe(0)
   })
 
   it('messages are per-task', () => {
@@ -555,16 +609,22 @@ describe('workspaces / projects / switching', () => {
     store.setCurrentWorkspace(WID_A)
     store.upsertTask(task({ id: 't1' }))
     store.appendMessages('t1', [msg(1)])
+    store.upsertRuntime(runtime('r1', 'online'))
     store.upsertAgent(agent('a1'))
     store.upsertIssue(issue('i1'))
     store.selectIssue('i1')
     store.upsertProject(project('p-a', WID_A))
+    expect(store.getRuntimes().map((r) => r.id)).toEqual(['r1'])
+    expect(store.runtimeOnline()).toBe(true)
 
     store.setCurrentWorkspace(WID_B)
     expect(store.getCurrentWorkspaceId()).toBe(WID_B)
     expect(window.localStorage.getItem(WORKSPACE_STORAGE_KEY)).toBe(WID_B)
     // Everything scoped to the old workspace is gone…
     expect(store.getTasks()).toEqual([])
+    // Cached selector invalidation also proves runtimes / online were bumped.
+    expect(store.getRuntimes()).toEqual([])
+    expect(store.runtimeOnline()).toBe(false)
     expect(store.getAgents()).toEqual([])
     expect(store.getIssues()).toEqual([])
     expect(store.getSelectedIssueId()).toBeNull()
@@ -573,6 +633,16 @@ describe('workspaces / projects / switching', () => {
     // full map, but the current workspace now has none.
     expect(store.getProjects().map((p) => p.id)).toEqual(['p-a'])
     expect(store.getCurrentProjects()).toEqual([])
+
+    // Global runtimes return with the new workspace's snapshot.
+    store.applySnapshot({
+      workspace_id: WID_B,
+      tasks: [],
+      runtimes: [runtime('r2', 'online')],
+      agents: [],
+    })
+    expect(store.getRuntimes().map((r) => r.id)).toEqual(['r2'])
+    expect(store.runtimeOnline()).toBe(true)
   })
 
   it('getCurrentProjects filters by the current workspace and stays sorted', () => {
@@ -1070,6 +1140,24 @@ describe('archive: store rules (12-02-archive-bulk)', () => {
     store.selectConversation('c2')
     store.removeConversationFromList('c9')
     expect(store.getSelectedConversationId()).toBe('c2')
+  })
+
+  it('does not resurrect an uncached row archived during the first REST list load', () => {
+    const store = new RealtimeStore()
+    store.setCurrentWorkspace(WID_A)
+    const client = new RealtimeClient({ url: 'ws://example.test/ws', store })
+    const beforeLoad = new Map(store.getConversations().map((row) => [row.id, row]))
+    store.selectConversation('c1')
+    client.handleFrame({
+      type: EventUIConversation,
+      payload: { conversation: { ...conversation('c1'), archived: true } },
+    })
+    store.setConversations([conversation('c1'), conversation('c2')], beforeLoad)
+    expect(store.getSelectedConversationId()).toBeNull()
+    expect(store.getConversation('c1')?.archived).toBe(true)
+    expect(store.getConversation('c2')?.archived).toBe(false)
+    client.handleFrame({ type: EventUIConversation, payload: { conversation: conversation('c1') } })
+    expect(store.getConversation('c1')?.archived).toBe(false)
   })
 
   it('setConversations still retains known archived rows of the current workspace', () => {
