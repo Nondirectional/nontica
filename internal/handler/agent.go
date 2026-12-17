@@ -115,7 +115,7 @@ func (h *Handler) CreateAgent(w http.ResponseWriter, r *http.Request) {
 		params.RuntimeID = runtimeID
 	}
 	if req.ProjectID != "" {
-		params.ProjectID, ok = h.projectIDInWorkspace(w, r, ws.ID, req.ProjectID)
+		params.ProjectID, ok = h.projectIDInWorkspace(w, r, h.DB, ws.ID, req.ProjectID)
 		if !ok {
 			return
 		}
@@ -277,7 +277,7 @@ func (h *Handler) loadAgentInWorkspace(w http.ResponseWriter, r *http.Request, w
 // UUID is 400; a UUID that is missing or lives in another workspace is 400
 // "project not found" — like runtime_id, no existence leak (design §3.1).
 // The handler writes the response itself when ok is false.
-func (h *Handler) projectIDInWorkspace(w http.ResponseWriter, r *http.Request, workspaceID pgtype.UUID, raw string) (pgtype.UUID, bool) {
+func (h *Handler) projectIDInWorkspace(w http.ResponseWriter, r *http.Request, q *db.Queries, workspaceID pgtype.UUID, raw string) (pgtype.UUID, bool) {
 	if raw == "" {
 		return pgtype.UUID{}, true
 	}
@@ -286,7 +286,7 @@ func (h *Handler) projectIDInWorkspace(w http.ResponseWriter, r *http.Request, w
 		writeError(w, http.StatusBadRequest, "project_id must be a UUID")
 		return pgtype.UUID{}, false
 	}
-	_, err = h.DB.GetProjectInWorkspace(r.Context(), db.GetProjectInWorkspaceParams{
+	_, err = q.GetProjectInWorkspace(r.Context(), db.GetProjectInWorkspaceParams{
 		ID:          id,
 		WorkspaceID: workspaceID,
 	})
@@ -323,16 +323,69 @@ func (h *Handler) UpdateAgent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Every PATCH needs the current row: the rename guard for the workspace
-	// agent (below) and the model/runtime validation both read from it. The
-	// workspace-scoped fetch is also the existence check.
-	current, ok := h.loadAgentInWorkspace(w, r, ws.ID, id)
-	if !ok {
+	ctx := r.Context()
+	tx, err := h.Svc.Pool.Begin(ctx)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to update agent")
 		return
 	}
-	if req.Provider != nil && *req.Provider != "" && *req.Provider != current.Provider {
-		writeError(w, http.StatusBadRequest, "provider cannot be changed after creation")
+	defer func() { _ = tx.Rollback(ctx) }()
+	q := db.New(tx)
+
+	// Lock the agent row for the whole validation + update. GetAgentForUpdate
+	// is by id only, so the workspace check is explicit: a UUID belonging to
+	// another workspace is 404, indistinguishable from a missing one (no leak).
+	current, err := q.GetAgentForUpdate(ctx, id)
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && current.WorkspaceID != ws.ID) {
+		writeError(w, http.StatusNotFound, "agent not found")
 		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to load agent")
+		return
+	}
+	isNino := current.SystemKey.Valid && current.SystemKey.String == NinoSystemKey
+	effectiveProvider := current.Provider
+
+	// An engine switch is reserved for Nino. Ordinary agents keep the engine
+	// they were created with (the DB trigger also rejects any non-Nino change).
+	// The database remembers the outgoing engine's settings before the update;
+	// fields the caller did not send come from the target engine's saved config
+	// and are cleared when that engine was never configured. That is what keeps
+	// a model or runtime binding from leaking across engines.
+	if req.Provider != nil && *req.Provider != "" && *req.Provider != current.Provider {
+		if !isNino {
+			writeError(w, http.StatusBadRequest, "provider cannot be changed after creation")
+			return
+		}
+		if !protocol.ValidProvider(*req.Provider) {
+			writeError(w, http.StatusBadRequest, "unknown provider: "+*req.Provider)
+			return
+		}
+		effectiveProvider = *req.Provider
+		params.Provider = pgtype.Text{String: effectiveProvider, Valid: true}
+
+		saved, cfgErr := q.GetEngineConfig(ctx, db.GetEngineConfigParams{
+			AgentID:  id,
+			Provider: effectiveProvider,
+		})
+		found := cfgErr == nil
+		if cfgErr != nil && !errors.Is(cfgErr, pgx.ErrNoRows) {
+			writeError(w, http.StatusInternalServerError, "failed to load engine config")
+			return
+		}
+		if req.Model == nil {
+			params.ClearModel = !found || !saved.Model.Valid
+			params.Model = saved.Model
+		}
+		if req.ThinkingLevel == nil {
+			params.ClearThinkingLevel = !found || !saved.ThinkingLevel.Valid
+			params.ThinkingLevel = saved.ThinkingLevel
+		}
+		if req.RuntimeID == nil {
+			params.UnsetRuntime = !found || !saved.RuntimeID.Valid
+			params.RuntimeID = saved.RuntimeID
+		}
 	}
 	// The workspace agent's identity is its system_key; the display name may
 	// not drift away from it (migration 007 keeps a legacy name, so compare
@@ -352,17 +405,18 @@ func (h *Handler) UpdateAgent(w http.ResponseWriter, r *http.Request) {
 	// A rebind must point at a project of this workspace (existence checked,
 	// no leak); "" / absent never reach the DB lookup.
 	if params.ProjectID.Valid {
-		if _, ok := h.projectIDInWorkspace(w, r, ws.ID, uuidString(params.ProjectID)); !ok {
+		if _, ok := h.projectIDInWorkspace(w, r, q, ws.ID, uuidString(params.ProjectID)); !ok {
 			return
 		}
 	}
 
 	// The runtime the agent will end up on after this patch: the explicitly
-	// bound one (already existence-checked above), or the current one when
-	// only the model changes. Zero value when the binding is removed.
+	// bound one (restored from the target engine on a switch, or supplied in
+	// the request), else the current one when only the model changes. Zero
+	// value when the binding is removed.
 	var targetRuntime db.AgentRuntime
 	if !params.UnsetRuntime && params.RuntimeID.Valid {
-		loaded, loadErr := h.DB.GetAgentRuntime(r.Context(), params.RuntimeID)
+		loaded, loadErr := q.GetAgentRuntime(ctx, params.RuntimeID)
 		if loadErr != nil {
 			if errors.Is(loadErr, pgx.ErrNoRows) {
 				writeError(w, http.StatusBadRequest, "runtime not found")
@@ -391,14 +445,14 @@ func (h *Handler) UpdateAgent(w http.ResponseWriter, r *http.Request) {
 			effectiveModel = current.Model.String
 		}
 		if !params.UnsetRuntime && !params.RuntimeID.Valid && current.RuntimeID.Valid {
-			loaded, loadErr := h.DB.GetAgentRuntime(r.Context(), current.RuntimeID)
+			loaded, loadErr := q.GetAgentRuntime(ctx, current.RuntimeID)
 			if loadErr != nil && !errors.Is(loadErr, pgx.ErrNoRows) {
 				writeError(w, http.StatusInternalServerError, "failed to load runtime")
 				return
 			}
 			targetRuntime = loaded
 		}
-		if targetRuntime.ID.Valid && targetRuntime.Provider != current.Provider {
+		if targetRuntime.ID.Valid && targetRuntime.Provider != effectiveProvider {
 			writeError(w, http.StatusBadRequest, "runtime belongs to another provider")
 			return
 		}
@@ -409,12 +463,16 @@ func (h *Handler) UpdateAgent(w http.ResponseWriter, r *http.Request) {
 	}
 
 	params.ID = id
-	agent, err := h.DB.UpdateAgent(r.Context(), params)
+	agent, err := q.UpdateAgent(ctx, params)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			writeError(w, http.StatusNotFound, "agent not found")
 			return
 		}
+		writeError(w, http.StatusInternalServerError, "failed to update agent")
+		return
+	}
+	if err := tx.Commit(ctx); err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to update agent")
 		return
 	}

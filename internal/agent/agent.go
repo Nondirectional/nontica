@@ -105,6 +105,18 @@ type ExecOptions struct {
 	Source string
 	// CodexThreadID selects an existing thread. Standalone runs leave it empty.
 	CodexThreadID string
+	// CodexPersistent opts into a durable thread that outlives the app-server
+	// process. New threads are created with ephemeral=false, and the
+	// candidate/submitted/confirmed/lost transitions plus history checks below
+	// are enabled. False keeps the 2/7 temporary-thread behaviour unchanged.
+	CodexPersistent bool
+	// CodexThreadState is the persisted state of CodexThreadID from an earlier
+	// run: fresh (no id), candidate, submitted, confirmed or lost.
+	CodexThreadState string
+	// OnCodexThread synchronously persists a thread reference/state transition.
+	// It is called before a persistent turn is submitted and after its history
+	// is checked. An error before turn/start fails closed without delivery.
+	OnCodexThread func(ctx context.Context, threadID, state string) error
 	// CodexSupportsImages checks the actual thread model against the runtime catalog.
 	CodexSupportsImages func(model string) bool
 	Cwd                 string

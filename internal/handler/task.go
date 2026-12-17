@@ -53,7 +53,7 @@ const cwdIsDerived = "cwd is derived from project; send project_id instead"
 // Agent resolution (design §2.3): an explicit agent_id must exist in the
 // workspace; otherwise the project's default agent; otherwise the workspace
 // agent (system_key 'nino'), created on first use. Model / thinking_level
-// are optional overrides; when empty the agent's values apply at claim time.
+// are optional overrides; when empty the agent's values are captured at enqueue time.
 func (h *Handler) CreateTask(w http.ResponseWriter, r *http.Request) {
 	var req createTaskRequest
 	if !decodeJSONLimit(w, r, &req, maxCreateTaskBodyBytes) {
@@ -151,7 +151,7 @@ func (h *Handler) CreateTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	h.notifyTaskQueued(ctx, uuidString(agent.RuntimeID), uuidString(task.ID))
+	h.notifyTaskQueued(ctx, uuidString(task.TargetRuntimeID), uuidString(task.ID))
 	h.notifyTaskUpserted(newTaskResponse(task))
 	writeJSON(w, http.StatusCreated, newTaskResponse(task))
 }

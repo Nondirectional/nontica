@@ -189,6 +189,9 @@ func (s *Service) CompleteIssueRun(ctx context.Context, taskID pgtype.UUID, req 
 	defer func() { _ = tx.Rollback(context.Background()) }()
 
 	q := db.New(tx)
+	if err = q.LockTaskIssue(ctx, taskID); err != nil {
+		return db.Task{}, false, fmt.Errorf("lock issue for completion: %w", err)
+	}
 	task, err := q.CompleteTask(ctx, db.CompleteTaskParams{
 		ID:        taskID,
 		Result:    req.Result,
@@ -212,7 +215,7 @@ func (s *Service) CompleteIssueRun(ctx context.Context, taskID pgtype.UUID, req 
 		if _, _, err := insertRunComment(q, ctx, task, ""); err != nil {
 			return db.Task{}, false, err
 		}
-		if req.SessionFile != "" {
+		if task.Provider == "pi" && req.SessionFile != "" {
 			if err := setIssueSessionRef(q, ctx, task.IssueID, task.AgentID, req.SessionFile); err != nil {
 				return db.Task{}, false, err
 			}

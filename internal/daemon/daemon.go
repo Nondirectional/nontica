@@ -54,6 +54,11 @@ type Daemon struct {
 	reports          *terminalReportStore
 	cancelSignal     *taskSignal
 	supplementSignal *taskSignal
+	// pendingCodexThreads holds the last failed confirmed/lost thread
+	// checkpoint per task so the terminal outbox can carry it on the next
+	// report (Codex 3/7). candidate/submitted failures are never stored; the
+	// entry is removed once reportTerminal attaches it to the outbox payload.
+	pendingCodexThreads sync.Map
 
 	taskWG      sync.WaitGroup
 	activeTasks atomic.Int32
@@ -1033,8 +1038,24 @@ func (d *Daemon) executeTaskAttempt(
 		d.mu.RUnlock()
 		supportsImages = catalog.supportsImages
 	}
+	// Persistent Codex threads survive the app-server process. Conversations
+	// and issues carry a session generation; standalone tasks stay on the
+	// temporary-thread path. The callback checkpoints a durable state change
+	// with the server; no rollout path or credential ever reaches the wire.
+	persistentCodex := task.ExecutionProvider() == protocol.ProviderCodex &&
+		(task.ConversationID != "" || task.IssueID != "")
+	var onCodexThread func(ctx context.Context, threadID, state string) error
+	if persistentCodex {
+		onCodexThread = func(ctx context.Context, threadID, state string) error {
+			return d.reportCodexThread(ctx, task, threadID, state)
+		}
+	}
 	return e.backend.Execute(runCtx, task.Prompt, agent.ExecOptions{
 		Source:              task.Source,
+		CodexPersistent:     persistentCodex,
+		CodexThreadID:       task.CodexThreadID,
+		CodexThreadState:    task.CodexThreadState,
+		OnCodexThread:       onCodexThread,
 		CodexSupportsImages: supportsImages,
 		Cwd:                 workDir,
 		Model:               task.Model,
@@ -1057,6 +1078,60 @@ func (d *Daemon) executeTaskAttempt(
 		},
 		Logger: d.logger.With("task_id", task.ID, "runtime_id", task.RuntimeID),
 	})
+}
+
+// reportCodexThread checkpoints one durable thread reference/state with the
+// server. The agent calls this synchronously before submitting a turn and
+// after checking history, so the server can reject a stale generation before
+// the turn is delivered. A confirmation callback that races with local
+// cancellation is allowed to finish with WithoutCancel within a bounded
+// window: the thread state is the truth even when the run was cut short.
+func (d *Daemon) reportCodexThread(ctx context.Context, task protocol.ClaimedTask, threadID, state string) error {
+	// Bound the whole POST (retries included) by the tighter of the caller's
+	// deadline and messageHTTPTimeout. A confirmation callback that races
+	// with local cancellation is allowed to finish within that window;
+	// without WithoutCancel it would be killed mid-report and leave the
+	// server's thread state one transition behind the durable truth. The
+	// pre-submit states keep the live context so cancellation fails closed
+	// before any input is delivered. Never discard an existing deadline: the
+	// agent passes a short cleanup-budget context for a cancelled run.
+	deadline := time.Now().Add(messageHTTPTimeout)
+	if existing, ok := ctx.Deadline(); ok && existing.Before(deadline) {
+		deadline = existing
+	}
+	base := ctx
+	if isFinalCodexThreadState(state) {
+		base = context.WithoutCancel(ctx)
+	}
+	callCtx, cancel := context.WithDeadline(base, deadline)
+	defer cancel()
+	req := protocol.CodexThreadRequest{
+		RuntimeID:         task.RuntimeID,
+		DispatchedAt:      task.DispatchedAt,
+		SessionGeneration: task.SessionGeneration,
+		ThreadID:          threadID,
+		State:             state,
+	}
+	err := d.client.ReportCodexThread(callCtx, task.ID, req)
+	if err != nil {
+		// Only a final confirmation/loss is durable enough to ride the
+		// terminal outbox; candidate/submitted are re-derived by the next run.
+		if isFinalCodexThreadState(state) {
+			d.pendingCodexThreads.Store(task.ID, req)
+		}
+		d.logger.Warn("report codex thread failed", "task_id", task.ID,
+			"state", state, "error", err)
+		return err
+	}
+	if isFinalCodexThreadState(state) {
+		// A later success supersedes any earlier failed checkpoint.
+		d.pendingCodexThreads.Delete(task.ID)
+	}
+	return nil
+}
+
+func isFinalCodexThreadState(state string) bool {
+	return state == "confirmed" || state == "lost"
 }
 
 // reportContextUsage forwards one context-window sample to the server
@@ -1188,10 +1263,17 @@ func (d *Daemon) reportTerminal(ctx context.Context, kind, taskID string, payloa
 	if d.reports == nil {
 		return
 	}
+	payload, pending, hasPending := d.attachPendingCodexThread(taskID, payload)
 	record, err := d.reports.enqueue(kind, taskID, payload)
 	if err != nil {
 		d.logger.Error("enqueue terminal report failed", "task_id", taskID, "kind", kind, "error", err)
 		return
+	}
+	if hasPending {
+		// The checkpoint now lives in the durable outbox payload. Remove only
+		// the value that was attached so a newer checkpoint for the same task
+		// cannot be dropped.
+		d.pendingCodexThreads.CompareAndDelete(taskID, pending)
 	}
 
 	deliverCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
@@ -1204,6 +1286,68 @@ func (d *Daemon) reportTerminal(ctx context.Context, kind, taskID string, payloa
 	}
 	if err := d.reports.acknowledge(record, record.Payload); err != nil {
 		d.logger.Warn("remove delivered terminal report failed", "task_id", taskID, "error", err)
+	}
+}
+
+// attachPendingCodexThread adds a failed confirmed/lost checkpoint to a
+// terminal payload before it enters the outbox. It returns the stored value
+// separately so reportTerminal can clear only the checkpoint it attached.
+func (d *Daemon) attachPendingCodexThread(taskID string, payload any) (any, any, bool) {
+	value, ok := d.pendingCodexThreads.Load(taskID)
+	if !ok {
+		return payload, nil, false
+	}
+	pending, ok := value.(protocol.CodexThreadRequest)
+	if !ok || !isFinalCodexThreadState(pending.State) {
+		d.pendingCodexThreads.CompareAndDelete(taskID, value)
+		return payload, nil, false
+	}
+	codexThread := pending
+	switch req := payload.(type) {
+	case protocol.TaskCompleteRequest:
+		if req.CodexThread == nil {
+			req.CodexThread = &codexThread
+		}
+		return req, value, true
+	case *protocol.TaskCompleteRequest:
+		if req == nil {
+			return payload, value, false
+		}
+		copied := *req
+		if copied.CodexThread == nil {
+			copied.CodexThread = &codexThread
+		}
+		return &copied, value, true
+	case protocol.TaskFailRequest:
+		if req.CodexThread == nil {
+			req.CodexThread = &codexThread
+		}
+		return req, value, true
+	case *protocol.TaskFailRequest:
+		if req == nil {
+			return payload, value, false
+		}
+		copied := *req
+		if copied.CodexThread == nil {
+			copied.CodexThread = &codexThread
+		}
+		return &copied, value, true
+	case protocol.TaskCancelAckRequest:
+		if req.CodexThread == nil {
+			req.CodexThread = &codexThread
+		}
+		return req, value, true
+	case *protocol.TaskCancelAckRequest:
+		if req == nil {
+			return payload, value, false
+		}
+		copied := *req
+		if copied.CodexThread == nil {
+			copied.CodexThread = &codexThread
+		}
+		return &copied, value, true
+	default:
+		return payload, nil, false
 	}
 }
 
@@ -1272,6 +1416,12 @@ func usageEntries(usage map[string]agent.TokenUsage) []protocol.TaskUsageEntry {
 }
 
 func classifyExecuteFailure(err error) string {
+	// A thread whose history is provably gone (or one already marked lost)
+	// must stop retrying and wait for an explicit reopen instead of looking
+	// like a generic agent_error.
+	if errors.Is(err, agent.ErrSessionUnrecoverable) {
+		return agent.SessionUnrecoverableReason
+	}
 	if errors.Is(err, errCatalogChanged) {
 		return "runtime_recovery"
 	}

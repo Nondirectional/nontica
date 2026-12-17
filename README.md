@@ -153,8 +153,8 @@ mkdir -p ~/.nontica && cp /tmp/nontica.yaml ~/.nontica/config.yaml
 | `GET/PATCH/DELETE /api/workspaces/{id}` | 详情 / 改名 / 删除。`PATCH` 支持 `auto_run_config`（闲时自动推进配置；键出现即整体替换，非法 → 400，空 `{}` = 关闭）。删除级联到 project / agent（含 Nino）/ task / issue / 消息，并全局广播 `ui:workspace_deleted`；有 queued / dispatched / running 任务 → 409 `workspace has active tasks` |
 | `GET/POST .../projects` `{name, root_path, default_agent_id?, instruction?, context_files?}` | 列表 / 创建。`root_path` 须为绝对路径（`filepath.Clean`、去尾斜杠）但**不检查目录存在**；同 workspace 重复 → 409 `project root_path already exists`；`default_agent_id` 须属于本 workspace → 否则 400。`context_files` 形状与限制同 task |
 | `GET/PATCH/DELETE .../projects/{id}` | 详情 / 部分更新 / 删除。PATCH：不出现 = 不改；`default_agent_id: ""` 清除；`context_files` 键出现即整体替换（`[]` 清空）。删除级联到 task / issue / 消息，全局广播 `ui:project_deleted`；有活跃任务 → 409 `project has active tasks`。创建 / 更新成功全局广播 `ui:project` |
-| `GET/POST .../agents` `{name, provider?, model?, thinking_level?, runtime_id?, max_concurrent_tasks?, instruction?, project_id?}` | 列表（Nino 置顶）/ 建 agent（归属当前 workspace）。`provider` 选 `pi`（默认）或 `codex`，创建后不可更改，绑定的 runtime 必须同引擎。Codex 模型在任务入队时固定，使用裸 ID。Pi 沿用 `provider/id`。`model`/`thinking_level` 留空用对应引擎的默认值；`instruction` 为 agent 指令（system prompt 追加段，随每个任务传给对应引擎）；`project_id?` 可选绑定到本项目内的某个项目（须属于本 workspace，否则 400 `project not found`；非 UUID → 400 `project_id must be a UUID`；省略 / `null` / `""` = 不绑定） |
-| `PATCH/DELETE .../agents/{id}` | `PATCH {name?, model?, thinking_level?, runtime_id?, max_concurrent_tasks?, instruction?, project_id?}`：字段全部可选，不出现 = 不改；`instruction: ""` 清空指令；`runtime_id: ""` 解绑 runtime；`project_id` 三态——键不出现（或 `null`）不改、`""` 解绑、非空改绑（须属于本 workspace，否则 400 `project not found`，非 UUID → 400 `project_id must be a UUID`；对工作区 agent Nino 发非空 `project_id` → 400 `the workspace agent cannot be bound to a project`，发 `""` 幂等放行）；成功返回更新后的 agent 并广播 `ui:agent`。`DELETE` → 204 并广播 `ui:agent_deleted`：只能删「空闲」agent——工作区 agent（`system_key='nino'`，默认名 Nino）不可删 → 409 `workspace agent cannot be deleted`（无 `agent_id` 的任务会自动用到它）；有 queued / dispatched / running 任务时 409（这些任务之后永远不会被领取，先 cancel）。删除同时把它从所有 project 的 `default_agent_id` 上摘掉；历史任务保留 `agent_id` |
+| `GET/POST .../agents` `{name, provider?, model?, thinking_level?, runtime_id?, max_concurrent_tasks?, instruction?, project_id?}` | 列表（Nino 置顶）/ 建 agent（归属当前 workspace）。`provider` 选 `pi`（默认）或 `codex`，普通 Agent 创建后不可更改，绑定的 runtime 必须同引擎。Codex 模型在任务入队时固定，使用裸 ID。Pi 沿用 `provider/id`。`model`/`thinking_level` 留空用对应引擎的默认值；`instruction` 为 agent 指令（system prompt 追加段，随每个任务传给对应引擎）；`project_id?` 可选绑定到本项目内的某个项目（须属于本 workspace，否则 400 `project not found`；非 UUID → 400 `project_id must be a UUID`；省略 / `null` / `""` = 不绑定） |
+| `PATCH/DELETE .../agents/{id}` | `PATCH {name?, provider?, model?, thinking_level?, runtime_id?, max_concurrent_tasks?, instruction?, project_id?}`：字段全部可选，不出现 = 不改；`instruction: ""` 清空指令；`runtime_id: ""` 解绑 runtime；`project_id` 三态——键不出现（或 `null`）不改、`""` 解绑、非空改绑（须属于本 workspace，否则 400 `project not found`，非 UUID → 400 `project_id must be a UUID`；对工作区 agent Nino 发非空 `project_id` → 400 `the workspace agent cannot be bound to a project`，发 `""` 幂等放行）；成功返回更新后的 agent 并广播 `ui:agent`。`DELETE` → 204 并广播 `ui:agent_deleted`：只能删「空闲」agent——工作区 agent（`system_key='nino'`，默认名 Nino）不可删 → 409 `workspace agent cannot be deleted`（无 `agent_id` 的任务会自动用到它）；有 queued / dispatched / running 任务时 409（这些任务之后永远不会被领取，先 cancel）。删除同时把它从所有 project 的 `default_agent_id` 上摘掉；历史任务保留 `agent_id` |
 | `POST .../agents/nino` | 幂等 bootstrap 本 workspace 的 Nino（首次 201 + 广播 `ui:agent`，已存在 200）；每个 workspace 各有一个 |
 | `GET .../runtimes` | runtime 列表（runtime 全局共享，挂在 workspace 下只是路径一致） |
 | `POST .../tasks` `{project_id, prompt, agent_id?, model?, thinking_level?, priority?, context_files?}` | 入队。`project_id` 必填；server 派生 `cwd = project.root_path`、`workspace_id`；`agent_id` 缺省取 `project.default_agent_id`，再退回本 workspace 的 Nino（懒创建）；请求体出现 `cwd` 键 → 400 `cwd is derived from project; send project_id instead`。`context_files: [{path, content_base64, kind?}]` 为任务级上下文文件（`path` 相对；≤ 20 个，文件单个 ≤ 1 MiB、合计 ≤ 8 MiB，图片单个 ≤ 5 MiB、每任务 ≤ 8 张、合计 ≤ 32 MiB；图片不占 8 MiB 文件预算）。`kind: "image"` 表示该条目同时作为多模态图片送给模型（服务端与 daemon 各按魔数校验一次，只接受 png / jpeg / webp / gif）；缺省或 `"file"` 为普通文件。daemon 在 agent 启动前写到 `<cwd>/.nontica/context/<task-id>/`（project 级的写到 `<cwd>/.nontica/context/` 根目录），响应只回 `[{path, size, kind}]` |
@@ -224,11 +224,22 @@ daemon（`~/.nontica/config.yaml`，CLI 可用 `NONTICA_SERVER_URL` / `NONTICA_D
 | `agent_timeout` | `0` | 单任务上限，0 = 不限 |
 | `pi_executable` | `pi` | pi 可执行文件路径 |
 
-**Codex 独立任务（P2）**　先执行迁移 023、升级 server，再在 daemon 配置中设置 `providers: [codex]` 或 `providers: [pi, codex]`。用运行 daemon 的系统账户配置好 Codex，使用需要 OpenAI 认证的服务时先完成 `codex login`。daemon 会检查账号并分页获取模型，目录经心跳确认后才领取任务。退出登录会在下次探测时清空可用目录，日志提示 `codex login required`。
+**Codex 任务和持久会话（P3）**　先执行迁移至 024、升级 server，再在 daemon 配置中设置 `providers: [codex]` 或 `providers: [pi, codex]`。用运行 daemon 的系统账户配置好 Codex，使用需要 OpenAI 认证的服务时先完成 `codex login`。daemon 会检查账号并分页获取模型，目录经心跳确认后才领取任务。退出登录会在下次探测时清空可用目录，日志提示 `codex login required`。
 
 **人工任务使用 YOLO。** 每个任务在自己的工作目录启动独立的 `codex app-server --listen stdio://` 进程。人工发起的 API 和 CLI 任务使用 `never` 和 `danger-full-access`，可直接以执行机账户的权限读写文件、运行命令和访问网络。只把它开放给可信用户和项目。主机及组织策略仍然有效，实际权限不符时任务会报错。
 
-当前只执行独立人工任务。使用 Codex Agent 创建任务，模型填目录里的裸 ID 或留空，图片要求实际选中的模型声明支持图片。会话和 Issue 任务暂不领取，闲时调度仍跳过 Codex。回退时先排空已有任务，保留迁移和支持引擎路由的 server，再将 daemon 改为 `providers: [pi]`。
+独立人工任务使用临时线程，对话和人工发起的 Issue 运行使用持久线程。模型填目录里的裸 ID 或留空，图片要求实际选中的模型声明支持图片。闲时调度仍跳过 Codex。旧 daemon 不能领取 Codex 持久会话，需要同时上报 `codex-app-server-v1` 和 `codex-sessions-v1`。回退时先排空任务，保留 024 和支持引擎路由的 server，再将 daemon 改为 `providers: [pi]`。
+
+**切换 Nino**　新旧工作区均可通过 `POST /api/workspaces/{wid}/agents/nino` 取得 Nino，再向 `PATCH /api/workspaces/{wid}/agents/{id}` 发送 `{"provider":"codex"}` 或 `{"provider":"pi"}`。切换会恢复目标引擎上次保存的模型、推理强度和绑定。首次使用目标引擎时这些字段为空。可同次指定 `model`、`thinking_level`、`runtime_id`，空字符串清除相应设置。新对话、新的 Issue 与 Agent 组合及新独立任务沿用新设置。已有会话和排队、运行、重试中的任务保留原配置。
+
+**查询和恢复**　以下路径相对 `/api/workspaces/{wid}`。用 `GET` 查询状态，在同一路径追加 `/restart` 并用 `POST` 发送当前代际，例如 `{"generation":1}`，可手动重开 Codex 会话。
+
+| 会话 | 路径 |
+|---|---|
+| 对话 | `/conversations/{id}/session` |
+| Issue 的单个 Agent | `/issues/{id}/sessions/{agent_id}` |
+
+首次领取后会话绑定原机。`blocked_reason` 为 `original_runtime_offline` 时，任务留在队列，请在原机用原有 daemon 身份和 Codex 存储重新上线。没有提交过输入的候选线程可以重建。已提交输入的任务不会自动重复执行，下一轮先核对历史。历史丢失时返回 `session_unrecoverable`，请检查 `CODEX_HOME` 和账号，再决定是否重开。重开要求没有排队或执行中的任务，代际不匹配、会话忙或 Pi 会话均返回 409。重开会保留旧消息，清除原机和线程引用，保留显式配置的机器绑定，并将代际加一。
 
 可在装有 Codex CLI 的 Unix 主机上运行 `NONTICA_CODEX_INTEGRATION=1 go test -race -count=1 ./internal/agent -run TestCodexLocalIntegration`。测试使用独立 HOME 和本地模拟的 Responses 服务，不需要登录或付费模型。
 

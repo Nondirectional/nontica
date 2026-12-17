@@ -605,8 +605,19 @@ func (h *Handler) enqueueIssueRun(ctx context.Context, ws db.Workspace, issue db
 	if err != nil {
 		return db.Task{}, err
 	}
-	if params.Source == taskSourceAuto && agent.Provider == protocol.ProviderCodex {
-		return db.Task{}, errAutoRunCodexDisabled
+	if params.Source == taskSourceAuto {
+		// An existing Issue session can use a different engine from Nino's
+		// current default. Recheck the inserted snapshot before commit too.
+		provider := agent.Provider
+		session, sessionErr := q.GetIssueAgentSession(ctx, db.GetIssueAgentSessionParams{WorkspaceID: ws.ID, IssueID: issue.ID, AgentID: agent.ID})
+		if sessionErr == nil {
+			provider = session.Provider
+		} else if !errors.Is(sessionErr, pgx.ErrNoRows) {
+			return db.Task{}, sessionErr
+		}
+		if provider == protocol.ProviderCodex {
+			return db.Task{}, errAutoRunCodexDisabled
+		}
 	}
 	// Scheduler runs need a first member comment as their prompt and trigger.
 	// Fetch it in the same transaction as the task: a Codex issue has already
@@ -654,6 +665,9 @@ func (h *Handler) enqueueIssueRun(ctx context.Context, ws db.Workspace, issue db
 	if err != nil {
 		return db.Task{}, fmt.Errorf("create task: %w", err)
 	}
+	if params.Source == taskSourceAuto && task.Provider == protocol.ProviderCodex {
+		return db.Task{}, errAutoRunCodexDisabled
+	}
 	if triggerCommentID.Valid {
 		if err = q.SetTaskTriggerComment(ctx, db.SetTaskTriggerCommentParams{ID: task.ID, CommentID: triggerCommentID}); err != nil {
 			return db.Task{}, fmt.Errorf("link trigger comment: %w", err)
@@ -674,7 +688,7 @@ func (h *Handler) enqueueIssueRun(ctx context.Context, ws db.Workspace, issue db
 	if err := tx.Commit(ctx); err != nil {
 		return db.Task{}, fmt.Errorf("commit: %w", err)
 	}
-	h.notifyTaskQueued(ctx, uuidString(agent.RuntimeID), uuidString(task.ID))
+	h.notifyTaskQueued(ctx, uuidString(task.TargetRuntimeID), uuidString(task.ID))
 	h.notifyTaskUpserted(newTaskResponse(task))
 	if advanced {
 		// The issue row changed inside the same tx; push it after commit like

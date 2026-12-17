@@ -168,6 +168,10 @@ func (h *Handler) CreateComment(w http.ResponseWriter, r *http.Request) {
 	if notify {
 		comment, task, err = h.dispatchComment(ctx, q, ws, locked, comment, req)
 		if err != nil {
+			if sessionLost(err) {
+				writeError(w, http.StatusConflict, "session_unrecoverable")
+				return
+			}
 			var httpErr *httpError
 			if errors.As(err, &httpErr) {
 				writeError(w, httpErr.status, httpErr.message)
@@ -191,7 +195,7 @@ func (h *Handler) CreateComment(w http.ResponseWriter, r *http.Request) {
 	// Every push happens after commit (spec: hook rule commit → notify).
 	h.Notifier.NotifyIssueComment(uuidString(ws.ID), uuidString(issue.ID), resp)
 	if task != nil {
-		h.notifyTaskQueued(ctx, uuidString(task.RuntimeID), uuidString(task.ID))
+		h.notifyTaskQueued(ctx, uuidString(task.TargetRuntimeID), uuidString(task.ID))
 		h.notifyTaskUpserted(newTaskResponse(*task))
 		if task.Status == "running" || task.Status == "dispatched" {
 			h.Notifier.NotifyTaskSupplement(uuidString(task.ID), uuidString(task.RuntimeID))
@@ -244,10 +248,24 @@ func (h *Handler) dispatchComment(ctx context.Context, q *db.Queries, ws db.Work
 	// never coalesces into, steers or otherwise joins an unattended run — the
 	// agent was told nobody can answer). The NOT EXISTS claim guard keeps the
 	// new run behind the auto run on the same (issue, agent).
+	var owner db.ExecutionSession
+	if len(active) > 0 {
+		owner, err = q.GetIssueAgentSession(ctx, db.GetIssueAgentSessionParams{WorkspaceID: ws.ID, IssueID: issue.ID, AgentID: agent.ID})
+		if err != nil {
+			return db.IssueComment{}, nil, fmt.Errorf("load issue session: %w", err)
+		}
+		// Active tasks are locked before this read. A lost checkpoint can
+		// neither race a steer nor be bypassed by joining a queued sibling.
+		if owner.ThreadState == "lost" {
+			return db.IssueComment{}, nil, &httpError{http.StatusConflict, "session_unrecoverable"}
+		}
+	}
 	var queued, dispatched, running *db.Task
 	for i := range active {
 		t := &active[i]
-		if t.Source == taskSourceAuto {
+		if t.Source == taskSourceAuto || t.ExecutionSessionID != owner.ID || t.Provider != owner.Provider ||
+			t.SessionGeneration != owner.Generation || (req.Model != "" && req.Model != t.Model.String) ||
+			(req.ThinkingLevel != "" && req.ThinkingLevel != t.ThinkingLevel.String) {
 			continue
 		}
 		switch t.Status {
@@ -268,7 +286,15 @@ func (h *Handler) dispatchComment(ctx context.Context, q *db.Queries, ws db.Work
 
 	switch {
 	case running != nil:
-		if _, err = q.CreateSupplement(ctx, db.CreateSupplementParams{TaskID: running.ID, Message: comment.Body}); err != nil {
+		if running.Provider == "codex" {
+			_, err = q.CreateCodexSupplement(ctx, db.CreateCodexSupplementParams{TaskID: running.ID, Message: comment.Body})
+		} else {
+			_, err = q.CreateSupplement(ctx, db.CreateSupplementParams{TaskID: running.ID, Message: comment.Body})
+		}
+		if errors.Is(err, pgx.ErrNoRows) {
+			break
+		}
+		if err != nil {
 			return db.IssueComment{}, nil, fmt.Errorf("create supplement: %w", err)
 		}
 		comment, err = q.SetIssueCommentDispatch(ctx, db.SetIssueCommentDispatchParams{
@@ -483,7 +509,7 @@ func (h *Handler) AppendRunCommentForTask(ctx context.Context, task db.Task) {
 // daemon owns the directory.
 func (h *Handler) recordIssueSessionFile(ctx context.Context, task db.Task, sessionFile string) {
 	name, ok := service.SessionFileName(sessionFile)
-	if !ok || !task.IssueID.Valid || !task.AgentID.Valid {
+	if task.Provider != "pi" || !ok || !task.IssueID.Valid || !task.AgentID.Valid {
 		return
 	}
 	if err := service.SetIssueSessionRefFor(ctx, h.DB, task.IssueID, task.AgentID, name); err != nil {

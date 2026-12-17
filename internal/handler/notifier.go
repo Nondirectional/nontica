@@ -99,21 +99,9 @@ func (h *Handler) notifyRuntime(runtimeID, taskID string) {
 	h.Notifier.NotifyTaskAvailable(runtimeID, taskID)
 }
 
-// NotifyRetryQueued wakes the runtime that can serve a retry enqueued outside
-// an HTTP request (the runtime sweeper). agentID is the retried task's agent;
-// an unbound agent falls back to every online runtime.
-func (h *Handler) NotifyRetryQueued(ctx context.Context, agentID pgtype.UUID, taskID string) {
-	agentRuntimeID := ""
-	if agentID.Valid {
-		agent, err := h.DB.GetAgent(ctx, agentID)
-		switch {
-		case err == nil:
-			agentRuntimeID = uuidString(agent.RuntimeID)
-		case !errors.Is(err, pgx.ErrNoRows):
-			slog.Warn("load agent for retry wake-up", "err", err, "agent_id", uuidString(agentID))
-		}
-	}
-	h.notifyTaskQueued(ctx, agentRuntimeID, taskID)
+// NotifyRetryQueued uses the original task binding, even after Nino switches.
+func (h *Handler) NotifyRetryQueued(ctx context.Context, retry db.Task) {
+	h.notifyTaskQueued(ctx, uuidString(retry.TargetRuntimeID), uuidString(retry.ID))
 }
 
 // notifyTaskQueued wakes the runtime that can serve a freshly queued task,

@@ -182,6 +182,37 @@ func (q *Queries) GetAgentBySystemKey(ctx context.Context, arg GetAgentBySystemK
 	return i, err
 }
 
+const getAgentForUpdate = `-- name: GetAgentForUpdate :one
+SELECT id, name, provider, model, thinking_level, runtime_id, max_concurrent_tasks, created_at, updated_at, instruction, skills, mcp, mcp_enabled, mcp_inherit_pi, system_key, workspace_id, extensions_inherit_pi, followup_suggestions, project_id FROM agent WHERE id = $1 FOR UPDATE
+`
+
+func (q *Queries) GetAgentForUpdate(ctx context.Context, id pgtype.UUID) (Agent, error) {
+	row := q.db.QueryRow(ctx, getAgentForUpdate, id)
+	var i Agent
+	err := row.Scan(
+		&i.ID,
+		&i.Name,
+		&i.Provider,
+		&i.Model,
+		&i.ThinkingLevel,
+		&i.RuntimeID,
+		&i.MaxConcurrentTasks,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.Instruction,
+		&i.Skills,
+		&i.Mcp,
+		&i.McpEnabled,
+		&i.McpInheritPi,
+		&i.SystemKey,
+		&i.WorkspaceID,
+		&i.ExtensionsInheritPi,
+		&i.FollowupSuggestions,
+		&i.ProjectID,
+	)
+	return i, err
+}
+
 const getAgentInWorkspace = `-- name: GetAgentInWorkspace :one
 SELECT id, name, provider, model, thinking_level, runtime_id, max_concurrent_tasks, created_at, updated_at, instruction, skills, mcp, mcp_enabled, mcp_inherit_pi, system_key, workspace_id, extensions_inherit_pi, followup_suggestions, project_id FROM agent WHERE id = $1 AND workspace_id = $2
 `
@@ -216,6 +247,28 @@ func (q *Queries) GetAgentInWorkspace(ctx context.Context, arg GetAgentInWorkspa
 		&i.ExtensionsInheritPi,
 		&i.FollowupSuggestions,
 		&i.ProjectID,
+	)
+	return i, err
+}
+
+const getEngineConfig = `-- name: GetEngineConfig :one
+SELECT agent_id, provider, model, thinking_level, runtime_id FROM agent_engine_config WHERE agent_id = $1 AND provider = $2
+`
+
+type GetEngineConfigParams struct {
+	AgentID  pgtype.UUID
+	Provider string
+}
+
+func (q *Queries) GetEngineConfig(ctx context.Context, arg GetEngineConfigParams) (AgentEngineConfig, error) {
+	row := q.db.QueryRow(ctx, getEngineConfig, arg.AgentID, arg.Provider)
+	var i AgentEngineConfig
+	err := row.Scan(
+		&i.AgentID,
+		&i.Provider,
+		&i.Model,
+		&i.ThinkingLevel,
+		&i.RuntimeID,
 	)
 	return i, err
 }
@@ -317,33 +370,35 @@ func (q *Queries) ListAgentsByProject(ctx context.Context, projectID pgtype.UUID
 
 const updateAgent = `-- name: UpdateAgent :one
 UPDATE agent
-SET name = COALESCE($1, name),
+SET provider = CASE WHEN system_key = 'nino' THEN COALESCE($1::text, provider) ELSE provider END,
+    name = COALESCE($2, name),
     -- COALESCE cannot tell "absent" from "explicitly cleared": the clear_*
     -- booleans are only true when the caller sent an empty string.
-    model = CASE WHEN $2::boolean THEN NULL ELSE COALESCE($3, model) END,
-    thinking_level = CASE WHEN $4::boolean THEN NULL ELSE COALESCE($5, thinking_level) END,
-    runtime_id = CASE WHEN $6::boolean THEN NULL ELSE COALESCE($7, runtime_id) END,
+    model = CASE WHEN $3::boolean THEN NULL ELSE COALESCE($4, model) END,
+    thinking_level = CASE WHEN $5::boolean THEN NULL ELSE COALESCE($6, thinking_level) END,
+    runtime_id = CASE WHEN $7::boolean THEN NULL ELSE COALESCE($8, runtime_id) END,
     -- project_id follows the same three-state rule as runtime_id: absent key
     -- keeps the binding, '' raises unset_project (unbind), a real id rebinds.
     -- A plain COALESCE would swallow the '' → NULL unbind (the historical
     -- runtime_id bug), so the flag is required.
-    project_id = CASE WHEN $8::boolean THEN NULL ELSE COALESCE($9, project_id) END,
-    max_concurrent_tasks = COALESCE($10, max_concurrent_tasks),
-    instruction = CASE WHEN $11::boolean THEN NULL ELSE COALESCE($12, instruction) END,
+    project_id = CASE WHEN $9::boolean THEN NULL ELSE COALESCE($10, project_id) END,
+    max_concurrent_tasks = COALESCE($11, max_concurrent_tasks),
+    instruction = CASE WHEN $12::boolean THEN NULL ELSE COALESCE($13, instruction) END,
     -- JSONB lists are replaced whole: set_skills / set_mcp are true only when
     -- the key was present in the PATCH body (an empty array is a real value).
-    skills = CASE WHEN $13::boolean THEN $14::jsonb ELSE skills END,
-    mcp = CASE WHEN $15::boolean THEN $16::jsonb ELSE mcp END,
-    mcp_enabled = COALESCE($17, mcp_enabled),
-    mcp_inherit_pi = COALESCE($18, mcp_inherit_pi),
-    extensions_inherit_pi = COALESCE($19, extensions_inherit_pi),
-    followup_suggestions = COALESCE($20, followup_suggestions),
+    skills = CASE WHEN $14::boolean THEN $15::jsonb ELSE skills END,
+    mcp = CASE WHEN $16::boolean THEN $17::jsonb ELSE mcp END,
+    mcp_enabled = COALESCE($18, mcp_enabled),
+    mcp_inherit_pi = COALESCE($19, mcp_inherit_pi),
+    extensions_inherit_pi = COALESCE($20, extensions_inherit_pi),
+    followup_suggestions = COALESCE($21, followup_suggestions),
     updated_at = now()
-WHERE id = $21
+WHERE id = $22
 RETURNING id, name, provider, model, thinking_level, runtime_id, max_concurrent_tasks, created_at, updated_at, instruction, skills, mcp, mcp_enabled, mcp_inherit_pi, system_key, workspace_id, extensions_inherit_pi, followup_suggestions, project_id
 `
 
 type UpdateAgentParams struct {
+	Provider            pgtype.Text
 	Name                pgtype.Text
 	ClearModel          bool
 	Model               pgtype.Text
@@ -369,6 +424,7 @@ type UpdateAgentParams struct {
 
 func (q *Queries) UpdateAgent(ctx context.Context, arg UpdateAgentParams) (Agent, error) {
 	row := q.db.QueryRow(ctx, updateAgent,
+		arg.Provider,
 		arg.Name,
 		arg.ClearModel,
 		arg.Model,

@@ -85,12 +85,53 @@ func (h *Handler) ReportTaskContextUsage(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
+	// Serialize late samples against a manual generation change. Commit the
+	// sample before publishing it, and ignore reports for an old generation.
+	q := h.DB
+	commit := func() bool { return true }
+	if task.Provider == protocol.ProviderCodex && task.ExecutionSessionID.Valid {
+		ctx := r.Context()
+		tx, beginErr := h.Svc.Pool.Begin(ctx)
+		if beginErr != nil {
+			writeError(w, 500, "failed to store context usage")
+			return
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		q = db.New(tx)
+		var parentErr error
+		if task.IssueID.Valid {
+			parentErr = q.LockTaskIssue(ctx, taskID)
+		} else {
+			parentErr = q.LockSessionConversation(ctx, task.ExecutionSessionID)
+		}
+		if parentErr != nil {
+			writeError(w, 500, "failed to load session")
+			return
+		}
+		owner, lockErr := q.LockExecutionSession(ctx, task.ExecutionSessionID)
+		if errors.Is(lockErr, pgx.ErrNoRows) || (lockErr == nil && task.SessionGeneration != owner.Generation) {
+			writeJSON(w, http.StatusOK, protocol.ReportContextUsageResponse{Stored: false})
+			return
+		}
+		if lockErr != nil {
+			writeError(w, 500, "failed to load session")
+			return
+		}
+		commit = func() bool {
+			if tx.Commit(ctx) != nil {
+				writeError(w, 500, "failed to store context usage")
+				return false
+			}
+			return true
+		}
+	}
+
 	tokens := int8Value(req.Tokens)
 	window := int8Value(req.ContextWindow)
 
 	switch {
 	case task.ConversationID.Valid:
-		conv, err := h.DB.UpdateConversationContextUsage(r.Context(), db.UpdateConversationContextUsageParams{
+		conv, err := q.UpdateConversationContextUsage(r.Context(), db.UpdateConversationContextUsageParams{
 			ID:            task.ConversationID,
 			ContextTokens: tokens,
 			ContextWindow: window,
@@ -104,6 +145,9 @@ func (h *Handler) ReportTaskContextUsage(w http.ResponseWriter, r *http.Request)
 			writeError(w, http.StatusInternalServerError, "failed to store context usage")
 			return
 		}
+		if !commit() {
+			return
+		}
 		h.Notifier.NotifyContextUsage(uuidString(conv.WorkspaceID), protocol.UIContextUsagePayload{
 			WorkspaceID:    uuidString(conv.WorkspaceID),
 			ConversationID: uuidString(conv.ID),
@@ -115,7 +159,7 @@ func (h *Handler) ReportTaskContextUsage(w http.ResponseWriter, r *http.Request)
 		})
 
 	case task.IssueID.Valid:
-		row, err := h.DB.UpsertIssueContextUsage(r.Context(), db.UpsertIssueContextUsageParams{
+		row, err := q.UpsertIssueContextUsage(r.Context(), db.UpsertIssueContextUsageParams{
 			IssueID:       task.IssueID,
 			AgentID:       task.AgentID,
 			ContextTokens: tokens,
@@ -127,6 +171,9 @@ func (h *Handler) ReportTaskContextUsage(w http.ResponseWriter, r *http.Request)
 		}
 		// task.WorkspaceID is the routing workspace; no extra read, and an issue
 		// deleted mid-run cannot turn a dropped sample into a 500.
+		if !commit() {
+			return
+		}
 		h.Notifier.NotifyContextUsage(uuidString(task.WorkspaceID), protocol.UIContextUsagePayload{
 			WorkspaceID:   uuidString(task.WorkspaceID),
 			IssueID:       uuidString(row.IssueID),

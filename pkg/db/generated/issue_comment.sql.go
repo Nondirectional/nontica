@@ -16,7 +16,7 @@ UPDATE task
 SET prompt = prompt || $1,
     coalesced_comment_ids = array_append(coalesced_comment_ids, $2)
 WHERE id = $3 AND status = 'queued'
-RETURNING id, agent_id, runtime_id, source, status, priority, prompt, cwd, model, thinking_level, session_id, work_dir, attempt, max_attempts, parent_task_id, failure_reason, result, error, created_at, dispatched_at, started_at, completed_at, cancel_requested_at, context_files, issue_id, project_id, workspace_id, conversation_id, followup_suggestions, followup_suggestions_at, archived_at, trigger_comment_id, coalesced_comment_ids, provider
+RETURNING id, agent_id, runtime_id, source, status, priority, prompt, cwd, model, thinking_level, session_id, work_dir, attempt, max_attempts, parent_task_id, failure_reason, result, error, created_at, dispatched_at, started_at, completed_at, cancel_requested_at, context_files, issue_id, project_id, workspace_id, conversation_id, followup_suggestions, followup_suggestions_at, archived_at, trigger_comment_id, coalesced_comment_ids, provider, execution_session_id, session_generation, target_runtime_id, codex_submitted
 `
 
 type AppendCoalescedCommentParams struct {
@@ -66,6 +66,10 @@ func (q *Queries) AppendCoalescedComment(ctx context.Context, arg AppendCoalesce
 		&i.TriggerCommentID,
 		&i.CoalescedCommentIds,
 		&i.Provider,
+		&i.ExecutionSessionID,
+		&i.SessionGeneration,
+		&i.TargetRuntimeID,
+		&i.CodexSubmitted,
 	)
 	return i, err
 }

@@ -217,6 +217,8 @@ func router(h *handler.Handler, cfg config.Config) http.Handler {
 			// Explicit run creation is gone (12-03 R1.4): the route stays as a
 			// 404 tombstone; a run is derived from a comment.
 			r.Post("/issues/{id}/runs", h.CreateIssueRun)
+			r.Get("/issues/{id}/sessions/{agent_id}", h.GetExecutionSession)
+			r.Post("/issues/{id}/sessions/{agent_id}/restart", h.RestartExecutionSession)
 			r.Post("/issues/{id}/comments", h.CreateComment)
 			r.Get("/issues/{id}/comments", h.ListIssueComments)
 
@@ -229,6 +231,8 @@ func router(h *handler.Handler, cfg config.Config) http.Handler {
 			r.Patch("/conversations/{id}", h.UpdateConversation)
 			r.Delete("/conversations/{id}", h.ArchiveConversation)
 			r.Post("/conversations/{id}/restore", h.RestoreConversation)
+			r.Get("/conversations/{id}/session", h.GetExecutionSession)
+			r.Post("/conversations/{id}/session/restart", h.RestartExecutionSession)
 			r.Post("/conversations/{id}/messages", h.SendMessage)
 			r.Get("/conversations/{id}/messages", h.ConversationMessages)
 
@@ -281,6 +285,7 @@ func router(h *handler.Handler, cfg config.Config) http.Handler {
 		// daemon drops any error, and an older server answering 404 only means
 		//「this server has no slash-command menu」.
 		r.Post("/runtime-commands", h.ReportRuntimeCommands)
+		r.Post("/tasks/{id}/codex-thread", h.CheckpointCodexThread)
 		r.Post("/tasks/{id}/fail", h.FailTask)
 		r.Post("/tasks/{id}/cancel-ack", h.AckTaskCancelled)
 		r.Post("/tasks/{id}/supplements/claim", h.ClaimTaskSupplements)

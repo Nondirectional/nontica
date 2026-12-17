@@ -56,6 +56,12 @@ func (s *Service) ClaimTasksForRuntimes(
 	maxTasks int,
 	staleSecs float64,
 ) ([]db.Task, error) {
+	return s.ClaimTasksWithSessions(ctx, runtimeIDs, maxTasks, staleSecs, false)
+}
+
+// ClaimTasksWithSessions requires an explicit capability on the current
+// request. A previous registration may have come from a different binary.
+func (s *Service) ClaimTasksWithSessions(ctx context.Context, runtimeIDs []string, maxTasks int, staleSecs float64, allowCodexSessions bool) ([]db.Task, error) {
 	if maxTasks <= 0 {
 		return nil, nil
 	}
@@ -66,7 +72,7 @@ func (s *Service) ClaimTasksForRuntimes(
 		if remaining <= 0 {
 			break
 		}
-		tasks, err := s.claimForRuntime(ctx, runtimeID, remaining, staleSecs)
+		tasks, err := s.claimForRuntime(ctx, runtimeID, remaining, staleSecs, allowCodexSessions)
 		claimed = append(claimed, tasks...)
 		if err != nil {
 			return claimed, err
@@ -80,6 +86,7 @@ func (s *Service) claimForRuntime(
 	runtimeID string,
 	limit int,
 	staleSecs float64,
+	allowCodexSessions bool,
 ) ([]db.Task, error) {
 	id, err := parseUUID(runtimeID)
 	if err != nil {
@@ -113,14 +120,47 @@ func (s *Service) claimForRuntime(
 		}
 
 		task, err := q.ClaimNextTask(ctx, db.ClaimNextTaskParams{
-			RuntimeID: id,
-			StaleSecs: staleSecs,
+			RuntimeID:          id,
+			StaleSecs:          staleSecs,
+			AllowCodexSessions: allowCodexSessions,
 		})
 		if errors.Is(err, pgx.ErrNoRows) {
 			break
 		}
 		if err != nil {
 			return claimed, commitPartial(ctx, tx, claimed, fmt.Errorf("claim next task: %w", err))
+		}
+		if task.IssueID.Valid {
+			// The queue scan already locked the task. Never wait for its issue
+			// while a comment or terminal transaction could be waiting for us.
+			// A busy issue rolls back this speculative batch before dispatch.
+			_, lockErr := q.TryLockClaimIssue(ctx, task.IssueID)
+			if errors.Is(lockErr, pgx.ErrNoRows) {
+				return nil, nil
+			}
+			if lockErr != nil {
+				return nil, fmt.Errorf("lock claim issue: %w", lockErr)
+			}
+		}
+		if task.ExecutionSessionID.Valid {
+			// Separate runtime locks can race on two queued siblings. Serialize
+			// ownership under the session row, then recheck in a fresh snapshot.
+			_, bindErr := q.BindExecutionSession(ctx, db.BindExecutionSessionParams{
+				ID: task.ExecutionSessionID, Generation: task.SessionGeneration, RuntimeID: id, LastTaskID: task.ID,
+			})
+			if errors.Is(bindErr, pgx.ErrNoRows) {
+				return nil, nil
+			}
+			if bindErr != nil {
+				return nil, fmt.Errorf("bind session: %w", bindErr)
+			}
+			busy, checkErr := q.SessionHasOtherClaim(ctx, db.SessionHasOtherClaimParams{ExecutionSessionID: task.ExecutionSessionID, ID: task.ID})
+			if checkErr != nil {
+				return nil, fmt.Errorf("check session claims: %w", checkErr)
+			}
+			if busy {
+				return nil, nil
+			}
 		}
 		claimed = append(claimed, task)
 	}
@@ -184,6 +224,9 @@ func (s *Service) FailTaskWithRetry(
 	defer func() { _ = tx.Rollback(context.Background()) }()
 
 	q := db.New(tx)
+	if err = q.LockTaskIssue(ctx, id); err != nil {
+		return db.Task{}, false, nil, fmt.Errorf("lock issue for failure: %w", err)
+	}
 	task, err = q.FailTask(ctx, db.FailTaskParams{
 		Error:         pgtype.Text{String: in.Error, Valid: in.Error != ""},
 		FailureReason: in.FailureReason,
@@ -207,10 +250,11 @@ func (s *Service) FailTaskWithRetry(
 		task.FailureReason.Valid && task.Attempt < task.MaxAttempts &&
 		!task.CancelRequestedAt.Valid {
 		child, createErr := q.CreateRetryTask(ctx, task.ID)
-		if createErr != nil {
+		if createErr == nil {
+			retry = &child
+		} else if !errors.Is(createErr, pgx.ErrNoRows) {
 			return db.Task{}, false, nil, fmt.Errorf("create retry task: %w", createErr)
 		}
-		retry = &child
 	}
 
 	// The run_error comment names the retry child, so it is written after the
@@ -224,7 +268,7 @@ func (s *Service) FailTaskWithRetry(
 		if _, _, err := insertRunComment(q, ctx, task, hint); err != nil {
 			return db.Task{}, false, nil, err
 		}
-		if in.SessionFile != "" {
+		if task.Provider == "pi" && in.SessionFile != "" {
 			if err := setIssueSessionRef(q, ctx, task.IssueID, task.AgentID, in.SessionFile); err != nil {
 				return db.Task{}, false, nil, err
 			}

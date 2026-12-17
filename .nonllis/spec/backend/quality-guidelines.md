@@ -343,6 +343,32 @@ if suffix, ok := strings.CutPrefix(complete, streamed); ok {
 }
 ```
 
+### Persistent Codex sessions
+
+- Advertise `codex-sessions-v1` alongside `codex-app-server-v1` on registration and claim.
+  Keep Pi JSONL references separate. Only the daemon needs the opaque Codex thread ID.
+- For a fresh or never-submitted candidate, create a persistent thread and report `candidate`.
+  Validate the actual model and turn input locally. Wait for the server to acknowledge
+  `submitted` before `turn/start`. Each submission, even a repeat after a lost response,
+  requires a matching live task, runtime, dispatch timestamp, generation and no cancellation.
+  A submitted task cannot be replayed by automatic retry, even after a confirmed checkpoint.
+- Before resuming `submitted` or `confirmed`, call `thread/read` with `includeTurns` and
+  verify the returned ID and history structure. Missing or malformed responses are errors.
+  A proven missing rollout or empty history requires `lost` and `session_unrecoverable`.
+  Keep the original reference on transport errors and refuse to resubmit an in-progress turn.
+- Confirm the current turn only with persisted items and a matching terminal turn ID.
+  Bound final reads and reporting to a shared two seconds so cancellation can reap the
+  process group. Preserve tighter caller deadlines. Attach failed `confirmed` or `lost`
+  reports to the terminal outbox as `codex_thread`. Store no submission permits in the outbox.
+  Replay before the terminal transition and check `last_task_id` to protect newer claims.
+- GET `/api/workspaces/{wid}/conversations/{id}/session` or
+  `/api/workspaces/{wid}/issues/{id}/sessions/{agent_id}` for status. Report
+  `original_runtime_offline` without spending an attempt. Check queued model overrides
+  before reporting `model_unavailable`. POST the current `generation` to the same path
+  plus `/restart`. Return 409 on a stale generation, active tasks or a Pi session.
+  Keep old messages, increment the generation and clear the thread, original machine
+  and context sample. Retain the configured binding. Ignore older sample reports.
+
 ### Runtime routing and model lists
 
 - `providers` defaults to `[pi]`. Reject an empty list, unknown engines and duplicates. Register each

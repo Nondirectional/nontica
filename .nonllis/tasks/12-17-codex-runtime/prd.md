@@ -30,7 +30,7 @@
 
 - [x] P1 旧 Pi、模拟纯 Codex、同机双引擎均通过注册、心跳与领取测试。错引擎、错误绑定、不可用模型均不误派，同机总槽位不超限。
 - [x] P2 在指定 cwd 执行 Codex 任务，模拟及隔离实机证据覆盖输入、消息、工具、插话、取消、清理和断线。并发运行取消互不影响，终态上报可重放且只生效一次。
-- [ ] P3 Nino 切换后新旧对话分别执行，已排队任务及重试保留原引擎。两机验证原机离线等待、原机重启续接、历史丢失显式重开和旧报告不能覆盖新引用。
+- [x] P3 Nino 切换后新旧对话分别执行，已排队任务及重试保留原引擎。两机验证原机离线等待、原机重启续接、历史丢失显式重开和旧报告不能覆盖新引用。
 - [ ] P4 两端使用同一 MCP 服务，通过全部旧工具操作的契约测试。越权、过期、伪造来源被拒绝，无长期令牌注入或重复工具。
 - [ ] P5 Desktop、CLI、API 可创建 Agent、查看运行时、切换 Nino、识别历史会话实际引擎和阻塞原因。三端输入相同的无效选择得到一致的错误，桌面重连回放不重不漏。
 - [ ] P6 纯 Codex 环境能发现和使用技能、生成首轮标题与后续建议。不可用时保留已有标题和主任务结果。
@@ -44,7 +44,7 @@
 |---|---|---|---:|---|
 | P1 | [多运行时注册、模型隔离与任务调度](../archive/2026-12/12-17-codex-01-routing/prd.md) · [设计](../archive/2026-12/12-17-codex-01-routing/design.md) | 无 | 5 | `go test -race -count=1 ./internal/service ./internal/handler ./internal/daemon` |
 | P2 | [Codex App Server 单次执行与权限控制](../archive/2026-12/12-17-codex-02-app-server/prd.md) · [设计](../archive/2026-12/12-17-codex-02-app-server/design.md) | P1 | 6 | `go test -race ./internal/agent ./internal/daemon` |
-| P3 | [会话恢复、Nino 切换与历史兼容](../12-17-codex-03-sessions/prd.md) · [设计](../12-17-codex-03-sessions/design.md) | P2 | 5 | `go test -race -count=1 ./internal/handler ./internal/daemon` |
+| P3 | [会话恢复、Nino 切换与历史兼容](../archive/2026-12/12-17-codex-03-sessions/prd.md) · [设计](../archive/2026-12/12-17-codex-03-sessions/design.md) | P2 | 5 | `go test -race -count=1 ./internal/handler ./internal/daemon` |
 | P4 | [Pi 与 Codex 共用 nontica MCP Server](../12-17-codex-04-mcp/prd.md) · [设计](../12-17-codex-04-mcp/design.md) | P3 | 7 | `go test -race -count=1 ./cmd/nontica/... ./internal/...` |
 | P5 | [桌面端、CLI 与 API 的运行时体验](../12-17-codex-05-clients/prd.md) · [设计](../12-17-codex-05-clients/design.md) | P3 | 6 | `go test ./cmd/nontica && pnpm -C desktop exec tsc --noEmit` |
 | P6 | [Codex 技能目录、会话标题与后续建议](../12-17-codex-06-assist/prd.md) · [设计](../12-17-codex-06-assist/design.md) | P4、P5 | 6 | `go test ./internal/daemon && pnpm -C desktop test` |

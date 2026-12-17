@@ -374,7 +374,7 @@ func (q *Queries) ListOpenAutoRunIssues(ctx context.Context, workspaceID pgtype.
 }
 
 const listTasksByIssue = `-- name: ListTasksByIssue :many
-SELECT id, agent_id, runtime_id, source, status, priority, prompt, cwd, model, thinking_level, session_id, work_dir, attempt, max_attempts, parent_task_id, failure_reason, result, error, created_at, dispatched_at, started_at, completed_at, cancel_requested_at, context_files, issue_id, project_id, workspace_id, conversation_id, followup_suggestions, followup_suggestions_at, archived_at, trigger_comment_id, coalesced_comment_ids, provider FROM task WHERE issue_id = $1 ORDER BY created_at ASC, id ASC
+SELECT id, agent_id, runtime_id, source, status, priority, prompt, cwd, model, thinking_level, session_id, work_dir, attempt, max_attempts, parent_task_id, failure_reason, result, error, created_at, dispatched_at, started_at, completed_at, cancel_requested_at, context_files, issue_id, project_id, workspace_id, conversation_id, followup_suggestions, followup_suggestions_at, archived_at, trigger_comment_id, coalesced_comment_ids, provider, execution_session_id, session_generation, target_runtime_id, codex_submitted FROM task WHERE issue_id = $1 ORDER BY created_at ASC, id ASC
 `
 
 func (q *Queries) ListTasksByIssue(ctx context.Context, issueID pgtype.UUID) ([]Task, error) {
@@ -421,6 +421,10 @@ func (q *Queries) ListTasksByIssue(ctx context.Context, issueID pgtype.UUID) ([]
 			&i.TriggerCommentID,
 			&i.CoalescedCommentIds,
 			&i.Provider,
+			&i.ExecutionSessionID,
+			&i.SessionGeneration,
+			&i.TargetRuntimeID,
+			&i.CodexSubmitted,
 		); err != nil {
 			return nil, err
 		}

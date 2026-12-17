@@ -303,6 +303,14 @@ func (c *Client) AckSupplement(ctx context.Context, taskID, supplementID, status
 		url.PathEscape(supplementID)+"/ack", protocol.AckSupplementRequest{Status: status}, nil)
 }
 
+// ReportCodexThread checkpoints one persisted thread reference/state under a
+// live claim (Codex 3/7). It is a bounded control-plane write: postJSONRetry
+// caps the attempts and the caller supplies a bounded context. No local
+// rollout path or credential crosses the daemon boundary.
+func (c *Client) ReportCodexThread(ctx context.Context, taskID string, req protocol.CodexThreadRequest) error {
+	return c.postJSONRetry(ctx, "/api/daemon/tasks/"+url.PathEscape(taskID)+"/codex-thread", req, nil)
+}
+
 // CompleteTask reports a successful run.
 func (c *Client) CompleteTask(ctx context.Context, taskID string, req protocol.TaskCompleteRequest) error {
 	return c.postJSON(ctx, "/api/daemon/tasks/"+url.PathEscape(taskID)+"/complete", req, nil)

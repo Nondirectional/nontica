@@ -10,22 +10,15 @@
 -- fills both. The consistency trigger task_project_workspace_check rejects a
 -- mismatched pair at the DB level. conversation_id is set only for chat turns
 -- (since 009); task_conversation_project_check rejects a cross-project link.
--- provider comes from the agent snapshot at enqueue time; callers never pass
--- it, and CreateRetryTask copies it from the parent row. For Codex, the
--- effective model is also frozen here: an explicit request wins, otherwise
--- the agent's current model is used; NULL stays NULL. Pi keeps its original
--- model value so loose CLI selectors are not normalised.
-INSERT INTO task (agent_id, provider, source, priority, prompt, cwd, model, thinking_level, context_files, issue_id, project_id, workspace_id, conversation_id)
+-- The task_session_snapshot trigger resolves the effective provider and
+-- compatible defaults under a lock shared by every producer.
+INSERT INTO task (agent_id, source, priority, prompt, cwd, model, thinking_level, context_files, issue_id, project_id, workspace_id, conversation_id)
 VALUES (@agent_id,
-       (SELECT a.provider FROM agent a WHERE a.id = @agent_id::uuid),
        @source::text,
        @priority::int4,
        @prompt::text,
        @cwd::text,
-       COALESCE(
-           sqlc.narg('model')::text,
-           (SELECT a.model FROM agent a WHERE a.id = @agent_id::uuid AND a.provider = 'codex')
-       ),
+       sqlc.narg('model')::text,
        sqlc.narg('thinking_level')::text,
        sqlc.narg('context_files')::jsonb,
        sqlc.narg('issue_id')::uuid,
@@ -92,14 +85,9 @@ RETURNING *;
 -- overwrite a newer claim.
 --
 -- The task's provider is frozen at enqueue time and must match the runtime's.
--- Codex additionally needs a reported model list and is limited to independent
--- api/cli tasks: auto runs and conversation / issue turns wait for a Codex
--- session-resume contract instead of entering the Codex queue.
--- Its effective model was frozen at enqueue time, so claim only reads t.model;
--- a later agent model change cannot reroute an already queued task. Any
--- reported non-blank id works when the task carries no model.
--- Pi keeps the original claim contract: provider match plus the existing
--- binding, online, freshness and capacity checks, with no model filtering.
+-- Persistent Codex work requires a session-aware daemon. The configured
+-- binding is frozen at enqueue, while the first claim can pin a runtime
+-- after sibling tasks were queued.
 UPDATE task
 SET status = 'dispatched',
     runtime_id = @runtime_id,
@@ -114,12 +102,17 @@ WHERE id = (
           JOIN agent_runtime r ON r.id = @runtime_id::uuid
           WHERE a.id = t.agent_id
             -- An unbound agent may run on any online runtime.
-            AND (a.runtime_id IS NULL OR a.runtime_id = @runtime_id::uuid)
+            AND (t.target_runtime_id IS NULL OR t.target_runtime_id = @runtime_id::uuid)
+            AND (t.execution_session_id IS NULL OR EXISTS (
+                SELECT 1 FROM execution_session s WHERE s.id=t.execution_session_id
+                  AND s.generation=t.session_generation AND s.provider=t.provider
+                  AND (s.runtime_id IS NULL OR s.runtime_id = @runtime_id::uuid)
+            ))
             AND t.provider = r.provider
             AND (t.provider <> 'codex' OR (
                 t.source IN ('api', 'cli')
-                AND t.conversation_id IS NULL
-                AND t.issue_id IS NULL
+                AND ((t.conversation_id IS NULL AND t.issue_id IS NULL)
+                     OR (@allow_codex_sessions::boolean AND t.execution_session_id IS NOT NULL))
                 AND EXISTS (
                     SELECT 1
                     FROM jsonb_array_elements(r.models) AS model(value)
@@ -150,7 +143,7 @@ WHERE id = (
       -- waits here until the sibling reaches a terminal state.
       AND NOT EXISTS (
           SELECT 1 FROM task sibling
-          WHERE sibling.issue_id = t.issue_id
+          WHERE (sibling.issue_id = t.issue_id OR sibling.execution_session_id = t.execution_session_id)
             AND sibling.agent_id = t.agent_id
             AND sibling.status IN ('dispatched', 'running')
       )
@@ -238,16 +231,26 @@ RETURNING *;
 INSERT INTO task (
     agent_id, provider, runtime_id, source, status, priority, prompt, cwd,
     model, thinking_level, attempt, max_attempts, parent_task_id, context_files, issue_id,
-    project_id, workspace_id, conversation_id, trigger_comment_id, coalesced_comment_ids
+    project_id, workspace_id, conversation_id, trigger_comment_id, coalesced_comment_ids,
+    execution_session_id, session_generation, target_runtime_id
 )
 SELECT
     parent.agent_id, parent.provider, NULL, parent.source, 'queued', parent.priority, parent.prompt, parent.cwd,
     parent.model, parent.thinking_level, parent.attempt + 1, parent.max_attempts, parent.id,
     parent.context_files, parent.issue_id, parent.project_id, parent.workspace_id, parent.conversation_id,
-    parent.trigger_comment_id, parent.coalesced_comment_ids
+    parent.trigger_comment_id, parent.coalesced_comment_ids,
+    parent.execution_session_id, parent.session_generation, parent.target_runtime_id
 FROM task AS parent
 WHERE parent.id = @parent_task_id
   AND parent.cancel_requested_at IS NULL
+  -- History can be confirmed before the daemon reports a terminal result.
+  -- Never replay a potentially executed prompt after losing that result.
+  AND NOT parent.codex_submitted
+  AND (parent.execution_session_id IS NULL OR EXISTS (
+      SELECT 1 FROM execution_session s
+      WHERE s.id=parent.execution_session_id AND s.generation=parent.session_generation
+        AND s.thread_state NOT IN ('submitted','lost')
+  ))
 RETURNING *;
 
 -- name: FailTasksForOfflineRuntimes :many
@@ -359,7 +362,7 @@ SELECT * FROM task
 WHERE issue_id = @issue_id
   AND agent_id = @agent_id
   AND status IN ('queued', 'dispatched', 'running')
-ORDER BY created_at ASC, id ASC;
+ORDER BY created_at ASC, id ASC FOR UPDATE;
 
 -- name: SetTaskTriggerComment :exec
 -- Links a freshly inserted run to the member comment it answers (12-03).

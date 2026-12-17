@@ -544,9 +544,8 @@ func (h *Handler) SendMessage(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "conversation is busy")
 		return
 	}
-	// The agent was fixed when the conversation was created (PRD D2); read
-	// it here so the wake-up below reaches its bound runtime.
-	agent, err := q.GetAgent(ctx, conv.AgentID)
+	// An archived conversation can outlive its agent.
+	_, err = q.GetAgent(ctx, conv.AgentID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		writeError(w, http.StatusConflict, "conversation agent no longer exists")
 		return
@@ -591,6 +590,10 @@ func (h *Handler) SendMessage(w http.ResponseWriter, r *http.Request) {
 		ConversationID: conv.ID,
 	})
 	if err != nil {
+		if sessionLost(err) {
+			writeError(w, http.StatusConflict, "session_unrecoverable")
+			return
+		}
 		writeError(w, http.StatusInternalServerError, "failed to create task")
 		return
 	}
@@ -617,7 +620,7 @@ func (h *Handler) SendMessage(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to send message")
 		return
 	}
-	h.notifyTaskQueued(ctx, uuidString(agent.RuntimeID), uuidString(task.ID))
+	h.notifyTaskQueued(ctx, uuidString(task.TargetRuntimeID), uuidString(task.ID))
 	h.notifyTaskUpserted(newTaskResponse(task))
 	h.notifyConversationUpserted(updated)
 	writeJSON(w, http.StatusCreated, newTaskResponse(task))

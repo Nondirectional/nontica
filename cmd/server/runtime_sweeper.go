@@ -150,7 +150,7 @@ func requeueFailedTasks(ctx context.Context, h *handler.Handler, failed []db.Tas
 			"parent_task_id", uuidText(task.ID),
 			"attempt", retry.Attempt,
 		)
-		h.NotifyRetryQueued(ctx, retry.AgentID, uuidText(retry.ID))
+		h.NotifyRetryQueued(ctx, *retry)
 		h.NotifyTasksChanged(ctx, retry.ID)
 	}
 }

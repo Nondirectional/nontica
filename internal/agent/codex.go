@@ -33,6 +33,12 @@ type codexRun struct {
 	stopping     atomic.Bool
 	terminal     atomic.Bool
 
+	// Persistent-thread bookkeeping. confirmNeeded is set once a persistent
+	// turn is submitted; confirmTurnID is the turn whose history must be
+	// present before the state can move to confirmed.
+	confirmNeeded bool
+	confirmTurnID string
+
 	mu      sync.Mutex
 	nextID  int
 	pending *codexSteer
@@ -47,9 +53,16 @@ func (codexBackend) Execute(ctx context.Context, prompt string, opts ExecOptions
 	if strings.TrimSpace(prompt) == "" && len(opts.Images) == 0 {
 		return nil, errors.New("codex prompt must not be empty")
 	}
-	params, err := codexThreadParams(opts)
-	if err != nil {
+	if _, err := codexThreadParams(opts); err != nil {
 		return nil, err
+	}
+	if opts.CodexPersistent {
+		if _, err := codexThreadPlanFor(opts); err != nil {
+			return nil, err
+		}
+		if opts.OnCodexThread == nil {
+			return nil, errors.New("codex persistent thread requires OnCodexThread")
+		}
 	}
 	started := time.Now()
 	var runCtx context.Context
@@ -69,7 +82,7 @@ func (codexBackend) Execute(ctx context.Context, prompt string, opts ExecOptions
 	run := &codexRun{rpc: rpc, messages: make(chan Message, 256), result: make(chan Result, 1), done: make(chan struct{})}
 	session := &Session{Pid: rpc.PID(), Messages: run.messages, Result: run.result, Supplement: run.steer,
 		SupplementReady: func() bool { return !run.stopping.Load() }, TerminalObserved: run.terminal.Load}
-	model, err := run.start(startup, params, prompt, opts)
+	model, err := run.start(startup, prompt, opts)
 	// Once the child exists, even setup failures go through the cleanup and
 	// single-result path. A cancelled start must not acknowledge a live child.
 	if err != nil {
@@ -83,18 +96,37 @@ func (codexBackend) Execute(ctx context.Context, prompt string, opts ExecOptions
 	}
 	go func() {
 		defer cancel()
-		run.finish(started, run.consume(runCtx, model, opts))
+		result := run.consume(runCtx, model, opts)
+		// Confirm the persisted turn while the app-server is still alive. A
+		// failed read leaves the state at submitted for the next run to check;
+		// the turn is never re-executed here.
+		run.confirmPersistentThread(runCtx, opts)
+		run.finish(started, result)
 	}()
 	return session, nil
 }
 
-func (run *codexRun) start(ctx context.Context, params map[string]any, prompt string, opts ExecOptions) (string, error) {
+func (run *codexRun) start(ctx context.Context, prompt string, opts ExecOptions) (string, error) {
+	if !opts.CodexPersistent {
+		return run.startTemporary(ctx, prompt, opts)
+	}
+	return run.startPersistent(ctx, prompt, opts)
+}
+
+// startTemporary is the 2/7 behaviour: an ephemeral thread unless the caller
+// explicitly selected an existing id, with no persistence reports or history
+// reads.
+func (run *codexRun) startTemporary(ctx context.Context, prompt string, opts ExecOptions) (string, error) {
 	method := "thread/start"
 	if opts.CodexThreadID != "" {
 		method = "thread/resume"
 	}
+	params, err := codexThreadParams(opts)
+	if err != nil {
+		return "", err
+	}
 	var response json.RawMessage
-	if err := run.rpc.Call(ctx, method, params, &response); err != nil {
+	if err = run.rpc.Call(ctx, method, params, &response); err != nil {
 		return "", fmt.Errorf("%s: %w", method, err)
 	}
 	thread, model, err := checkCodexThread(opts, response)
@@ -104,8 +136,9 @@ func (run *codexRun) start(ctx context.Context, params map[string]any, prompt st
 	if opts.Model != "" && opts.Model != model {
 		return "", fmt.Errorf("codex selected model %q instead of requested %q", model, opts.Model)
 	}
-	opts.Model = model
-	input, err := codexTurnParams(thread, prompt, opts)
+	turnOpts := opts
+	turnOpts.Model = model
+	input, err := codexTurnParams(thread, prompt, turnOpts)
 	if err != nil {
 		return "", err
 	}
@@ -124,10 +157,114 @@ func (run *codexRun) start(ctx context.Context, params map[string]any, prompt st
 	return model, nil
 }
 
+func (run *codexRun) startPersistent(ctx context.Context, prompt string, opts ExecOptions) (string, error) {
+	plan, err := codexThreadPlanFor(opts)
+	if err != nil {
+		return "", err
+	}
+	if opts.OnCodexThread == nil {
+		return "", errors.New("codex persistent thread requires OnCodexThread")
+	}
+
+	// Submitted/confirmed threads may already have executed a turn. Read the
+	// persisted history before resuming the original id: a gone or empty
+	// thread is reported lost; an in-progress turn blocks re-submission; any
+	// other error stays diagnosable and never creates a silent new thread.
+	if plan.checkHistory {
+		summary, historyErr := codexThreadHistory(ctx, run.rpc, plan.threadID)
+		if historyErr != nil {
+			if errors.Is(historyErr, errCodexThreadNotFound) {
+				return "", run.reportLost(ctx, opts, plan.threadID, historyErr)
+			}
+			return "", fmt.Errorf("verify codex thread history: %w", historyErr)
+		}
+		if summary.inProgress {
+			return "", errCodexTurnInProgress
+		}
+		if !summary.hasHistory {
+			return "", run.reportLost(ctx, opts, plan.threadID, nil)
+		}
+		// The reference is now confirmed. Report confirmed as its own step
+		// before the independent submitted signal for this turn.
+		if err = opts.OnCodexThread(ctx, plan.threadID, codexThreadConfirmed); err != nil {
+			return "", fmt.Errorf("report codex thread confirmed: %w", err)
+		}
+	}
+
+	threadOpts := opts
+	threadOpts.CodexThreadID = plan.threadID
+	method := "thread/resume"
+	if plan.create {
+		method = "thread/start"
+	}
+	params, err := codexThreadParams(threadOpts)
+	if err != nil {
+		return "", err
+	}
+	var response json.RawMessage
+	if err = run.rpc.Call(ctx, method, params, &response); err != nil {
+		if method == "thread/resume" && codexNotFoundMessage(err.Error()) {
+			return "", run.reportLost(ctx, opts, plan.threadID, err)
+		}
+		return "", fmt.Errorf("%s: %w", method, err)
+	}
+	thread, model, err := checkCodexThread(threadOpts, response)
+	if err != nil {
+		return "", err
+	}
+	if opts.Model != "" && opts.Model != model {
+		return "", fmt.Errorf("codex selected model %q instead of requested %q", model, opts.Model)
+	}
+	turnOpts := opts
+	turnOpts.Model = model
+
+	// A newly created thread first records candidate (no input yet, and an
+	// empty candidate may be replaced). Validate the turn parameters before
+	// reporting submitted: a local validation failure (for example an
+	// unsupported image) must leave a fresh thread at candidate, not submitted.
+	if plan.create {
+		if err = opts.OnCodexThread(ctx, thread, codexThreadCandidate); err != nil {
+			return "", fmt.Errorf("report codex thread candidate: %w", err)
+		}
+	}
+	input, err := codexTurnParams(thread, prompt, turnOpts)
+	if err != nil {
+		return "", err
+	}
+	// Every persistent run — created or resumed — reports submitted after the
+	// input is validated and before turn/start. A reporting failure never
+	// delivers the turn.
+	if err = opts.OnCodexThread(ctx, thread, codexThreadSubmitted); err != nil {
+		return "", fmt.Errorf("report codex thread submitted: %w", err)
+	}
+	var start struct {
+		Turn struct {
+			ID string `json:"id"`
+		} `json:"turn"`
+	}
+	if err = run.rpc.Call(ctx, "turn/start", input, &start); err != nil {
+		return "", fmt.Errorf("turn/start: %w", err)
+	}
+	if start.Turn.ID == "" {
+		return "", errors.New("codex turn/start returned no turn id")
+	}
+	run.thread, run.turn = thread, start.Turn.ID
+	run.confirmNeeded = true
+	run.confirmTurnID = start.Turn.ID
+	return model, nil
+}
+
 func codexFailure(result Result, err error) Result {
 	result.Status = StatusFailed
 	result.Error = codexBoundedText(err.Error(), codexErrorMaxBytes)
-	result.FailureReason = classifyFailure(result.Error)
+	switch {
+	case errors.Is(err, ErrSessionUnrecoverable):
+		result.FailureReason = SessionUnrecoverableReason
+	case errors.Is(err, errCodexTurnInProgress):
+		result.FailureReason = "session_turn_in_progress"
+	default:
+		result.FailureReason = classifyFailure(result.Error)
+	}
 	return result
 }
 

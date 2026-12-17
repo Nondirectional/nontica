@@ -109,18 +109,40 @@ Migration `023_task_provider` defaults existing rows to Pi. Apply it before upgr
 Keep the routing-aware server when disabling Codex. The down migration refuses any Codex Agent,
 runtime or task, including terminal history.
 
-- `CreateTask` snapshots the engine from the Agent in the insertion statement. For Codex it
-  saves the explicit model or the Agent default. NULL means use the backend default.
-  Use this same value in `ClaimNextTask`, `buildClaimedTasks` and `CreateRetryTask`.
-  Re-reading an Agent after claim can send a model edited after the eligibility check.
-  Pi retains its existing fallback to the Agent at dispatch.
+Apply `024_execution_session` before deploying the session-aware server. Keep it when disabling
+Codex. The down migration refuses to discard Codex sessions or saved engine settings.
+
+- Only Nino can change engines. Lock the Agent for a PATCH. On a switch, omitted selectors and
+  runtime binding come from the destination's `agent_engine_config`, or start empty. Explicit
+  fields override saved values. The trigger remembers the outgoing configuration.
+- Snapshot one owner per conversation at creation and per (Issue, Agent) at first enqueue.
+  The task insert trigger freezes provider, model, thinking level, target runtime and generation.
+  Explicit model and thinking overrides apply to that task. NULL uses the engine default.
+  Retries copy the snapshot. Never resolve a blank selector against a later Nino configuration.
+- Keep `bound_runtime_id` (configured binding) separate from `runtime_id` (actual machine).
+  Backfill ownership only from started tasks with matching runtime evidence. The session lock,
+  generation check and first binding belong to the claim transaction. A busy Issue must never
+  make a claimant wait while holding its task lock. Use `TryLockClaimIssue` before binding,
+  roll back on contention and poll again. Lock the parent before the task and session on
+  comment, completion and failure paths. Lock the parent before writing a context sample.
+  See `TestIssueSteerAndTerminalLockOrder` and `TestIssueCommentSerializesClaimAndFirstSample`.
+
+```go
+// Wrong after a Nino switch. This can send the wake-up to another engine.
+h.notifyTaskQueued(ctx, uuidString(agent.RuntimeID), uuidString(task.ID))
+// Correct. Wake the target from the enqueue snapshot.
+h.notifyTaskQueued(ctx, uuidString(task.TargetRuntimeID), uuidString(task.ID))
+```
+
 - Require `t.provider = r.provider` even for an unbound Agent. Preserve binding, freshness,
   capacity, issue serialization and claim generation checks. Codex requires a nonblank catalog
   ID, matching the frozen task model if specified. Re-registration clears the Codex catalog.
-- Until unattended Codex runs are enabled, skip Codex after resolving the Agent inside the
-  auto-run enqueue transaction, before inserting the first comment or spending a slot.
-  Codex claim currently requires `source IN ('api', 'cli')`, `conversation_id IS NULL` and
-  `issue_id IS NULL`. Recheck the same conditions in the daemon before execution.
+- Until unattended Codex runs are enabled, skip Codex using the effective Issue session
+  inside the auto-run transaction. Recheck the inserted task before committing.
+  Require `source IN ('api', 'cli')` for Codex. Require `codex-sessions-v1` in the current
+  claim for conversations and Issues. Validate the source and session again in the daemon.
+  Coalesce or steer only compatible manual tasks of the same engine and generation.
+  Reject a lost session with HTTP 409 even when a queued sibling still exists.
 - Use `CreateCodexSupplement` to lock the running task before insert. A terminal race returns
   no row and HTTP 409. On claim, `delivered_at` marks the claim and prevents another delivery.
   Codex keeps `status='pending'` until a daemon acknowledgement sets delivered or rejected.

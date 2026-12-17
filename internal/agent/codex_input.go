@@ -72,7 +72,9 @@ func codexThreadParams(opts ExecOptions) (map[string]any, error) {
 		params["threadId"] = opts.CodexThreadID
 		return params, nil
 	}
-	params["ephemeral"] = true
+	// Persistent conversations/issues outlive the app-server process. Only
+	// standalone runs use an ephemeral thread (the 2/7 behaviour).
+	params["ephemeral"] = !opts.CodexPersistent
 	return params, nil
 }
 

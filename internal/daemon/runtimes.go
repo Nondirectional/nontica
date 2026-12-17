@@ -124,7 +124,7 @@ func probeCLI(ctx context.Context, executable, name string) (string, error) {
 func (d *Daemon) registerRequest(provider, cliVersion string) protocol.DaemonRegisterRequest {
 	rt := protocol.DaemonRegisterRuntime{Provider: provider, CLIVersion: cliVersion, MaxConcurrentTasks: d.cfg.MaxConcurrent}
 	if provider == protocol.ProviderCodex {
-		rt.Capabilities = []string{protocol.CapabilityCodex}
+		rt.Capabilities = []string{protocol.CapabilityCodex, protocol.CapabilityCodexSessions}
 	}
 	return protocol.DaemonRegisterRequest{
 		DaemonID: d.daemonID, DeviceName: d.cfg.DeviceName, CLIVersion: cliVersion,
@@ -302,7 +302,7 @@ func (d *Daemon) claimTargets() (ids, capabilities []string) {
 			if !rt.models.codexReady("") {
 				continue
 			}
-			capabilities = []string{protocol.CapabilityCodex}
+			capabilities = []string{protocol.CapabilityCodex, protocol.CapabilityCodexSessions}
 		}
 		ids = append(ids, rt.ID)
 	}
@@ -310,6 +310,40 @@ func (d *Daemon) claimTargets() (ids, capabilities []string) {
 }
 
 var errCatalogChanged = errors.New("codex model catalog changed during dispatch")
+
+// validateCodexSession checks the persisted session a conversation/issue
+// Codex task carries. The server only hands out a generation greater than
+// zero after binding the session to this runtime, so a missing generation or
+// an unknown state fails closed rather than starting an untracked thread.
+// fresh has no id; candidate/submitted/confirmed all carry one. lost is a
+// dead end: the server requires an explicit restart before another run.
+func validateCodexSession(task protocol.ClaimedTask) error {
+	if task.Source != "api" && task.Source != "cli" {
+		return fmt.Errorf("codex persistent session requires an api or cli source")
+	}
+	// A confirmed-lost session must be reopened explicitly. Keep the failure
+	// reason distinct so the server stops retrying instead of treating it as
+	// a generic agent_error.
+	if task.CodexThreadState == "lost" {
+		return fmt.Errorf("%w: codex session state lost; manual reopen required", agent.ErrSessionUnrecoverable)
+	}
+	if task.SessionGeneration <= 0 {
+		return fmt.Errorf("codex persistent session requires a generation")
+	}
+	switch task.CodexThreadState {
+	case "fresh":
+		if task.CodexThreadID != "" {
+			return fmt.Errorf("fresh codex session must not carry a thread id")
+		}
+	case "candidate", "submitted", "confirmed":
+		if task.CodexThreadID == "" {
+			return fmt.Errorf("codex session state %q requires a thread id", task.CodexThreadState)
+		}
+	default:
+		return fmt.Errorf("unsupported codex session state %q", task.CodexThreadState)
+	}
+	return nil
+}
 
 func (d *Daemon) validateRoute(task protocol.ClaimedTask) error {
 	d.mu.RLock()
@@ -322,10 +356,19 @@ func (d *Daemon) validateRoute(task protocol.ClaimedTask) error {
 	if ok && rt.Provider != provider {
 		return fmt.Errorf("runtime %q cannot execute %q tasks", task.RuntimeID, provider)
 	}
-	// Older routing-aware servers may still offer work that requires
-	// persistent thread context or unattended execution.
-	if provider == protocol.ProviderCodex && (task.IssueID != "" || task.ConversationID != "" || (task.Source != "api" && task.Source != "cli")) {
-		return fmt.Errorf("codex requires a standalone api or cli task")
+	if provider == protocol.ProviderCodex {
+		// Unattended and unknown sources are never allowed to start a
+		// persistent Codex thread, regardless of session fields.
+		if task.Source != "api" && task.Source != "cli" {
+			return fmt.Errorf("codex requires an api or cli source")
+		}
+		// Conversations and issues keep a durable thread across processes;
+		// standalone tasks stay on the temporary-thread path (P2).
+		if task.IssueID != "" || task.ConversationID != "" {
+			if err := validateCodexSession(task); err != nil {
+				return err
+			}
+		}
 	}
 	if provider == protocol.ProviderCodex && (!ok || !rt.models.codexReady(task.Model)) {
 		return fmt.Errorf("%w: model %q on runtime %q", errCatalogChanged, task.Model, task.RuntimeID)

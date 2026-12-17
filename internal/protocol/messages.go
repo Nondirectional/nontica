@@ -166,9 +166,10 @@ type TaskSupplementAvailablePayload struct {
 
 // Execution providers are distinct from model vendors (RuntimeModel.Provider).
 const (
-	ProviderPi      = "pi"
-	ProviderCodex   = "codex"
-	CapabilityCodex = "codex-app-server-v1"
+	ProviderPi              = "pi"
+	ProviderCodex           = "codex"
+	CapabilityCodex         = "codex-app-server-v1"
+	CapabilityCodexSessions = "codex-sessions-v1"
 )
 
 func ValidProvider(provider string) bool {
@@ -317,16 +318,19 @@ type MCPServerConfig struct {
 // ClaimedTask is one task handed to a daemon. DispatchedAt is the claim
 // generation and must be echoed back on start.
 type ClaimedTask struct {
-	Provider      string `json:"provider,omitempty"`
-	ID            string `json:"id"`
-	AgentID       string `json:"agent_id"`
-	RuntimeID     string `json:"runtime_id"`
-	Status        string `json:"status"`
-	Priority      int32  `json:"priority"`
-	Prompt        string `json:"prompt"`
-	Cwd           string `json:"cwd"`
-	Model         string `json:"model,omitempty"`
-	ThinkingLevel string `json:"thinking_level,omitempty"`
+	SessionGeneration int64  `json:"session_generation,omitempty"`
+	CodexThreadID     string `json:"codex_thread_id,omitempty"`
+	CodexThreadState  string `json:"codex_thread_state,omitempty"`
+	Provider          string `json:"provider,omitempty"`
+	ID                string `json:"id"`
+	AgentID           string `json:"agent_id"`
+	RuntimeID         string `json:"runtime_id"`
+	Status            string `json:"status"`
+	Priority          int32  `json:"priority"`
+	Prompt            string `json:"prompt"`
+	Cwd               string `json:"cwd"`
+	Model             string `json:"model,omitempty"`
+	ThinkingLevel     string `json:"thinking_level,omitempty"`
 	// AgentInstruction is the agent's instruction (system prompt appendage).
 	// Empty when the agent has none.
 	AgentInstruction string `json:"agent_instruction,omitempty"`
@@ -411,6 +415,16 @@ func (t ClaimedTask) ExecutionProvider() string {
 	return t.Provider
 }
 
+// CodexThreadRequest checkpoints one persisted thread under a live claim.
+// No local rollout path or credential crosses the daemon boundary.
+type CodexThreadRequest struct {
+	RuntimeID         string `json:"runtime_id"`
+	DispatchedAt      string `json:"dispatched_at"`
+	SessionGeneration int64  `json:"session_generation"`
+	ThreadID          string `json:"thread_id"`
+	State             string `json:"state"`
+}
+
 // StartTaskRequest acknowledges a claim. RuntimeID + DispatchedAt form the
 // generation CAS; a stale pair is rejected with 409.
 type StartTaskRequest struct {
@@ -465,33 +479,36 @@ type TaskResult struct {
 // of the pi session file the run actually wrote (daemon-side, informational;
 // the server records it per (agent, issue) so the next run can resume it).
 type TaskCompleteRequest struct {
-	Output      string           `json:"output"`
-	SessionID   string           `json:"session_id"`
-	WorkDir     string           `json:"work_dir"`
-	SessionFile string           `json:"session_file,omitempty"`
-	Usage       []TaskUsageEntry `json:"usage,omitempty"`
+	CodexThread *CodexThreadRequest `json:"codex_thread,omitempty"`
+	Output      string              `json:"output"`
+	SessionID   string              `json:"session_id"`
+	WorkDir     string              `json:"work_dir"`
+	SessionFile string              `json:"session_file,omitempty"`
+	Usage       []TaskUsageEntry    `json:"usage,omitempty"`
 }
 
 // TaskFailRequest reports a failed run. FailureReason is a controlled
 // vocabulary word (runtime_offline / runtime_recovery / timeout /
 // provider_network / agent_error).
 type TaskFailRequest struct {
-	Error         string           `json:"error"`
-	FailureReason string           `json:"failure_reason"`
-	SessionID     string           `json:"session_id"`
-	WorkDir       string           `json:"work_dir"`
-	SessionFile   string           `json:"session_file,omitempty"`
-	Usage         []TaskUsageEntry `json:"usage,omitempty"`
+	CodexThread   *CodexThreadRequest `json:"codex_thread,omitempty"`
+	Error         string              `json:"error"`
+	FailureReason string              `json:"failure_reason"`
+	SessionID     string              `json:"session_id"`
+	WorkDir       string              `json:"work_dir"`
+	SessionFile   string              `json:"session_file,omitempty"`
+	Usage         []TaskUsageEntry    `json:"usage,omitempty"`
 }
 
 // TaskCancelAckRequest confirms that a cancelled task's process is gone.
 // Output is whatever the run produced before the kill; the server stores it
 // as the task result and shows it in the run_cancelled comment.
 type TaskCancelAckRequest struct {
-	Output      string `json:"output,omitempty"`
-	SessionID   string `json:"session_id,omitempty"`
-	WorkDir     string `json:"work_dir,omitempty"`
-	SessionFile string `json:"session_file,omitempty"`
+	CodexThread *CodexThreadRequest `json:"codex_thread,omitempty"`
+	Output      string              `json:"output,omitempty"`
+	SessionID   string              `json:"session_id,omitempty"`
+	WorkDir     string              `json:"work_dir,omitempty"`
+	SessionFile string              `json:"session_file,omitempty"`
 }
 
 // UICommentPayload is the ui:comment frame: one comment row on an issue

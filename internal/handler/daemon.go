@@ -228,7 +228,7 @@ func (h *Handler) RecoverRuntimeOrphans(w http.ResponseWriter, r *http.Request) 
 			continue
 		}
 		retried++
-		h.NotifyRetryQueued(ctx, retry.AgentID, uuidString(retry.ID))
+		h.NotifyRetryQueued(ctx, *retry)
 	}
 	// Orphaned runs are terminal; let their issues and conversations reflect that.
 	for _, task := range failed {
@@ -315,7 +315,7 @@ func (h *Handler) ClaimTasks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	tasks, claimErr := h.Svc.ClaimTasksForRuntimes(ctx, runtimeIDs, req.MaxTasks, h.Cfg.RuntimeStaleSeconds)
+	tasks, claimErr := h.Svc.ClaimTasksWithSessions(ctx, runtimeIDs, req.MaxTasks, h.Cfg.RuntimeStaleSeconds, slices.Contains(req.Capabilities, protocol.CapabilityCodexSessions))
 	if claimErr != nil {
 		slog.Warn("claim partially failed", "err", claimErr, "claimed", len(tasks))
 		if len(tasks) == 0 {
@@ -445,15 +445,19 @@ func (h *Handler) buildClaimedTasks(ctx context.Context, tasks []db.Task) ([]pro
 			agents[key] = loaded
 		}
 
-		// Codex has already checked this snapshot against the runtime catalog.
-		// A nil model selects the backend default even if the agent changed.
-		model := task.Model.String
-		if task.Provider == protocol.ProviderPi && !task.Model.Valid {
-			model = agent.Model.String
-		}
-		thinking := agent.ThinkingLevel.String
-		if task.ThinkingLevel.Valid {
-			thinking = task.ThinkingLevel.String
+		// A Nino switch cannot change a task already enqueued. Even a
+		// blank selector is meaningful and belongs to the frozen engine.
+		model, thinking := task.Model.String, task.ThinkingLevel.String
+		var threadID, threadState string
+		if task.Provider == protocol.ProviderCodex && task.ExecutionSessionID.Valid {
+			owner, loadErr := h.DB.GetExecutionSession(ctx, task.ExecutionSessionID)
+			if loadErr != nil {
+				return nil, loadErr
+			}
+			if owner.Generation != task.SessionGeneration || owner.RuntimeID != task.RuntimeID || owner.Provider != task.Provider {
+				return nil, errors.New("stale execution session")
+			}
+			threadID, threadState = owner.ThreadID.String, owner.ThreadState
 		}
 
 		var projectInstruction string
@@ -503,6 +507,9 @@ func (h *Handler) buildClaimedTasks(ctx context.Context, tasks []db.Task) ([]pro
 			snapshot = agentMCPSnapshot(agent.Skills)
 		}
 		out = append(out, protocol.ClaimedTask{
+			SessionGeneration:        task.SessionGeneration,
+			CodexThreadID:            threadID,
+			CodexThreadState:         threadState,
 			Provider:                 task.Provider,
 			ID:                       uuidString(task.ID),
 			AgentID:                  key,
@@ -696,6 +703,9 @@ func (h *Handler) CompleteTask(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &req) {
 		return
 	}
+	if !h.applyThreadCheckpoint(w, r, taskID, req.CodexThread, true) {
+		return
+	}
 
 	result, err := json.Marshal(protocol.TaskResult{
 		Output:    sanitizeText(req.Output),
@@ -752,6 +762,9 @@ func (h *Handler) FailTask(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &req) {
 		return
 	}
+	if !h.applyThreadCheckpoint(w, r, taskID, req.CodexThread, true) {
+		return
+	}
 
 	// A failed attempt still burned tokens: persist its usage so the UI can
 	// show what a 429 / timeout cost. Only the usage (plus session / work_dir)
@@ -800,11 +813,7 @@ func (h *Handler) FailTask(w http.ResponseWriter, r *http.Request) {
 	h.notifyTaskUpserted(newTaskResponse(task))
 	if retry != nil {
 		h.notifyTaskUpserted(newTaskResponse(*retry))
-		agentRuntimeID := ""
-		if agent, agentErr := h.DB.GetAgent(ctx, retry.AgentID); agentErr == nil {
-			agentRuntimeID = uuidString(agent.RuntimeID)
-		}
-		h.notifyTaskQueued(ctx, agentRuntimeID, uuidString(retry.ID))
+		h.NotifyRetryQueued(ctx, *retry)
 	}
 
 	writeJSON(w, http.StatusOK, newTaskResponse(task))
@@ -822,6 +831,9 @@ func (h *Handler) AckTaskCancelled(w http.ResponseWriter, r *http.Request) {
 	var req protocol.TaskCancelAckRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
 		writeError(w, http.StatusBadRequest, "invalid JSON body")
+		return
+	}
+	if !h.applyThreadCheckpoint(w, r, taskID, req.CodexThread, true) {
 		return
 	}
 

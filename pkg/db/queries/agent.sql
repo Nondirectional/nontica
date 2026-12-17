@@ -29,7 +29,8 @@ ORDER BY (system_key IS NULL), created_at DESC;
 
 -- name: UpdateAgent :one
 UPDATE agent
-SET name = COALESCE(sqlc.narg('name'), name),
+SET provider = CASE WHEN system_key = 'nino' THEN COALESCE(sqlc.narg('provider')::text, provider) ELSE provider END,
+    name = COALESCE(sqlc.narg('name'), name),
     -- COALESCE cannot tell "absent" from "explicitly cleared": the clear_*
     -- booleans are only true when the caller sent an empty string.
     model = CASE WHEN sqlc.arg('clear_model')::boolean THEN NULL ELSE COALESCE(sqlc.narg('model'), model) END,
@@ -74,3 +75,10 @@ SELECT count(*)
 FROM task
 WHERE agent_id = @agent_id
   AND status IN ('queued', 'dispatched', 'running');
+
+
+-- name: GetAgentForUpdate :one
+SELECT * FROM agent WHERE id = @id FOR UPDATE;
+
+-- name: GetEngineConfig :one
+SELECT * FROM agent_engine_config WHERE agent_id = @agent_id AND provider = @provider;

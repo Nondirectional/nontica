@@ -30,6 +30,14 @@ type Agent struct {
 	ProjectID           pgtype.UUID
 }
 
+type AgentEngineConfig struct {
+	AgentID       pgtype.UUID
+	Provider      string
+	Model         pgtype.Text
+	ThinkingLevel pgtype.Text
+	RuntimeID     pgtype.UUID
+}
+
 type AgentRuntime struct {
 	ID                 pgtype.UUID
 	DaemonID           string
@@ -57,6 +65,23 @@ type Conversation struct {
 	ContextTokens    pgtype.Int8
 	ContextWindow    pgtype.Int8
 	ContextSampledAt pgtype.Timestamptz
+}
+
+type ExecutionSession struct {
+	ID             pgtype.UUID
+	WorkspaceID    pgtype.UUID
+	ConversationID pgtype.UUID
+	IssueID        pgtype.UUID
+	AgentID        pgtype.UUID
+	Provider       string
+	Model          pgtype.Text
+	ThinkingLevel  pgtype.Text
+	BoundRuntimeID pgtype.UUID
+	RuntimeID      pgtype.UUID
+	Generation     int64
+	LastTaskID     pgtype.UUID
+	ThreadID       pgtype.Text
+	ThreadState    string
 }
 
 type Issue struct {
@@ -154,6 +179,10 @@ type Task struct {
 	TriggerCommentID      pgtype.UUID
 	CoalescedCommentIds   []pgtype.UUID
 	Provider              string
+	ExecutionSessionID    pgtype.UUID
+	SessionGeneration     int64
+	TargetRuntimeID       pgtype.UUID
+	CodexSubmitted        bool
 }
 
 type TaskMessage struct {

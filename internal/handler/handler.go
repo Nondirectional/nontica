@@ -414,8 +414,11 @@ type taskContextFileView struct {
 }
 
 type taskResponse struct {
-	ID      string `json:"id"`
-	AgentID string `json:"agent_id"`
+	Provider          string  `json:"provider"`
+	TargetRuntimeID   *string `json:"target_runtime_id,omitempty"`
+	SessionGeneration int64   `json:"session_generation,omitempty"`
+	ID                string  `json:"id"`
+	AgentID           string  `json:"agent_id"`
 	// WorkspaceID / ProjectID are the ownership columns: every task lives in
 	// exactly one workspace, and — except for the turns of a project-less
 	// conversation (since 11-30-projectless-conversation, project_id null) —
@@ -460,6 +463,7 @@ type taskResponse struct {
 
 func newTaskResponse(t db.Task) taskResponse {
 	resp := taskResponse{
+		Provider: t.Provider, TargetRuntimeID: uuidPtr(t.TargetRuntimeID), SessionGeneration: t.SessionGeneration,
 		ID:                uuidString(t.ID),
 		AgentID:           uuidString(t.AgentID),
 		WorkspaceID:       uuidString(t.WorkspaceID),
