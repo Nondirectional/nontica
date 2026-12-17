@@ -714,3 +714,44 @@ Codex daemon 通过独立 stdio App Server 运行人工独立任务，按来源�
 ### Next Steps
 
 - P5 规划已批准，等待推进桌面端、CLI 与 API 的运行时体验。辅助调用和 Codex 自动调度留给 P6 与 P7。
+
+
+## Session 17: Codex 5/7 · 桌面端、CLI 与 API 的运行时体验
+<!-- nonllis:session 17 -->
+
+**Date**: 2026-12-18
+**Task**: 12-17-codex-05-clients
+**Branch**: `main`
+
+### Summary
+
+桌面、CLI 和 API 支持 Pi 与 Codex 配置、历史会话诊断、手动重开及断线回放。
+
+### Decisions
+
+- dispatch: worker=6(~54m) reviewer=11(~38m) 分片并行，复验复用原线程，时间按各组并行跨度估算。
+- 实现分工为 Boyle（CLI）、Galileo（托管配置和 Issue）、Hegel（Agent）、Meitner（运行时能力）、Helmholtz（WS）、Dewey（共享会话和对话）。主线程负责服务端、SQL、桌面集成和验收。
+- 独立复审覆盖 CLI 与配置（Carson）、后端与重开（Lorentz、Aristotle）、模型能力（Planck）、WS 与业务页面（Goodall）。
+- 旧配置缺省 Pi，Nino 恢复目标引擎的配置，历史会话保留原引擎。人工 Codex 启用 YOLO，闲时自动调度保持关闭。
+- 按同一执行机校验模型和推理档位。重开先锁定父实体再锁会话，以微秒时间戳清理上下文。轻量活跃轮快照结合 REST 历史和连续序号回放。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `1ba569c` | feat(runtime): 支持桌面和 CLI 配置与恢复 Codex 会话 |
+
+### Testing
+
+- [OK] 隔离 PostgreSQL 迁移至 024，NONTICA_CODEX_INTEGRATION=1 go test -race -count=1 -p 1 -v ./... 顶层 634 PASS，全量中跳过的 TestPiExecuteIntegration 通过 go test -race -c + 独立 Pi 进程和本地模拟模型单独跑通。评论与重开并发等 4 项各 10 轮通过。
+- [OK] sqlc 重生成一致，go build、go vet、macOS / Windows CLI vet、增量 lint 及 diff 检查通过。全量 lint 的 13 条告警已和 HEAD 0ccda00 在相同配置下逐条比对，均为既有问题。
+- [OK] 桌面 tsc、构建、1146 项 Vitest 和单独启用的 9 项 supervisor 集成测试通过。覆盖引擎筛选、切换工作区、归档与断线、图片、插话、取消及丢失会话复查。
+- [OK] 真实 CLI、服务端、daemon、Codex App Server 与本地模拟 Responses 联调通过，含附件、插话请求、取消、断线回放及两类重开。未手动操作 Electron，未使用真实付费模型验证插话采纳。
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- P6 待继续推进 Codex 技能目录、会话标题和后续建议。
