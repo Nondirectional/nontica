@@ -1,6 +1,6 @@
 # Codex 4/7 · Pi 与 Codex 共用 nontica MCP Server
 
-[父任务](../12-17-codex-runtime/prd.md) · [本阶段设计](design.md) · [整体设计](../12-17-codex-runtime/design.md)
+[父任务](../../../12-17-codex-runtime/prd.md) · [本阶段设计](design.md) · [整体设计](../../../12-17-codex-runtime/design.md)
 
 ## Goal
 

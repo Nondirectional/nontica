@@ -8,7 +8,7 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-1.md`
-- **Total Sessions**: 15
+- **Total Sessions**: 16
 - **Last Active**: 2026-12-17
 <!-- @@@/auto:current-status -->
 
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-1.md` | ~675 | Active |
+| `journal-1.md` | ~716 | Active |
 <!-- @@@/auto:active-documents -->
 
 ---
@@ -29,6 +29,7 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 16 | 2026-12-17 | Codex P4 · Pi 与 Codex 共用按 Run 授权的 MCP 服务 | `73820e87b5b91e38a6c81eccf266ad03318d252a` | `main` |
 | 15 | 2026-12-17 | Codex 3/7 · 会话恢复、Nino 切换与历史兼容 | `0e00893` | `main` |
 | 14 | 2026-12-17 | Codex 2/7 · App Server 单次执行与权限控制 | `b4326bd7d15493acbc9139b3a374d6e9dfc976c1` | `main` |
 | 13 | 2026-12-17 | Codex 1/7 · 多运行时注册、模型隔离与任务调度 | `fa58ccf25fe76bcad40a8609f6c976cc3dcbed6e` | `main` |

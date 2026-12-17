@@ -1,6 +1,6 @@
 # Codex 4/7 · Pi 与 Codex 共用 nontica MCP Server 设计
 
-[阶段需求](prd.md) · [共用契约](../12-17-codex-runtime/design.md)
+[阶段需求](prd.md) · [共用契约](../../../12-17-codex-runtime/design.md)
 
 ## 模块边界与取舍
 

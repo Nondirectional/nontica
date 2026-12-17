@@ -673,3 +673,44 @@ Codex daemon 通过独立 stdio App Server 运行人工独立任务，按来源�
 ### Next Steps
 
 - P4 规划已批准，等待用户推进 Pi 与 Codex 共用的 nontica MCP Server。客户端入口与闲时 Codex 调度分别留在 P5、P7。
+
+
+## Session 16: Codex P4 · Pi 与 Codex 共用按 Run 授权的 MCP 服务
+<!-- nonllis:session 16 -->
+
+**Date**: 2026-12-17
+**Task**: 12-17-codex-04-mcp
+**Branch**: `main`
+
+### Summary
+
+两端通过 nontica mcp 共用 3 个工具和 11 个管理操作。服务端核验领取记录、会话和工作区，工具写入提交前复核授权，自动运行仅可查询。
+
+### Decisions
+
+- dispatch: worker=5(~32m) reviewer=3(~16m)，并行计时。Gauss 负责管理操作，Bohr 负责 Issue 和授权集成，Confucius 负责发现契约，Mill 负责 stdio 与 CLI，Jason 的 Codex 接入由主会话接手完成。Laplace、Nash、Sartre 分别复核服务端、Pi 和传输、Codex，补修后均 PASS。
+- 使用本次任务专属服务名、回环监听与短期密钥，继承用户原生配置。Codex 在 thread/start 和 thread/resume 中要求服务成功启动并在提交输入前验证工具发现。保留旧 JS 作为测试样本。桌面与开发脚本停止向 daemon 配置写入人工凭据。
+- 仅在人工与 daemon 凭据不同且非空时启用内置工具及 Codex 执行。升级前停旧工具、轮换人工令牌、核对历史队列。自动 Pi 只开放四个查询。删除须人工来源及 confirm=true。
+- 提交时对源任务、运行时、会话加锁再核验，在相互委派时按 UUID 排序锁两个 Issue。处理跨消息密钥脱敏和真实阻塞 stdout 的 SIGTERM 退出。规范随工作提交。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `73820e87b5b91e38a6c81eccf266ad03318d252a` | feat(mcp): 让 Pi 和 Codex 共用按 Run 授权的 nontica 工具 |
+
+### Testing
+
+- [OK] 三个隔离 PostgreSQL 17 数据库迁移至 024 后验证并清理。NONTICA_CODEX_INTEGRATION=1 go test -race -p 1 -count=1 -v ./... 通过 594 个顶层用例，仅需真实模型的 TestPiExecuteIntegration 未启用。四组鉴权和并发用例重复 5 次共 20 次通过。
+- [OK] 真实 Pi 1.10.0、Codex 0.178.0、server 与 daemon 配合独立 HOME 和回环模拟 Responses，两端都覆盖三个工具及全部操作、删除确认、来源与评论合并、项目外两工具、续聊、启用及禁用的原生同名服务。检查任务、消息、模型请求及日志无测试令牌。未调用付费模型。真实管道写满后 SIGTERM 测试三轮通过。
+- [OK] make sqlc 幂等，go build ./...、go vet ./...、Darwin 和 Windows 的 CLI vet、bash -n scripts/dev.sh、git diff --check 通过。增量 lint 0，全量 13 项均为旧基线，已核对行号漂移。
+- [OK] 桌面 typecheck、build 和 supervisor-logic 35 例通过。pnpm -C desktop test 1008 通过、7 跳过，已知 ConnectionPanel.test.tsx:283 未处理 rejection 导致退出 1，详见 frontend/index.md。
+- [OK] 8 个任务的关联和 58 处本地链接已验证。
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- P5 规划已批准，等待推进桌面端、CLI 与 API 的运行时体验。辅助调用和 Codex 自动调度留给 P6 与 P7。
