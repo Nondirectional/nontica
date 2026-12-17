@@ -1,6 +1,6 @@
 # Codex 2/7 · Codex App Server 单次执行与权限控制
 
-[父任务](../12-17-codex-runtime/prd.md) · [本阶段设计](design.md) · [整体设计](../12-17-codex-runtime/design.md)
+[父任务](../../../12-17-codex-runtime/prd.md) · [本阶段设计](design.md) · [整体设计](../../../12-17-codex-runtime/design.md)
 
 ## Goal
 

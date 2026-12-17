@@ -590,3 +590,44 @@
 ### Next Steps
 
 - P2 计划接入真实 Codex App Server，验证单次执行、权限与进程清理。尚未启动。
+
+
+## Session 14: Codex 2/7 · App Server 单次执行与权限控制
+<!-- nonllis:session 14 -->
+
+**Date**: 2026-12-17
+**Task**: 12-17-codex-02-app-server
+**Branch**: `main`
+
+### Summary
+
+Codex daemon 通过独立 stdio App Server 运行人工独立任务，按来源设置权限，按轮次确认插话、取消与终态，并保留 Pi 的执行和调度兼容性。
+
+### Decisions
+
+- 每个 Run 独立进程组，按账号和模型目录心跳确认可用性。人工 api/cli 用 never 与 danger-full-access，auto 仅验证 workspace-write 且网络关闭，调度继续禁用。
+- 独立任务使用临时线程。Codex 插话领取后保持 pending，匹配目标轮次和已消费事件才确认，ACK 有界重试，终态拒绝余下未确认记录。追加式转录保留历史增量，修订内容以完整项作为最终结果。
+- dispatch: worker=5(~23m) reviewer=2(~7m)
+- Hilbert 负责 RPC，Archimedes 负责账号与模型，Singer 负责输入权限，Cicero 负责事件，Peirce 负责调度与插话持久化。主会话接管两个仍在修订的 RPC 与事件分片，完成整合与复验。
+- 两组独立只读初审均要求修复。Herschel 对错误长度与分类、文本补偿、超时、用量和工具映射复审 PASS。Popper 对慢速上报终态、ACK 重试与探针清理复审 PASS。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `b4326bd7d15493acbc9139b3a374d6e9dfc976c1` | feat(runtime): 接入 Codex App Server 独立任务与权限控制 |
+
+### Testing
+
+- [OK] make sqlc 生成无漂移，go build ./...、go vet ./...、git diff --check 通过。golangci-lint run --new-from-rev=HEAD ./... 为零，全仓 13 项既有告警与 P2 前基线逐字一致。
+- [OK] 早期混用测试数据时 AgentCap 测试多领取一条任务。在全新 PostgreSQL 17 隔离库迁移至 023，NONTICA_CODEX_INTEGRATION=1 go test -race -count=1 -v ./... 共 465 项 PASS，所有 DB 用例实际执行，仅 TestPiExecuteIntegration 跳过。已清理本次两套临时库。
+- [OK] Codex CLI 0.178.0 + 独立 HOME + 本地模拟 Responses，真实 daemon、server 和 PostgreSQL 验证双任务并发，一条取消，另一条插话 delivered 并完成。未使用真实凭据和付费模型。Unix 进程组与阻塞写清理实测，Windows 未实测。
+- [OK] 归档后验证父子关系与 58 处本地链接。
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- P3 会话恢复、Nino 切换与历史兼容，保持规划状态。
