@@ -6,6 +6,7 @@ import (
 	"net"
 	"os"
 	"strconv"
+	"strings"
 
 	"nontica/internal/version"
 )
@@ -157,4 +158,11 @@ func envFloat(key string, fallback float64) (v float64, err error) {
 		return 0, fmt.Errorf("%s must be positive", key)
 	}
 	return v, nil
+}
+
+// HasSeparateCredentials rejects an open human API or a credential shared
+// with a daemon. Either would let a local process impersonate an operator.
+func (c Config) HasSeparateCredentials() bool {
+	human, daemon := strings.TrimSpace(c.HumanToken), strings.TrimSpace(c.DaemonToken)
+	return human != "" && daemon != "" && human != daemon
 }

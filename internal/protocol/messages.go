@@ -318,6 +318,9 @@ type MCPServerConfig struct {
 // ClaimedTask is one task handed to a daemon. DispatchedAt is the claim
 // generation and must be echoed back on start.
 type ClaimedTask struct {
+	// RunMCP is an offer from a server that supports scoped tool requests.
+	// Older servers omit it. There is no fallback to human credentials.
+	RunMCP            bool   `json:"run_mcp,omitempty"`
 	SessionGeneration int64  `json:"session_generation,omitempty"`
 	CodexThreadID     string `json:"codex_thread_id,omitempty"`
 	CodexThreadState  string `json:"codex_thread_state,omitempty"`
@@ -397,6 +400,17 @@ type ClaimedTask struct {
 	// by an earlier run, relative to ~/.nontica/pi-sessions/. Empty for the
 	// first run; the daemon then starts a fresh file and reports it back.
 	IssueSessionPath string `json:"issue_session_path,omitempty"`
+}
+
+// RunMCPRequest is constructed by the daemon, never by the model. The
+// server resolves the workspace and all authority from the live claim.
+type RunMCPRequest struct {
+	DaemonID          string          `json:"daemon_id"`
+	RuntimeID         string          `json:"runtime_id"`
+	DispatchedAt      string          `json:"dispatched_at"`
+	SessionGeneration int64           `json:"session_generation"`
+	Method            string          `json:"method"`
+	Params            json.RawMessage `json:"params"`
 }
 
 // TaskStatusResponse is the daemon's authoritative cancellation view.

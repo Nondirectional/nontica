@@ -650,6 +650,7 @@ func TestFilteredEnv(t *testing.T) {
 		"HOME=/Users/x",
 		"NONTICA_SERVER_URL=https://x",
 		"WEIRD_NO_EQ",
+		"Human_Token=sensitive", "DAEMON_TOKEN=sensitive", "nontica_run_mcp_key=foreign",
 	}
 	got := filteredEnv(env, "NONTICA_")
 	want := []string{"PATH=/bin", "HOME=/Users/x", "WEIRD_NO_EQ"}

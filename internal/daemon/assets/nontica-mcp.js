@@ -4,6 +4,8 @@
 // user-authored.
 export default function (pi) {
 	const raw = process.env.NONTICA_MCP_SERVERS || '[]';
+	// Do not expose the broker key to commands spawned after registration.
+	delete process.env.NONTICA_MCP_SERVERS;
 	let servers;
 	try {
 		servers = JSON.parse(raw);

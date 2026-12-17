@@ -373,7 +373,7 @@ func seedEnv(t *testing.T, q *db.Queries, agentCap, runtimeCap int32) testEnv {
 // cmd/server registers.
 func newUIHandler(t *testing.T, pool *pgxpool.Pool, notifier *fakeNotifier) (*Handler, *db.Queries, http.Handler) {
 	t.Helper()
-	cfg := config.Config{RuntimeStaleSeconds: 150, RuntimeReconnectGraceSeconds: 150, RunningStaleSeconds: 150}
+	cfg := config.Config{HumanToken: "test-human", DaemonToken: "test-daemon", RuntimeStaleSeconds: 150, RuntimeReconnectGraceSeconds: 150, RunningStaleSeconds: 150}
 	h := &Handler{
 		DB:       db.New(pool),
 		Svc:      service.New(pool),

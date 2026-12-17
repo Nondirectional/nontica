@@ -181,6 +181,15 @@ type ExecOptions struct {
 	InheritPiExtensions bool
 	// ExecutablePath selects the CLI for the chosen backend.
 	ExecutablePath string
+	// RunMCPExecutable is the absolute path to the nontica binary that serves
+	// this run's stdio MCP tools. Empty disables the run-scoped MCP server.
+	// Its loopback address and short-lived credential arrive in Env as NONTICA_RUN_MCP_URL and
+	// NONTICA_RUN_MCP_KEY; other Env entries are never forwarded to Codex.
+	RunMCPExecutable string
+	// RunMCPName isolates the injected server from native server names.
+	RunMCPName string
+	// RunMCPReady confirms this run actually discovered its authorized tools.
+	RunMCPReady func() bool
 	// OnContextUsage, when set, receives pi's context-window estimate for the
 	// running session (get_session_stats). Called at most a few times per run:
 	// once after the session is restored, then after every assistant turn, on

@@ -235,14 +235,14 @@ func userMessageFromStart(raw json.RawMessage) (Message, bool) {
 
 // filteredEnv drops every entry whose key carries prefix. The pi child
 // must never inherit the daemon's own NONTICA_* config overrides
-// (NONTICA_HUMAN_TOKEN / NANTICA_DAEMON_TOKEN / NANTICA_SERVER_URL): opts.Env
+// (NONTICA_HUMAN_TOKEN / NONTICA_DAEMON_TOKEN / NONTICA_SERVER_URL): opts.Env
 // is the single sanctioned NONTICA_* source, so a secret exported on the
 // daemon process cannot be read back by a model running `env` in a task
 // that never enabled the issue tools.
 func filteredEnv(env []string, prefix string) []string {
 	out := make([]string, 0, len(env))
 	for _, kv := range env {
-		if key, _, _ := strings.Cut(kv, "="); strings.HasPrefix(key, prefix) {
+		if key, _, _ := strings.Cut(kv, "="); strings.HasPrefix(strings.ToUpper(key), prefix) || strings.EqualFold(key, "HUMAN_TOKEN") || strings.EqualFold(key, "DAEMON_TOKEN") {
 			continue
 		}
 		out = append(out, kv)
@@ -339,7 +339,11 @@ func (b *piBackend) Execute(ctx context.Context, prompt string, opts ExecOptions
 		releaseOnError()
 		return nil, fmt.Errorf("pi stderr pipe: %w", err)
 	}
-	stderrWatch := newLogWriter(logger, "[pi:stderr] ")
+	var stderrWatch io.Writer = newLogWriter(logger, "[pi:stderr] ")
+	// Extensions can print configuration errors with all MCP environment values.
+	if opts.MCPExtensionPath != "" {
+		stderrWatch = io.Discard
+	}
 
 	if err := cmd.Start(); err != nil {
 		closeStdin()

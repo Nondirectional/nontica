@@ -148,7 +148,7 @@ type ExecOptions struct {
 }
 ```
 
-- `buildPiArgs` order for agent tasks (`TestPiArgs`) is `--mode rpc` → session → `--approve` → explicit issue tools when applicable → non-empty `--skill <path>` entries → model → thinking → prompt files → extra args. Pi discovers user and trusted project skills, settings, prompts, MCP and extensions. Both inheritance flags are true. Omit `--no-extensions`, `--no-mcp` and explicit `-e builtin:mcp` in this mode. Keep the low-level flag branches for older servers and auxiliary processes. Never change the zero-value `ExecOptions` defaults to implement Agent policy.
+- For agent tasks use Pi RPC, the selected session, `--approve`, skills, model, thinking, prompt files and extra args in `buildPiArgs` order. Inherit native MCP and extensions. When registering per-run servers, explicitly pass `-e builtin:mcp` and the static registration asset. Retain the low-level flags for old servers and auxiliary processes.
 - The daemon (`internal/daemon/daemon.go` `handleTask`) writes the files **after** the execution directory is resolved (see §Execution directory) and — **since 12-13-conversation-attachments — after `StartTask`, immediately after `writeContextFiles`**: `writePromptFiles(taskLog, task, briefOptions, dropped)` → `[brief.md, agent-instruction.md?]` under `os.MkdirTemp("", "nontica-prompt-")`, mode `0600`, `defer removePromptFiles(taskLog, files)`. The brief is always written (git worktree or not); the instruction file only when `task.AgentInstruction != ""`. Both cleanup helpers take the `task_id`-bound logger so a leftover is attributable. **Why the move (12-13):** the brief must know which `kind: "image"` attachments the daemon actually handed to the model (so it can say "already provided visually, do not read it again") and which it downgraded; that verdict only exists after `writeContextFiles` ran, and `writeContextFiles` must stay after a successful `StartTask` so a stale claim touches nothing. The trade is that a prompt-file write failure now lands as `running → failed(agent_error)` instead of never starting — the same shape `writeContextFiles` already had. Do not move `writePromptFiles` back in front of `StartTask` without solving the `dropped` dependency first.
 - Why files instead of argv text: pi's `resolvePromptInput` reads a flag value **as a file when the string happens to name an existing path**, so instruction text passed inline could be swapped for a file's contents; a path we created is unambiguous. Why not the worktree's `AGENTS.md` (the pre-11-27 behaviour): pi loads the repo's own `AGENTS.md` from cwd and every ancestor and the old `ensureAgentsFile` returned early when one existed, so the brief vanished on exactly the repos that had conventions; `--append-system-prompt` is additive and lands **after** `project_context` in the assembled prompt (repo conventions → nontica brief → agent instruction).
 - Why not `--system-prompt`: it **replaces** the whole default preamble (tool docs, safety text). Never use it for agent instructions.
@@ -157,7 +157,7 @@ type ExecOptions struct {
 
 - Keep agent `skills` as an array of absolute paths on the runtime. POST/PATCH validate at most 20 trimmed paths. PATCH omission preserves the list, `[]` clears it. The CLI accepts repeated `--skill` and the desktop compares parsed lines. `ClaimedTask.AgentSkills` and the command snapshot carry paths for Pi to resolve.
 - The server owns the effective configuration for **all** Agents, including existing rows and Nino. HTTP, WS snapshots and upserts expose `{"mcp":[],"mcp_enabled":true,"mcp_inherit_pi":true,"extensions_inherit_pi":true}`. Use `agentMCPSnapshot(agent.Skills)` for the response, claim and command request. Reading `agent.McpEnabled` directly would reapply historical switches. Both wire payloads must send three true flags and omit the custom server list. Check both paths with a seeded row containing false flags and a nonempty list. Keeping only the switches fixed would execute previously disabled commands.
-- Pi resolves the runtime user's `~/.pi/agent/mcp.json` and trusted project’s `.pi/mcp.json`, with its own exposure settings. It also loads extensions from user and project directories, hooks, settings packages and builtins. These can run code with the runtime user's permissions. Never copy an Agent's historical servers into Pi configuration. The daemon still understands legacy server payloads. Only those may need `nontica-mcp.js` or `NONTICA_MCP_SERVERS`.
+- Pi resolves the runtime user's `~/.pi/agent/mcp.json` and trusted project’s `.pi/mcp.json`, with its own exposure settings. It also loads extensions from user and project directories, hooks, settings packages and builtins. These can run code with the runtime user's permissions. Never copy an Agent's historical servers into Pi configuration. The daemon still understands legacy server payloads. The static `nontica-mcp.js` adapter accepts both legacy server payloads and the daemon's own Run server via `NONTICA_MCP_SERVERS`.
 - The desktop form and CLI omit the four legacy inputs. The CLI no longer prints MCP/EXT columns. Legacy requests cannot override the fixed policy. Preserve stored server credentials on edits and never echo them. See [PATCH rules](database-guidelines.md#partial-update-with-clear-semantics-patch-endpoints).
 
 - `ClaimedTask.AgentInstruction` (`agent_instruction`, `omitempty`) is the only wire addition; old daemons ignore it, a new daemon against an old server just runs without instructions. Config changes apply to **newly claimed tasks only** — pi's RPC surface has no command to change the system prompt of a running process (`research/pi-capabilities.md` D).
@@ -167,9 +167,9 @@ type ExecOptions struct {
 #### Issue runs: brief, session, tools (since 12-03-issue-as-thread)
 
 - An issue run is a task with `issue_id` set, created only by `Handler.dispatchComment` (`createRunFromComment`, `source='api'`, `trigger_comment_id` = the member comment) or by the idle scheduler (`enqueueIssueRun`, `source='auto'`, `trigger_comment_id` = the first comment). **There is no `POST /issues/{id}/runs` any more** — the handler is a 404 tombstone pointing at `/comments`; CLI `issue run` is a hidden alias of `issue comment add`.
-- **Brief**: `taskBrief` gets an `issue` branch (`briefOptions.issue`) placed after the plain-task branch — conversation turns (`ConversationID != ""`) keep their branch even when both ids are set. An issue run never sees the "scheduled" header (`taskBriefHeader`) because the agent is resuming a topic, not being handed a job; `unattended` (auto run) appends `taskBriefUnattended`. `issueToolsEnabled = (ConversationID != "" || IssueID != "") && HumanToken != ""` so issue runs get the same tools as a conversation turn.
+- **Brief** — Issue Runs use the conversation preamble. Unattended Runs also receive `taskBriefUnattended` and either the four read-only actions or an unavailable-tools explanation.
 - **Session**: `sessionPathFor` prefers `ClaimedTask.IssueSessionPath` (the server's `issue.session_ref[agent_id]`, see database-guidelines § Issue thread) → `~/.nontica/pi-sessions/<name>`. **Degrade**: `handleTask` wraps `Execute` in `executeTaskAttempt`; when `IssueSessionPath != ""` and an attempt errors, log `Warn(task_id, old_session_path, new_session_path, error)` and retry **once** with `issueDegradeSessionPath(home, task)` = `issue-<issue_id>-<agent_id>-<task_id>.jsonl`. The trigger is "Execute returned an error" — never a match on the error text (pi's messages differ by version). A first run (`IssueSessionPath == ""`) is not retried. Every terminal report carries `session_file = filepath.Base(path actually used)` through the `sessionFile` parameter of `finishTask` / `interruptedFailure`; the eight pre-`Execute` failure points send `""`.
-- **Tools** (`internal/daemon/issue_tool_extension.go`): `IssueToolConfig{IssueID, TaskID}` → JS `currentIssueId` / `currentTaskId`. `run_issue` posts `POST …/issues/<id>/comments {body, agent_id}` (`body` required; `agent_id` = this run's agent), renders `Comment left on issue X` / `Run <dispatch> on issue X` from the response `dispatch` only. Self-reference (`issue_id === currentIssueId`) returns an **`isError` tool result** (`this run belongs to that issue; reply in your final message instead`) — readable guidance for the model, no recursion, no network. `create_issue`'s trailer is chosen in JS: `\n\n来源：对话 <conversationId>` for a conversation turn, `\n\n来源：run <currentTaskId>` for an issue run; the strip uses `indexOf('\n\n来源：')` so both shapes are removed before the description becomes the issue's first comment.
+- **Tools** — Use the [shared Run MCP service](#shared-pi-and-codex-run-tools) with the current Issue and task identity. Never dispatch the calling Issue recursively.
 
 #### Conversations (since 11-29-agent-chat)
 
@@ -178,7 +178,7 @@ type ExecOptions struct {
 - **Terminal touch**: `touchConversationByTask` (`internal/handler/conversation.go`) bumps `updated_at` and broadcasts `ui:conversation` when a turn reaches completed/failed/cancelled; it is called from `CompleteTask`, `FailTask`, `AckTaskCancelled` and the queued branch of `CancelTask`. Every failure path only logs (Warn) — a notify defect must never fail a terminal report.
 - **Hidden by default**: `ListTasks` applies `hide_conversations` (`pgtype.Bool{Valid:true, Bool:true}`) unless `include_conversations` is truthy (`truthyParam`); the WS snapshot hides them too. SQL gotcha: write the predicate as `(sqlc.narg('hide_conversations')::boolean IS NOT TRUE OR conversation_id IS NULL)` — `NOT @hide::boolean` evaluates to NULL when the arg is NULL and silently returns **no rows**.
 - **Replay** (`GET …/conversations/{id}/messages?after=<task_id>:<seq>`): server-side concatenation of `ListConversationTasks` (created_at order) × `ListTaskMessages`, skipping tasks newer than the cursor task; hard cap `conversationReplayLimit = 5000` rows → `truncated: true` + `next_after`. The buffer is filled newest-first and **reversed before responding, so the response is oldest-first**. **A turn with no transcript rows still participates** (since 12-01): the daemon fails a task whose `project.root_path` is missing *before* pi starts, so there is neither a user nor an assistant row; skipping such turns made a failed send vanish from the conversation and the view fall back to「发一条消息开始对话」. They cost nothing against the row cap and are not re-emitted when the cursor sits inside that very task (that page already carries every row it has). Each `conversationTaskMessages` carries `prompt`, `failure_reason` (omitempty) and `error` (omitempty) so the view can show the bubble and the reason; the client's `mergeTasks` (`replay-pages.ts`) must spread the turn and merge only `messages`, or the metadata is lost when the same turn arrives in two pages. Live turns keep using `ui:messages` + the one-shot `ui:subscribe` backfill; no conversation-level WS frame exists.
-- **Issue / project tools** (`internal/daemon/issue_tool_extension.go`): generated tool-only ESM extension `nontica-issue-tools.js` (`create_issue`, `run_issue`, `create_project`, and since 12-02-project-tools-update-delete `list_projects`, `update_project`, `delete_project`; a project-less conversation registers everything **except** `create_issue` — an issue needs a `project_id` the conversation does not have, so `issueToolExtensionBody` appends the `create_issue` block only when `cfg.ProjectID != ""`; the three new project tools take a `project_id` argument (or none) instead of the conversation's, so they are registered either way and the brief's `projectless` variant lists all five) loaded via the new `ExecOptions.ExtensionPaths` (`-e <path>`, **no** `builtin:mcp`). It calls the **human** API (`/api/workspaces/{wid}/issues…`, `/projects`) with the daemon's `human_token` (`yaml:"human_token"`, env `NONTICA_HUMAN_TOKEN`; the desktop supervisor writes it). Token unset → no tools and the brief says so. `create_issue` must send `project_id: projectId` — the human API rejects an issue without it (e2e caught exactly this). `create_project` sends `default_agent_id: agentId` (the conversation's agent) so tasks under the new project default to the same agent. `create_issue` sends `default_agent_id: agentId` too (since 12-04-create-issue-inherit-conversation-agent): without it the human API stores NULL and `resolveCommentAgent` falls back issue → project → Nino, so an issue filed from a non-Nino conversation ran on the workspace agent. An explicit `agent_id` on a comment always beats the issue default, so `run_issue` (which sends `agent_id: agentId`) is unaffected either way. Tool results are plain text: the desktop has **no hash routing**, so never emit `/#/…` links (the first version did; removed 11-30). `list_projects` renders `GET …/projects` as one `id — name — root_path` line per project (`(current)` suffix on the conversation's project; an empty workspace yields `No projects in this workspace yet.`, never an empty string). `update_project` sends `PATCH …/projects/<id>` with **only the keys the model passed** (`input.x !== undefined && input.x !== null`; `instruction: ''` is a real value that clears the instruction) and never touches `default_agent_id` / `context_files` — those stay a CLI / desktop concern. `delete_project` sends `DELETE …/projects/<id>`; `callServer` turns the 204 into `null`, so the success text is built from the request id, not the response. There is deliberately **no tool-side guard against deleting the conversation's own project**: the server is the only source of truth (`DeleteProject` answers 409 `project has active tasks`, and an agent deleting its own project mid-turn is itself a running task, so that call can never succeed); a project-less conversation deleting a project that holds conversations is the intended behaviour and is covered by the tool description's confirm-and-explain warning. The pi session files under `~/.nontica/pi-sessions/` are not DB rows and survive the cascade, same as a delete from the desktop.
+- **Issue and project tools** — See [shared Run MCP service](#shared-pi-and-codex-run-tools) for discovery, project boundaries, validation and credential handling.
 - **Session file** (`sessionPathFor`): conversation turns share `~/.nontica/pi-sessions/conversation-<id>.jsonl`; plain tasks keep `<task_id>.jsonl`. `CreateRetryTask` copies `conversation_id` so a retried turn resumes the same file.
 - Brief prefix `[对话模式]` (two variants, tools / no tools) is prepended in `writePromptFiles`; it goes through `--append-system-prompt`, so it never appears in the session file's user message.
 - **Follow-up suggestions** (since `12-01-chat-followup-suggestions`, adapted from Multica's chat quick actions): per-agent opt-in `agent.followup_suggestions` (migration 012, default **off**) read **at claim time** (`buildClaimedTasks` → `ClaimedTask.AgentFollowupSuggestions`, `omitempty`) — a toggle mid-conversation applies from the next claimed turn, and turning it off never deletes stored suggestions. Storage is `task.followup_suggestions JSONB` + `task.followup_suggestions_at` (NULL = never generated, `[]` = generated but nothing suggested; one generation per turn, latest wins). The **generation never runs on the server** (the server never calls a model): the daemon launches a one-off pi run after the turn's terminal report (see §Goroutine hygiene). Server side = two daemon endpoints + one UI frame: `GET /api/daemon/tasks/{id}/followup_context` → `{task_id, conversation_id, prompt}` (404 `task not found`; 409 `task is not a conversation turn` / `task is not completed`; `prompt` is the server-rendered excerpt — last 6 **completed** turns newest→oldest, `### 用户` = `task.prompt`, `### 助手` = concatenated `type='text'` rows (`ListTaskTextMessages`) with `result.output` as fallback, per-field cap 6000 runes with `…（已截断）`, total 12000, newest turn always included) and `POST /api/daemon/tasks/{id}/followup_suggestions` `{"suggestions":[{label,prompt}]}` → `SetTaskFollowupSuggestions` (`UPDATE … WHERE id=@id AND conversation_id IS NOT NULL AND status='completed' RETURNING *`, zero rows — unknown id, queued/failed/cancelled turn, plain task — → 409 `task is not a completed conversation turn`). A missing or `null` list → 400 `suggestions is required` (**not** the same as `[]`, the valid "generated, nothing suggested" state, which stores `[]` and broadcasts an empty frame); `> 3` items → 400 `followup_suggestions must hold at most 3 items`; a label outside 1–40 runes or a prompt outside 1–2000 runes (after TrimSpace + NUL strip) → 400 `followup_suggestions[i].label must be 1-40 characters` / `…prompt must be 1-2000 characters` (rune-based, never bytes). Valid rows go through `SetTaskFollowupSuggestions` (`UPDATE … SET followup_suggestions=@::jsonb, followup_suggestions_at=now() WHERE id=@id AND conversation_id IS NOT NULL AND status='completed' RETURNING *`) and broadcast `ui:followup_suggestions` **after** the write via `Notifier.NotifyFollowupSuggestions(workspaceID, taskID, list)`; repeat reports overwrite (latest wins) and re-broadcast. `conversationTaskMessages.followup_suggestions` rides the replay response (`omitempty`: both NULL and `[]` are omitted — the client treats "absent" as "nothing to show"). Tests: `internal/handler/followup_test.go` (excerpt + report matrix + replay + latest-wins), `ui_ws_test.go` `TestNotifyFollowupSuggestionsFrameShape` (wire envelope), `conversation_test.go` `TestClaimCarriesAgentFollowupSuggestions` (claim-time flag). The daemon-side contract is the next section's bullet.
@@ -196,91 +196,92 @@ type ExecOptions struct {
 - The app does **not** manage `.gitignore` (same principle as no-worktree): README tells the user to ignore `.nontica/` themselves.
 - CLI: `nontica task create --context <path>` (repeatable, relative to `--cwd`, read and base64-encoded client-side by `readContextFiles`; a path outside `--cwd` is sent under its base name). Any read error aborts before the POST.
 
-### Static extension assets & task-run env credentials (since 12-04-optimize-issue-tool-extension)
+### Shared Pi and Codex run tools
 
-#### 1. Scope / Trigger
+#### Scope and identity
 
-- Trigger: infra change — how nontica's in-tool extension (`nontica_run_issue` / `nontica_create_issue` / `nontica_api`) and per-agent MCP servers reach the pi process. Previously each task run rendered ~300 lines of JS into `/tmp` with the run's credentials baked into the file (readable at that path for the run's lifetime, stranded on SIGKILL). Since 12-04 the JS is a static go:embed asset unpacked once to `~/.nontica/extensions/`, and every per-run value — credentials included — travels as environment variables through `ExecOptions.Env`.
+Use the same `nontica mcp` stdio command for both clients. The daemon only opens a
+bridge for a claimed conversation turn or Issue Run with `run_mcp=true` and a
+session generation. A missing offer means no tools, including with older servers.
+Keep standalone runs, title generation, suggestion generation and probes out of
+this path. The old JS business logic is a frozen test fixture only.
 
-#### 2. Signatures
+- Require `Config.HasSeparateCredentials()` for both built-in tools and Codex
+  execution. Human and daemon tokens must be nonempty and different. An open
+  loopback API cannot tell an unattended local process from a human. Check the
+  actual task provider before committing new input, claiming, starting or
+  delivering supplements, including after a server restart.
+- Before enabling privileged execution, drain and upgrade old daemons, remove
+  their saved human tokens and rotate exposed credentials. Inspect previously
+  queued work. The same bearer does not establish whether a caller is a person.
+  A trusted execution account remains necessary with YOLO.
+- Every request uses a random 256-bit key on a dedicated `127.0.0.1` listener.
+  Close it on cancellation and completion. Only the daemon authenticates to
+  `POST /api/daemon/tasks/{id}/mcp`. Attach its own daemon ID, runtime ID, exact
+  dispatch timestamp and generation. Never replay an ambiguous write or follow
+  a redirect. Do not accept client-supplied HTTP paths, identity or source.
+
+#### Process and protocol
+
+- Pi loads the static `assets/nontica-mcp.js` via `-e` and reads
+  `NONTICA_MCP_SERVERS`. Remove that entry before registering direct tools. Unpack the
+  static asset atomically under `~/.nontica/extensions`. Keep native discovery.
+- Codex passes the required server in the in-memory `config` of both
+  `thread/start` and `thread/resume`. Require discovery of `nontica_api` by
+  this bridge before `turn/start`. Never write a user config or expose the key
+  via app-server argv or inherited environment. Use the same public
+  `nontica_<task digest>` name in registration and brief. Native Pi entries have
+  priority over extension servers with matching names.
+- Only the server subprocess needs `NONTICA_RUN_MCP_URL` and
+  `NONTICA_RUN_MCP_KEY`. Strip inherited `NONTICA_*`, `HUMAN_TOKEN` and
+  `DAEMON_TOKEN` case-insensitively. Redact the full key across adjacent
+  transcript deltas and timed flushes as well as terminal output. Never log
+  configuration or upstream error bodies.
+- Use newline-delimited JSON-RPC on stdio. Honor initialization, ping,
+  cancellation, EOF and backpressure. Forward only `tools/list` and
+  `tools/call`. A business error is an MCP result with `isError=true`.
+
+#### Tool contract
+
+- `internal/runtools/tools.json` drives discovery. Keep the legacy Pi Node
+  fixture and Go contract tests aligned with intended compatibility. Derive
+  workspace, project, agent and source from the server snapshot. A workspace
+  conversation cannot call or discover `nontica_create_issue`.
+- Creation uses the current project and agent. Append the source conversation
+  or Run marker. `nontica_run_issue` accepts any Issue in the workspace other
+  than its own canonical UUID, uses the current agent, and returns the task ID
+  of the queued, coalesced or steered run. Preserve the source task of comments.
+- `nontica_api` handles project and agent CRUD, `list_issues`, `update_issue`
+  and `get_task`. Creation defaults to Pi and accepts an explicit provider.
+  Reject provider edits, runtime binding, skills, inheritance and MCP settings.
+  PATCH applies present fields only, including supported empty-string clears.
+  Keep numeric string compatibility for concurrency and pagination. Default
+  Issue lists to the current project, allow a same-workspace project override,
+  and truncate final task output at 4,000 characters.
+- Human API and CLI sources must still confirm destructive operations with
+  `confirm: true` after asking the user. Auto runs discover only the four
+  queries. Enforce that restriction again during dispatch and in the internal
+  workspace router. No delegation, comment merging, steering or mutation.
+
+| Condition | Expected result |
+|---|---|
+| Wrong daemon bearer | HTTP 401 |
+| Malformed claim or unsupported method | HTTP 400 |
+| Cancelled, superseded, terminal or stale claim | HTTP 403 |
+| Spoofed arguments, unconfirmed deletion or disallowed tool | Tool error before mutation |
+| Cancellation wins during a blocked write | Roll back the transaction, send no notification |
 
 ```go
-// internal/daemon/extension_assets.go
-//go:embed assets/nontica-issue-tools.js
-var nonticaIssueToolsJS []byte
-//go:embed assets/nontica-mcp.js
-var nonticaMCPJS []byte
-
-func ensureIssueToolExtensionPath(logger *slog.Logger) (string, error)
-func ensureMCPExtensionPath(logger *slog.Logger) (string, error)
-// both → ensureExtensionAsset(logger, name, content []byte) (string, error)
-// unpack to ~/.nontica/extensions/<name>, mode 0644 (content is credential-free)
-
-// internal/agent/pi.go
-func filteredEnv(env []string, prefix string) []string
-// used as: cmd.Env = append(filteredEnv(os.Environ(), "NONTICA_"), opts.Env...)
-
-// internal/daemon/daemon.go — handleTask assembles:
-taskEnv := []string{
-    "NONTICA_SERVER_URL=", "NONTICA_TOKEN=", "NONTICA_WORKSPACE_ID=",
-    "NONTICA_PROJECT_ID=", "NONTICA_PROJECT_ROOT=", "NONTICA_CONVERSATION_ID=",
-    "NONTICA_ISSUE_ID=", "NONTICA_TASK_ID=", "NONTICA_AGENT_ID=",
-    // plus "NONTICA_MCP_SERVERS=" + mcpServersEnvJSON(servers) only for a legacy server payload with custom servers
-}
+// Wrong for an MCP-accessible handler. The initial authorization may be stale.
+err = tx.Commit(ctx)
+// Correct. Recheck the locked grant before commit and only then notify.
+err = commitWorkspaceWrite(ctx, tx)
 ```
 
-#### 3. Contracts
-
-- Env keys consumed by `assets/nontica-issue-tools.js`: `NONTICA_SERVER_URL` (required, trailing `/` stripped), `NONTICA_TOKEN` (required), `NONTICA_WORKSPACE_ID` (required) — missing any of the three makes the asset **throw at load time**, so a misconfigured run fails the whole extension load instead of surfacing per-tool errors the model retries. Optional: `NONTICA_PROJECT_ID`, `NONTICA_PROJECT_ROOT` (reserved, rendered for parity), `NONTICA_CONVERSATION_ID`, `NONTICA_ISSUE_ID`, `NONTICA_TASK_ID`, `NONTICA_AGENT_ID` — empty string and missing are equivalent on the JS side.
-- `NONTICA_MCP_SERVERS` (consumed by `assets/nontica-mcp.js`): JSON array of `[{"name": string, "config": {…}}]` built by `mcpServersEnvJSON` (internal/daemon/mcp_extension.go). Exposure defaults to `"direct"` (pi's mcp.json default `codemode` is deliberately overridden — these servers are what the model works with). Empty / non-array / invalid JSON → the extension registers nothing or throws; a missing `NONTICA_MCP_SERVERS` is an error only when the daemon said it would pass it (i.e. when `MCPExtensionPath` is set).
-- Tool surface is exactly three names: `nontica_run_issue`, `nontica_create_issue` (registered only when `NONTICA_PROJECT_ID` is set — issue scope requires a project), `nontica_api` (action dispatcher, 11 actions since 12-04-nontica-api-agent-autorun-task-issue-actions: project — create_project / list_projects / update_project / delete_project; agent — create_agent / list_agents / update_agent / delete_agent; issue — list_issues / update_issue; run — get_task). **Never rename these without grepping the brief copy** — `internal/daemon/prompt_files.go` and desktop comments reference them.
-- **Model-face field whitelist (agents)**: `agentBodyFromInput` is the single gate for create_agent / update_agent. Settable: `name` / `model` / `thinking_level` / `instruction` / `max_concurrent_tasks` / `followup_suggestions`. Legacy MCP and extension fields, skills and runtime binding stay outside the schema. **Passing any of them raises an error** — `mcp` / `mcp_enabled` / `mcp_inherit_pi` / `extensions_inherit_pi` / `skills` / `runtime_id` → `<action>: <key> is not settable through this tool` before any request. Rationale: they are trust switches, credential carriers or host path injection surfaces; a dropped key would leave the model believing it configured MCP. `thinking_level` is enum-checked on the JS side (server stores it unchecked).
-- **PATCH semantics in the asset**: update_* actions send only keys that are `!== undefined && !== null`; `''` is a real value (clear model / thinking_level / instruction / description, unset default_agent_id). `cwd` on update_issue is an error (derived from the project server-side).
-- **Typed-field guards**: `auto_run` / `followup_suggestions` must be real booleans; `max_concurrent_tasks` (≥ 1), `limit` (≥ 1) and `offset` (≥ 0) must be integers (`integerFromInput`: a number or a numeric string, nothing else). Coercing is silent corruption in both directions — `Boolean('false')` is `true`, `Number('')` and `Number([])` are `0`. The server 400s the bad numerics, but a string boolean converted by the JS arrives as a valid bool, so the JS gate is the only one that catches it.
-- **list_issues scope copy**: the empty-result sentence names the scope the query actually had (`params.has('project_id')`), not whether the model passed it — a run inside a project is scoped to it by default.
-- **run_issue reports the run**: POST comments returns `run` (the full task) whenever dispatch ≠ none; the tool text carries its id so the model can close the loop with `get_task`. No id in the response → the pre-12-04 wording is kept rather than inventing one.
-- **get_task output truncation**: terminal output is cut at 4000 chars (head kept) with a marker naming where the full report lives; non-terminal tasks never render output.
-- Unpack invariants: single `extensionAssetsMu` serializes both ensure calls; up-to-date file (byte-equal) is a no-op read; replacement is `CreateTemp(dir, ".nontica-*.tmp")` + `os.Rename` (atomic); the sweep at function start removes any `.nontica-*.tmp` orphan a SIGKILL could have stranded.
-
-#### 4. Validation & Error Matrix
-
-- missing required env (`SERVER_URL`/`TOKEN`/`WORKSPACE_ID`) → extension load throws → pi run starts with no nontica tools (task proceeds, brief still describes them — acceptable because the daemon's `config.go:230` `Validate()` already rejects an agent/task without server URL+token, so the fail-fast path is defense in depth)
-- `NONTICA_MCP_SERVERS` invalid JSON → `nontica-mcp.js` throws at load → same outcome as above
-- unpack failure (home unresolvable, dir unwritable) → `ensureExtensionAsset` error → `handleTask` fails the attempt with a terminal report (same treatment as the old `writeMCPExtension` errors)
-- daemon process itself exports `NONTICA_*` (config overrides) → `filteredEnv` strips them; `opts.Env` is the only NONTICA_* source that reaches the child
-
-#### 5. Good/Base/Bad Cases
-
-- Good: task with token+issue → `ensureIssueToolExtensionPath` returns the unpacked path → argv gets `-e <path>` → `taskEnv` carries all nine scalars → model sees three `nontica_*` tools.
-- Legacy server only: agent with enabled custom servers → additionally `-e builtin:mcp -e <mcp.js path>` + `NONTICA_MCP_SERVERS` env; no servers → neither the flag pair nor the env key.
-- Bad (forbidden): rendering a per-run JS file into `/tmp` with credentials in its bytes; passing `NONTICA_*` via `cmd.Env = os.Environ()` append-only; logging any `NONTICA_TOKEN` value; writing `mcp.json` to the trusted task dir (cwd pollution, pi loads it automatically).
-
-#### 6. Tests Required
-
-- `internal/daemon/extension_assets_test.go` `TestEnsureExtensionAssets`: first unpack byte-equals the embed; drift repaired; up-to-date file untouched (sealed dir proof); no `.nontica-*` leftovers.
-- `internal/daemon/extension_assets_test.go` `TestEnsureExtensionAssetsSweepsOrphanTmp`: seeded `.nontica-orphan.tmp` removed even when the asset is already up to date.
-- `internal/agent/pi_test.go` `TestFilteredEnv` + `TestPiExecuteEnvIsolation`: fake pi (`printenv > dump`) must be driven to a settled session — **`Execute` is asynchronous, it returns a Session immediately; assert the dump only after `for range sess.Messages {}` + `<-sess.Result`**, or the read races the child's `printenv` and flakes.
-- `internal/daemon/handle_task_extension_env_test.go`: per-run env exactness (nine scalars, precise `NONTICA_MCP_SERVERS` JSON) + the on-disk brief/extension files contain no credential substrings.
-- `internal/daemon/assets_issue_tools_node_test.go`: node harness (skips without `node` in PATH) — registration counts, fail-fast on missing required env, run_issue body/bearer/guard + run-id wording per dispatch value, nontica_api action validation (11-action list), agent whitelist (each forbidden key × create/update → error + **zero fetch**), issue actions incl. empty-result scope copy, get_task rendering (non-terminal / failed / cancelled / exact 4000-char truncation), `TestAssetsIssueToolsNodeCoercionGuards` (typed fields refused with zero fetch; numeric strings still accepted), create_issue registration gate, MCP parse behavior.
-
-#### 7. Wrong vs Correct
-
-Wrong (pre-12-04, reverted by this task):
-```go
-// per task: render JS with credentials baked into bytes → /tmp file 0600, defer remove
-path := writeIssueToolExtension(taskLog, cfg) // cfg carried the human token
-// pi.go:
-cmd.Env = os.Environ() // daemon's NONTICA_* config overrides silently ride along
-```
-Correct:
-```go
-// once per process (idempotent, mutex-guarded, atomic rename):
-path, err := ensureIssueToolExtensionPath(taskLog)
-// per run: values travel as env, never as file bytes:
-taskEnv := buildTaskEnv(task) // KEY=VALUE strings, secrets included
-// pi.go:
-cmd.Env = append(filteredEnv(os.Environ(), "NONTICA_"), opts.Env...)
-```
+Run `go test -race -p 1 -count=1 -v ./...` against an isolated migrated
+PostgreSQL database. Check both CLIs with temporary homes and a loopback model
+fixture, including native name collisions, missing discovery, resumed threads,
+blocked output, split secrets, concurrent cancellation and reciprocal dispatch.
 
 ### Goroutine hygiene in the daemon
 

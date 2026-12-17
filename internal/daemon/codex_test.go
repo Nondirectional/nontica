@@ -31,7 +31,7 @@ func TestCodexExecutionRequiresIndependentTaskAndCurrentCatalog(t *testing.T) {
 			t.Fatalf("accepted unsupported route %+v", invalid)
 		}
 	}
-	_, err := d.executeTaskAttempt(t.Context(), task, t.TempDir(), "", []string{"instructions"}, "", "", nil, nil)
+	_, err := d.executeTaskAttempt(t.Context(), task, t.TempDir(), "", []string{"instructions"}, "", nil, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -119,12 +119,12 @@ func TestCodexSlowTranscriptPreservesFinalResult(t *testing.T) {
 	for range cap(messages) {
 		messages <- agent.Message{Type: agent.MessageText, Content: "x"}
 	}
-	result := d.consumeSession(ctx, "t", &agent.Session{Result: results, Messages: messages}, d.logger, 20*time.Millisecond)
+	result := d.consumeSession(ctx, "t", &agent.Session{Result: results, Messages: messages}, d.logger, 20*time.Millisecond, nil)
 	if result.Status != agent.StatusCompleted || result.Output != "done" || delivered.Load() != 256 {
 		t.Fatalf("result %+v, messages %d", result, delivered.Load())
 	}
 	stuck := &agent.Session{Result: make(chan agent.Result), Messages: make(chan agent.Message)}
-	if r := d.consumeSession(ctx, "stuck", stuck, d.logger, 20*time.Millisecond); r.Status != agent.StatusCleanupUnconfirmed {
+	if r := d.consumeSession(ctx, "stuck", stuck, d.logger, 20*time.Millisecond, nil); r.Status != agent.StatusCleanupUnconfirmed {
 		t.Fatalf("unconfirmed cleanup %+v", r)
 	}
 }

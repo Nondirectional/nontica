@@ -143,6 +143,15 @@ h.notifyTaskQueued(ctx, uuidString(task.TargetRuntimeID), uuidString(task.ID))
   claim for conversations and Issues. Validate the source and session again in the daemon.
   Coalesce or steer only compatible manual tasks of the same engine and generation.
   Reject a lost session with HTTP 409 even when a queued sibling still exists.
+- Before any Run MCP mutation commits, use `commitWorkspaceWrite`. Acquire
+  `LockRunMCPAuthority` on the source task, session and runtime, then use a fresh
+  READ COMMITTED statement to recheck `GetRunMCPScope` including wall clock freshness.
+  Roll back on cancellation, terminal state, stale identity, changed source or lost
+  ownership. Notify only after commit. A check before waiting on target locks is insufficient.
+- For Issue-to-Issue dispatch, lock the pair in UUID order with `LockRunMCPIssuePair`
+  before inserting a comment. Otherwise the source task FK takes a key-share lock
+  while a reciprocal dispatch waits for its target task. Preserve `source_task_id`
+  when inserting the first member comment, including a later description PATCH.
 - Use `CreateCodexSupplement` to lock the running task before insert. A terminal race returns
   no row and HTTP 409. On claim, `delivered_at` marks the claim and prevents another delivery.
   Codex keeps `status='pending'` until a daemon acknowledgement sets delivered or rejected.

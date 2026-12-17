@@ -6,7 +6,7 @@ import (
 	"nontica/internal/protocol"
 )
 
-// Unit tests for the session / extension path helpers in daemon.go. They used
+// Unit tests for the session path helpers in daemon.go. They used
 // to live in issue_tool_extension_test.go, which went away with the per-task
 // extension renderer; the helpers themselves are still the run's contract.
 
@@ -37,14 +37,5 @@ func TestIssueDegradeSessionPath(t *testing.T) {
 	want := "/home/u/.nontica/pi-sessions/issue-is-3-ag-2-task-7.jsonl"
 	if got != want {
 		t.Fatalf("degrade path = %q, want %q", got, want)
-	}
-}
-
-func TestExtensionPaths(t *testing.T) {
-	if got := extensionPaths(""); got != nil {
-		t.Fatalf("empty list = %#v, want nil", got)
-	}
-	if got := extensionPaths(" ", "/tmp/a.js", ""); len(got) != 1 || got[0] != "/tmp/a.js" {
-		t.Fatalf("extensionPaths = %#v", got)
 	}
 }

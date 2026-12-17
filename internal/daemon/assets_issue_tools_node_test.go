@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	_ "embed"
 	"encoding/json"
 	"os"
 	"os/exec"
@@ -10,10 +11,11 @@ import (
 	"testing"
 )
 
-// The static extensions under assets/ are what pi actually loads, so a
-// string-level assertion cannot cover them: this harness runs the embedded
-// bytes in node with a mock pi and a mock fetch, exercising the real module.
-// Skipped when node is not installed (the daemon never needs it; pi does).
+// This frozen Pi extension is a compatibility fixture only. Production
+// loads nontica-mcp.js and shares the Go implementation with Codex.
+//
+//go:embed testdata/legacy-issue-tools.js
+var nonticaIssueToolsJS []byte
 
 const (
 	issueToolsAssetName = "nontica-issue-tools.js"

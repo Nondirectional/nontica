@@ -114,6 +114,9 @@ func TestIssueBriefNeverScheduledHeader(t *testing.T) {
 			t.Fatalf("[%s] issue brief must not carry the project-less paragraph (an issue always has a project):\n%s", name, brief)
 		}
 		hasTools := strings.Contains(brief, conversationBriefTools)
+		if opts.unattended && !opts.conversation {
+			hasTools = strings.Contains(brief, conversationBriefReadOnly) && !strings.Contains(brief, "nontica_run_issue")
+		}
 		hasNoTools := strings.Contains(brief, conversationBriefNoTools)
 		if opts.issueTools && (!hasTools || hasNoTools) {
 			t.Fatalf("[%s] brief must mention the tools and not the no-tools notice:\n%s", name, brief)

@@ -91,7 +91,7 @@ webPreferences: { preload, contextIsolation: true, nodeIntegration: false, sandb
 | What | Path | Notes |
 |---|---|---|
 | User config | `~/.nontica/desktop.json` | mode `0600`; written with `mode: 0o600` **and** `chmod` afterwards (an existing file keeps its old mode otherwise) |
-| Generated daemon config | `~/.nontica/desktop-daemon.yaml` | rendered by `renderDaemonYaml(cfg, serverUrl)`, passed via `--config` |
+| Generated daemon config | `~/.nontica/desktop-daemon.yaml` | rendered by `renderDaemonYaml(cfg, serverUrl)`, passed via `--config`. Include the daemon token only. Never copy the desktop human token into daemon YAML |
 | Desktop log | `~/.nontica/desktop.log` | `[server]` / `[daemon]` / `[migrate]` prefixed lines; `RingLog` keeps the last 500 in memory for `readLog` |
 | Binaries (dev) | `<repo>/desktop/bin/<name>` | `resolveBinDir` walks up to `go.mod` or uses `NONTICA_REPO` |
 | Binaries (packaged) | `process.resourcesPath/bin/<name>` | `electron-builder.yml` `extraResources` |

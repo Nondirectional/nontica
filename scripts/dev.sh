@@ -161,11 +161,10 @@ cmd_server() {
 cmd_daemon() {
   go_bin
   if [ ! -f "$DEV_DAEMON_YML" ]; then
-    info "写入 $DEV_DAEMON_YML（server_url http://127.0.0.1:$PORT，daemon_token $DAEMON_TOKEN）"
+    info "写入 $DEV_DAEMON_YML（server_url http://127.0.0.1:$PORT）"
     cat >"$DEV_DAEMON_YML" <<EOF
 server_url: http://127.0.0.1:$PORT
 daemon_token: $DAEMON_TOKEN
-human_token: $HUMAN_TOKEN
 max_concurrent: 4
 EOF
     chmod 600 "$DEV_DAEMON_YML"

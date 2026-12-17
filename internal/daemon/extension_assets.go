@@ -10,41 +10,23 @@ import (
 	"sync"
 )
 
-// The static pi extensions unpacked into ~/.nontica/extensions/ instead of
-// being rendered per task: the issue tools read the run's config from
-// NONTICA_* environment variables and the MCP extension from
-// NONTICA_MCP_SERVERS, so one file serves every run and no credential is
-// ever written to disk.
+// The static Pi adapter registers MCP servers from the current run.
+// No credential, policy or business logic belongs in this asset.
 //
-//go:embed assets/nontica-issue-tools.js
-var nonticaIssueToolsJS []byte
-
 //go:embed assets/nontica-mcp.js
 var nonticaMCPJS []byte
 
-// extensionAssetsMu serializes the two ensure functions: concurrent task
-// slots unpack into the same directory, and the compare-then-replace below
-// must not interleave.
+// Concurrent task slots can unpack into the same directory.
 var extensionAssetsMu sync.Mutex
-
-// ensureIssueToolExtensionPath unpacks the static issue-tools extension into
-// ~/.nontica/extensions/ and returns its path for the caller to hand to pi
-// with -e. The file carries no credentials, so it is shared by every run and
-// world-readable; when the unpacked file already matches the embedded bytes
-// nothing is written.
-func ensureIssueToolExtensionPath(logger *slog.Logger) (string, error) {
-	return ensureExtensionAsset(logger, "nontica-issue-tools.js", nonticaIssueToolsJS)
-}
 
 // ensureMCPExtensionPath unpacks the static MCP registration extension into
 // ~/.nontica/extensions/ and returns its path. The agent's server configs
-// arrive through NONTICA_MCP_SERVERS, so the file is static like the
-// issue-tools one.
+// arrive through NONTICA_MCP_SERVERS, so the file is static.
 func ensureMCPExtensionPath(logger *slog.Logger) (string, error) {
 	return ensureExtensionAsset(logger, "nontica-mcp.js", nonticaMCPJS)
 }
 
-// ensureExtensionAsset is the shared body of the two ensure functions: make
+// ensureExtensionAsset makes
 // sure ~/.nontica/extensions/name holds exactly content, and return its
 // path. An already-correct file is left untouched; a missing or drifted one
 // is replaced atomically (temp file in the same directory + rename), so a

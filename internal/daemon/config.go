@@ -58,10 +58,8 @@ type Config struct {
 	// configuration, which enables only Pi; an explicit empty list is invalid.
 	Providers  []string `yaml:"providers"`
 	DeviceName string   `yaml:"device_name"`
-	// HumanToken authenticates the issue tools a conversation turn gets
-	// (nontica_create_issue / nontica_run_issue call the human API as the user
-	// would). Empty disables the tools; the brief then tells the agent they
-	// are absent.
+	// HumanToken is accepted for config compatibility only. Run tools use
+	// the daemon's authenticated channel. Never pass this to an executor.
 	HumanToken string `yaml:"human_token"`
 }
 

@@ -1,0 +1,168 @@
+{
+  "tools": [
+    {
+      "name": "nontica_run_issue",
+      "description": "Progress an existing issue (any issue of this workspace) by leaving a comment on it: the server folds the comment into the issue's queued or running run, or dispatches a new run when none is active. Use it when the user asks to run, start or kick off an issue mentioned in the chat, or to nudge an already-running one with new instructions. Calling it on the issue THIS run belongs to is refused — reply in your final message instead.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "issue_id": {
+            "type": "string",
+            "description": "Issue id (UUID)."
+          },
+          "prompt": {
+            "type": "string",
+            "description": "Optional prompt for the run; defaults to the issue title and description."
+          }
+        },
+        "required": [
+          "issue_id"
+        ]
+      }
+    },
+    {
+      "name": "nontica_api",
+      "description": "Run one nontica workspace management operation; action picks which. create_project (register a project — needs name (string) and root_path (string), optional instruction (string); the directory may not exist yet, and this conversation does NOT switch to the new project), list_projects (read-only — list every project in this workspace as \"id — name — root_path\", the current one marked; call it first to find ids), update_project (change a project — needs project_id (string), optional name / root_path / instruction (string); only the fields passed change, an empty instruction clears it), delete_project (permanently delete a project with EVERY task, issue, conversation and transcript under it — needs project_id (string) and confirm: true after asking the user to confirm first; cannot be undone). create_agent (register a new agent in this workspace — needs name (string), optional model / thinking_level / instruction (string), max_concurrent_tasks (integer), followup_suggestions (boolean), project_id (string) to bind it to a project (defaults to the current conversation's project; a workspace-level conversation leaves it unbound), provider (pi or codex, optional; defaults to pi and is fixed after creation); the new agent is not bound to a runtime, so it may run on any online runtime; runtime binding, skills and MCP servers are NOT settable here), list_agents (read-only — list every agent as \"id — name — model=… thinking=… max=…\", bound agents annotated with \"— project <name>\", the current one marked), update_agent (change an agent — needs agent_id (string), optional name / model / thinking_level / instruction / max_concurrent_tasks / followup_suggestions / project_id; only the fields passed change, an empty model / thinking_level / instruction clears it and an empty project_id unbinds the agent from its project), delete_agent (permanently delete an agent — needs agent_id (string) and confirm: true after asking the user to confirm first; the server refuses while it has active tasks or unarchived conversations; cannot be undone), list_issues (read-only — list issues, by default only those of the current project, optionally filtered by status (open / in_progress / in_review / done / cancelled); pass project_id to pick another project), update_issue (change an issue — needs issue_id (string), optional title / description / status / default_agent_id / auto_run (boolean); only the fields passed change; auto_run turns idle auto-run on or off for that issue; the server rejects status moves it does not allow), get_task (read-only — fetch one run by task_id, the id nontica_run_issue returns; terminal runs include their final output, long output is truncated).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "create_project",
+              "list_projects",
+              "update_project",
+              "delete_project",
+              "create_agent",
+              "list_agents",
+              "update_agent",
+              "delete_agent",
+              "list_issues",
+              "update_issue",
+              "get_task"
+            ],
+            "description": "The management operation to run."
+          },
+          "name": {
+            "type": "string",
+            "description": "create_project / update_project: project name. create_agent / update_agent: agent name."
+          },
+          "root_path": {
+            "type": "string",
+            "description": "create_project / update_project: absolute path of the project directory on this machine."
+          },
+          "instruction": {
+            "type": "string",
+            "description": "create_project / update_project: project instruction appended after the agent instruction on every task; an empty string clears it on update. create_agent / update_agent: agent instruction; an empty string on update clears it."
+          },
+          "project_id": {
+            "type": "string",
+            "description": "update_project / delete_project: project id (UUID) from a list_projects call. list_issues: only issues of this project (defaults to the current project). create_agent: bind the new agent to this project (defaults to the current conversation's project; a workspace-level conversation leaves it unbound). update_agent: rebind to this project id; an empty string unbinds."
+          },
+          "agent_id": {
+            "type": "string",
+            "description": "update_agent / delete_agent: agent id (UUID) from a list_agents call."
+          },
+          "task_id": {
+            "type": "string",
+            "description": "get_task: task id (UUID), e.g. the run id returned by nontica_run_issue."
+          },
+          "issue_id": {
+            "type": "string",
+            "description": "update_issue: issue id (UUID) from a list_issues call."
+          },
+          "status": {
+            "type": "string",
+            "description": "list_issues: one of open / in_progress / in_review / done / cancelled. update_issue: the new status; only moves the server allows (e.g. in_review → done or open, done → open, open → cancelled) succeed."
+          },
+          "title": {
+            "type": "string",
+            "description": "update_issue: new issue title."
+          },
+          "description": {
+            "type": "string",
+            "description": "update_issue: new issue description; an empty string clears it."
+          },
+          "default_agent_id": {
+            "type": "string",
+            "description": "update_issue: agent id (UUID) that runs this issue by default; an empty string unsets it."
+          },
+          "auto_run": {
+            "type": "boolean",
+            "description": "update_issue: turn idle auto-run for this issue on (true) or off (false)."
+          },
+          "model": {
+            "type": "string",
+            "description": "create_agent / update_agent: agent model selector; an empty string on update clears it."
+          },
+          "thinking_level": {
+            "type": "string",
+            "description": "create_agent / update_agent: one of off / minimal / low / medium / high / xhigh; an empty string on update clears it."
+          },
+          "max_concurrent_tasks": {
+            "type": "integer",
+            "description": "create_agent / update_agent: how many runs this agent may execute at once (≥ 1)."
+          },
+          "followup_suggestions": {
+            "type": "boolean",
+            "description": "create_agent / update_agent: whether the agent proposes follow-up suggestions after a run."
+          },
+          "limit": {
+            "type": "integer",
+            "description": "list_issues: page size (server caps at 500)."
+          },
+          "offset": {
+            "type": "integer",
+            "description": "list_issues: offset."
+          },
+          "provider": {
+            "type": "string",
+            "enum": [
+              "pi",
+              "codex"
+            ],
+            "description": "create_agent: execution engine for the new agent (pi or codex; defaults to pi and is fixed after creation)."
+          },
+          "confirm": {
+            "type": "boolean",
+            "description": "delete_project / delete_agent: ask the user to confirm before calling, then pass true. Deletion is refused unless confirm is true."
+          }
+        },
+        "required": [
+          "action"
+        ]
+      }
+    },
+    {
+      "name": "nontica_create_issue",
+      "description": "File a new issue in the current project (same workspace, same project). Use it when the user asks to track, file or remember something as an issue, or when you discover work that should be scheduled separately. The new issue inherits the current agent as its default agent, so later runs on it start on the same agent.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string",
+            "description": "Issue title; keep it short and actionable."
+          },
+          "description": {
+            "type": "string",
+            "description": "Markdown description. The tool appends a source line naming where this issue was born (the conversation, or this run's task)."
+          }
+        },
+        "required": [
+          "title"
+        ]
+      }
+    }
+  ],
+  "auto_api": {
+    "tool": "nontica_api",
+    "description": "Read-only nontica workspace access for an unattended run; action picks which query: list_agents (list every agent in this workspace), list_projects (list every project in this workspace), list_issues (list issues, by default only those of the current project when the run has one, optionally filtered by status and paginated), get_task (fetch one run by task_id; terminal runs include their final output, long output is truncated). Only these four read-only actions are available: this tool cannot create, update, delete, dispatch, or otherwise modify workspace state.",
+    "action_description": "The read-only query to run.",
+    "actions": [
+      "list_agents",
+      "list_projects",
+      "list_issues",
+      "get_task"
+    ]
+  }
+}

@@ -27,25 +27,25 @@ const taskBriefUnattended = " This run was started unattended by the idle auto-r
 // multi-turn chat: the agent answers in place instead of "completing a task",
 // and the issue / project tools let it file or run work it discovers while
 // talking, or manage projects when asked. Two variants: the tools line is
-// only true when the issue-tools extension is actually injected (daemon has
-// a human token), so the model never reaches for a tool it does not have —
+// only true when the server authorizes this run and its MCP bridge is ready, so the model never reaches for a tool it does not have —
 // and is told why when it has none.
 // A project-less conversation (since 11-30-projectless-conversation) adds
 // its own paragraph: there is no project to file issues against, so the tool
 // line names only the two tools that work without a project (nontica_run_issue
 // and nontica_api) and tells the agent where it runs.
 const (
-	conversationBriefPrefix = `[对话模式] 你正在和用户进行多轮对话（同一会话的后续消息会沿用本次的 pi session，请保持上下文连贯）。这不是一次性的调度任务：直接回答用户，不要以"任务完成"收尾。`
-	conversationBriefTools  = `
-可用工具：nontica_create_issue（把对话中冒出的工作登记为当前项目的 issue）、nontica_run_issue（给某个 issue 留一条评论推进它：服务端把评论并入该 issue 排队中 / 运行中的 run，没有活跃 run 时新派发一次；对本 run 所属的 issue 调用会被拒绝）、nontica_api（本工作区的项目 / agent / issue / run 管理，用 action 参数选一个操作：create_project — 在本工作区新建一个项目：名称 + 绝对路径的代码目录，可附项目指令，新项目不会切换当前对话，要它干活请到新项目下新开对话；list_projects — 列出本工作区所有项目，拿到 project_id；update_project — 改某个项目的名称 / 目录 / 指令，需要 project_id；delete_project — 删除某个项目，连同它下面的全部 task / issue / 对话，需要 project_id，**不可恢复**，调用前必须向用户确认；create_agent — 在本工作区新建一个 agent：名称，可附 project_id 绑定到项目（缺省为当前对话所在项目），也可附模型 / thinking 等级 / 指令 / 并发数 / 是否给后续建议；新 agent 未绑定 runtime，可在任意在线 runtime 上运行；list_agents — 列出本工作区所有 agent，拿到 agent_id，绑定项目的 agent 标注所属项目；update_agent — 改某个 agent 的名称 / 模型 / thinking 等级 / 指令 / 并发数 / 后续建议开关 / 所属项目，需要 agent_id，空字符串清除模型 / thinking / 指令，project_id 传空字符串解绑；delete_agent — 删除某个 agent，需要 agent_id，有活跃任务或未归档对话时服务端会拒绝，**不可恢复**，调用前必须向用户确认；list_issues — 列出 issue，默认只列当前项目的，可按 status 过滤；update_issue — 改某个 issue 的标题 / 描述 / 状态 / 默认 agent，以及开关它的自动推进 auto_run，需要 issue_id；get_task — 按 task_id 查询一次 run 的状态与结果，nontica_run_issue 返回 run id 后用它确认成败）。用户明确要求「记下来 / 建个 issue / 跑一下 / 新建项目 / 改项目 / 删项目 / 新建或修改 agent / 删 agent / 看 issue 列表 / 改 issue / 查 run 结果」时使用它们；日常问答不要调用。`
+	conversationBriefPrefix   = `[对话模式] 你正在和用户进行多轮对话（同一会话的后续消息会沿用本次的 pi session，请保持上下文连贯）。这不是一次性的调度任务：直接回答用户，不要以"任务完成"收尾。`
+	conversationBriefReadOnly = "\n本次自动运行只允许用 nontica_api 查询 list_agents、list_projects、list_issues 和 get_task。不能委派或变更工作区。"
+	conversationBriefTools    = `
+请使用 nontica MCP 服务中对应的工具（名称可能带客户端前缀）。可用工具：nontica_create_issue（把对话中冒出的工作登记为当前项目的 issue）、nontica_run_issue（给某个 issue 留一条评论推进它：服务端把评论并入该 issue 排队中 / 运行中的 run，没有活跃 run 时新派发一次；对本 run 所属的 issue 调用会被拒绝）、nontica_api（本工作区的项目 / agent / issue / run 管理，用 action 参数选一个操作：create_project — 在本工作区新建一个项目：名称 + 绝对路径的代码目录，可附项目指令，新项目不会切换当前对话，要它干活请到新项目下新开对话；list_projects — 列出本工作区所有项目，拿到 project_id；update_project — 改某个项目的名称 / 目录 / 指令，需要 project_id；delete_project — 删除某个项目，连同它下面的全部 task / issue / 对话，需要 project_id，**不可恢复**，必须先获得用户确认再传 confirm=true；create_agent — 在本工作区新建一个 agent：名称，可附 project_id 绑定到项目（缺省为当前对话所在项目），也可指定 provider（pi 或 codex）和模型 / thinking 等级 / 指令 / 并发数 / 是否给后续建议；新 agent 未绑定 runtime，可在任意在线 runtime 上运行；list_agents — 列出本工作区所有 agent，拿到 agent_id，绑定项目的 agent 标注所属项目；update_agent — 改某个 agent 的名称 / 模型 / thinking 等级 / 指令 / 并发数 / 后续建议开关 / 所属项目，需要 agent_id，空字符串清除模型 / thinking / 指令，project_id 传空字符串解绑；delete_agent — 删除某个 agent，需要 agent_id，有活跃任务或未归档对话时服务端会拒绝，**不可恢复**，必须先获得用户确认再传 confirm=true；list_issues — 列出 issue，默认只列当前项目的，可按 status 过滤；update_issue — 改某个 issue 的标题 / 描述 / 状态 / 默认 agent，以及开关它的自动推进 auto_run，需要 issue_id；get_task — 按 task_id 查询一次 run 的状态与结果，nontica_run_issue 返回 run id 后用它确认成败）。用户明确要求「记下来 / 建个 issue / 跑一下 / 新建项目 / 改项目 / 删项目 / 新建或修改 agent / 删 agent / 看 issue 列表 / 改 issue / 查 run 结果」时使用它们；日常问答不要调用。`
 	conversationBriefNoTools = `
-本次对话没有配置 issue / 项目工具（daemon 未设置 human_token）：用户要求建 issue、运行 issue、新建项目、修改 / 删除项目时，直接说明你无法操作，请用户在界面里手动操作。`
+本次对话没有配置 issue / 项目工具（未获得本次运行的 MCP 授权）：用户要求建 issue、运行 issue、新建项目、修改 / 删除项目时，直接说明你无法操作，请用户在界面里手动操作。`
 
 	// Project-less conversation (the workspace has no project yet).
 	conversationBriefProjectless = `
 当前对话不属于任何项目，工作目录是本工作区的默认目录（不要在这里创建代码工程；用户想建项目时用 nontica_api 的 create_project，建好后告诉用户到新项目下新开一个对话）。`
 	conversationBriefProjectlessTools = `
-可用工具：nontica_run_issue（给某个 issue 留一条评论推进它，issue 总是属于某个项目：服务端把评论并入排队中 / 运行中的 run 或新派发一次）、nontica_api（本工作区的项目 / agent / issue / run 管理，用 action 参数选一个操作：create_project — 在本工作区新建一个项目：名称 + 绝对路径的代码目录，可附项目指令，新项目不会切换当前对话，建好后告诉用户到新项目下新开对话；list_projects — 列出本工作区所有项目，拿到 project_id；update_project — 改某个项目的名称 / 目录 / 指令，需要 project_id；delete_project — 删除某个项目，连同它下面的全部 task / issue / 对话，需要 project_id，**不可恢复**，调用前必须向用户确认；create_agent — 在本工作区新建一个 agent：名称，可附 project_id 绑定到项目（本次对话不属于任何项目，不传则不绑定；要用就先 list_projects 拿 project_id），也可附模型 / thinking 等级 / 指令 / 并发数 / 是否给后续建议；新 agent 未绑定 runtime，可在任意在线 runtime 上运行；list_agents — 列出本工作区所有 agent，拿到 agent_id，绑定项目的 agent 标注所属项目；update_agent — 改某个 agent 的名称 / 模型 / thinking 等级 / 指令 / 并发数 / 后续建议开关 / 所属项目，需要 agent_id，空字符串清除模型 / thinking / 指令，project_id 传空字符串解绑；delete_agent — 删除某个 agent，需要 agent_id，有活跃任务或未归档对话时服务端会拒绝，**不可恢复**，调用前必须向用户确认；list_issues — 列出 issue，可按 status 过滤（本次对话不属于任何项目，默认列出整个工作区的 issue）；update_issue — 改某个 issue 的标题 / 描述 / 状态 / 默认 agent，以及开关它的自动推进 auto_run，需要 issue_id；get_task — 按 task_id 查询一次 run 的状态与结果，nontica_run_issue 返回 run id 后用它确认成败）。用户明确要求「新建项目 / 改项目 / 删项目 / 新建或修改 agent / 删 agent / 看 issue 列表 / 改 issue / 查 run 结果 / 跑一下某个 issue」时使用它们；日常问答不要调用。`
+请使用 nontica MCP 服务中对应的工具（名称可能带客户端前缀）。可用工具：nontica_run_issue（给某个 issue 留一条评论推进它，issue 总是属于某个项目：服务端把评论并入排队中 / 运行中的 run 或新派发一次）、nontica_api（本工作区的项目 / agent / issue / run 管理，用 action 参数选一个操作：create_project — 在本工作区新建一个项目：名称 + 绝对路径的代码目录，可附项目指令，新项目不会切换当前对话，建好后告诉用户到新项目下新开对话；list_projects — 列出本工作区所有项目，拿到 project_id；update_project — 改某个项目的名称 / 目录 / 指令，需要 project_id；delete_project — 删除某个项目，连同它下面的全部 task / issue / 对话，需要 project_id，**不可恢复**，必须先获得用户确认再传 confirm=true；create_agent — 在本工作区新建一个 agent：名称，可附 project_id 绑定到项目（本次对话不属于任何项目，不传则不绑定；要用就先 list_projects 拿 project_id），也可指定 provider（pi 或 codex）和模型 / thinking 等级 / 指令 / 并发数 / 是否给后续建议；新 agent 未绑定 runtime，可在任意在线 runtime 上运行；list_agents — 列出本工作区所有 agent，拿到 agent_id，绑定项目的 agent 标注所属项目；update_agent — 改某个 agent 的名称 / 模型 / thinking 等级 / 指令 / 并发数 / 后续建议开关 / 所属项目，需要 agent_id，空字符串清除模型 / thinking / 指令，project_id 传空字符串解绑；delete_agent — 删除某个 agent，需要 agent_id，有活跃任务或未归档对话时服务端会拒绝，**不可恢复**，必须先获得用户确认再传 confirm=true；list_issues — 列出 issue，可按 status 过滤（本次对话不属于任何项目，默认列出整个工作区的 issue）；update_issue — 改某个 issue 的标题 / 描述 / 状态 / 默认 agent，以及开关它的自动推进 auto_run，需要 issue_id；get_task — 按 task_id 查询一次 run 的状态与结果，nontica_run_issue 返回 run id 后用它确认成败）。用户明确要求「新建项目 / 改项目 / 删项目 / 新建或修改 agent / 删 agent / 看 issue 列表 / 改 issue / 查 run 结果 / 跑一下某个 issue」时使用它们；日常问答不要调用。`
 )
 
 // briefOptions carries the decisions made before the brief is written that
@@ -57,7 +57,7 @@ type briefOptions struct {
 	// the brief is the conversation-style one — a run is a turn on the
 	// issue's thread — but taskBriefHeader never appears.
 	issue bool
-	// issueTools is set only when the issue-tools extension will be injected.
+	// issueTools is set only when the Run MCP server will be registered.
 	issueTools bool
 	// projectless is set for the turn of a conversation without a project:
 	// the brief then names the workspace directory and drops only
@@ -92,7 +92,11 @@ func writePromptFiles(logger *slog.Logger, task protocol.ClaimedTask, opts brief
 	}
 
 	files := []string{filepath.Join(dir, "brief.md")}
-	brief := taskBrief(task, opts) + taskContextFilesSection(task, dropped) + "\n\n## Task\n\n" + task.Prompt + "\n"
+	brief := taskBrief(task, opts)
+	if opts.issueTools {
+		brief += "\n本次运行的服务名称为 " + runServerName(task.ID) + "，请使用该服务名下的工具。"
+	}
+	brief += taskContextFilesSection(task, dropped) + "\n\n## Task\n\n" + task.Prompt + "\n"
 	if err := writeFile0600(files[0], brief); err != nil {
 		cleanupTempPromptDir(logger, dir)
 		return nil, err
@@ -139,7 +143,7 @@ func taskBrief(task protocol.ClaimedTask, opts briefOptions) string {
 		// header, no projectless variant (an issue always has a project).
 		if opts.unattended {
 			if opts.issueTools {
-				return conversationBriefPrefix + conversationBriefTools + taskBriefUnattended
+				return conversationBriefPrefix + conversationBriefReadOnly + taskBriefUnattended
 			}
 			return conversationBriefPrefix + conversationBriefNoTools + taskBriefUnattended
 		}

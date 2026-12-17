@@ -121,7 +121,7 @@ func (h *Handler) CreateAgent(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	agent, err := h.DB.CreateAgent(r.Context(), params)
+	agent, err := workspaceWrite(h, r.Context(), func(q *db.Queries) (db.Agent, error) { return q.CreateAgent(r.Context(), params) })
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to create agent")
 		return
@@ -472,7 +472,7 @@ func (h *Handler) UpdateAgent(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to update agent")
 		return
 	}
-	if err := tx.Commit(ctx); err != nil {
+	if err := commitWorkspaceWrite(ctx, tx); err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to update agent")
 		return
 	}

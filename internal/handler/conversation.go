@@ -597,6 +597,9 @@ func (h *Handler) SendMessage(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to create task")
 		return
 	}
+	if !h.allowTaskInput(w, task) {
+		return
+	}
 	// The first message names the conversation unless the user did: store the
 	// first-line fallback right away (the list never shows an empty title) and
 	// mark the row pending so the workspace's tool model may replace it once

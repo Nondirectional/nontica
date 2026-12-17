@@ -23,7 +23,7 @@ func TestEnsureExtensionAssetsSweepsOrphanTmp(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	logger := discardLogger()
 
-	path, err := ensureIssueToolExtensionPath(logger)
+	path, err := ensureMCPExtensionPath(logger)
 	if err != nil {
 		t.Fatalf("first ensure: %v", err)
 	}
@@ -34,7 +34,7 @@ func TestEnsureExtensionAssetsSweepsOrphanTmp(t *testing.T) {
 	}
 
 	// Asset bytes are already up to date, so the only work left is the sweep.
-	path2, err := ensureIssueToolExtensionPath(logger)
+	path2, err := ensureMCPExtensionPath(logger)
 	if err != nil {
 		t.Fatalf("ensure with up-to-date asset: %v", err)
 	}
@@ -57,7 +57,6 @@ func TestEnsureExtensionAssets(t *testing.T) {
 		ensure  func(*slog.Logger) (string, error)
 		content []byte
 	}{
-		{"issue tools", ensureIssueToolExtensionPath, nonticaIssueToolsJS},
 		{"mcp", ensureMCPExtensionPath, nonticaMCPJS},
 	}
 	for _, tc := range assets {

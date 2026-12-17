@@ -145,7 +145,7 @@ func (h *Handler) CreateProject(w http.ResponseWriter, r *http.Request) {
 		params.DefaultAgentID = agentID
 	}
 
-	project, err := h.DB.CreateProject(r.Context(), params)
+	project, err := workspaceWrite(h, r.Context(), func(q *db.Queries) (db.Project, error) { return q.CreateProject(r.Context(), params) })
 	if err != nil {
 		if isDuplicateRootPath(err) {
 			writeError(w, http.StatusConflict, "project root_path already exists")
@@ -271,7 +271,7 @@ func (h *Handler) UpdateProject(w http.ResponseWriter, r *http.Request) {
 		params.ContextFiles = nonNilJSONB(encodeContextFiles(files))
 	}
 
-	project, err := h.DB.UpdateProject(r.Context(), params)
+	project, err := workspaceWrite(h, r.Context(), func(q *db.Queries) (db.Project, error) { return q.UpdateProject(r.Context(), params) })
 	if err != nil {
 		if isDuplicateRootPath(err) {
 			writeError(w, http.StatusConflict, "project root_path already exists")
@@ -340,7 +340,7 @@ func (h *Handler) DeleteProject(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to delete project")
 		return
 	}
-	if err := tx.Commit(r.Context()); err != nil {
+	if err := commitWorkspaceWrite(r.Context(), tx); err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to delete project")
 		return
 	}

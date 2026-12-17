@@ -342,7 +342,7 @@ func TestCodexClaimPausesUntilCatalogAck(t *testing.T) {
 		if err := d.validateRoute(task); err == nil || classifyExecuteFailure(err) != "runtime_recovery" {
 			t.Fatalf("stale route: %v", err)
 		}
-		if _, err := d.executeTaskAttempt(ctx, task, "", "", nil, "", "", nil, nil); err == nil || backend.calls != 0 {
+		if _, err := d.executeTaskAttempt(ctx, task, "", "", nil, "", nil, nil, nil); err == nil || backend.calls != 0 {
 			t.Fatalf("started removed model, calls=%d err=%v", backend.calls, err)
 		}
 	}

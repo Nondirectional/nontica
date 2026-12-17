@@ -187,18 +187,19 @@ func (h *Handler) CreateIssue(w http.ResponseWriter, r *http.Request) {
 	// (or auto_run) does the work.
 	if description != "" {
 		if _, err := q.InsertIssueComment(ctx, db.InsertIssueCommentParams{
-			IssueID:    issue.ID,
-			AuthorType: service.CommentAuthorMember,
-			Type:       service.CommentTypeComment,
-			Body:       description,
-			Dispatch:   service.CommentDispatchNone,
+			IssueID:      issue.ID,
+			SourceTaskID: toolOrigin(ctx),
+			AuthorType:   service.CommentAuthorMember,
+			Type:         service.CommentTypeComment,
+			Body:         description,
+			Dispatch:     service.CommentDispatchNone,
 		}); err != nil {
 			slog.Error("create issue first comment", "error", err, "issue_id", uuidString(issue.ID))
 			writeError(w, http.StatusInternalServerError, "failed to create issue")
 			return
 		}
 	}
-	if err := tx.Commit(ctx); err != nil {
+	if err := commitWorkspaceWrite(ctx, tx); err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to create issue")
 		return
 	}
@@ -445,7 +446,15 @@ func (h *Handler) UpdateIssue(w http.ResponseWriter, r *http.Request) {
 		params.AutoRun = pgtype.Bool{Bool: *req.AutoRun, Valid: true}
 	}
 
-	issue, err := h.DB.UpdateIssue(r.Context(), params)
+	ctx := r.Context()
+	tx, err := h.Svc.Pool.Begin(ctx)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to update issue")
+		return
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	q := db.New(tx)
+	issue, err := q.UpdateIssue(ctx, params)
 	if errors.Is(err, pgx.ErrNoRows) {
 		// The workspace check above passed; this is a concurrent delete.
 		writeError(w, http.StatusNotFound, "issue not found")
@@ -455,7 +464,14 @@ func (h *Handler) UpdateIssue(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to update issue")
 		return
 	}
-	h.syncFirstComment(r.Context(), issue, firstComment, req.Description)
+	comment, err := syncFirstComment(ctx, q, issue, firstComment, req.Description)
+	if err != nil || commitWorkspaceWrite(ctx, tx) != nil {
+		writeError(w, http.StatusInternalServerError, "failed to update issue")
+		return
+	}
+	if comment != nil {
+		h.Notifier.NotifyIssueComment(issue.WorkspaceID.String(), uuidString(issue.ID), newCommentResponse(*comment))
+	}
 	h.Notifier.NotifyIssueUpserted(issue.WorkspaceID.String(), newIssueResponse(issue))
 	writeJSON(w, http.StatusOK, newIssueResponse(issue))
 }
@@ -464,38 +480,26 @@ func (h *Handler) UpdateIssue(w http.ResponseWriter, r *http.Request) {
 // description column after a PATCH (R5.4). A cleared description clears the
 // comment body (the row stays so the timeline order is stable); an empty
 // issue with no first comment gets one with dispatch=none.
-func (h *Handler) syncFirstComment(ctx context.Context, issue db.Issue, first *db.IssueComment, description *string) {
+func syncFirstComment(ctx context.Context, q *db.Queries, issue db.Issue, first *db.IssueComment, description *string) (*db.IssueComment, error) {
 	if description == nil {
-		return
+		return nil, nil
 	}
 	body := strings.TrimSpace(*description)
 	if first == nil {
 		if body == "" {
-			return
+			return nil, nil
 		}
-		comment, err := h.DB.InsertIssueComment(ctx, db.InsertIssueCommentParams{
-			IssueID:    issue.ID,
-			AuthorType: service.CommentAuthorMember,
-			Type:       service.CommentTypeComment,
-			Body:       body,
-			Dispatch:   service.CommentDispatchNone,
+		comment, err := q.InsertIssueComment(ctx, db.InsertIssueCommentParams{
+			IssueID: issue.ID, SourceTaskID: toolOrigin(ctx), AuthorType: service.CommentAuthorMember,
+			Type: service.CommentTypeComment, Body: body, Dispatch: service.CommentDispatchNone,
 		})
-		if err != nil {
-			slog.Warn("insert first comment", "err", err, "issue_id", uuidString(issue.ID))
-			return
-		}
-		h.Notifier.NotifyIssueComment(issue.WorkspaceID.String(), uuidString(issue.ID), newCommentResponse(comment))
-		return
+		return &comment, err
 	}
 	if strings.TrimSpace(first.Body) == body {
-		return
+		return nil, nil
 	}
-	updated, err := h.DB.UpdateIssueCommentBody(ctx, db.UpdateIssueCommentBodyParams{ID: first.ID, Body: body})
-	if err != nil {
-		slog.Warn("update first comment", "err", err, "issue_id", uuidString(issue.ID))
-		return
-	}
-	h.Notifier.NotifyIssueComment(issue.WorkspaceID.String(), uuidString(issue.ID), newCommentResponse(updated))
+	updated, err := q.UpdateIssueCommentBody(ctx, db.UpdateIssueCommentBodyParams{ID: first.ID, Body: body})
+	return &updated, err
 }
 
 // DeleteIssue handles DELETE /api/workspaces/{workspace_id}/issues/{id}.

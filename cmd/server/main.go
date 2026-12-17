@@ -60,6 +60,9 @@ func run() error {
 	if cfg.DaemonToken == "" {
 		slog.Warn("DAEMON_TOKEN is empty: every /api/daemon request will be rejected")
 	}
+	if !cfg.HasSeparateCredentials() {
+		slog.Warn("Codex execution and run MCP tools disabled until HUMAN_TOKEN and DAEMON_TOKEN are distinct and nonempty")
+	}
 	if cfg.HumanToken == "" {
 		// config.Load has already verified BindAddr is loopback in this case.
 		slog.Warn("HUMAN_TOKEN is empty: the human API is unauthenticated (loopback only)", "bind_addr", cfg.BindAddr)
@@ -285,6 +288,7 @@ func router(h *handler.Handler, cfg config.Config) http.Handler {
 		// daemon drops any error, and an older server answering 404 only means
 		//「this server has no slash-command menu」.
 		r.Post("/runtime-commands", h.ReportRuntimeCommands)
+		r.Post("/tasks/{id}/mcp", h.RunMCP)
 		r.Post("/tasks/{id}/codex-thread", h.CheckpointCodexThread)
 		r.Post("/tasks/{id}/fail", h.FailTask)
 		r.Post("/tasks/{id}/cancel-ack", h.AckTaskCancelled)

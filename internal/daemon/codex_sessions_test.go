@@ -161,7 +161,7 @@ func TestCodexSessionWiringAndReport(t *testing.T) {
 		CodexThreadState:  "confirmed",
 		DispatchedAt:      "2026-12-17T10:00:00Z",
 	}
-	if _, err := d.executeTaskAttempt(t.Context(), task, t.TempDir(), "", nil, "", "", nil, nil); err != nil {
+	if _, err := d.executeTaskAttempt(t.Context(), task, t.TempDir(), "", nil, "", nil, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	opts := backend.turnOpts
@@ -204,7 +204,7 @@ func TestStandaloneCodexStaysTemporary(t *testing.T) {
 	task := protocol.ClaimedTask{
 		ID: "task-1", Provider: "codex", RuntimeID: "r", Source: "api", Prompt: "hi",
 	}
-	if _, err := d.executeTaskAttempt(t.Context(), task, t.TempDir(), "", nil, "", "", nil, nil); err != nil {
+	if _, err := d.executeTaskAttempt(t.Context(), task, t.TempDir(), "", nil, "", nil, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	opts := backend.turnOpts
@@ -223,7 +223,7 @@ func TestCodexSessionIssueTask(t *testing.T) {
 	if err := d.validateRoute(task); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := d.executeTaskAttempt(t.Context(), task, t.TempDir(), "", nil, "", "", nil, nil); err != nil {
+	if _, err := d.executeTaskAttempt(t.Context(), task, t.TempDir(), "", nil, "", nil, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if !backend.turnOpts.CodexPersistent || backend.turnOpts.CodexThreadState != "fresh" || backend.turnOpts.OnCodexThread == nil {

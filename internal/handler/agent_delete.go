@@ -78,7 +78,7 @@ func (h *Handler) DeleteAgent(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to delete agent")
 		return
 	}
-	if err := tx.Commit(r.Context()); err != nil {
+	if err := commitWorkspaceWrite(r.Context(), tx); err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to delete agent")
 		return
 	}

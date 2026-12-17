@@ -65,6 +65,13 @@ func codexThreadParams(opts ExecOptions) (map[string]any, error) {
 		"cwd":                   cwd,
 		"developerInstructions": instructions,
 	}
+	if opts.RunMCPExecutable != "" {
+		config, configErr := codexRunMCP(opts)
+		if configErr != nil {
+			return nil, configErr
+		}
+		params["config"] = config
+	}
 	if model := strings.TrimSpace(opts.Model); model != "" {
 		params["model"] = model
 	}
@@ -82,6 +89,9 @@ func checkCodexThread(opts ExecOptions, response json.RawMessage) (threadID, mod
 	permissions, err := codexPermissionsFor(opts.Source)
 	if err != nil {
 		return "", "", err
+	}
+	if opts.RunMCPExecutable != "" && (opts.RunMCPReady == nil || !opts.RunMCPReady()) {
+		return "", "", errors.New("nontica MCP unavailable: Codex did not discover the run tools")
 	}
 	wantSandboxType := permissions.turnSandbox["type"]
 

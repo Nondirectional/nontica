@@ -436,107 +436,7 @@ func (d *Daemon) handleTask(ctx context.Context, task protocol.ClaimedTask) {
 		return
 	}
 
-	// Decided here, before anything is written: whether the issue-tools
-	// extension will be injected below (conversation turn or issue run, plus
-	// human token). The task brief is built later, once the context files are
-	// on disk (see below).
-	issueToolsEnabled := isPi && (task.ConversationID != "" || task.IssueID != "") && strings.TrimSpace(d.cfg.HumanToken) != ""
-	// Declared explicitly because the prompt-file write (which used to declare
-	// it) now happens further down, after StartTask.
-	var err error
-	// Both extensions are static files unpacked into ~/.nontica/extensions/
-	// (see extension_assets.go) and loaded with -e; what varies per run is the
-	// configuration, which reaches the module through NONTICA_* environment
-	// variables collected in taskEnv below. Nothing per-task is rendered, so
-	// no credential is ever written to disk and nothing needs cleaning up
-	// when the run ends.
-	taskEnv := []string(nil)
-
-	// Agent-scoped MCP servers reach pi through the static nontica-mcp.js:
-	// the extension file is shared, and this run's server list rides along in
-	// NONTICA_MCP_SERVERS. Why an extension and not mcp.json: pi has no flag
-	// for an MCP config file — its only inputs are ~/.pi/agent/mcp.json and
-	// <cwd>/.pi/mcp.json (which needs project trust), so the choice was
-	// between dropping a file into the user's repository and relocating the
-	// daemon user's Pi dir (auth.json and credentials move with it). -e is the
-	// one channel that reaches the builtin MCP support without touching
-	// either; --no-extensions leaves -e paths loaded, and `-e builtin:mcp`
-	// re-enables just the builtin connector, which is off by default.
-	//
-	// The gate is explicit per agent: a server runs an arbitrary command on
-	// this runtime, so an enabled flag on the server side is not enough to
-	// make the daemon run it. Inheriting the daemon user's Pi MCP config is a
-	// separate, equally explicit gate (InheritPiMCP below).
-	mcpExtPath := ""
-	if isPi && task.AgentMCPEnabled && len(task.AgentMCPServers) > 0 {
-		mcpExtPath, err = ensureMCPExtensionPath(taskLog)
-		if err != nil {
-			taskLog.Error("unpack mcp extension failed", "error", err)
-			d.reportTerminal(ctx, terminalReportKindFail, task.ID, d.interruptedFailure(
-				ctx, task.ID, taskLog,
-				"unpack mcp extension: "+err.Error(),
-				"agent_error",
-				workDir,
-				"",
-				"",
-			))
-			return
-		}
-		mcpJSON, mcpErr := mcpServersEnvJSON(task.AgentMCPServers)
-		if mcpErr != nil {
-			taskLog.Error("render mcp servers env failed", "error", mcpErr)
-			d.reportTerminal(ctx, terminalReportKindFail, task.ID, d.interruptedFailure(
-				ctx, task.ID, taskLog,
-				"render mcp servers env: "+mcpErr.Error(),
-				"agent_error",
-				workDir,
-				"",
-				"",
-			))
-			return
-		}
-		taskEnv = append(taskEnv, "NONTICA_MCP_SERVERS="+mcpJSON)
-	}
-
-	// Conversation turns and issue runs get the issue tools (nontica_create_issue
-	// / nontica_run_issue / nontica_api) through the static
-	// nontica-issue-tools.js, which calls the human API with the daemon's
-	// human token read from its environment. Without a token the tools cannot
-	// authenticate and are not injected at all; the brief then says so instead
-	// of letting the model call a tool that would 401.
-	//
-	// The values are passed through as-is (the module strips a trailing slash
-	// off the server URL itself); env is per-process, so the token stays out
-	// of the shared extension file and out of the task's cwd.
-	issueToolPath := ""
-	if issueToolsEnabled {
-		issueToolPath, err = ensureIssueToolExtensionPath(taskLog)
-		if err != nil {
-			taskLog.Error("unpack issue-tools extension failed", "error", err)
-			d.reportTerminal(ctx, terminalReportKindFail, task.ID, d.interruptedFailure(
-				ctx, task.ID, taskLog,
-				"unpack issue-tools extension: "+err.Error(),
-				"agent_error",
-				workDir,
-				"",
-				"",
-			))
-			return
-		}
-		taskEnv = append(taskEnv,
-			"NONTICA_SERVER_URL="+d.cfg.ServerURL,
-			"NONTICA_TOKEN="+d.cfg.HumanToken,
-			"NONTICA_WORKSPACE_ID="+task.WorkspaceID,
-			"NONTICA_PROJECT_ID="+task.ProjectID,
-			"NONTICA_PROJECT_ROOT="+workDir,
-			"NONTICA_CONVERSATION_ID="+task.ConversationID,
-			"NONTICA_ISSUE_ID="+task.IssueID,
-			"NONTICA_TASK_ID="+task.ID,
-			"NONTICA_AGENT_ID="+task.AgentID,
-		)
-	}
-
-	if err = d.client.StartTask(ctx, task.ID, task.RuntimeID, task.DispatchedAt); err != nil {
+	if err := d.client.StartTask(ctx, task.ID, task.RuntimeID, task.DispatchedAt); err != nil {
 		switch {
 		case errors.Is(err, ErrStaleClaim):
 			taskLog.Info("task claim is stale; dropping the task")
@@ -586,10 +486,21 @@ func (d *Daemon) handleTask(ctx context.Context, task protocol.ClaimedTask) {
 		return
 	}
 
+	runCtx, cancelRun := context.WithCancel(ctx)
+	defer cancelRun()
+	go d.watchTaskCancellation(runCtx, task.ID, cancelRun, taskLog)
+	bridge, mcpExtPath, taskEnv, err := d.prepareRunTools(runCtx, task)
+	if err != nil {
+		taskLog.Error("prepare run tools failed", "error", err)
+		d.reportTerminal(ctx, terminalReportKindFail, task.ID, d.interruptedFailure(ctx, task.ID, taskLog, "prepare run tools: "+err.Error(), "agent_error", workDir, "", ""))
+		return
+	}
+	defer bridge.close()
+
 	promptFiles, err := writePromptFiles(taskLog, task, briefOptions{
 		conversation: task.ConversationID != "",
 		issue:        task.IssueID != "",
-		issueTools:   issueToolsEnabled,
+		issueTools:   bridge != nil,
 		projectless:  task.ConversationID != "" && task.ProjectID == "",
 		unattended:   task.Source == "auto",
 	}, dropped)
@@ -607,10 +518,6 @@ func (d *Daemon) handleTask(ctx context.Context, task protocol.ClaimedTask) {
 	}
 	defer removePromptFiles(taskLog, promptFiles)
 
-	runCtx, cancelRun := context.WithCancel(ctx)
-	defer cancelRun()
-	go d.watchTaskCancellation(runCtx, task.ID, cancelRun, taskLog)
-
 	// The session file the run resumes. Issue runs degrade once (design
 	// 12-03 §4.2): a resume attempt whose Execute fails (corrupt JSONL, stale
 	// flock, anything — no error-string matching) retries once on a fresh
@@ -624,7 +531,7 @@ func (d *Daemon) handleTask(ctx context.Context, task protocol.ClaimedTask) {
 		}
 	}
 
-	session, err := d.executeTaskAttempt(runCtx, task, workDir, sessionPath, promptFiles, mcpExtPath, issueToolPath, taskEnv, images)
+	session, err := d.executeTaskAttempt(runCtx, task, workDir, sessionPath, promptFiles, mcpExtPath, bridge, taskEnv, images)
 	if err != nil && degradePath != "" {
 		taskLog.Warn("issue session resume failed; degrading to a fresh session file",
 			"task_id", task.ID,
@@ -633,7 +540,7 @@ func (d *Daemon) handleTask(ctx context.Context, task protocol.ClaimedTask) {
 			"error", err,
 		)
 		sessionPath = degradePath
-		session, err = d.executeTaskAttempt(runCtx, task, workDir, sessionPath, promptFiles, mcpExtPath, issueToolPath, taskEnv, images)
+		session, err = d.executeTaskAttempt(runCtx, task, workDir, sessionPath, promptFiles, mcpExtPath, bridge, taskEnv, images)
 	}
 	if err != nil {
 		taskLog.Error("agent execute failed", "error", err)
@@ -665,7 +572,8 @@ func (d *Daemon) handleTask(ctx context.Context, task protocol.ClaimedTask) {
 		d.supplementLoop(supplementCtx, task.ID, session, taskLog)
 	}()
 
-	result := d.consumeSession(runCtx, task.ID, session, taskLog, 10*time.Second)
+	result := d.consumeSession(runCtx, task.ID, session, taskLog, 10*time.Second, bridge)
+	bridge.close()
 	stopSupplements()
 	<-supplementDone
 
@@ -777,7 +685,7 @@ func (d *Daemon) killTrackedProcesses() {
 }
 
 // consumeSession forwards the transcript and returns the terminal result.
-func (d *Daemon) consumeSession(runCtx context.Context, taskID string, session *agent.Session, taskLog *slog.Logger, finalizeGrace time.Duration) agent.Result {
+func (d *Daemon) consumeSession(runCtx context.Context, taskID string, session *agent.Session, taskLog *slog.Logger, finalizeGrace time.Duration, bridge *runBridge) agent.Result {
 	var batch []protocol.TaskMessage
 	var seq int32
 
@@ -796,6 +704,15 @@ func (d *Daemon) consumeSession(runCtx context.Context, taskID string, session *
 		batch = nil
 	}
 
+	filter := transcriptFilter{bridge: bridge}
+	emit := func(msg agent.Message) {
+		seq++
+		batch = append(batch, taskMessageFromAgent(taskID, seq, msg, bridge))
+		if len(batch) >= taskMessageFlushSize {
+			flush()
+		}
+	}
+	defer func() { filter.drain(emit); flush() }()
 	ticker := time.NewTicker(taskMessageFlushEvery)
 	defer ticker.Stop()
 
@@ -805,6 +722,9 @@ func (d *Daemon) consumeSession(runCtx context.Context, taskID string, session *
 	var final agent.Result
 	saveResult := func(r agent.Result, ok bool) {
 		final = r
+		final.Output = bridge.redact(r.Output)
+		final.Error = bridge.redact(r.Error)
+		final.SessionID = bridge.redact(r.SessionID)
 		if !ok {
 			final = agent.Result{Status: agent.StatusFailed, Error: "agent produced no result"}
 		}
@@ -817,14 +737,11 @@ func (d *Daemon) consumeSession(runCtx context.Context, taskID string, session *
 		case msg, ok := <-messages:
 			if !ok {
 				messages = nil
+				filter.drain(emit)
 				flush()
 				continue
 			}
-			seq++
-			batch = append(batch, taskMessageFromAgent(taskID, seq, msg))
-			if len(batch) >= taskMessageFlushSize {
-				flush()
-			}
+			filter.push(msg, emit)
 		case r, ok := <-results:
 			saveResult(r, ok)
 		case <-ticker.C:
@@ -847,19 +764,21 @@ func (d *Daemon) consumeSession(runCtx context.Context, taskID string, session *
 	return final
 }
 
-func taskMessageFromAgent(taskID string, seq int32, msg agent.Message) protocol.TaskMessage {
+func taskMessageFromAgent(taskID string, seq int32, msg agent.Message, bridge *runBridge) protocol.TaskMessage {
+	msg.Output = bridge.redact(msg.Output)
 	out := protocol.TaskMessage{
 		IdempotencyKey: fmt.Sprintf("%s:%d", taskID, seq),
 		Seq:            seq,
 		Type:           string(msg.Type),
-		Tool:           msg.Tool,
-		CallID:         msg.CallID,
-		Content:        msg.Content,
+		Tool:           bridge.redact(msg.Tool),
+		CallID:         bridge.redact(msg.CallID),
+		Content:        bridge.redact(msg.Content),
 		Output:         msg.Output,
 	}
 	if msg.Input != nil {
 		if encoded, err := json.Marshal(msg.Input); err == nil {
-			preview, truncated := truncateRunes(string(encoded), toolInputPreviewLimit)
+			safe := bridge.redact(string(encoded))
+			preview, truncated := truncateRunes(safe, toolInputPreviewLimit)
 			if truncated {
 				// The column is jsonb, so a sliced JSON document would be
 				// rejected; wrap the preview in a valid envelope instead.
@@ -871,7 +790,7 @@ func taskMessageFromAgent(taskID string, seq int32, msg agent.Message) protocol.
 					out.Input = wrapped
 				}
 			} else {
-				out.Input = encoded
+				out.Input = json.RawMessage(safe)
 			}
 		}
 	}
@@ -1016,7 +935,7 @@ func (d *Daemon) executeTaskAttempt(
 	task protocol.ClaimedTask,
 	workDir, sessionPath string,
 	promptFiles []string,
-	mcpExtPath, issueToolPath string,
+	mcpExtPath string, bridge *runBridge,
 	taskEnv []string,
 	images []agent.ImageContent,
 ) (*agent.Session, error) {
@@ -1050,6 +969,12 @@ func (d *Daemon) executeTaskAttempt(
 			return d.reportCodexThread(ctx, task, threadID, state)
 		}
 	}
+	var runMCPExecutable string
+	var runMCPReady func() bool
+	if bridge != nil && persistentCodex {
+		runMCPExecutable = bridge.executable
+		runMCPReady = bridge.discovered.Load
+	}
 	return e.backend.Execute(runCtx, task.Prompt, agent.ExecOptions{
 		Source:              task.Source,
 		CodexPersistent:     persistentCodex,
@@ -1067,7 +992,9 @@ func (d *Daemon) executeTaskAttempt(
 		Skills:              task.AgentSkills,
 		Env:                 taskEnv,
 		MCPExtensionPath:    mcpExtPath,
-		ExtensionPaths:      extensionPaths(issueToolPath),
+		RunMCPExecutable:    runMCPExecutable,
+		RunMCPReady:         runMCPReady,
+		RunMCPName:          runServerName(task.ID),
 		InheritPiMCP:        task.ExecutionProvider() == protocol.ProviderPi && task.AgentMCPInheritPi,
 		InheritPiExtensions: task.ExecutionProvider() == protocol.ProviderPi && task.AgentExtensionsInheritPi,
 		ExecutablePath:      e.executable,
@@ -1553,16 +1480,4 @@ func sessionPathFor(home string, task protocol.ClaimedTask) string {
 		name = "conversation-" + task.ConversationID + ".jsonl"
 	}
 	return filepath.Join(home, ".nontica", "pi-sessions", name)
-}
-
-// extensionPaths lists the extra -e modules for a run; empty entries are
-// dropped so an absent issue-tools file yields no flag.
-func extensionPaths(paths ...string) []string {
-	var out []string
-	for _, p := range paths {
-		if p = strings.TrimSpace(p); p != "" {
-			out = append(out, p)
-		}
-	}
-	return out
 }

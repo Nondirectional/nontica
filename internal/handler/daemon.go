@@ -299,7 +299,9 @@ func (h *Handler) ClaimTasks(w http.ResponseWriter, r *http.Request) {
 	for _, rt := range owned {
 		// A downgraded daemon may still own a Codex row. Runtime ownership
 		// alone does not imply that the claimant can execute its tasks.
-		if rt.Provider == protocol.ProviderPi || (rt.Provider == protocol.ProviderCodex && slices.Contains(req.Capabilities, protocol.CapabilityCodex)) {
+		// On an open loopback human API, an unattended Pi process can submit
+		// a task labelled api. Do not grant YOLO based on that label alone.
+		if rt.Provider == protocol.ProviderPi || (rt.Provider == protocol.ProviderCodex && h.Cfg.HasSeparateCredentials() && slices.Contains(req.Capabilities, protocol.CapabilityCodex)) {
 			allowed[uuidString(rt.ID)] = struct{}{}
 		}
 	}
@@ -507,6 +509,7 @@ func (h *Handler) buildClaimedTasks(ctx context.Context, tasks []db.Task) ([]pro
 			snapshot = agentMCPSnapshot(agent.Skills)
 		}
 		out = append(out, protocol.ClaimedTask{
+			RunMCP:                   h.Cfg.HasSeparateCredentials() && task.ExecutionSessionID.Valid,
 			SessionGeneration:        task.SessionGeneration,
 			CodexThreadID:            threadID,
 			CodexThreadState:         threadState,
@@ -582,6 +585,9 @@ func (h *Handler) StartTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if !h.allowDaemonTaskInput(w, r, taskID) {
+		return
+	}
 	task, err := h.DB.StartTaskForClaim(r.Context(), db.StartTaskForClaimParams{
 		ID:           taskID,
 		RuntimeID:    runtimeID,
@@ -897,6 +903,9 @@ func (h *Handler) ClaimTaskSupplements(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if !h.allowDaemonTaskInput(w, r, taskID) {
+		return
+	}
 	supplements, err := h.DB.ClaimPendingSupplements(r.Context(), taskID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to claim supplements")
@@ -975,4 +984,29 @@ func truncationFlag(v *bool) string {
 		return "true"
 	}
 	return "false"
+}
+
+// A running task or dispatched claim may outlive an authenticated server
+// restart. Do not deliver additional input after a credential downgrade.
+func (h *Handler) allowDaemonTaskInput(w http.ResponseWriter, r *http.Request, id pgtype.UUID) bool {
+	if h.Cfg.HasSeparateCredentials() {
+		return true
+	}
+	task, err := h.DB.GetTask(r.Context(), id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return true
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to verify task provider")
+		return false
+	}
+	return h.allowTaskInput(w, task)
+}
+
+func (h *Handler) allowTaskInput(w http.ResponseWriter, task db.Task) bool {
+	if task.Provider == protocol.ProviderCodex && !h.Cfg.HasSeparateCredentials() {
+		writeError(w, http.StatusForbidden, "Codex requires separate human and daemon credentials")
+		return false
+	}
+	return true
 }

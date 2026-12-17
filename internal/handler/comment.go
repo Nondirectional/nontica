@@ -132,6 +132,15 @@ func (h *Handler) CreateComment(w http.ResponseWriter, r *http.Request) {
 	defer func() { _ = tx.Rollback(ctx) }()
 	q := db.New(tx)
 
+	// Take the two Issue locks in a stable order before the source-task
+	// FK can conflict with a reciprocal dispatch locking its target task.
+	if grant, fromTool := ctx.Value(toolOriginKey{}).(toolGrant); fromTool && grant.owner.IssueID.Valid {
+		pair, pairErr := q.LockRunMCPIssuePair(ctx, db.LockRunMCPIssuePairParams{WorkspaceID: ws.ID, SourceIssue: grant.owner.IssueID, TargetIssue: issue.ID})
+		if pairErr != nil || len(pair) != 2 {
+			writeError(w, http.StatusConflict, "issue dispatch unavailable")
+			return
+		}
+	}
 	// The issue row lock serialises dispatch decisions on one issue: two
 	// comments arriving together cannot both read "no active run" and each
 	// spawn a run for the same agent.
@@ -151,12 +160,13 @@ func (h *Handler) CreateComment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	comment, err := q.InsertIssueComment(ctx, db.InsertIssueCommentParams{
-		IssueID:    issue.ID,
-		AuthorType: service.CommentAuthorMember,
-		Type:       service.CommentTypeComment,
-		Body:       body,
-		ParentID:   parentID,
-		Dispatch:   service.CommentDispatchNone,
+		IssueID:      issue.ID,
+		SourceTaskID: toolOrigin(ctx),
+		AuthorType:   service.CommentAuthorMember,
+		Type:         service.CommentTypeComment,
+		Body:         body,
+		ParentID:     parentID,
+		Dispatch:     service.CommentDispatchNone,
 	})
 	if err != nil {
 		slog.Error("insert comment", "error", err, "issue_id", uuidString(issue.ID))
@@ -183,7 +193,10 @@ func (h *Handler) CreateComment(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if err := tx.Commit(ctx); err != nil {
+	if task != nil && !h.allowTaskInput(w, *task) {
+		return
+	}
+	if err := commitWorkspaceWrite(ctx, tx); err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to create comment")
 		return
 	}

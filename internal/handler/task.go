@@ -146,6 +146,9 @@ func (h *Handler) CreateTask(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to create task")
 		return
 	}
+	if !h.allowTaskInput(w, task) {
+		return
+	}
 	if err := tx.Commit(ctx); err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to create task")
 		return
@@ -557,6 +560,9 @@ func (h *Handler) SteerTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if !h.allowTaskInput(w, task) {
+		return
+	}
 	var supplement db.TaskSupplement
 	var err error
 	if task.Provider == "codex" {
