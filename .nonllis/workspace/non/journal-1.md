@@ -755,3 +755,44 @@ Codex daemon 通过独立 stdio App Server 运行人工独立任务，按来源�
 ### Next Steps
 
 - P6 待继续推进 Codex 技能目录、会话标题和后续建议。
+
+
+## Session 18: Codex 6/7 · Codex 技能目录、会话标题与后续建议
+<!-- nonllis:session 18 -->
+
+**Date**: 2026-12-18
+**Task**: 12-17-codex-06-assist
+**Branch**: `main`
+
+### Summary
+
+接通 Codex 原生技能选择、按引擎保存的标题模型与按实际轮次生成的无工具建议，保留 Pi 兼容性和失败兜底。
+
+### Decisions
+
+- dispatch: worker=5(~35m) reviewer=4(~32m) oracle=1，按并行首发到最终复验估算，复用原线程。实施分工按线程尾号为 6530025ab429 模型设置、4931e33aca4c 技能、82c8703437ef 隔离、b87ac7bb285f 辅助路由、1b4cac3baea9 桌面目录。48d6e6828a92 核查原生隔离可行性。
+- 主线程负责存储、协议、调度、生命周期与跨层验证。辅助路由线程恢复后只回报计划，主线程接管实际模型和取消分支。桌面端收窄原线程到 WS 和 pending，主线程接管会话与 Issue 归属修复。
+- 独立复核均 PASS。4c117b0a1de1 复核来源机锁定、异构覆盖、孤儿重试、历史目录和 025 降级保护，5d6b027eef5d 复核技能映射和超时进程回收，4fb5de2f7137 复核建议截止轮次、实际模型与迟到响应丢弃，8439e9855471 复核未绑定目录、手动刷新、跨代重开、忙态和延迟归属。修复前反例均经复验，未遗留未完成评审。
+- App Server 只读线程仍有工具，已有线程采样会借用历史。辅助生成仅用短命 config/read 与显式无认证自定义 Responses 服务。个人登录或需密钥时跳过生成。标题走独立工具模型，建议走本轮实际模型。未开启闲时调度。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `4edbe15` | feat(codex): 支持原生技能、会话标题与后续建议 |
+
+### Testing
+
+- [OK] 独立 PostgreSQL 执行 025 升降级与有值拒绝降级。make sqlc 幂等，go build ./...、go vet ./... 与 darwin/windows CLI vet 通过。增量 golangci-lint 为 0，全量与 50f735a 原始目录逐条一致，12 govet、1 staticcheck。
+- [OK] NONTICA_CODEX_INTEGRATION=1 go test -race -count=1 -p 1 -v ./... 669 顶层通过，唯一跳过的 TestPiExecuteIntegration 在临时 HOME 配合真实 Pi 和本地 Responses 服务单独通过。探测超时和进程组清理用例连续 3 次通过。
+- [OK] 临时 HOME 和 CODEX_HOME 下真实 Codex 0.178.0、server、daemon、WebSocket 和本地模拟服务验证项目与无项目首次探测、原生技能正文、主请求 10 工具及辅助 0 工具无认证、改名与关闭建议、延迟标题不越轮、无指定模型继承实际模型、模拟密钥只发主请求。
+- [OK] pnpm -C desktop exec tsc --noEmit、test 1192 PASS，门控 supervisor.integration 9 项另跑全部通过，build 生成 main/preload .cjs。未手动操作 Electron，未使用个人登录、真实付费模型或生产库。真实 reroute 以事件和 daemon 测试覆盖。
+- [OK] git diff --cached --check 通过，父子 8 个任务 58 个本地链接已核验。
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- P7 闲时自动推进、混合运行回归与发布验收待启动。
