@@ -8,7 +8,7 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-1.md`
-- **Total Sessions**: 14
+- **Total Sessions**: 15
 - **Last Active**: 2026-12-17
 <!-- @@@/auto:current-status -->
 
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-1.md` | ~633 | Active |
+| `journal-1.md` | ~675 | Active |
 <!-- @@@/auto:active-documents -->
 
 ---
@@ -29,6 +29,7 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 15 | 2026-12-17 | Codex 3/7 · 会话恢复、Nino 切换与历史兼容 | `0e00893` | `main` |
 | 14 | 2026-12-17 | Codex 2/7 · App Server 单次执行与权限控制 | `b4326bd7d15493acbc9139b3a374d6e9dfc976c1` | `main` |
 | 13 | 2026-12-17 | Codex 1/7 · 多运行时注册、模型隔离与任务调度 | `fa58ccf25fe76bcad40a8609f6c976cc3dcbed6e` | `main` |
 | 12 | 2026-12-17 | 移除 Agent 独立 MCP 配置并固定继承 Pi MCP 和扩展 | `81e516e` | `main` |

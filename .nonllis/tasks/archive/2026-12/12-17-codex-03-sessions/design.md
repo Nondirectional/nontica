@@ -1,6 +1,6 @@
 # Codex 3/7 · 会话恢复、Nino 切换与历史兼容 设计
 
-[阶段需求](prd.md) · [共用契约](../12-17-codex-runtime/design.md)
+[阶段需求](prd.md) · [共用契约](../../../12-17-codex-runtime/design.md)
 
 ## 模块边界与取舍
 

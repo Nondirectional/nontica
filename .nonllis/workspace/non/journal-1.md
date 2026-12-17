@@ -631,3 +631,45 @@ Codex daemon 通过独立 stdio App Server 运行人工独立任务，按来源�
 ### Next Steps
 
 - P3 会话恢复、Nino 切换与历史兼容，保持规划状态。
+
+
+## Session 15: Codex 3/7 · 会话恢复、Nino 切换与历史兼容
+<!-- nonllis:session 15 -->
+
+**Date**: 2026-12-17
+**Task**: 12-17-codex-03-sessions
+**Branch**: `main`
+
+### Summary
+
+完成迁移 024、Nino 分引擎设置、会话和任务快照、原机恢复、丢失诊断与保留历史的手动重开。父任务已完成 P1–P3。
+
+### Decisions
+
+- dispatch: worker=4(~30m) reviewer=2(~14m)
+- Ptolemy 负责 App Server 持久线程，Feynman 负责 daemon 路由与检查点重放，Dalton 负责 Nino 切换，Kierkegaard 负责原机调度回归。主会话负责存储、协议、服务端、集成与验收。Halley 和 Darwin 分别独立复审服务端与执行端，均 PASS。
+- 按 conversation 或 Issue × Agent 固定引擎、兼容配置和代际。首次领取绑定原机。无历史执行证据的旧记录不推断原机。原机离线排队，丢失须显式重开。
+- 提交意图必须先获当前有效 claim 的确认，已提交不自动重发。最终确认或丢失报告失败时由终态 outbox 补报。终态入队前崩溃仍依赖下一轮核对历史。
+- 评审修复了失效许可、反向锁顺序、丢失后评论合并、排队模型覆盖、异常历史误判、图片校验顺序和取消清理时限。领取遇忙 Issue 时回滚尚未提交的批次，等待下次轮询。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `0e00893` | feat(runtime): 支持 Codex 持久会话恢复与 Nino 引擎切换 |
+
+### Testing
+
+- [OK] 全新隔离 PostgreSQL 17 库迁移到 024，旧数据升级、回退、重放和无原机证据测试通过。服务端组 184 PASS 无跳过。跨包共享库会互抢未绑定任务，串行运行。并发领取、终态和取消交错单独重复 10 轮，首次上下文与评论锁顺序重复 5 轮通过。
+- [OK] make sqlc 生成结果一致，go build ./...、go vet ./...、git diff --check 通过。增量 lint 0，全量 lint 与初始基线完全一致，仍有 13 项。
+- [OK] NONTICA_CODEX_INTEGRATION=1 go test -race -p 1 -count=1 -v ./... 526 个顶层 PASS，仅未启用的 TestPiExecuteIntegration 跳过。测试 outbox 隔离调整后复跑 daemon 全包和空 HOME 下两项重放测试，均通过。
+- [OK] 真实 Codex CLI 0.178.0、双 daemon 独立 HOME 和本机模拟 Responses 验证 Nino Pi → Codex → 运行中切回 Pi、原机离线和重启、取消后续接、历史移除、连续三次 503 后终态补报及手动新开。未使用真实凭据和付费模型。
+- [OK] 检查八个任务的 58 处本地链接通过。
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- P4 规划已批准，等待用户推进 Pi 与 Codex 共用的 nontica MCP Server。客户端入口与闲时 Codex 调度分别留在 P5、P7。
