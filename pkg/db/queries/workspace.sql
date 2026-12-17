@@ -30,6 +30,7 @@ RETURNING *;
 UPDATE workspace
 SET name = COALESCE(sqlc.narg('name'), name),
     auto_run_config = CASE WHEN sqlc.arg('set_auto_run_config')::boolean THEN sqlc.narg('auto_run_config')::jsonb ELSE auto_run_config END,
+    codex_tool_model = CASE WHEN @clear_codex_tool_model::boolean THEN NULL ELSE COALESCE(sqlc.narg('codex_tool_model'), codex_tool_model) END,
     tool_model = CASE WHEN sqlc.arg('clear_tool_model')::boolean THEN NULL ELSE COALESCE(sqlc.narg('tool_model'), tool_model) END,
     updated_at = now()
 WHERE id = @id

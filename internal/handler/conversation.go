@@ -86,9 +86,10 @@ type updateConversationRequest struct {
 }
 
 type sendMessageRequest struct {
-	Prompt        string `json:"prompt"`
-	Model         string `json:"model"`
-	ThinkingLevel string `json:"thinking_level"`
+	CodexSkill    *protocol.CodexSkill `json:"codex_skill"`
+	Prompt        string               `json:"prompt"`
+	Model         string               `json:"model"`
+	ThinkingLevel string               `json:"thinking_level"`
 	// ContextFiles are attachments for this turn (12-13-conversation-attachments):
 	// images travel as `kind: "image"` and reach the model as multimodal
 	// blocks, plain files are only written to disk for the agent to read. Same
@@ -614,6 +615,9 @@ func (h *Handler) SendMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !h.allowTaskInput(w, task) {
+		return
+	}
+	if !h.attachCodexSkill(w, ctx, q, &task, req.CodexSkill) {
 		return
 	}
 	if (req.Model != "" || req.ThinkingLevel != "") && !h.allowOverride(w, ctx, q, task) {

@@ -193,7 +193,7 @@ func (events *codexEvents) Result() Result {
 	for _, item := range events.textItems {
 		output.WriteString(item.text.String())
 	}
-	result := Result{Output: output.String(), Usage: maps.Clone(events.byModel)}
+	result := Result{ActualModel: events.model, Output: output.String(), Usage: maps.Clone(events.byModel)}
 	if events.terminal {
 		result.Status = events.terminalStatus
 		result.Error = events.terminalError

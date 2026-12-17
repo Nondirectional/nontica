@@ -29,7 +29,7 @@ func (q *Queries) CountActiveTasksByWorkspace(ctx context.Context, workspaceID p
 const createWorkspace = `-- name: CreateWorkspace :one
 INSERT INTO workspace (name)
 VALUES ($1)
-RETURNING id, name, created_at, updated_at, auto_run_config, tool_model
+RETURNING id, name, created_at, updated_at, auto_run_config, tool_model, codex_tool_model
 `
 
 func (q *Queries) CreateWorkspace(ctx context.Context, name string) (Workspace, error) {
@@ -42,6 +42,7 @@ func (q *Queries) CreateWorkspace(ctx context.Context, name string) (Workspace, 
 		&i.UpdatedAt,
 		&i.AutoRunConfig,
 		&i.ToolModel,
+		&i.CodexToolModel,
 	)
 	return i, err
 }
@@ -59,7 +60,7 @@ func (q *Queries) DeleteWorkspace(ctx context.Context, id pgtype.UUID) error {
 }
 
 const getWorkspace = `-- name: GetWorkspace :one
-SELECT id, name, created_at, updated_at, auto_run_config, tool_model FROM workspace WHERE id = $1
+SELECT id, name, created_at, updated_at, auto_run_config, tool_model, codex_tool_model FROM workspace WHERE id = $1
 `
 
 func (q *Queries) GetWorkspace(ctx context.Context, id pgtype.UUID) (Workspace, error) {
@@ -72,12 +73,13 @@ func (q *Queries) GetWorkspace(ctx context.Context, id pgtype.UUID) (Workspace, 
 		&i.UpdatedAt,
 		&i.AutoRunConfig,
 		&i.ToolModel,
+		&i.CodexToolModel,
 	)
 	return i, err
 }
 
 const getWorkspaceForUpdate = `-- name: GetWorkspaceForUpdate :one
-SELECT id, name, created_at, updated_at, auto_run_config, tool_model FROM workspace WHERE id = $1 FOR UPDATE
+SELECT id, name, created_at, updated_at, auto_run_config, tool_model, codex_tool_model FROM workspace WHERE id = $1 FOR UPDATE
 `
 
 // Transactional read for the delete path: FOR UPDATE conflicts with the FK
@@ -95,13 +97,14 @@ func (q *Queries) GetWorkspaceForUpdate(ctx context.Context, id pgtype.UUID) (Wo
 		&i.UpdatedAt,
 		&i.AutoRunConfig,
 		&i.ToolModel,
+		&i.CodexToolModel,
 	)
 	return i, err
 }
 
 const listWorkspaces = `-- name: ListWorkspaces :many
 
-SELECT id, name, created_at, updated_at, auto_run_config, tool_model FROM workspace ORDER BY name ASC
+SELECT id, name, created_at, updated_at, auto_run_config, tool_model, codex_tool_model FROM workspace ORDER BY name ASC
 `
 
 // Workspace queries (11-29-workspace-project). A workspace is a human's
@@ -125,6 +128,7 @@ func (q *Queries) ListWorkspaces(ctx context.Context) ([]Workspace, error) {
 			&i.UpdatedAt,
 			&i.AutoRunConfig,
 			&i.ToolModel,
+			&i.CodexToolModel,
 		); err != nil {
 			return nil, err
 		}
@@ -137,7 +141,7 @@ func (q *Queries) ListWorkspaces(ctx context.Context) ([]Workspace, error) {
 }
 
 const listWorkspacesWithAutoRun = `-- name: ListWorkspacesWithAutoRun :many
-SELECT id, name, created_at, updated_at, auto_run_config, tool_model FROM workspace
+SELECT id, name, created_at, updated_at, auto_run_config, tool_model, codex_tool_model FROM workspace
 WHERE auto_run_config->>'enabled' = 'true'
 ORDER BY name ASC
 `
@@ -160,6 +164,7 @@ func (q *Queries) ListWorkspacesWithAutoRun(ctx context.Context) ([]Workspace, e
 			&i.UpdatedAt,
 			&i.AutoRunConfig,
 			&i.ToolModel,
+			&i.CodexToolModel,
 		); err != nil {
 			return nil, err
 		}
@@ -175,19 +180,22 @@ const updateWorkspace = `-- name: UpdateWorkspace :one
 UPDATE workspace
 SET name = COALESCE($1, name),
     auto_run_config = CASE WHEN $2::boolean THEN $3::jsonb ELSE auto_run_config END,
-    tool_model = CASE WHEN $4::boolean THEN NULL ELSE COALESCE($5, tool_model) END,
+    codex_tool_model = CASE WHEN $4::boolean THEN NULL ELSE COALESCE($5, codex_tool_model) END,
+    tool_model = CASE WHEN $6::boolean THEN NULL ELSE COALESCE($7, tool_model) END,
     updated_at = now()
-WHERE id = $6
-RETURNING id, name, created_at, updated_at, auto_run_config, tool_model
+WHERE id = $8
+RETURNING id, name, created_at, updated_at, auto_run_config, tool_model, codex_tool_model
 `
 
 type UpdateWorkspaceParams struct {
-	Name             pgtype.Text
-	SetAutoRunConfig bool
-	AutoRunConfig    []byte
-	ClearToolModel   bool
-	ToolModel        pgtype.Text
-	ID               pgtype.UUID
+	Name                pgtype.Text
+	SetAutoRunConfig    bool
+	AutoRunConfig       []byte
+	ClearCodexToolModel bool
+	CodexToolModel      pgtype.Text
+	ClearToolModel      bool
+	ToolModel           pgtype.Text
+	ID                  pgtype.UUID
 }
 
 // auto_run_config is a whole-value replace gated by a flag (same shape as
@@ -199,6 +207,8 @@ func (q *Queries) UpdateWorkspace(ctx context.Context, arg UpdateWorkspaceParams
 		arg.Name,
 		arg.SetAutoRunConfig,
 		arg.AutoRunConfig,
+		arg.ClearCodexToolModel,
+		arg.CodexToolModel,
 		arg.ClearToolModel,
 		arg.ToolModel,
 		arg.ID,
@@ -211,6 +221,7 @@ func (q *Queries) UpdateWorkspace(ctx context.Context, arg UpdateWorkspaceParams
 		&i.UpdatedAt,
 		&i.AutoRunConfig,
 		&i.ToolModel,
+		&i.CodexToolModel,
 	)
 	return i, err
 }

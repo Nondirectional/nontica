@@ -73,8 +73,17 @@ func TestFollowupContextRendersExcerpt(t *testing.T) {
 	daemonID := seededDaemonID(ctx, t, q, env.RuntimeID)
 	conv := newConversation(t, router, env, "excerpt")
 
-	completeConversationTurn(t, q, router, daemonID, env, conv, "第一问", "第一段回复", "第二段回复")
+	first := completeConversationTurn(t, q, router, daemonID, env, conv, "第一问", "第一段回复", "第二段回复")
 	second := completeConversationTurn(t, q, router, daemonID, env, conv, "第二问", "第二段回复")
+
+	// A slow title helper may defer the first context request until after a
+	// second turn (with suggestions disabled) has already completed.
+	late := requestJSON(t, router, http.MethodGet, "/api/daemon/tasks/"+first.ID+"/followup_context", "")
+	requireStatus(t, late, http.StatusOK)
+	excerpt := decodeBody[protocol.FollowupContextResponse](t, late).Prompt
+	if !strings.Contains(excerpt, "第一问") || strings.Contains(excerpt, "第二问") || strings.Count(excerpt, "### 助手") != 1 {
+		t.Fatalf("suggestion context included a later turn: %q", excerpt)
+	}
 
 	// A queued turn is not eligible.
 	rec := postJSON(t, router, wsPrefix(env)+"/conversations/"+conv.ID+"/messages", `{"prompt":"第三问"}`)

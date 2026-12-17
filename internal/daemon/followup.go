@@ -3,12 +3,13 @@
 // Copyright Index Labs (Hong Kong) Limited. Licensed under the Multica License;
 // see LICENSE.
 //
-// After a conversation turn completes, the daemon runs one session-free pi
-// call over a server-rendered excerpt of the last turns and asks the model for
-// up to three questions the USER might ask next. The result is stored by the
-// server and pushed to the UI as clickable pills under the reply. Every
-// failure here is silent: the turn is already complete, nothing is retried,
-// and the client's pending skeleton simply times out (design §10).
+// After a conversation turn completes, the daemon runs one isolated,
+// session-free helper call (Pi or Codex) over a server-rendered excerpt of
+// the last turns and asks the model for up to three questions the USER might
+// ask next. The result is stored by the server and pushed to the UI as
+// clickable pills under the reply. Every failure here is silent: the turn is
+// already complete, nothing is retried, and the client's pending skeleton
+// simply times out (design §10).
 
 package daemon
 
@@ -65,12 +66,11 @@ const (
 // flags, not with zero-valued ExecOptions.
 var helperPiArgs = []string{"--no-approve", "--no-skills", "--no-prompt-templates", "--no-tools"}
 
-// followupInstruction is appended to pi's system prompt through a 0600 temp
-// file (writeFollowupInstructionFile), never as argv text: pi's
-// resolvePromptInput would read a flag value that happens to name an existing
-// path as that file's content. It tells the model it is writing follow-up
-// QUESTION suggestions for the user — in the conversation's language — and
-// nothing else: one JSON object, no tools, no Markdown.
+// followupInstruction is appended to the selected provider helper's system
+// prompt through a 0600 temp file (AppendSystemPrompts), never as argv text.
+// It tells the model it is writing follow-up QUESTION suggestions for the
+// user — in the conversation's language — and nothing else: one JSON object,
+// no tools, no Markdown.
 const followupInstruction = `[后续提问建议] 你现在的任务不是回答用户，而是根据用户消息里给出的对话记录，为「用户」生成接下来可能想问的问题建议。请遵守：
 - 建议必须站在用户视角：是用户下一步可能向助手提出的问题，而不是助手的回答。
 - label 和 prompt 都使用对话本身的语言（对话是中文就写中文，是英文就写英文）。
@@ -80,12 +80,12 @@ const followupInstruction = `[后续提问建议] 你现在的任务不是回答
 - 只输出一个 JSON 对象：{"suggestions":[{"label":"…","prompt":"…"}]}；如果对话记录里确实没有值得追问的内容，输出 {"suggestions":[]}。`
 
 // runFollowupSuggestions orchestrates the one-off generation for one completed
-// conversation turn: fetch the excerpt, run pi once with no session and no
-// tools, parse and normalise the output, report it. It never reports task
-// messages and never changes the turn's state. ctx should be the daemon
+// conversation turn: fetch the excerpt, run the isolated provider helper once,
+// parse and normalise the output, report it. It never reports task messages
+// and never changes the turn's state. ctx should be the daemon
 // lifetime context (the per-task context is cancelled when handleTask
-// returns). workDir is the directory the turn ran in (same project context,
-// same trusted dir); taskLog already carries task_id.
+// returns). workDir is the directory the turn ran in for the Pi helper path;
+// taskLog already carries task_id.
 func (d *Daemon) runFollowupSuggestions(ctx context.Context, task protocol.ClaimedTask, workDir string, taskLog *slog.Logger) {
 	started := time.Now()
 	contextCtx, contextCancel := context.WithTimeout(ctx, followupContextTimeout)
@@ -99,6 +99,16 @@ func (d *Daemon) runFollowupSuggestions(ctx context.Context, task protocol.Claim
 	}
 	if excerpt == nil || strings.TrimSpace(excerpt.Prompt) == "" {
 		taskLog.Info("followup context is empty; skipping")
+		return
+	}
+
+	switch task.ExecutionProvider() {
+	case protocol.ProviderCodex:
+		d.runCodexFollowupSuggestions(ctx, task, excerpt.Prompt, taskLog, started)
+		return
+	case protocol.ProviderPi:
+	default:
+		taskLog.Warn("followup helper provider unsupported; skipping", "provider", task.ExecutionProvider())
 		return
 	}
 
@@ -134,7 +144,20 @@ func (d *Daemon) runFollowupSuggestions(ctx context.Context, task protocol.Claim
 		taskLog.Warn("followup run did not complete", "status", result.Status, "error", result.Error)
 		return
 	}
-	items, ok := parseFollowupSuggestions(result.Output)
+	d.handleFollowupSuggestionOutput(ctx, task.ID, result.Output, taskLog, started)
+}
+
+// handleFollowupSuggestionOutput is the shared Pi/Codex suggestion validation
+// and best-effort report path. Invalid output keeps the empty UI state, and a
+// failed report is dropped after one attempt.
+func (d *Daemon) handleFollowupSuggestionOutput(
+	ctx context.Context,
+	taskID string,
+	output string,
+	taskLog *slog.Logger,
+	started time.Time,
+) {
+	items, ok := parseFollowupSuggestions(output)
 	if !ok {
 		taskLog.Info("followup output is not valid JSON; dropping")
 		return
@@ -143,7 +166,7 @@ func (d *Daemon) runFollowupSuggestions(ctx context.Context, task protocol.Claim
 
 	reportCtx, reportCancel := context.WithTimeout(context.WithoutCancel(ctx), followupReportTimeout)
 	defer reportCancel()
-	if err := d.client.ReportFollowupSuggestions(reportCtx, task.ID, protocol.ReportFollowupSuggestionsRequest{Suggestions: normalized}); err != nil {
+	if err := d.client.ReportFollowupSuggestions(reportCtx, taskID, protocol.ReportFollowupSuggestionsRequest{Suggestions: normalized}); err != nil {
 		taskLog.Warn("report followup suggestions failed; dropping", "error", err, "count", len(normalized))
 		return
 	}
@@ -153,6 +176,32 @@ func (d *Daemon) runFollowupSuggestions(ctx context.Context, task protocol.Claim
 		"count", len(normalized),
 		"duration_ms", time.Since(started).Milliseconds(),
 	)
+}
+
+// runCodexFollowupSuggestions uses the completed turn's confirmed model.
+// handleTask applies the Agent switch and conversation/completion checks.
+func (d *Daemon) runCodexFollowupSuggestions(
+	ctx context.Context,
+	task protocol.ClaimedTask,
+	prompt string,
+	taskLog *slog.Logger,
+	started time.Time,
+) {
+	result, ok := d.runCodexHelper(
+		ctx,
+		task,
+		"followup",
+		task.Model,
+		"followup-instruction.md",
+		followupInstruction,
+		prompt,
+		followupRunTimeout,
+		taskLog,
+	)
+	if !ok {
+		return
+	}
+	d.handleFollowupSuggestionOutput(ctx, task.ID, result.Output, taskLog, started)
 }
 
 // consumeHelperSession drains a session-free helper run: every message is
@@ -211,8 +260,8 @@ func followupResultAfterCancel(messages <-chan agent.Message, session *agent.Ses
 }
 
 // writeInstructionFile materializes a helper run's instruction text as a 0600
-// file under a fresh temp directory, ready to be handed to pi as an
-// --append-system-prompt argument. The caller removes the directory with
+// file under a fresh temp directory, ready to be handed to a provider helper
+// through AppendSystemPrompts. The caller removes the directory with
 // cleanupTempPromptDir(logger, filepath.Dir(path)) when the run is over.
 // Shared by the follow-up and conversation-title runs (12-11).
 func writeInstructionFile(logger *slog.Logger, name, instruction string) (string, error) {

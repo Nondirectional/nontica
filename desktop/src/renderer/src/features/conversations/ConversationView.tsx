@@ -48,6 +48,7 @@ import { useExecutionSession } from '../shared/useExecutionSession'
 import { FOLLOWUP_PENDING_MS, FollowupSuggestionsStrip } from './FollowupSuggestionsStrip'
 import { mergeMessages, mergeTasks } from './replay-pages'
 import { ComposerCommandMenu } from '../composer/ComposerCommandMenu'
+import { SelectedCodexSkill } from '../composer/SelectedCodexSkill'
 import { useSlashCommandMenu } from '../composer/useSlashCommandMenu'
 import { ComposerAttachButton } from './ComposerAttachButton'
 import { ComposerAttachments } from './ComposerAttachments'
@@ -234,6 +235,17 @@ export function ConversationView({ conversation }: ConversationViewProps) {
     (session?.runtime_id ?? '').trim() ||
     (session?.bound_runtime_id ?? '').trim() ||
     (legacyFallback ? (conversationAgent?.runtime_id ?? '').trim() : '')
+  const commandProvider: 'pi' | 'codex' = effectiveProvider === 'codex' ? 'codex' : 'pi'
+  // Historical sessions stay on their original machine even while another
+  // turn is active. A new conversation falls back to the executing runtime.
+  const commandRuntimeId =
+    (session?.runtime_id ?? '').trim() ||
+    (session?.bound_runtime_id ?? '').trim() ||
+    effectiveRuntimeId
+  // A new turn resolves against the project's current root_path (or the
+  // workspace root for a project-less conversation), never a historical
+  // turn's cwd. The latter is only for reading that turn's context files.
+  const commandCwd = composerCwd.trim()
   // 当前有效模型是否吃图：未知一律允许（prd §4.3），只有 runtime 明确上报
   // input 不含 image 时才降级成文件。Codex 的模型选择器是裸 id。
   const supportsImage = modelSupportsImage(conversationAgent, runtimes, {
@@ -288,6 +300,12 @@ export function ConversationView({ conversation }: ConversationViewProps) {
     commandKey: conversationUsageKey(conversation.id),
     agentId: conversation.agent_id,
     projectId: conversation.project_id,
+    provider: commandProvider,
+    runtimeId: commandRuntimeId,
+    targetPending: sessionLoading || sessionRefreshing || restarting || sessionError !== null ||
+      (commandProvider === 'codex' && session === null),
+    cwd: commandCwd,
+    conversationId: conversation.id,
     onChangeText: setDraft,
   })
 
@@ -508,6 +526,11 @@ export function ConversationView({ conversation }: ConversationViewProps) {
 
   const handleSend = (text: string): void => {
     if (sending || conversation.archived) return
+    if (slashMenu.selectedSkillBlockedReason !== null) {
+      toast.warning(slashMenu.selectedSkillBlockedReason)
+      return
+    }
+    const selectedSkill = slashMenu.selectedSkill
     setSending(true)
     // 插话（steer）：本轮 running 时 Enter 提交的是补充指令，不是新任务。
     // 排队/已派发尚未被 daemon 消费，取消中则等终态；附件只能随新一轮发送。
@@ -559,10 +582,12 @@ export function ConversationView({ conversation }: ConversationViewProps) {
     getApi()
       .sendMessage(conversation.id, {
         prompt: text,
+        ...(selectedSkill !== null ? { codex_skill: selectedSkill } : {}),
         ...(prepared.files.length > 0 ? { context_files: prepared.files } : {}),
       })
       .then(() => {
         setDraft('')
+        slashMenu.clearSelectedSkill()
         files.clear()
         jumpToBottom()
       })
@@ -574,6 +599,9 @@ export function ConversationView({ conversation }: ConversationViewProps) {
             retrySession()
           } else if (message === 'conversation is busy') {
             toast.warning('上一条消息还在处理，请等它结束')
+          } else if (message.includes('skill unavailable')) {
+            toast.warning('技能目录已变化，正在刷新命令，请稍后重试')
+            slashMenu.menu.onRefresh()
           } else {
             toast.error(message)
           }
@@ -742,6 +770,15 @@ export function ConversationView({ conversation }: ConversationViewProps) {
           busy={busy}
           onStop={handleStop}
           disabled={conversation.archived || loadError !== null}
+          hint={
+            slashMenu.selectedSkill !== null ? (
+              <SelectedCodexSkill
+                skill={slashMenu.selectedSkill}
+                blockedReason={slashMenu.selectedSkillBlockedReason}
+                onClear={slashMenu.clearSelectedSkill}
+              />
+            ) : undefined
+          }
           placeholder={conversation.archived ? '对话已归档' : '给 Agent 发消息'}
           // 空列表时传 undefined 而不是空元素：kit 的插槽是「falsy 不渲染」，
           // 传一个恒真的 element 会多出一个空 wrapper（DOM 与无附件时不再一致）。

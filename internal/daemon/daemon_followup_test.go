@@ -28,6 +28,7 @@ type followupBackend struct {
 	calls          int
 	turnErr        error // when set, the turn's Execute fails
 	turnOpts       agent.ExecOptions
+	actualModel    string
 	followupOpts   agent.ExecOptions
 	followupPrompt string
 	instruction    string
@@ -77,7 +78,7 @@ func (b *followupBackend) Execute(_ context.Context, prompt string, opts agent.E
 	messages := make(chan agent.Message)
 	close(messages)
 	result := make(chan agent.Result, 1)
-	result <- agent.Result{Status: status, Output: output, SessionID: "session-1"}
+	result <- agent.Result{Status: status, Output: output, SessionID: "session-1", ActualModel: b.actualModel}
 	close(result)
 	return &agent.Session{Pid: 0, Messages: messages, Result: result}, nil
 }
@@ -85,11 +86,12 @@ func (b *followupBackend) Execute(_ context.Context, prompt string, opts agent.E
 // followupServer is a daemon-facing test server: the task lifecycle endpoints
 // the daemon touches, plus the two follow-up endpoints under test.
 type followupServer struct {
-	mu            sync.Mutex
-	paths         []string
-	excerpt       string
-	contextStatus int
-	reported      *protocol.ReportFollowupSuggestionsRequest
+	mu             sync.Mutex
+	paths          []string
+	excerpt        string
+	contextStatus  int
+	reported       *protocol.ReportFollowupSuggestionsRequest
+	followupStatus int
 	// title is the last conversation_title report body; the conversation-title
 	// tests (12-11) reuse this server instead of growing a second fake.
 	title *string
@@ -143,7 +145,13 @@ func (s *followupServer) handler() http.Handler {
 			_ = json.NewDecoder(r.Body).Decode(&req)
 			s.mu.Lock()
 			s.reported = &req
+			status := s.followupStatus
 			s.mu.Unlock()
+			if status != 0 {
+				w.WriteHeader(status)
+				_, _ = w.Write([]byte(`{"error":"task is not a completed conversation turn"}`))
+				return
+			}
 			_ = json.NewEncoder(w).Encode(protocol.ReportFollowupSuggestionsResponse(req))
 		default:
 			w.WriteHeader(http.StatusNotFound)
@@ -160,6 +168,18 @@ func (s *followupServer) saw(path string) bool {
 		}
 	}
 	return false
+}
+
+func (s *followupServer) count(path string) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := 0
+	for _, p := range s.paths {
+		if p == path {
+			n++
+		}
+	}
+	return n
 }
 
 func newFollowupTestDaemon(t *testing.T, backend agent.Backend, server *followupServer) *Daemon {

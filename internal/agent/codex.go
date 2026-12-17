@@ -53,6 +53,9 @@ func (codexBackend) Execute(ctx context.Context, prompt string, opts ExecOptions
 	if strings.TrimSpace(prompt) == "" && len(opts.Images) == 0 {
 		return nil, errors.New("codex prompt must not be empty")
 	}
+	if err := validateCodexSkill(opts.CodexSkill); err != nil {
+		return nil, err
+	}
 	if _, err := codexThreadParams(opts); err != nil {
 		return nil, err
 	}
@@ -140,6 +143,9 @@ func (run *codexRun) startTemporary(ctx context.Context, prompt string, opts Exe
 	turnOpts.Model = model
 	input, err := codexTurnParams(thread, prompt, turnOpts)
 	if err != nil {
+		return "", err
+	}
+	if err = verifyCodexSkill(ctx, run.rpc, opts.Cwd, opts.CodexSkill); err != nil {
 		return "", err
 	}
 	var start struct {
@@ -231,6 +237,9 @@ func (run *codexRun) startPersistent(ctx context.Context, prompt string, opts Ex
 	if err != nil {
 		return "", err
 	}
+	if err = verifyCodexSkill(ctx, run.rpc, opts.Cwd, opts.CodexSkill); err != nil {
+		return "", err
+	}
 	// Every persistent run — created or resumed — reports submitted after the
 	// input is validated and before turn/start. A reporting failure never
 	// delivers the turn.
@@ -258,6 +267,8 @@ func codexFailure(result Result, err error) Result {
 	result.Status = StatusFailed
 	result.Error = codexBoundedText(err.Error(), codexErrorMaxBytes)
 	switch {
+	case errors.Is(err, errCodexSkillInvalid):
+		result.FailureReason = "agent_error"
 	case errors.Is(err, ErrCodexCatalogChanged):
 		result.FailureReason = "runtime_recovery"
 	case errors.Is(err, errCodexCapabilityUnsupported):

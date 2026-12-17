@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"nontica/internal/protocol"
 	"nontica/internal/service"
 	db "nontica/pkg/db/generated"
 )
@@ -68,7 +69,8 @@ func newCommentResponse(c db.IssueComment) commentResponse {
 }
 
 type createCommentRequest struct {
-	Body string `json:"body"`
+	CodexSkill *protocol.CodexSkill `json:"codex_skill"`
+	Body       string               `json:"body"`
 	// AgentID picks the agent the comment is addressed to; empty falls back
 	// to the issue default → project default → workspace agent chain.
 	AgentID string `json:"agent_id"`
@@ -119,6 +121,10 @@ func (h *Handler) CreateComment(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	if !notify && req.CodexSkill != nil {
+		writeError(w, 400, "a record-only comment cannot invoke a skill")
+		return
+	}
 	ctx := r.Context()
 	issue, ok := h.loadIssueInWorkspace(w, r, ws.ID, id)
 	if !ok {
@@ -195,6 +201,9 @@ func (h *Handler) CreateComment(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if task != nil && !h.allowTaskInput(w, *task) {
+		return
+	}
+	if !h.attachCodexSkill(w, ctx, q, task, req.CodexSkill) {
 		return
 	}
 	if task != nil && task.Status == "queued" && (req.Model != "" || req.ThinkingLevel != "") && !h.allowOverride(w, ctx, q, *task) {
@@ -277,9 +286,21 @@ func (h *Handler) dispatchComment(ctx context.Context, q *db.Queries, ws db.Work
 			return db.IssueComment{}, nil, &httpError{http.StatusConflict, "session_unrecoverable"}
 		}
 	}
+	// A native skill belongs to the initial turn input, never to a
+	// supplement or an existing queued prompt.
+	if req.CodexSkill != nil && len(active) > 0 {
+		return db.IssueComment{}, nil, &httpError{http.StatusConflict, "skill requires an idle session"}
+	}
 	var queued, dispatched, running *db.Task
 	for i := range active {
 		t := &active[i]
+		// ClaimNextTask must dispatch this queued skill before ordinary
+		// siblings. Use its machine for override validation and wakeups
+		// without persisting a session binding before the first claim.
+		if !owner.RuntimeID.Valid && t.Status == "queued" && len(t.CodexSkill) > 0 &&
+			t.ExecutionSessionID == owner.ID && t.SessionGeneration == owner.Generation {
+			owner.RuntimeID = t.TargetRuntimeID
+		}
 		if t.Source == taskSourceAuto || t.ExecutionSessionID != owner.ID || t.Provider != owner.Provider ||
 			t.SessionGeneration != owner.Generation || (req.Model != "" && req.Model != t.Model.String) ||
 			(req.ThinkingLevel != "" && req.ThinkingLevel != normalizeLevel(t.ThinkingLevel.String)) {
@@ -365,6 +386,9 @@ func (h *Handler) dispatchComment(ctx context.Context, q *db.Queries, ws db.Work
 		return db.IssueComment{}, nil, err
 	}
 	task := created
+	if !task.TargetRuntimeID.Valid && task.ExecutionSessionID == owner.ID && task.SessionGeneration == owner.Generation {
+		task.TargetRuntimeID = owner.RuntimeID
+	}
 	comment, err = q.SetIssueCommentDispatch(ctx, db.SetIssueCommentDispatchParams{
 		ID:            comment.ID,
 		TriggerTaskID: task.ID,

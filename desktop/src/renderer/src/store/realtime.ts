@@ -29,7 +29,7 @@ const ACTIVE_STATUSES = new Set(['dispatched', 'running'])
 /** Epoch microseconds of an RFC3339 stamp（context-usage 的 sampled_at、命令目录的
  *  fetched_at）。无法解析的时间戳按 -Infinity 处理：它永远「不比别人新」，所以既
  *  不会覆盖真实数据，也不会因为一条脏 stamp 把去旧逻辑整个短路。 */
-function stampMicros(stamp: string): number {
+export function stampMicros(stamp: string): number {
   const ms = Date.parse(stamp)
   if (Number.isNaN(ms)) return Number.NEGATIVE_INFINITY
   // Date.parse truncates PostgreSQL timestamps. A null reset sample and
@@ -50,6 +50,21 @@ export function issueUsageKey(issueId: string, agentId: string): string {
   return `issue:${issueId}:${agentId}`
 }
 
+/** Provider/runtime isolation for a command catalog. Pi without a known
+ *  runtime keeps the legacy key so older servers/tests and offline legacy
+ *  sessions retain the pre-12-17 behaviour. */
+export function commandCatalogKey(
+  baseKey: string,
+  provider: 'pi' | 'codex' = 'pi',
+  runtimeId = '',
+  cwd = '',
+): string {
+  const runtime = runtimeId.trim()
+  const directory = cwd.trim()
+  if (provider === 'pi' && runtime === '' && directory === '') return baseKey
+  return `${baseKey}|${provider}|${runtime}|${encodeURIComponent(directory)}`
+}
+
 /** 一个 (对话 / issue+agent) 键下缓存的 pi 命令目录
  *  （12-13-composer-slash-commands）。它是一份「服务端探测结果」的镜像：
  *  REST 首屏与 ui:commands 帧都写进来，组件按 key 取。
@@ -61,7 +76,11 @@ export interface CommandCatalog {
   /** daemon 探测完成的服务端时间戳（RFC3339）；'' = 从未探测。 */
   fetchedAt: string
   runtimeId: string
+  /** Effective directory the daemon probed (an Issue keeps its frozen cwd). */
+  cwd?: string
   piVersion: string
+  /** Legacy frames omitted this field and were always Pi. */
+  provider?: 'pi' | 'codex'
   /** 探测是否在途（由 features/composer/command-requests.ts 驱动，不是服务端数据）。 */
   loading: boolean
 }
@@ -891,14 +910,21 @@ export class RealtimeStore {
   /** 删掉与这些会话相关的按会话键缓存（contextUsage / commandsByKey 共用同一套键，
    *  所以同一个 helper 服务两张表）：一个对话一个键，一个 issue 有「每个 agent
    *  一个」多个键，后者只能按 `issue:<id>:` 前缀删。没有命中时返回原 map
-   *  （引用不变 = 选择器缓存不失效）。 */
+   *  （引用不变 = 选择器缓存不失效）。命令目录键还带 provider/runtime/cwd
+   *  后缀，所以对话与 issue 都必须按会话前缀清掉。 */
   private dropSessionKeys<V>(map: Map<string, V>, conversations: Iterable<string>, issues: Iterable<string>): Map<string, V> {
     let next = map
     const copy = (): Map<string, V> => {
       if (next === map) next = new Map(map)
       return next
     }
-    for (const id of conversations) copy().delete(conversationUsageKey(id))
+    for (const id of conversations) {
+      const prefix = conversationUsageKey(id)
+      copy().delete(prefix)
+      for (const key of [...copy().keys()]) {
+        if (key.startsWith(`${prefix}|`)) copy().delete(key)
+      }
+    }
     for (const id of issues) {
       const prefix = `issue:${id}:`
       for (const key of [...copy().keys()]) if (key.startsWith(prefix)) copy().delete(key)
@@ -966,12 +992,19 @@ export class RealtimeStore {
    *  loading 一并清除。 */
   setCommandCatalog(
     key: string,
-    catalog: { commands: CommandInfo[]; fetchedAt: string; runtimeId: string; piVersion: string },
+    catalog: {
+      commands: CommandInfo[]
+      fetchedAt: string
+      runtimeId: string
+      cwd?: string
+      piVersion: string
+      provider?: 'pi' | 'codex'
+    },
   ): void {
     const previous = this.state.commandsByKey.get(key)
     if (previous && stampMicros(previous.fetchedAt) > stampMicros(catalog.fetchedAt)) return
     const commandsByKey = new Map(this.state.commandsByKey)
-    commandsByKey.set(key, { ...catalog, loading: false })
+    commandsByKey.set(key, { ...catalog, provider: catalog.provider ?? 'pi', loading: false })
     this.state = { ...this.state, commandsByKey }
     this.bump('commands')
   }
@@ -979,7 +1012,12 @@ export class RealtimeStore {
   /** 探测在途位（由 features/composer/command-requests.ts 驱动：发起 refresh 时置
    *  true，帧到达 / 15s 超时回落时置 false）。未知键会建一条 `fetchedAt: ''` 的占位
    *  记录——菜单需要它才能区分「正在读取」与「读不到」。 */
-  setCommandLoading(key: string, loading: boolean): void {
+  setCommandLoading(
+    key: string,
+    loading: boolean,
+    provider: 'pi' | 'codex' = 'pi',
+    cwd = '',
+  ): void {
     const previous = this.state.commandsByKey.get(key)
     if (previous !== undefined && previous.loading === loading) return
     const commandsByKey = new Map(this.state.commandsByKey)
@@ -987,7 +1025,7 @@ export class RealtimeStore {
       key,
       previous !== undefined
         ? { ...previous, loading }
-        : { commands: [], fetchedAt: '', runtimeId: '', piVersion: '', loading },
+        : { commands: [], fetchedAt: '', runtimeId: '', cwd, piVersion: '', provider, loading },
     )
     this.state = { ...this.state, commandsByKey }
     this.bump('commands')

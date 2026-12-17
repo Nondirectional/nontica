@@ -585,11 +585,11 @@ func (d *Daemon) handleTask(ctx context.Context, task protocol.ClaimedTask) {
 	// not counted in activeTasks, but taskWG makes shutdown wait for them and
 	// trackTaskProcess lets the shutdown kill them. They must outlive this
 	// task's ctx (cancelled by the caller on return), hence the daemon lifetime
-	// context, and they share one goroutine so two helper pi processes never
+	// context, and they share one goroutine so two helper processes never
 	// compete with each other for this machine.
 	wantsFollowup := result.Status == agent.StatusCompleted && task.ConversationID != "" && task.AgentFollowupSuggestions
 	wantsTitle := result.Status == agent.StatusCompleted && task.ConversationNeedsTitle
-	if isPi && (wantsFollowup || wantsTitle) {
+	if wantsFollowup || wantsTitle {
 		helperCtx := d.rootCtx
 		if helperCtx == nil {
 			helperCtx = context.WithoutCancel(ctx)
@@ -597,11 +597,21 @@ func (d *Daemon) handleTask(ctx context.Context, task protocol.ClaimedTask) {
 		d.taskWG.Add(1)
 		go func() {
 			defer d.taskWG.Done()
+			defer func() {
+				if recover() != nil {
+					taskLog.Warn("helper generation panicked; keeping completed task")
+				}
+			}()
 			// Title first: it is the first turn's user-visible outcome.
 			if wantsTitle {
 				d.runConversationTitle(helperCtx, task, workDir, taskLog)
 			}
 			if wantsFollowup {
+				// Pin suggestions to the completed turn even if the catalog
+				// default changes while the title is being generated.
+				if task.ExecutionProvider() == protocol.ProviderCodex && result.ActualModel != "" {
+					task.Model = result.ActualModel
+				}
 				d.runFollowupSuggestions(helperCtx, task, workDir, taskLog)
 			}
 		}()
@@ -990,7 +1000,12 @@ func (d *Daemon) executeTaskAttempt(
 		runMCPExecutable = bridge.executable
 		runMCPReady = bridge.discovered.Load
 	}
+	var skill *agent.CodexSkill
+	if task.CodexSkill != nil {
+		skill = &agent.CodexSkill{Name: task.CodexSkill.Name, Path: task.CodexSkill.Path}
+	}
 	return e.backend.Execute(runCtx, task.Prompt, agent.ExecOptions{
+		CodexSkill:             skill,
 		Source:                 task.Source,
 		CodexPersistent:        persistentCodex,
 		CodexThreadID:          task.CodexThreadID,

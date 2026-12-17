@@ -96,6 +96,7 @@ WHERE id = (
     SELECT t.id
     FROM task t
     WHERE t.status = 'queued'
+      AND (t.codex_skill IS NULL OR @allow_codex_skills::boolean)
       AND EXISTS (
           SELECT 1
           FROM agent a
@@ -145,6 +146,15 @@ WHERE id = (
                 WHERE active2.runtime_id = @runtime_id::uuid
                   AND active2.status IN ('dispatched', 'running')
             ) < r.max_concurrent_tasks
+      )
+      -- A skill pins its first turn to the catalog machine. Do not let a
+      -- later ordinary sibling establish a different owner before that turn.
+      AND NOT EXISTS (
+          SELECT 1 FROM task pinned
+          WHERE t.codex_skill IS NULL
+            AND pinned.execution_session_id = t.execution_session_id
+            AND pinned.session_generation = t.session_generation
+            AND pinned.status = 'queued' AND pinned.codex_skill IS NOT NULL
       )
       -- One in-flight run per (issue, agent): a follow-up run resumes the
       -- agent's issue session, so two concurrent runs would write the same
@@ -241,14 +251,14 @@ INSERT INTO task (
     agent_id, provider, runtime_id, source, status, priority, prompt, cwd,
     model, thinking_level, attempt, max_attempts, parent_task_id, context_files, issue_id,
     project_id, workspace_id, conversation_id, trigger_comment_id, coalesced_comment_ids,
-    execution_session_id, session_generation, target_runtime_id
+    execution_session_id, session_generation, target_runtime_id, codex_skill
 )
 SELECT
     parent.agent_id, parent.provider, NULL, parent.source, 'queued', parent.priority, parent.prompt, parent.cwd,
     parent.model, parent.thinking_level, parent.attempt + 1, parent.max_attempts, parent.id,
     parent.context_files, parent.issue_id, parent.project_id, parent.workspace_id, parent.conversation_id,
     parent.trigger_comment_id, parent.coalesced_comment_ids,
-    parent.execution_session_id, parent.session_generation, parent.target_runtime_id
+    parent.execution_session_id, parent.session_generation, parent.target_runtime_id, parent.codex_skill
 FROM task AS parent
 WHERE parent.id = @parent_task_id
   AND parent.cancel_requested_at IS NULL
@@ -353,12 +363,15 @@ WHERE id = @id AND conversation_id IS NOT NULL AND status = 'completed'
 RETURNING *;
 
 -- name: ListConversationTasksTail :many
--- The latest @lim turns of a conversation, newest first. This is the input of
+-- A delayed helper must never see subsequent turns, even if they have
+-- finished since this task. Cap before LIMIT so the target is always included.
+-- The latest @lim turns through the target, newest first. This is the input of
 -- the server-rendered excerpt for the follow-up generation (design §3), which
 -- fills from the newest turn backwards under its row / char caps and then
 -- reverses to chronological order.
 SELECT * FROM task
 WHERE conversation_id = @conversation_id
+  AND (created_at, id) <= (@through_time::timestamptz, @through_id::uuid)
 ORDER BY created_at DESC, id DESC
 LIMIT @lim;
 
@@ -376,3 +389,11 @@ ORDER BY created_at ASC, id ASC FOR UPDATE;
 -- name: SetTaskTriggerComment :exec
 -- Links a freshly inserted run to the member comment it answers (12-03).
 UPDATE task SET trigger_comment_id = @comment_id WHERE id = @id;
+
+-- name: AttachCodexSkill :one
+-- Called only in the transaction that created the new turn. The insert
+-- trigger has resolved its session, including any prior runtime binding.
+UPDATE task SET codex_skill = @codex_skill, target_runtime_id = @runtime_id
+WHERE id = @id AND provider='codex' AND status='queued'
+    AND (target_runtime_id IS NULL OR target_runtime_id = @runtime_id)
+RETURNING *;

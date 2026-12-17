@@ -2,17 +2,21 @@
 // (12-11-conversation-title-tool-model, PRD D2/D3).
 //
 // After the FIRST turn of a conversation completes, the daemon runs one
-// session-free pi call over the user's first message and asks the workspace's
-// tool model for a short conversation title. The server already stored the
-// first-line fallback when the message was sent, so every failure here is
-// silent: nothing is retried, no task state changes, and the server's
-// conditional UPDATE (title_state='pending') is what protects a human rename.
+// isolated, session-free helper call over the user's first message and asks
+// the workspace's tool model for a short conversation title. Pi uses the
+// existing workspace tool-model selector; Codex uses ExecuteCodexHelper with
+// its acknowledged runtime catalog. The server already stored the first-line
+// fallback when the message was sent, so every failure here is silent:
+// nothing is retried, no task state changes, and the server's conditional
+// UPDATE (title_state='pending') is what protects a human rename.
 //
 // The selector is validated against this runtime's probed model list first
 // (D3): a model this machine does not offer is a Warn and a skip, never a
-// silent fallback to the turn's own model. All concurrency / process-tracking
-// / shutdown discipline is shared with the follow-up run (helperPiArgs,
-// consumeHelperSession, trackTaskProcess key "<task>:title").
+// silent fallback to the turn's own model. Codex additionally requires the
+// original runtime's acknowledged catalog. All concurrency / process-tracking
+// / shutdown discipline is shared with the follow-up run (helperPiArgs or
+// ExecuteCodexHelper, consumeHelperSession, trackTaskProcess key
+// "<task>:title").
 
 package daemon
 
@@ -29,8 +33,8 @@ import (
 )
 
 const (
-	// titleRunTimeout bounds the one-off generation: pi reads one message and
-	// answers with one line.
+	// titleRunTimeout bounds the one-off generation: the model reads one
+	// message and answers with one line.
 	titleRunTimeout = 45 * time.Second
 	// titleReportTimeout bounds the storing POST; it must outlive a cancelled
 	// run context (the daemon may be shutting down mid-report).
@@ -40,9 +44,10 @@ const (
 	titleMaxRunes = 40
 )
 
-// titleInstruction is appended to pi's system prompt through a 0600 temp file
-// (writeInstructionFile), never as argv text. It asks for the title only, in
-// the message's language, with no decoration and no tools.
+// titleInstruction is appended to the selected provider helper's system
+// prompt through a 0600 temp file (AppendSystemPrompts), never as argv text.
+// It asks for the title only, in the message's language, with no decoration
+// and no tools.
 const titleInstruction = `[会话标题] 你的任务是根据用户的第一条消息，为这段对话生成一个简短的标题。请遵守：
 - 使用这条消息本身的语言（中文消息写中文标题，英文消息写英文标题）。
 - 标题不超过 40 个字符，只输出一行纯文本。
@@ -50,17 +55,25 @@ const titleInstruction = `[会话标题] 你的任务是根据用户的第一条
 - 只输出标题本身，例如：修复登录页的验证码超时问题。`
 
 // runConversationTitle orchestrates the one-off title generation for the first
-// turn of a conversation: validate the tool model, run pi once with no session
-// and no tools over the first user message, normalise the output, report it.
-// It never reports task messages and never changes the turn's state. ctx
-// should be the daemon lifetime context (the per-task context is cancelled
-// when handleTask returns). workDir is the directory the turn ran in, so the
-// run keeps the same project context.
+// turn of a conversation: validate the tool model, run the isolated provider
+// helper once, normalise the output, report it. It never reports task messages
+// and never changes the turn's state. ctx should be the daemon lifetime
+// context (the per-task context is cancelled when handleTask returns). workDir
+// is the directory the turn ran in for the Pi helper path.
 func (d *Daemon) runConversationTitle(ctx context.Context, task protocol.ClaimedTask, workDir string, taskLog *slog.Logger) {
 	started := time.Now()
 	prompt := strings.TrimSpace(task.Prompt)
 	if prompt == "" {
 		taskLog.Info("title prompt is empty; skipping")
+		return
+	}
+	switch task.ExecutionProvider() {
+	case protocol.ProviderCodex:
+		d.runCodexConversationTitle(ctx, task, prompt, taskLog, started)
+		return
+	case protocol.ProviderPi:
+	default:
+		taskLog.Warn("title helper provider unsupported; skipping", "provider", task.ExecutionProvider())
 		return
 	}
 	available, probed := d.hasModel(task.ToolModel)
@@ -108,7 +121,20 @@ func (d *Daemon) runConversationTitle(ctx context.Context, task protocol.Claimed
 		taskLog.Warn("title run did not complete", "status", result.Status, "error", result.Error)
 		return
 	}
-	title := normalizeConversationTitle(result.Output)
+	d.handleConversationTitleOutput(ctx, task.ID, result.Output, taskLog, started)
+}
+
+// handleConversationTitleOutput is the shared Pi/Codex title validation and
+// best-effort report path. Invalid or empty output keeps the server fallback,
+// and a failed report is dropped after one attempt.
+func (d *Daemon) handleConversationTitleOutput(
+	ctx context.Context,
+	taskID string,
+	output string,
+	taskLog *slog.Logger,
+	started time.Time,
+) {
+	title := normalizeConversationTitle(output)
 	if title == "" {
 		taskLog.Info("title run produced no usable title; keeping the fallback")
 		return
@@ -116,7 +142,7 @@ func (d *Daemon) runConversationTitle(ctx context.Context, task protocol.Claimed
 
 	reportCtx, reportCancel := context.WithTimeout(context.WithoutCancel(ctx), titleReportTimeout)
 	defer reportCancel()
-	if err := d.client.ReportConversationTitle(reportCtx, task.ID, title); err != nil {
+	if err := d.client.ReportConversationTitle(reportCtx, taskID, title); err != nil {
 		// 404 (old server) / 409 (no longer pending) are dead ends by design.
 		taskLog.Warn("report conversation title failed; keeping the fallback", "error", err)
 		return
@@ -126,6 +152,33 @@ func (d *Daemon) runConversationTitle(ctx context.Context, task protocol.Claimed
 		"duration_ms", time.Since(started).Milliseconds(),
 		"chars", utf8.RuneCountInString(title),
 	)
+}
+
+// runCodexConversationTitle forces the workspace Codex tool model validated
+// against the original runtime's acknowledged catalog. It never falls back to
+// the turn model or a catalog default.
+func (d *Daemon) runCodexConversationTitle(
+	ctx context.Context,
+	task protocol.ClaimedTask,
+	prompt string,
+	taskLog *slog.Logger,
+	started time.Time,
+) {
+	result, ok := d.runCodexHelper(
+		ctx,
+		task,
+		"title",
+		task.ToolModel,
+		"title-instruction.md",
+		titleInstruction,
+		prompt,
+		titleRunTimeout,
+		taskLog,
+	)
+	if !ok {
+		return
+	}
+	d.handleConversationTitleOutput(ctx, task.ID, result.Output, taskLog, started)
 }
 
 // normalizeConversationTitle turns the model's raw output into the single line

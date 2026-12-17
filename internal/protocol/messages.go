@@ -171,6 +171,7 @@ const (
 	ProviderCodex           = "codex"
 	CapabilityCodex         = "codex-app-server-v1"
 	CapabilityCodexSessions = "codex-sessions-v1"
+	CapabilityCodexSkills   = "codex-skills-v1"
 )
 
 func ValidProvider(provider string) bool {
@@ -358,7 +359,8 @@ type ClaimedTask struct {
 	// AgentSkills are extra skill paths handed to pi as --skill <path>. They
 	// add to the auto-discovered user and repo skills; empty when the agent
 	// has none.
-	AgentSkills []string `json:"agent_skills,omitempty"`
+	AgentSkills []string    `json:"agent_skills,omitempty"`
+	CodexSkill  *CodexSkill `json:"codex_skill,omitempty"`
 	// Only legacy servers send a custom list. Current servers enable MCP
 	// and both Pi inheritance flags for every agent.
 	AgentMCPServers []MCPServerConfig `json:"agent_mcp_servers,omitempty"`
@@ -381,7 +383,7 @@ type ClaimedTask struct {
 	// turn completes (12-01-chat-followup-suggestions). A toggle that lands
 	// mid-conversation therefore takes effect from the next claimed turn.
 	AgentFollowupSuggestions bool `json:"agent_followup_suggestions,omitempty"`
-	// ToolModel is the workspace-level utility model (`provider/id`) used for
+	// ToolModel is the workspace utility model (Pi provider/id or Codex ID) for
 	// the one-off session-title generation (12-11 D1). Empty when the
 	// workspace has none configured or the claim is not a title candidate.
 	ToolModel string `json:"tool_model,omitempty"`
@@ -673,6 +675,14 @@ type ReportContextUsageResponse struct {
 // The server stores the last probe result per (runtime, agent, project, cwd)
 // and broadcasts it; the desktop never reads local files.
 
+// CodexSkill names a single native skill from a specific machine's catalog.
+// The path is an identifier only. The daemon must rediscover it before use.
+type CodexSkill struct {
+	Name      string `json:"name"`
+	Path      string `json:"path"`
+	RuntimeID string `json:"runtime_id"`
+}
+
 // CommandInfo is one entry of the catalog. Source and Scope carry pi's own
 // values verbatim (extension / prompt / skill, user / project / temporary):
 // they are an external enum nontica does not own, so a value pi adds later
@@ -709,7 +719,9 @@ type CommandAgentSnapshot struct {
 // any online runtime of the receiving daemon may answer (the agent is unbound
 // or its runtime is offline); the payload is otherwise identical.
 type DaemonRequestCommandsPayload struct {
-	RequestID string `json:"request_id"`
+	Provider    string `json:"provider,omitempty"`
+	WorkspaceID string `json:"workspace_id,omitempty"`
+	RequestID   string `json:"request_id"`
 	// RuntimeID is the runtime the caller targeted; empty = any.
 	RuntimeID string               `json:"runtime_id"`
 	AgentID   string               `json:"agent_id"`
@@ -718,7 +730,7 @@ type DaemonRequestCommandsPayload struct {
 	Agent     CommandAgentSnapshot `json:"agent"`
 }
 
-// ReportRuntimeCommandsRequest is the daemon's answer: the catalog pi reported
+// ReportRuntimeCommandsRequest is the daemon's answer: the engine's catalog
 // for one probe. Decorative by contract — a failed POST is logged and dropped,
 // never retried, never queued in the terminal-report outbox. FetchedAt is
 // deliberately absent: the server stamps the row, the daemon's clock must not
@@ -728,12 +740,14 @@ type DaemonRequestCommandsPayload struct {
 // server-wide, so the runtime ownership check needs the daemon that claims it
 // (same convention as RecoverOrphansRequest / ClaimTasksRequest).
 type ReportRuntimeCommandsRequest struct {
-	DaemonID  string `json:"daemon_id"`
-	RequestID string `json:"request_id"`
-	RuntimeID string `json:"runtime_id"`
-	AgentID   string `json:"agent_id"`
-	ProjectID string `json:"project_id,omitempty"`
-	Cwd       string `json:"cwd"`
+	Provider    string `json:"provider,omitempty"`
+	WorkspaceID string `json:"workspace_id,omitempty"`
+	DaemonID    string `json:"daemon_id"`
+	RequestID   string `json:"request_id"`
+	RuntimeID   string `json:"runtime_id"`
+	AgentID     string `json:"agent_id"`
+	ProjectID   string `json:"project_id,omitempty"`
+	Cwd         string `json:"cwd"`
 	// Commands is the full catalog; an empty list is a real answer ("this
 	// machine has no commands"), not the absence of one.
 	Commands []CommandInfo `json:"commands"`
@@ -746,6 +760,7 @@ type ReportRuntimeCommandsRequest struct {
 // (agent, project) pair. WorkspaceID routes the frame and lets the renderer
 // drop one that arrives around a workspace switch.
 type UICommandsPayload struct {
+	Provider    string        `json:"provider,omitempty"`
 	WorkspaceID string        `json:"workspace_id"`
 	AgentID     string        `json:"agent_id"`
 	ProjectID   string        `json:"project_id,omitempty"`

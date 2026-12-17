@@ -63,28 +63,38 @@ SELECT pg_advisory_xact_lock(
 -- so a seeded runtime never outlives the test that created it.
 DELETE FROM agent_runtime WHERE daemon_id = $1;
 
--- name: UpsertRuntimeCommands :one
--- One probe answer for a (runtime, agent, project, cwd) key
--- (12-13-composer-slash-commands). runtime_commands_key is UNIQUE NULLS NOT
--- DISTINCT, so a NULL project_id (workspace-level conversation) collides with
--- itself and repeated probes rewrite one row instead of piling up. fetched_at
--- is now() on purpose: the server owns frame ordering, the daemon's clock must
--- never decide which catalog is newer.
+-- Agent and runtime UUIDs already identify workspace and engine respectively.
+-- Register the latest request per exact machine, agent, project and directory.
+-- name: BeginCommandProbe :exec
+INSERT INTO runtime_commands(runtime_id, agent_id, project_id, cwd, probe_id, catalog_ready)
+VALUES (@runtime_id, @agent_id, sqlc.narg('project_id')::uuid, @cwd, @probe_id, false)
+ON CONFLICT (runtime_id, agent_id, project_id, cwd) DO UPDATE
+SET probe_id = EXCLUDED.probe_id;
+
+-- name: FinishCommandProbe :one
+UPDATE runtime_commands SET commands = @commands, pi_version = @pi_version,
+    catalog_ready=true, fetched_at=clock_timestamp(), probe_id='done'
+WHERE runtime_id = @runtime_id AND agent_id = @agent_id AND cwd = @cwd
+  AND project_id IS NOT DISTINCT FROM sqlc.narg('project_id')::uuid
+  AND probe_id = @probe_id AND probe_id NOT IN ('','done')
+RETURNING *;
+
+-- name: UpsertLegacyPiCommands :one
+-- Pre-upgrade Pi reports may have no matching server request. They must
+-- never overwrite a catalog managed by the correlated refresh path.
 INSERT INTO runtime_commands (runtime_id, agent_id, project_id, cwd, commands, pi_version)
 VALUES (@runtime_id, @agent_id, sqlc.narg('project_id')::uuid, @cwd, @commands::jsonb, @pi_version)
 ON CONFLICT (runtime_id, agent_id, project_id, cwd) DO UPDATE
-SET commands = EXCLUDED.commands,
-    pi_version = EXCLUDED.pi_version,
-    fetched_at = now()
+SET commands = EXCLUDED.commands, pi_version = EXCLUDED.pi_version, fetched_at = clock_timestamp()
+WHERE runtime_commands.probe_id=''
 RETURNING *;
 
 -- name: ListLatestRuntimeCommands :one
--- The newest cached catalog for one agent in one project scope; a NULL
--- project_id means the workspace-level conversation. cwd is not filtered here:
--- when a project's root_path changed, the newest probe (new cwd) wins and the
--- old row stays behind as a harmless cache entry that the runtime FK clears.
-SELECT * FROM runtime_commands
-WHERE agent_id = @agent_id
-  AND project_id IS NOT DISTINCT FROM sqlc.narg('project_id')::uuid
-ORDER BY fetched_at DESC, runtime_id
-LIMIT 1;
+SELECT c.* FROM runtime_commands c
+JOIN agent_runtime r ON r.id=c.runtime_id
+WHERE c.agent_id = @agent_id AND r.provider = @provider
+  AND c.project_id IS NOT DISTINCT FROM sqlc.narg('project_id')::uuid
+  AND c.catalog_ready
+  AND (sqlc.narg('runtime_id')::uuid IS NULL OR c.runtime_id=sqlc.narg('runtime_id')::uuid)
+  AND (sqlc.narg('cwd')::text IS NULL OR c.cwd=sqlc.narg('cwd')::text)
+ORDER BY c.fetched_at DESC, c.runtime_id LIMIT 1;

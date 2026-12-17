@@ -112,16 +112,10 @@ the floating send-mode bar's 「仅记录」 chip (`<button aria-pressed data-te
 
 ### Command catalog: daemon-probed, REST first paint + frames (since 12-13-composer-slash-commands)
 
-- 「输入框里能补全哪些 pi 命令」不是任务数据：prompt template / skill / 扩展命令的目录只存在于 **daemon 机器**上，由 daemon 起短命 pi 跑 `get_commands` 得到，server 缓存并广播。渲染层单独一张
-  `commandsByKey: Map<key, CommandCatalog>`，`CommandCatalog = { commands, fetchedAt, runtimeId, piVersion, loading }`。
-- **键复用 context usage 的两个 helper**：`conversationUsageKey(id)`（一个对话 = 一个 pi 会话）与 `issueUsageKey(issueId, agentId)`（issue 的会话按 agent 分）。不要另造键函数——两张表按同一个会话分组是设计前提（一个会话只有一条命令目录）。
-- **两个来源合并进同一张 map**，组件不写 fallback 逻辑：REST 首屏（`features/composer/command-requests.ts` 的 `loadCommandCatalog` → `GET /commands`，`null` / 404 什么都不写）与帧（`realtime/ws.ts` 的 `EventUICommands` → `setCommandCatalog`）。`useCommandCatalog(key)` 只读这张 map。
-- **`fetched_at` 去旧，相等仍覆盖**（`setCommandCatalog`）：迟到的 REST 响应不能盖掉更新的帧；同一秒的两次探测覆盖无成本。这与 `upsertContextUsage` 的「同 stamp 也丢」不同，别照抄那边。写入即 `loading: false`。
-- **`loading` 不在服务端数据里**：它由模块级 `features/composer/command-requests.ts` 驱动（`requestCommands` 发起 `POST /commands/refresh` 前 `setCommandLoading(key, true)`，帧到达或 15 s 回落时置 false），和 5 分钟节流表、待用目录一起放在模块里，**不进 store**（它们不是服务端数据，也不该跨 workspace 存活）。`setCommandLoading` 在未知键上会建一条 `fetchedAt: ''` 的占位记录——`fetchedAt === ''` 就是「探测过但还没有结果」，菜单靠它区分「正在读取」与「未能读取 pi 命令」。这是本表唯一的口径约定，读写两端都要按它来。
-- **帧的 guard 顺序**与 `ui:context_usage` / `ui:comment` 一致：先 shape guard（`workspace_id` / `agent_id` / `runtime_id` / `cwd` / `fetched_at` 为字符串、`commands` 是数组且每项有字符串 `name/path/source/scope/origin`，不合格直接 return 不抛），再 workspace guard；然后按 `(agent_id, project_id ?? null)` 展开成**所有匹配的对话键**（遍历 store 的 `conversations`）**加上所有 `(issue.id, 帧里的 agent_id)` 键**（遍历 `issues`）。`commands: []` 是一次合法结果（机器上确实没有自定义命令），必须落地，否则菜单会卡在「正在读取」。
-- **帧先于列表到达**是常见竞态（列表是 REST 拉的）：`ws.ts` 同时把目录记进模块级 `pendingCatalog`（键 `agentId:projectId`），`loadCommandCatalog` 在 store 没命中时先取用它。**不要为此在 store 里加字段**。
-- **模块级状态随 workspace 一起清**：store 的 `setCurrentWorkspace` 只能清自己持有的 `commandsByKey`，所以节流表 / 15 s 回落定时器 / `pendingCatalog` 由 `realtime/ws.ts` 的 `switchWorkspace`（唯一切换入口）调 `clearCommandRequests()` 配对清掉。不清的后果是实测过的：切走后一个在途的回落定时器会在新 workspace 的 store 里凭空写一条 `loading` 占位，切回来 5 分钟内的探测被旧节流记录压掉。store **不能**反过来 import `features/composer`（它已经 import 了 store，会成环），所以这条边的 owner 是 `switchWorkspace`，wiring 用例在 `realtime/ws.test.ts`。
-- 清空与存活：workspace switch（`setCurrentWorkspace`）、`reset`、以及项目 / workspace 级联删除（`removeProject` / `removeWorkspace` 走 `dropSessionKeys`，与 context usage 共用一份键删除逻辑）都清这张 map；**`applySnapshot` 不清**（`ui:snapshot` 不含目录，重连不许把已读到的目录抹掉）。Archived 的对话 / issue 行不清目录（行还在，回到列表立刻可用）。
+- Pi 通过 `get_commands` 探测模板、技能和扩展。Codex 通过 `skills/list` 探测原生技能。桌面只读服务端的 REST 和 WS 目录。没有结果用 `null`，已完成的空目录用 `commands: []`，加载占位用 `fetchedAt === ''`。
+- `commandsByKey` 以 `conversationUsageKey(id)` 或 `issueUsageKey(issueId, agentId)` 为基础，再用 `commandCatalogKey(base, provider, runtimeId, cwd)` 区分引擎、机器和有效目录。仅无机器与目录的 Pi 兼容旧键。级联删除要清理同一前缀的全部变体。
+- `loadCommandCatalog` 和 `ui:commands` 均经 `setCommandCatalog` 合并。按服务端 `fetched_at` 丢弃更旧的数据。帧先验形状和当前 workspace，再按 Agent、项目、引擎、执行机、目录分发。缺 provider 只认作 Pi。历史 Issue 用冻结的 `issue.cwd`，对话用当前项目目录。按项目过滤 Issue。未指定机器时也要更新对应的未绑定视图，保留实际来源 runtime ID。
+- `command-requests.ts` 持有 5 分钟节流、15 秒超时和列表就绪前的待用目录。待用目录也按 Agent、项目、引擎、机器和目录分区。切换 workspace 时 `switchWorkspace` 必须调 `clearCommandRequests()` 清空三者并使在途 HTTP 失效，store 单独清空 `commandsByKey`。快照不携带目录，重连时保留现有值并主动重新读取和探测。手动刷新绕过节流。
 
 ### Archived rows: lazy REST, never in the store's active maps (since 12-02-archive-bulk)
 

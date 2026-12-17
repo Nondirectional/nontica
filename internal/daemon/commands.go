@@ -3,24 +3,29 @@ package daemon
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
 	"runtime/debug"
+	"strings"
 	"time"
 
 	"nontica/internal/agent"
 	"nontica/internal/protocol"
 )
 
-// pi command catalog probing (12-13-composer-slash-commands).
+// engine command catalog probing (12-13-composer-slash-commands).
 //
-// The server asks a daemon to probe pi with `daemon:request_commands` and the
-// daemon answers over HTTP (`POST /api/daemon/runtime-commands`). Everything
-// here is best-effort decoration: the catalog only fills the composer's
-// slash-command menu, so a failure is a Debug line and nothing else — no retry,
-// no terminal-report outbox, no task state change.
+// The server asks a daemon to probe its provider with
+// `daemon:request_commands` and the daemon answers over HTTP
+// (`POST /api/daemon/runtime-commands`). Pi uses its slash-command catalog;
+// Codex uses skills/list. Everything here is best-effort decoration: the
+// catalog only fills the composer, so a failure is a Debug line and nothing
+// else — no retry, no terminal-report outbox, no task state change.
 //
 // Concurrency: probes are serialized through one goroutine because a probe is a
-// real pi process competing with task runs for the same machine. The WS reader
+// real backend process competing with task runs for the same machine. The WS reader
 // goroutine must never block (a blocked reader also stops heartbeats), so it
 // only enqueues; duplicates for the configuration already being probed are
 // dropped (the answer is broadcast to every requester anyway).
@@ -41,6 +46,10 @@ type commandCatalogLister interface {
 	ListCommands(ctx context.Context, executable string, opts agent.ExecOptions) ([]protocol.CommandInfo, error)
 }
 
+type codexSkillCatalogLister interface {
+	ListCodexSkills(ctx context.Context, executable string, opts agent.ExecOptions) ([]protocol.CommandInfo, error)
+}
+
 // piCommandLister adapts internal/agent.ListCommands, which owns the argv
 // assembly (buildPiArgs) and the RPC round trip. The agent package returns its
 // own CommandInfo (it imports nothing else from the repo), so the snake_case
@@ -50,6 +59,15 @@ type piCommandLister struct{}
 
 func (piCommandLister) ListCommands(ctx context.Context, executable string, opts agent.ExecOptions) ([]protocol.CommandInfo, error) {
 	commands, err := agent.ListCommands(ctx, executable, opts)
+	return adaptAgentCommands(commands, err)
+}
+
+func (piCommandLister) ListCodexSkills(ctx context.Context, executable string, opts agent.ExecOptions) ([]protocol.CommandInfo, error) {
+	commands, err := agent.ListCodexSkills(ctx, executable, opts)
+	return adaptAgentCommands(commands, err)
+}
+
+func adaptAgentCommands(commands []agent.CommandInfo, err error) ([]protocol.CommandInfo, error) {
 	if err != nil {
 		return nil, err
 	}
@@ -78,7 +96,9 @@ func (d *Daemon) enqueueCommandRequest(payload protocol.DaemonRequestCommandsPay
 	}
 	select {
 	case dropped := <-d.commandRequests:
-		d.logger.Debug("dropping oldest command request", "agent_id", dropped.AgentID, "project_id", dropped.ProjectID)
+		d.logger.Debug("dropping oldest command request",
+			"provider", dropped.Provider, "workspace_id", dropped.WorkspaceID,
+			"agent_id", dropped.AgentID, "project_id", dropped.ProjectID)
 	default:
 	}
 	select {
@@ -110,38 +130,49 @@ func (d *Daemon) commandProbeLoop(ctx context.Context) {
 	}
 }
 
-// handleCommandsRequest runs one Pi probe and reports its answer. The server
-// asks for a Pi catalog, so only a runtime this daemon owns with the Pi
-// provider may answer; Codex-only and Codex-targeted requests must never start
-// a Pi process.
+// handleCommandsRequest runs one provider probe and reports its answer. An
+// omitted provider keeps the legacy Pi meaning. The selected runtime must
+// belong to the requested provider; a request for another machine is ignored.
 //
 // A request naming a runtime this daemon does not own is ignored: reporting the
 // answer under a different runtime would attribute a catalog to a machine the
 // server did not ask. An empty RuntimeID is the broadcast case (the agent is
 // unbound or its runtime went offline) and is answered under this daemon's
-// first registered Pi runtime, if one exists.
+// sorted first registered runtime of the requested provider, if one exists.
 func (d *Daemon) handleCommandsRequest(ctx context.Context, payload protocol.DaemonRequestCommandsPayload) {
+	provider := strings.TrimSpace(payload.Provider)
+	if provider == "" {
+		provider = protocol.ProviderPi
+	}
+	if !protocol.ValidProvider(provider) {
+		d.logger.Debug("command request has unsupported provider",
+			"provider", payload.Provider, "runtime_id", payload.RuntimeID, "agent_id", payload.AgentID)
+		return
+	}
+
 	var selected Runtime
 	for _, rt := range d.runtimeSnapshot() {
-		if rt.Provider == protocol.ProviderPi && (payload.RuntimeID == "" || payload.RuntimeID == rt.ID) {
+		if rt.Provider == provider && (payload.RuntimeID == "" || payload.RuntimeID == rt.ID) {
 			selected = rt
 			break
 		}
 	}
 	if selected.ID == "" {
-		d.logger.Debug("command request has no matching Pi runtime", "runtime_id", payload.RuntimeID, "agent_id", payload.AgentID)
+		d.logger.Debug("command request has no matching runtime",
+			"provider", provider, "runtime_id", payload.RuntimeID, "agent_id", payload.AgentID)
 		return
 	}
 	runtimeID := selected.ID
 
-	// Merge: the same (agent, project) is already being probed, so its answer
-	// will be broadcast to every requester. A different configuration waits in
-	// the queue instead of starting a second pi.
-	key := commandProbeKey(payload.AgentID, payload.ProjectID)
+	// Merge only an identical probe configuration. Provider, runtime, workspace
+	// and cwd all partition the answer, so a concurrent probe for another scope
+	// is never mistaken for a duplicate.
+	key := commandRequestKey(payload, provider, runtimeID)
 	d.commandMu.Lock()
 	if d.commandInflight == key {
 		d.commandMu.Unlock()
 		d.logger.Debug("command probe already running; ignoring duplicate request",
+			"provider", provider, "workspace_id", payload.WorkspaceID,
 			"agent_id", payload.AgentID, "project_id", payload.ProjectID)
 		return
 	}
@@ -157,32 +188,46 @@ func (d *Daemon) handleCommandsRequest(ctx context.Context, payload protocol.Dae
 	if !ok {
 		return
 	}
-
-	lister := d.commands
-	if lister == nil {
-		lister = piCommandLister{}
+	if err := prepareCommandProbeDir(payload); err != nil {
+		d.logger.Debug("prepare command probe directory failed",
+			"provider", provider, "runtime_id", runtimeID,
+			"workspace_id", payload.WorkspaceID,
+			"agent_id", payload.AgentID, "project_id", payload.ProjectID, "error", err)
+		return
 	}
-	// ListCommands applies its own 20s deadline; ctx only bounds a shutdown.
-	commands, err := lister.ListCommands(ctx, d.cfg.PiExecutable, opts)
+
+	// Both listers apply their own 20s deadline; ctx only bounds a shutdown.
+	commands, err := d.probeCommands(ctx, provider, d.commandExecutable(provider), opts)
 	if err != nil {
 		d.logger.Debug("probe commands failed",
-			"runtime_id", runtimeID, "agent_id", payload.AgentID, "project_id", payload.ProjectID, "error", err)
+			"provider", provider, "runtime_id", runtimeID,
+			"workspace_id", payload.WorkspaceID,
+			"agent_id", payload.AgentID, "project_id", payload.ProjectID, "error", err)
 		return
+	}
+	if commands == nil {
+		commands = []protocol.CommandInfo{}
 	}
 
 	reportCtx, cancel := context.WithTimeout(ctx, commandReportTimeout)
 	defer cancel()
+	piVersion := ""
+	if provider == protocol.ProviderPi {
+		piVersion = selected.CLIVersion
+	}
 	err = d.client.ReportRuntimeCommands(reportCtx, protocol.ReportRuntimeCommandsRequest{
 		// The daemon id is what lets the server verify the runtime belongs to
 		// this daemon (the bearer token is server-wide).
-		DaemonID:  d.daemonID,
-		RequestID: payload.RequestID,
-		RuntimeID: runtimeID,
-		AgentID:   payload.AgentID,
-		ProjectID: payload.ProjectID,
-		Cwd:       payload.Cwd,
-		Commands:  commands,
-		PiVersion: selected.CLIVersion,
+		Provider:    payload.Provider,
+		WorkspaceID: payload.WorkspaceID,
+		DaemonID:    d.daemonID,
+		RequestID:   payload.RequestID,
+		RuntimeID:   runtimeID,
+		AgentID:     payload.AgentID,
+		ProjectID:   payload.ProjectID,
+		Cwd:         payload.Cwd,
+		Commands:    commands,
+		PiVersion:   piVersion,
 	})
 	if err != nil {
 		// 404 is "this server does not have the feature yet" (old server), not
@@ -191,12 +236,45 @@ func (d *Daemon) handleCommandsRequest(ctx context.Context, payload protocol.Dae
 		var reqErr *requestError
 		if errors.As(err, &reqErr) && reqErr.StatusCode == http.StatusNotFound {
 			d.logger.Debug("server does not accept runtime commands; dropping the catalog",
-				"runtime_id", runtimeID, "agent_id", payload.AgentID)
+				"provider", provider, "runtime_id", runtimeID, "agent_id", payload.AgentID)
 			return
 		}
 		d.logger.Debug("report runtime commands failed",
-			"runtime_id", runtimeID, "agent_id", payload.AgentID, "error", err)
+			"provider", provider, "runtime_id", runtimeID,
+			"workspace_id", payload.WorkspaceID,
+			"agent_id", payload.AgentID, "error", err)
 	}
+}
+
+func (d *Daemon) commandExecutable(provider string) string {
+	if e, ok := d.engines[provider]; ok && strings.TrimSpace(e.executable) != "" {
+		return e.executable
+	}
+	if provider == protocol.ProviderCodex {
+		return d.cfg.CodexExecutable
+	}
+	return d.cfg.PiExecutable
+}
+
+func (d *Daemon) probeCommands(
+	ctx context.Context,
+	provider, executable string,
+	opts agent.ExecOptions,
+) ([]protocol.CommandInfo, error) {
+	if provider == protocol.ProviderCodex {
+		if lister, ok := d.commands.(codexSkillCatalogLister); ok {
+			return lister.ListCodexSkills(ctx, executable, opts)
+		}
+		if d.commands == nil {
+			return (piCommandLister{}).ListCodexSkills(ctx, executable, opts)
+		}
+		return nil, errors.New("command lister does not support codex skills")
+	}
+	lister := d.commands
+	if lister == nil {
+		lister = piCommandLister{}
+	}
+	return lister.ListCommands(ctx, executable, opts)
 }
 
 // commandProbeOptions turns the agent snapshot of the request into the argv /
@@ -204,6 +282,23 @@ func (d *Daemon) handleCommandsRequest(ctx context.Context, payload protocol.Dae
 // actually invoke. ok is false when the MCP extension cannot be prepared, which
 // makes the probe useless (the agent's MCP-provided commands would be missing).
 func (d *Daemon) commandProbeOptions(payload protocol.DaemonRequestCommandsPayload) (agent.ExecOptions, bool) {
+	provider := strings.TrimSpace(payload.Provider)
+	if provider == "" {
+		provider = protocol.ProviderPi
+	}
+	if !protocol.ValidProvider(provider) {
+		return agent.ExecOptions{}, false
+	}
+	if provider == protocol.ProviderCodex {
+		// Codex discovers skills from its own user/repo/system locations. Pi
+		// skills, MCP inheritance and extension switches are unrelated, and
+		// the probe receives no per-run environment credentials.
+		return agent.ExecOptions{
+			Cwd:    payload.Cwd,
+			Logger: d.logger,
+		}, true
+	}
+
 	opts := agent.ExecOptions{
 		Cwd:                 payload.Cwd,
 		Skills:              payload.Agent.Skills,
@@ -232,9 +327,38 @@ func (d *Daemon) commandProbeOptions(payload protocol.DaemonRequestCommandsPaylo
 	return opts, true
 }
 
-// commandProbeKey is the merge key: one catalog per (agent, project) — the cwd
-// is derived from the project server-side, so two requests for the same pair
-// would probe the same configuration.
-func commandProbeKey(agentID, projectID string) string {
-	return agentID + "|" + projectID
+// A project-less conversation runs in the workspace directory and nobody
+// creates it ahead of time (handleTask applies the same rule). Only create
+// that workspace-level directory; a missing project root must fail on its own
+// rather than acquiring an empty directory as a probe side effect.
+func prepareCommandProbeDir(payload protocol.DaemonRequestCommandsPayload) error {
+	if payload.ProjectID != "" || strings.TrimSpace(payload.WorkspaceID) == "" {
+		return nil
+	}
+	cwd := strings.TrimSpace(payload.Cwd)
+	if cwd == "" || !filepath.IsAbs(cwd) {
+		return errors.New("workspace command probe requires an absolute cwd")
+	}
+	if err := os.MkdirAll(cwd, 0o755); err != nil {
+		return fmt.Errorf("create workspace directory for command probe: %w", err)
+	}
+	return nil
+}
+
+// commandRequestKey keeps legacy Pi (empty provider and workspace) on its old
+// (agent, project) merge key while isolating every scoped provider probe.
+func commandRequestKey(
+	payload protocol.DaemonRequestCommandsPayload,
+	provider, runtimeID string,
+) string {
+	if payload.Provider == "" && payload.WorkspaceID == "" {
+		return commandProbeKey(payload.AgentID, payload.ProjectID)
+	}
+	return commandProbeKey(provider, runtimeID, payload.WorkspaceID,
+		payload.AgentID, payload.ProjectID, payload.Cwd)
+}
+
+// commandProbeKey joins the components that define one probe configuration.
+func commandProbeKey(parts ...string) string {
+	return strings.Join(parts, "|")
 }

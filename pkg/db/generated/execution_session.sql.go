@@ -260,7 +260,7 @@ func (q *Queries) LockSessionIssue(ctx context.Context, id pgtype.UUID) error {
 }
 
 const lockTaskForCheckpoint = `-- name: LockTaskForCheckpoint :one
-SELECT id, agent_id, runtime_id, source, status, priority, prompt, cwd, model, thinking_level, session_id, work_dir, attempt, max_attempts, parent_task_id, failure_reason, result, error, created_at, dispatched_at, started_at, completed_at, cancel_requested_at, context_files, issue_id, project_id, workspace_id, conversation_id, followup_suggestions, followup_suggestions_at, archived_at, trigger_comment_id, coalesced_comment_ids, provider, execution_session_id, session_generation, target_runtime_id, codex_submitted FROM task WHERE id = $1 FOR UPDATE
+SELECT id, agent_id, runtime_id, source, status, priority, prompt, cwd, model, thinking_level, session_id, work_dir, attempt, max_attempts, parent_task_id, failure_reason, result, error, created_at, dispatched_at, started_at, completed_at, cancel_requested_at, context_files, issue_id, project_id, workspace_id, conversation_id, followup_suggestions, followup_suggestions_at, archived_at, trigger_comment_id, coalesced_comment_ids, provider, execution_session_id, session_generation, target_runtime_id, codex_submitted, codex_skill FROM task WHERE id = $1 FOR UPDATE
 `
 
 func (q *Queries) LockTaskForCheckpoint(ctx context.Context, id pgtype.UUID) (Task, error) {
@@ -305,6 +305,7 @@ func (q *Queries) LockTaskForCheckpoint(ctx context.Context, id pgtype.UUID) (Ta
 		&i.SessionGeneration,
 		&i.TargetRuntimeID,
 		&i.CodexSubmitted,
+		&i.CodexSkill,
 	)
 	return i, err
 }

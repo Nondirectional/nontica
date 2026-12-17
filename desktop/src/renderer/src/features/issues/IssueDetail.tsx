@@ -52,6 +52,7 @@ import { ContextRing } from '../../components/ContextRing'
 import { NO_AGENT, agentIdFromSelect } from '../agent-select'
 import { normalizeProvider, providerLabel } from '../agents/model-options'
 import { ComposerCommandMenu } from '../composer/ComposerCommandMenu'
+import { SelectedCodexSkill } from '../composer/SelectedCodexSkill'
 import { useSlashCommandMenu } from '../composer/useSlashCommandMenu'
 import { executionTaskMachineLabel } from '../shared/ExecutionSession'
 import { ExecutionSessionStatus } from '../shared/ExecutionSessionStatus'
@@ -287,23 +288,64 @@ export function IssueDetail({ issue }: IssueDetailProps) {
   // 项目默认 → Nino；都未知时为空串。有活跃 run 时 busy=true，扩展
   // 命令置灰（design D8：pi 的 steer / follow_up 不接受扩展命令）。
   const hasActiveRun = runs.some((t) => t.status === 'queued' || t.status === 'dispatched' || t.status === 'running')
+  const sessionSnapshot = sessionController.session
+  const commandProvider: 'pi' | 'codex' =
+    normalizeProvider(sessionSnapshot?.provider ?? sessionProvider) === 'codex' ? 'codex' : 'pi'
+  // A restart clears the actual runtime. A completed run from a previous
+  // generation cannot restore it, even if the Agent is now bound elsewhere.
+  const currentRun =
+    sessionSnapshot === null || activeSessionTask?.session_generation === sessionSnapshot.generation
+      ? activeSessionTask
+      : null
+  const commandRuntimeId =
+    (sessionSnapshot?.runtime_id ?? '').trim() ||
+    (sessionSnapshot?.bound_runtime_id ?? '').trim() ||
+    (currentRun?.runtime_id ?? '').trim() ||
+    (currentRun?.target_runtime_id ?? '').trim() ||
+    (sessionSnapshot === null
+      ? (latestSessionRun?.runtime_id ?? '').trim() ||
+        (latestSessionRun?.target_runtime_id ?? '').trim() ||
+        (sessionAgent?.runtime_id ?? '').trim()
+      : '')
+  // Important: Issue cwd is frozen at creation even if the project root_path
+  // changes. That frozen path is part of the command cache/selection scope.
+  const commandCwd =
+    (issue.cwd ?? '').trim() ||
+    (latestSessionRun?.cwd ?? '').trim() ||
+    (project?.root_path ?? '').trim()
   const slashMenu = useSlashCommandMenu({
     value: composerText,
     scope: 'issue',
-    busy: hasActiveRun || submitting,
+    busy: submitting || (commandProvider === 'codex' ? activeSessionTask !== null : hasActiveRun),
     commandKey: issueUsageKey(issue.id, effectiveAgentId),
     agentId: effectiveAgentId,
     projectId: issue.project_id ?? null,
+    provider: commandProvider,
+    runtimeId: commandRuntimeId,
+    targetPending: sessionController.loading || sessionController.refreshing ||
+      sessionController.restarting || sessionController.error !== null ||
+      (!runsLoaded && !composerAgentId && !issue.default_agent_id),
+    cwd: commandCwd,
+    issueId: issue.id,
     onChangeText: setComposerText,
   })
 
   const submit = (text: string): void => {
     const body = text.trim()
     if (body === '' || submitting) return
+    if (slashMenu.selectedSkillBlockedReason !== null) {
+      toast.warning(slashMenu.selectedSkillBlockedReason)
+      return
+    }
+    const selectedSkill = slashMenu.selectedSkill
+    const recordOnly = notifyOnly || noteMode
+    if (selectedSkill !== null && recordOnly) {
+      toast.warning('Codex 技能不能用于仅记录或 /note')
+      return
+    }
     // Without issue default or a manual pick, the earliest run owns the next
     // turn. Until this issue's first detail lands, omitting agent_id would let
     // the server fall back to the project default / Nino and misroute history.
-    const recordOnly = notifyOnly || noteMode
     if (composerAgentId === '' && !issue.default_agent_id && !recordOnly && !runsLoaded) {
       toast.warning('Issue 历史尚未就绪，请稍候，或手动选择 Agent / 仅记录')
       return
@@ -311,13 +353,16 @@ export function IssueDetail({ issue }: IssueDetailProps) {
     // Speaking from a scrolled-up state must still show the user's own
     // bubble: force the follow before the request goes out.
     jumpToBottom()
-    const agentId = sendAgentId
+    // Pin the Agent whose catalog the user saw. Ordinary comments still
+    // inherit the project default or Nino at dispatch.
+    const agentId = selectedSkill !== null ? effectiveAgentId : sendAgentId
     setSubmitting(true)
     getApi()
       .createComment(issue.id, {
         body,
         ...(agentId !== '' ? { agent_id: agentId } : {}),
         ...(notifyOnly && !noteMode ? { notify: false } : {}),
+        ...(selectedSkill !== null ? { codex_skill: selectedSkill } : {}),
       })
       .then((comment) => {
         // Optimistic visibility: the POST's row lands in the timeline right
@@ -325,8 +370,18 @@ export function IssueDetail({ issue }: IssueDetailProps) {
         realtimeStore.upsertComment(issue.id, comment)
         toast.success(comment.dispatch === 'none' ? '已记录' : '已发送')
         setComposerText('')
+        slashMenu.clearSelectedSkill()
       })
       .catch((err: unknown) => {
+        if (err instanceof ApiError && err.status === 409 && err.message.trim().includes('skill unavailable')) {
+          toast.warning('技能目录已变化，正在刷新命令，请稍后重试')
+          slashMenu.menu.onRefresh()
+          return
+        }
+        if (err instanceof ApiError && err.status === 409 && err.message.trim() === 'skill requires an idle session') {
+          toast.warning('Codex 技能仅支持空闲时发起新轮次，请等本轮结束后再发送')
+          return
+        }
         if (err instanceof ApiError && err.status === 409 && err.message.trim() === 'session_unrecoverable') {
           toast.warning('会话历史不可恢复，请手动重开会话')
           sessionController.retry()
@@ -605,6 +660,15 @@ export function IssueDetail({ issue }: IssueDetailProps) {
               disabled={submitting}
               placeholder="发言，agent 会接着推进"
               labels={{ send: '发送', stop: '发送中' }}
+              hint={
+                slashMenu.selectedSkill !== null ? (
+                  <SelectedCodexSkill
+                    skill={slashMenu.selectedSkill}
+                    blockedReason={slashMenu.selectedSkillBlockedReason}
+                    onClear={slashMenu.clearSelectedSkill}
+                  />
+                ) : undefined
+              }
               accessory={<ContextRing sample={contextUsage} scopeLabel={composerAgentName ?? '该 agent'} />}
               textareaProps={slashMenu.textareaProps}
             />

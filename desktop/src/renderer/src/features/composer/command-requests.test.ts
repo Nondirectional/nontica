@@ -9,12 +9,13 @@ import {
   COMMAND_LOADING_FALLBACK_MS,
   COMMAND_REQUEST_THROTTLE_MS,
   _resetCommandRequestsForTests,
+  clearCommandRequests,
   loadCommandCatalog,
   markCommandArrived,
   rememberPendingCatalog,
   requestCommands,
 } from './command-requests'
-import { conversationUsageKey, realtimeStore } from '../../store/realtime'
+import { commandCatalogKey, conversationUsageKey, realtimeStore } from '../../store/realtime'
 import type { CommandInfo } from '../../../../shared/protocol'
 
 const { api } = vi.hoisted(() => ({
@@ -38,6 +39,7 @@ vi.mock('../../api/client', () => ({
 }))
 
 const WID = '11111111-1111-4111-8111-111111111111'
+const WID_B = '22222222-2222-4222-8222-222222222222'
 const KEY = conversationUsageKey('c1')
 
 const review: CommandInfo = {
@@ -163,5 +165,296 @@ describe('loadCommandCatalog', () => {
     expect(realtimeStore.getCommandCatalog(KEY)?.commands.map((c) => c.name)).toEqual(['review'])
     // 已经有目录了：不再多问一次 REST。
     expect(api.listCommands).not.toHaveBeenCalled()
+  })
+})
+
+describe('provider / runtime / cwd isolation', () => {
+  const codexTarget = {
+    provider: 'codex' as const,
+    runtime_id: 'rt1',
+    conversation_id: 'c1',
+  }
+  const codexCommand: CommandInfo = {
+    name: 'review',
+    description: '审查',
+    source: 'skill',
+    path: '/home/u/.codex/skills/review/SKILL.md',
+    scope: 'user',
+    origin: 'codex',
+  }
+
+  it('sends the provider/runtime/history target and throttles each cwd separately', () => {
+    const repoKey = commandCatalogKey(KEY, 'codex', 'rt1', '/repo')
+    const otherKey = commandCatalogKey(KEY, 'codex', 'rt1', '/other')
+    requestCommands(repoKey, 'a1', 'p1', { target: codexTarget, cwd: '/repo' })
+    requestCommands(repoKey, 'a1', 'p1', { target: codexTarget, cwd: '/repo' })
+    expect(api.refreshCommands).toHaveBeenCalledTimes(1)
+    expect(api.refreshCommands).toHaveBeenCalledWith('a1', 'p1', codexTarget)
+    expect(realtimeStore.getCommandCatalog(repoKey)).toMatchObject({
+      loading: true,
+      provider: 'codex',
+      cwd: '/repo',
+    })
+
+    requestCommands(otherKey, 'a1', 'p1', { target: codexTarget, cwd: '/other' })
+    expect(api.refreshCommands).toHaveBeenCalledTimes(2)
+  })
+
+  it('loads persisted Codex catalogs only for the matching provider/runtime/cwd', async () => {
+    const repoKey = commandCatalogKey(KEY, 'codex', 'rt1', '/repo')
+    api.listCommands.mockResolvedValue({
+      provider: 'codex',
+      commands: [codexCommand],
+      fetched_at: '2026-12-18T10:00:00Z',
+      runtime_id: 'rt1',
+      pi_version: '',
+      cwd: '/repo',
+    })
+    await loadCommandCatalog(repoKey, 'a1', 'p1', codexTarget, '/repo')
+    expect(api.listCommands).toHaveBeenCalledWith('a1', 'p1', codexTarget)
+    expect(realtimeStore.getCommandCatalog(repoKey)).toMatchObject({
+      provider: 'codex',
+      cwd: '/repo',
+      runtimeId: 'rt1',
+    })
+
+    const otherKey = commandCatalogKey(KEY, 'codex', 'rt1', '/other')
+    await loadCommandCatalog(otherKey, 'a1', 'p1', codexTarget, '/other')
+    expect(realtimeStore.getCommandCatalog(otherKey)).toBeNull()
+  })
+
+  it('keeps pending catalogs scoped by cwd', async () => {
+    const repoKey = commandCatalogKey(KEY, 'codex', 'rt1', '/repo')
+    const otherKey = commandCatalogKey(KEY, 'codex', 'rt1', '/other')
+    rememberPendingCatalog(
+      'a1',
+      'p1',
+      {
+        commands: [codexCommand],
+        fetchedAt: '2026-12-18T10:00:00Z',
+        runtimeId: 'rt1',
+        piVersion: '',
+        provider: 'codex',
+        cwd: '/repo',
+      },
+      { provider: 'codex', runtime_id: 'rt1' },
+    )
+    await loadCommandCatalog(repoKey, 'a1', 'p1', codexTarget, '/repo')
+    expect(realtimeStore.getCommandCatalog(repoKey)?.commands).toHaveLength(1)
+    expect(api.listCommands).not.toHaveBeenCalled()
+
+    await loadCommandCatalog(otherKey, 'a1', 'p1', codexTarget, '/other')
+    expect(api.listCommands).toHaveBeenCalledWith('a1', 'p1', codexTarget)
+    expect(realtimeStore.getCommandCatalog(otherKey)).toBeNull()
+  })
+
+  it('mirrors pending catalogs into the runtime-less view without relaxing provider or cwd', async () => {
+    const unboundKey = commandCatalogKey(KEY, 'codex', '', '/repo')
+    const otherKey = commandCatalogKey(KEY, 'codex', '', '/other')
+    rememberPendingCatalog(
+      'a1',
+      'p1',
+      {
+        commands: [codexCommand],
+        fetchedAt: '2026-12-18T10:00:00Z',
+        runtimeId: 'rt1',
+        piVersion: '',
+        provider: 'codex',
+        cwd: '/repo',
+      },
+      { provider: 'codex', runtime_id: 'rt1' },
+      '/repo',
+    )
+
+    await loadCommandCatalog(unboundKey, 'a1', 'p1', { provider: 'codex' }, '/repo')
+    expect(realtimeStore.getCommandCatalog(unboundKey)).toMatchObject({
+      provider: 'codex',
+      runtimeId: 'rt1',
+      cwd: '/repo',
+    })
+    expect(api.listCommands).not.toHaveBeenCalled()
+
+    await loadCommandCatalog(otherKey, 'a1', 'p1', { provider: 'codex' }, '/other')
+    expect(realtimeStore.getCommandCatalog(otherKey)).toBeNull()
+    expect(api.listCommands).toHaveBeenCalledWith('a1', 'p1', { provider: 'codex' })
+  })
+
+  it('does not let a late older frame overwrite a newer pending runtime-less catalog', async () => {
+    const unboundKey = commandCatalogKey(KEY, 'codex', '', '/repo')
+    rememberPendingCatalog(
+      'a1',
+      'p1',
+      {
+        commands: [codexCommand],
+        fetchedAt: '2026-12-18T10:05:00.000500Z',
+        runtimeId: 'rt-new',
+        piVersion: '',
+        provider: 'codex',
+        cwd: '/repo',
+      },
+      { provider: 'codex', runtime_id: 'rt-new' },
+      '/repo',
+    )
+    rememberPendingCatalog(
+      'a1',
+      'p1',
+      {
+        commands: [],
+        fetchedAt: '2026-12-18T10:04:59.999999Z',
+        runtimeId: 'rt-old',
+        piVersion: '',
+        provider: 'codex',
+        cwd: '/repo',
+      },
+      { provider: 'codex', runtime_id: 'rt-old' },
+      '/repo',
+    )
+
+    await loadCommandCatalog(unboundKey, 'a1', 'p1', { provider: 'codex' }, '/repo')
+    expect(realtimeStore.getCommandCatalog(unboundKey)).toMatchObject({
+      runtimeId: 'rt-new',
+      fetchedAt: '2026-12-18T10:05:00.000500Z',
+    })
+    expect(api.listCommands).not.toHaveBeenCalled()
+  })
+
+  it('lets an unbound Pi project hook consume a pending catalog', async () => {
+    const unboundKey = commandCatalogKey(KEY, 'pi', '', '/repo')
+    rememberPendingCatalog(
+      'a1',
+      'p1',
+      {
+        commands: [review],
+        fetchedAt: '2026-12-18T10:00:00Z',
+        runtimeId: 'rt-pi',
+        piVersion: 'pi 1.2.3',
+        provider: 'pi',
+        cwd: '/repo',
+      },
+      { provider: 'pi', runtime_id: 'rt-pi' },
+      '/repo',
+    )
+
+    await loadCommandCatalog(unboundKey, 'a1', 'p1', { provider: 'pi' }, '/repo')
+    expect(realtimeStore.getCommandCatalog(unboundKey)).toMatchObject({
+      provider: 'pi',
+      runtimeId: 'rt-pi',
+      cwd: '/repo',
+    })
+    expect(api.listCommands).not.toHaveBeenCalled()
+  })
+
+  it('lets a project-less unbound Codex hook consume a pending catalog via the empty-cwd view', async () => {
+    const projectlessKey = commandCatalogKey(KEY, 'codex', '', '')
+    rememberPendingCatalog(
+      'a1',
+      null,
+      {
+        commands: [codexCommand],
+        fetchedAt: '2026-12-18T10:00:00Z',
+        runtimeId: 'rt1',
+        piVersion: '',
+        provider: 'codex',
+        cwd: '/workspace-root/c1',
+      },
+      { provider: 'codex', runtime_id: 'rt1' },
+      '/workspace-root/c1',
+    )
+
+    await loadCommandCatalog(projectlessKey, 'a1', null, { provider: 'codex' }, '')
+    expect(realtimeStore.getCommandCatalog(projectlessKey)).toMatchObject({
+      provider: 'codex',
+      runtimeId: 'rt1',
+      cwd: '/workspace-root/c1',
+    })
+    expect(api.listCommands).not.toHaveBeenCalled()
+  })
+
+  it('lets a project-less hook consume a pending catalog without aliasing a project cwd', async () => {
+    const projectlessKey = commandCatalogKey(KEY, 'codex', 'rt1', '')
+    const projectKey = commandCatalogKey(KEY, 'codex', 'rt1', '/repo')
+    rememberPendingCatalog(
+      'a1',
+      null,
+      {
+        commands: [codexCommand],
+        fetchedAt: '2026-12-18T10:00:00Z',
+        runtimeId: 'rt1',
+        piVersion: '',
+        provider: 'codex',
+        cwd: '/workspace-root/c1',
+      },
+      { provider: 'codex', runtime_id: 'rt1' },
+      '/workspace-root/c1',
+    )
+
+    await loadCommandCatalog(projectlessKey, 'a1', null, codexTarget, '')
+    expect(realtimeStore.getCommandCatalog(projectlessKey)?.cwd).toBe('/workspace-root/c1')
+    expect(realtimeStore.getCommandCatalog(projectKey)).toBeNull()
+  })
+
+  it('revalidates a matching cached catalog only when reconnect asks for it', async () => {
+    const repoKey = commandCatalogKey(KEY, 'codex', 'rt1', '/repo')
+    realtimeStore.setCommandCatalog(repoKey, {
+      provider: 'codex',
+      commands: [codexCommand],
+      fetchedAt: '2026-12-18T10:00:00Z',
+      runtimeId: 'rt1',
+      piVersion: '',
+      cwd: '/repo',
+    })
+    await loadCommandCatalog(repoKey, 'a1', 'p1', codexTarget, '/repo')
+    expect(api.listCommands).not.toHaveBeenCalled()
+
+    api.listCommands.mockResolvedValue({
+      provider: 'codex',
+      commands: [codexCommand],
+      fetched_at: '2026-12-18T10:05:00Z',
+      runtime_id: 'rt1',
+      pi_version: '',
+      cwd: '/repo',
+    })
+    await loadCommandCatalog(repoKey, 'a1', 'p1', codexTarget, '/repo', { revalidate: true })
+    expect(api.listCommands).toHaveBeenCalledWith('a1', 'p1', codexTarget)
+    expect(realtimeStore.getCommandCatalog(repoKey)?.fetchedAt).toBe('2026-12-18T10:05:00Z')
+  })
+
+  it('drops a late response after a workspace switch', async () => {
+    let resolveList!: (value: Awaited<ReturnType<typeof api.listCommands>>) => void
+    api.listCommands.mockReturnValue(
+      new Promise((resolve) => {
+        resolveList = resolve
+      }),
+    )
+    const repoKey = commandCatalogKey(KEY, 'codex', 'rt1', '/repo')
+    const loading = loadCommandCatalog(repoKey, 'a1', 'p1', codexTarget, '/repo')
+    realtimeStore.setCurrentWorkspace(WID_B)
+    resolveList({
+      provider: 'codex',
+      commands: [codexCommand],
+      fetched_at: '2026-12-18T10:00:00Z',
+      runtime_id: 'rt1',
+      pi_version: '',
+      cwd: '/repo',
+    })
+    await loading
+    expect(realtimeStore.getCommandCatalog(repoKey)).toBeNull()
+  })
+
+  it('does not write stale loading state after requests are cleared', async () => {
+    let rejectRefresh!: (reason?: unknown) => void
+    api.refreshCommands.mockReturnValue(
+      new Promise((_, reject) => {
+        rejectRefresh = reject
+      }),
+    )
+    const repoKey = commandCatalogKey(KEY, 'codex', 'rt1', '/repo')
+    requestCommands(repoKey, 'a1', 'p1', { target: codexTarget, cwd: '/repo' })
+    clearCommandRequests()
+    const loadingSpy = vi.spyOn(realtimeStore, 'setCommandLoading')
+    rejectRefresh(new Error('late failure'))
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(loadingSpy).not.toHaveBeenCalled()
   })
 })

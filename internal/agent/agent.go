@@ -74,12 +74,15 @@ type ContextUsage struct {
 
 // Result is the final outcome of one execution.
 type Result struct {
-	Status     Status
-	Output     string                // accumulated assistant text
-	Error      string                // error message when not completed
-	DurationMs int64                 // wall-clock duration of the run
-	SessionID  string                // session file path ("" for --no-session)
-	Usage      map[string]TokenUsage // keyed by model name
+	// ActualModel is the model confirmed by Codex, including any reroute.
+	// Only used locally to keep post-turn suggestions on that model.
+	ActualModel string `json:"-"`
+	Status      Status
+	Output      string                // accumulated assistant text
+	Error       string                // error message when not completed
+	DurationMs  int64                 // wall-clock duration of the run
+	SessionID   string                // session file path ("" for --no-session)
+	Usage       map[string]TokenUsage // keyed by model name
 	// FailureReason is the server-facing coarse bucket for a failed run:
 	// timeout / cleanup_unconfirmed / provider_network / provider_auth /
 	// provider_quota / context_overflow / process_failure / agent_error.
@@ -112,6 +115,10 @@ type ExecOptions struct {
 	// Source comes from the server-side task. Codex uses it to choose the
 	// thread and turn permissions, rejecting missing or unknown origins.
 	Source string
+	// CodexSkill names one enabled skill from the Codex catalog. The path is
+	// an identifier, not authority: Codex rechecks it on the run's own
+	// app-server before turn/start. Nil keeps the plain text/image input.
+	CodexSkill *CodexSkill
 	// CodexThreadID selects an existing thread. Standalone runs leave it empty.
 	CodexThreadID string
 	// CodexPersistent opts into a durable thread that outlives the app-server

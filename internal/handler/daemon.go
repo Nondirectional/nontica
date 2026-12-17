@@ -317,7 +317,8 @@ func (h *Handler) ClaimTasks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	tasks, claimErr := h.Svc.ClaimTasksWithSessions(ctx, runtimeIDs, req.MaxTasks, h.Cfg.RuntimeStaleSeconds, slices.Contains(req.Capabilities, protocol.CapabilityCodexSessions))
+	tasks, claimErr := h.Svc.ClaimTasksWithCapabilities(ctx, runtimeIDs, req.MaxTasks, h.Cfg.RuntimeStaleSeconds,
+		slices.Contains(req.Capabilities, protocol.CapabilityCodexSessions), slices.Contains(req.Capabilities, protocol.CapabilityCodexSkills))
 	if claimErr != nil {
 		slog.Warn("claim partially failed", "err", claimErr, "claimed", len(tasks))
 		if len(tasks) == 0 {
@@ -415,24 +416,22 @@ func (h *Handler) buildClaimedTasks(ctx context.Context, tasks []db.Task) ([]pro
 			}
 		}
 	}
-	// workspace id → tool model ('' = unconfigured), filled lazily so only a
-	// real title candidate costs a workspace read.
-	toolModels := make(map[string]string, 1)
-	toolModelOf := func(wsID pgtype.UUID) (string, error) {
-		wsKey := uuidString(wsID)
-		if model, ok := toolModels[wsKey]; ok {
-			return model, nil
+	// Read each workspace at most once, even in batches containing both engines.
+	workspaces := make(map[pgtype.UUID]db.Workspace)
+	toolModelOf := func(wsID pgtype.UUID, provider string) (string, error) {
+		ws, ok := workspaces[wsID]
+		if !ok {
+			var err error
+			ws, err = h.DB.GetWorkspace(ctx, wsID)
+			if err != nil {
+				return "", err
+			}
+			workspaces[wsID] = ws
 		}
-		ws, err := h.DB.GetWorkspace(ctx, wsID)
-		if err != nil {
-			return "", err
+		if provider == protocol.ProviderCodex {
+			return ws.CodexToolModel.String, nil
 		}
-		model := ""
-		if ws.ToolModel.Valid {
-			model = ws.ToolModel.String
-		}
-		toolModels[wsKey] = model
-		return model, nil
+		return ws.ToolModel.String, nil
 	}
 
 	for _, task := range tasks {
@@ -474,10 +473,10 @@ func (h *Handler) buildClaimedTasks(ctx context.Context, tasks []db.Task) ([]pro
 		// field, and a second turn can never re-trigger it.
 		toolModel := ""
 		needsTitle := false
-		if task.Provider == protocol.ProviderPi && task.ConversationID.Valid {
+		if task.ConversationID.Valid {
 			convKey := uuidString(task.ConversationID)
 			if wsID, ok := pendingConversations[convKey]; ok && firstTaskOf[convKey] == uuidString(task.ID) {
-				loadedModel, loadErr := toolModelOf(wsID)
+				loadedModel, loadErr := toolModelOf(wsID, task.Provider)
 				if loadErr != nil {
 					// The title is optional: one unreadable workspace must not
 					// fail the whole claim batch (every other task in it would
@@ -504,6 +503,12 @@ func (h *Handler) buildClaimedTasks(ctx context.Context, tasks []db.Task) ([]pro
 			}
 		}
 
+		var skill *protocol.CodexSkill
+		if len(task.CodexSkill) != 0 {
+			if err := json.Unmarshal(task.CodexSkill, &skill); err != nil {
+				return nil, err
+			}
+		}
 		var snapshot protocol.CommandAgentSnapshot
 		if task.Provider == protocol.ProviderPi {
 			snapshot = agentMCPSnapshot(agent.Skills)
@@ -536,7 +541,8 @@ func (h *Handler) buildClaimedTasks(ctx context.Context, tasks []db.Task) ([]pro
 			AgentMCPEnabled:          snapshot.MCPEnabled,
 			AgentMCPInheritPi:        snapshot.MCPInheritPi,
 			AgentExtensionsInheritPi: snapshot.ExtensionsInheritPi,
-			AgentFollowupSuggestions: task.Provider == protocol.ProviderPi && agent.FollowupSuggestions,
+			AgentFollowupSuggestions: agent.FollowupSuggestions,
+			CodexSkill:               skill,
 			ToolModel:                toolModel,
 			ConversationNeedsTitle:   needsTitle,
 			IssueID:                  uuidString(task.IssueID),

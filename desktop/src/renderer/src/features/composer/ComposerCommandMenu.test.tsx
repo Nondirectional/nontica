@@ -119,4 +119,36 @@ describe('ComposerCommandMenu', () => {
     renderMenu({ fetchedAt: justNow })
     expect(screen.getByRole('listbox', { name: '命令' }).textContent).not.toContain('上次读取')
   })
+
+  it('shows Codex skills by raw name with an explicit selected state', () => {
+    const onPick = vi.fn()
+    const codexCommands: SlashCommand[] = [
+      {
+        name: 'review',
+        description: '审查代码',
+        kind: 'skill',
+        provider: 'codex',
+        codexSkill: {
+          name: 'review',
+          path: '/home/u/.codex/skills/review/SKILL.md',
+          runtime_id: 'rt1',
+        },
+        sourceLabel: 'Codex',
+      },
+    ]
+    renderMenu({
+      commands: codexCommands,
+      provider: 'codex',
+      selectedSkillName: 'review',
+      onPick,
+    })
+    const row = screen.getByTestId('command-item-review')
+    expect(row.textContent).toContain('review')
+    expect(row.textContent).not.toContain('/review')
+    expect(row).toHaveAttribute('data-selected', 'true')
+    expect(screen.getByTestId('command-selected-review').textContent).toBe('已选')
+    expect(screen.getByRole('listbox', { name: '命令' }).textContent).toContain('Codex 技能与命令')
+    fireEvent.click(row)
+    expect(onPick).toHaveBeenCalledWith(codexCommands[0])
+  })
 })

@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"nontica/internal/protocol"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
@@ -80,9 +82,10 @@ type workspaceResponse struct {
 	// ToolModel is the workspace's utility model selector (`provider/id`) for
 	// automatic conversation titles (12-11 D1). Omitted when unconfigured, so
 	// an older desktop reads exactly what it read before.
-	ToolModel string `json:"tool_model,omitempty"`
-	CreatedAt string `json:"created_at"`
-	UpdatedAt string `json:"updated_at"`
+	ToolModel      string `json:"tool_model,omitempty"`
+	CodexToolModel string `json:"codex_tool_model,omitempty"`
+	CreatedAt      string `json:"created_at"`
+	UpdatedAt      string `json:"updated_at"`
 }
 
 // toolModelMax bounds a stored pi model selector; long enough for real
@@ -127,12 +130,13 @@ func newWorkspaceResponse(ws db.Workspace) workspaceResponse {
 		toolModel = ws.ToolModel.String
 	}
 	return workspaceResponse{
-		ID:            uuidString(ws.ID),
-		Name:          ws.Name,
-		AutoRunConfig: cfg,
-		ToolModel:     toolModel,
-		CreatedAt:     timestamp(ws.CreatedAt),
-		UpdatedAt:     timestamp(ws.UpdatedAt),
+		ID:             uuidString(ws.ID),
+		Name:           ws.Name,
+		AutoRunConfig:  cfg,
+		ToolModel:      toolModel,
+		CodexToolModel: ws.CodexToolModel.String,
+		CreatedAt:      timestamp(ws.CreatedAt),
+		UpdatedAt:      timestamp(ws.UpdatedAt),
 	}
 }
 
@@ -204,7 +208,8 @@ type updateWorkspaceRequest struct {
 	// (both decode to nil) keep the column, "" clears it (NULL), anything else
 	// must be a `provider/id` selector (12-11 §3.1). Same three-state rule as
 	// agent runtime_id; document it rather than "fixing" null to clear.
-	ToolModel *string `json:"tool_model"`
+	ToolModel      *string `json:"tool_model"`
+	CodexToolModel *string `json:"codex_tool_model"`
 }
 
 // UpdateWorkspace handles PATCH /api/workspaces/{workspace_id}.
@@ -254,6 +259,17 @@ func (h *Handler) UpdateWorkspace(w http.ResponseWriter, r *http.Request) {
 		params.ToolModel = nullableText(model, &params.ClearToolModel)
 	}
 
+	if req.CodexToolModel != nil {
+		model := strings.TrimSpace(*req.CodexToolModel)
+		if utf8.RuneCountInString(model) > toolModelMax || strings.IndexFunc(model, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) >= 0 {
+			writeError(w, http.StatusBadRequest, "invalid codex_tool_model")
+			return
+		}
+		if !h.allowSelection(w, r.Context(), h.DB, protocol.ProviderCodex, pgtype.UUID{}, model, "") {
+			return
+		}
+		params.CodexToolModel = nullableText(model, &params.ClearCodexToolModel)
+	}
 	updated, err := h.DB.UpdateWorkspace(r.Context(), params)
 	if err != nil {
 		var pgErr *pgconn.PgError

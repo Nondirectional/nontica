@@ -135,13 +135,15 @@ type Project struct {
 }
 
 type RuntimeCommand struct {
-	RuntimeID pgtype.UUID
-	AgentID   pgtype.UUID
-	ProjectID pgtype.UUID
-	Cwd       string
-	Commands  []byte
-	PiVersion string
-	FetchedAt pgtype.Timestamptz
+	RuntimeID    pgtype.UUID
+	AgentID      pgtype.UUID
+	ProjectID    pgtype.UUID
+	Cwd          string
+	Commands     []byte
+	PiVersion    string
+	FetchedAt    pgtype.Timestamptz
+	ProbeID      string
+	CatalogReady bool
 }
 
 type Task struct {
@@ -183,6 +185,7 @@ type Task struct {
 	SessionGeneration     int64
 	TargetRuntimeID       pgtype.UUID
 	CodexSubmitted        bool
+	CodexSkill            []byte
 }
 
 type TaskMessage struct {
@@ -209,10 +212,11 @@ type TaskSupplement struct {
 }
 
 type Workspace struct {
-	ID            pgtype.UUID
-	Name          string
-	CreatedAt     pgtype.Timestamptz
-	UpdatedAt     pgtype.Timestamptz
-	AutoRunConfig []byte
-	ToolModel     pgtype.Text
+	ID             pgtype.UUID
+	Name           string
+	CreatedAt      pgtype.Timestamptz
+	UpdatedAt      pgtype.Timestamptz
+	AutoRunConfig  []byte
+	ToolModel      pgtype.Text
+	CodexToolModel pgtype.Text
 }

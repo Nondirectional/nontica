@@ -62,6 +62,11 @@ func (s *Service) ClaimTasksForRuntimes(
 // ClaimTasksWithSessions requires an explicit capability on the current
 // request. A previous registration may have come from a different binary.
 func (s *Service) ClaimTasksWithSessions(ctx context.Context, runtimeIDs []string, maxTasks int, staleSecs float64, allowCodexSessions bool) ([]db.Task, error) {
+	return s.ClaimTasksWithCapabilities(ctx, runtimeIDs, maxTasks, staleSecs, allowCodexSessions, false)
+}
+
+// ClaimTasksWithCapabilities gates native input independently of thread support.
+func (s *Service) ClaimTasksWithCapabilities(ctx context.Context, runtimeIDs []string, maxTasks int, staleSecs float64, allowCodexSessions, allowCodexSkills bool) ([]db.Task, error) {
 	if maxTasks <= 0 {
 		return nil, nil
 	}
@@ -72,7 +77,7 @@ func (s *Service) ClaimTasksWithSessions(ctx context.Context, runtimeIDs []strin
 		if remaining <= 0 {
 			break
 		}
-		tasks, err := s.claimForRuntime(ctx, runtimeID, remaining, staleSecs, allowCodexSessions)
+		tasks, err := s.claimForRuntime(ctx, runtimeID, remaining, staleSecs, allowCodexSessions, allowCodexSkills)
 		claimed = append(claimed, tasks...)
 		if err != nil {
 			return claimed, err
@@ -86,7 +91,7 @@ func (s *Service) claimForRuntime(
 	runtimeID string,
 	limit int,
 	staleSecs float64,
-	allowCodexSessions bool,
+	allowCodexSessions, allowCodexSkills bool,
 ) ([]db.Task, error) {
 	id, err := parseUUID(runtimeID)
 	if err != nil {
@@ -123,6 +128,7 @@ func (s *Service) claimForRuntime(
 			RuntimeID:          id,
 			StaleSecs:          staleSecs,
 			AllowCodexSessions: allowCodexSessions,
+			AllowCodexSkills:   allowCodexSkills,
 		})
 		if errors.Is(err, pgx.ErrNoRows) {
 			break

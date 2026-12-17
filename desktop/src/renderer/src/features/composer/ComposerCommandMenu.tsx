@@ -15,7 +15,7 @@ import type { JSX } from 'react'
 import { cn } from '@non/ui'
 import { formatRelativeTime } from '../tasks/relative-time'
 import { commandSourceLabel } from './slash-commands'
-import type { SlashCommand } from './slash-commands'
+import type { SlashCommand, SlashCommandProvider } from './slash-commands'
 
 /** 「上次读取」超过这个时长才显示相对时间（< 1 分钟没什么信息量）。 */
 const STALE_HINT_MS = 60_000
@@ -36,6 +36,10 @@ export interface ComposerCommandMenuProps {
   hasCatalog: boolean
   /** 上次读取时间（RFC3339）；null = 从未读到。 */
   fetchedAt: string | null
+  /** Current effective engine; affects labels and Codex row presentation. */
+  provider?: SlashCommandProvider
+  /** Explicitly selected Codex skill (not merely keyboard-highlighted). */
+  selectedSkillName?: string | null
 }
 
 /** 一行命令的来源标签 + 描述，与 `/name` 单行排布。 */
@@ -44,6 +48,7 @@ function CommandRow({
   index,
   active,
   id,
+  selectedSkillName,
   onActiveIndexChange,
   onPick,
 }: {
@@ -51,10 +56,12 @@ function CommandRow({
   index: number
   active: boolean
   id: string
+  selectedSkillName: string | null
   onActiveIndexChange: (index: number) => void
   onPick: (cmd: SlashCommand) => void
 }): JSX.Element {
   const disabled = cmd.disabledReason !== undefined
+  const selected = cmd.codexSkill?.name === selectedSkillName
   return (
     <button
       type="button"
@@ -62,6 +69,9 @@ function CommandRow({
       id={id}
       aria-selected={active}
       aria-disabled={disabled || undefined}
+      aria-label={selected && !disabled ? `${cmd.name}，已选，点击取消` : undefined}
+      data-selected={selected ? 'true' : undefined}
+      title={selected ? '点击取消选择' : undefined}
       // 不让点击把焦点从 textarea 上抢走：补全后光标还要落回输入框。
       onMouseDown={(event) => event.preventDefault()}
       onMouseEnter={() => onActiveIndexChange(index)}
@@ -72,14 +82,28 @@ function CommandRow({
       className={cn(
         'flex w-full items-start gap-2 rounded-md px-2 py-1.5 text-left transition-colors',
         disabled ? 'cursor-default opacity-60' : 'cursor-pointer',
-        active && !disabled ? 'bg-accent-soft text-fg' : 'text-fg hover:bg-surface-hover',
+        active && !disabled
+          ? 'bg-accent-soft text-fg'
+          : selected
+            ? 'bg-accent-soft/60 text-fg'
+            : 'text-fg hover:bg-surface-hover',
       )}
       data-testid={`command-item-${cmd.name}`}
     >
       <span className="min-w-0 flex-1">
         <span className="flex items-baseline gap-2">
-          <span className={cn('truncate font-mono text-xs', disabled ? 'text-fg-subtle' : 'text-fg')}>/{cmd.name}</span>
+          <span className={cn('truncate font-mono text-xs', disabled ? 'text-fg-subtle' : 'text-fg')}>
+            {cmd.provider === 'codex' ? cmd.name : `/${cmd.name}`}
+          </span>
           <span className="shrink-0 text-[10px] text-fg-subtle">{commandSourceLabel(cmd)}</span>
+          {selected ? (
+            <span
+              className="shrink-0 rounded bg-accent/15 px-1 text-[10px] text-accent"
+              data-testid={`command-selected-${cmd.name}`}
+            >
+              已选
+            </span>
+          ) : null}
           {disabled ? (
             <span className="shrink-0 text-[10px] text-fg-subtle" data-testid={`command-disabled-${cmd.name}`}>
               {cmd.disabledReason}
@@ -102,6 +126,8 @@ export function ComposerCommandMenu({
   loading,
   hasCatalog,
   fetchedAt,
+  provider = 'pi',
+  selectedSkillName = null,
 }: ComposerCommandMenuProps): JSX.Element | null {
   const baseId = useId()
   if (!open) return null
@@ -124,12 +150,12 @@ export function ComposerCommandMenu({
     >
       {reading ? (
         <div className="px-2 py-1.5 text-fg-muted" data-testid="command-menu-loading">
-          正在读取命令…
+          {provider === 'codex' ? '正在读取 Codex 技能…' : '正在读取命令…'}
         </div>
       ) : (
         <>
           <div className="px-2 py-1 text-[11px] text-fg-subtle">
-            命令
+            {provider === 'codex' ? 'Codex 技能与命令' : '命令'}
             {showStale ? ` · 上次读取 ${formatRelativeTime(fetchedAt)}` : ''}
           </div>
           {commands.length === 0 ? (
@@ -144,6 +170,7 @@ export function ComposerCommandMenu({
                 index={index}
                 active={index === activeIndex}
                 id={optionId(index)}
+                selectedSkillName={selectedSkillName}
                 onActiveIndexChange={onActiveIndexChange}
                 onPick={onPick}
               />
@@ -154,7 +181,7 @@ export function ComposerCommandMenu({
       <div className="mt-1 flex items-center gap-2 border-t border-border px-2 pt-1.5 pb-1">
         {!hasCatalog && !reading ? (
           <span className="min-w-0 flex-1 truncate text-fg-subtle" data-testid="command-menu-unavailable">
-            未能读取 pi 命令
+            {provider === 'codex' ? '未能读取 Codex 技能' : '未能读取 pi 命令'}
           </span>
         ) : (
           <span className="min-w-0 flex-1" />

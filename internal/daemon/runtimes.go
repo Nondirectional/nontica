@@ -124,7 +124,7 @@ func probeCLI(ctx context.Context, executable, name string) (string, error) {
 func (d *Daemon) registerRequest(provider, cliVersion string) protocol.DaemonRegisterRequest {
 	rt := protocol.DaemonRegisterRuntime{Provider: provider, CLIVersion: cliVersion, MaxConcurrentTasks: d.cfg.MaxConcurrent}
 	if provider == protocol.ProviderCodex {
-		rt.Capabilities = []string{protocol.CapabilityCodex, protocol.CapabilityCodexSessions}
+		rt.Capabilities = []string{protocol.CapabilityCodex, protocol.CapabilityCodexSessions, protocol.CapabilityCodexSkills}
 	}
 	return protocol.DaemonRegisterRequest{
 		DaemonID: d.daemonID, DeviceName: d.cfg.DeviceName, CLIVersion: cliVersion,
@@ -302,7 +302,7 @@ func (d *Daemon) claimTargets() (ids, capabilities []string) {
 			if !rt.models.codexReady("") {
 				continue
 			}
-			capabilities = []string{protocol.CapabilityCodex, protocol.CapabilityCodexSessions}
+			capabilities = []string{protocol.CapabilityCodex, protocol.CapabilityCodexSessions, protocol.CapabilityCodexSkills}
 		}
 		ids = append(ids, rt.ID)
 	}
@@ -346,6 +346,9 @@ func validateCodexSession(task protocol.ClaimedTask) error {
 }
 
 func (d *Daemon) validateRoute(task protocol.ClaimedTask) error {
+	if skill := task.CodexSkill; skill != nil && (task.ExecutionProvider() != protocol.ProviderCodex || skill.RuntimeID == "" || skill.RuntimeID != task.RuntimeID || skill.Name == "" || skill.Path == "") {
+		return errors.New("invalid Codex skill routing")
+	}
 	d.mu.RLock()
 	rt, ok := d.runtimes[task.RuntimeID]
 	d.mu.RUnlock()

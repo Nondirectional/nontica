@@ -39,6 +39,7 @@ export interface Workspace {
   /** Workspace-level utility model (`provider/id`) for automatic conversation
    *  titles (12-11 D1). Absent = unconfigured = first-line autoTitle fallback. */
   tool_model?: string
+  codex_tool_model?: string
   created_at: string
   updated_at: string
 }
@@ -346,6 +347,19 @@ export type CommandScope = 'user' | 'project' | 'temporary'
 /** pi 的 command 来源层级（top-level = 用户 / 项目直接放的，package = 随包安装的）。 */
 export type CommandOrigin = 'top-level' | 'package'
 
+export interface CodexSkill {
+  name: string
+  path: string
+  runtime_id: string
+}
+
+export interface CommandTarget {
+  provider?: 'pi' | 'codex'
+  runtime_id?: string
+  conversation_id?: string
+  issue_id?: string
+}
+
 /** 一条 pi command（prompt template / skill / 扩展命令）。镜像 Go 的
  *  `protocol.CommandInfo`（design §3.1）：`name` **不含**前导 `/`，skill 的
  *  name 是 `skill:<name>`，补全后可直接被 pi 的 `prompt` 展开。 */
@@ -363,6 +377,7 @@ export interface CommandInfo {
 /** GET /api/workspaces/{wid}/commands 的响应；`null` = 这个 agent 在这个项目下
  *  还没有被 daemon 探测过（旧 server 则直接 404）。 */
 export type CommandsResponse = {
+  provider?: 'pi' | 'codex'
   commands: CommandInfo[]
   fetched_at: string
   runtime_id: string
@@ -397,7 +412,7 @@ export const EventUIFollowupSuggestions = 'ui:followup_suggestions'
 /** One stored context-window sample (12-13-context-usage-ring). Not part of
  *  ui:snapshot: REST replay carries the last stored value for the first paint. */
 export const EventUIContextUsage = 'ui:context_usage'
-/** daemon 探测到的 pi command 目录（since 12-13-composer-slash-commands）。
+/** daemon 探测到的 Pi 命令或 Codex 技能目录。
  *  同样不进 ui:snapshot：首屏走 GET /commands，帧只负责刷新。 */
 export const EventUICommands = 'ui:commands'
 export const EventUIPing = 'ui:ping'
@@ -433,10 +448,11 @@ export interface UIContextUsagePayload {
   sampled_at: string
 }
 
-/** ui:commands：某个 (agent, project) 的命令目录刚被 daemon 探测完并落库。
- *  `agent_id` + `project_id`（空 = 工作区层对话）决定它该写进哪些 store 键；
+/** ui:commands：按工作区、Agent、项目、引擎、执行机及目录隔离探测结果。
+ *  旧帧缺少 provider 时只用于 Pi。
  *  `fetched_at` 用来丢弃迟到的旧目录。 */
 export interface UICommandsPayload {
+  provider?: 'pi' | 'codex'
   /** 丢弃 workspace 切换前后迟到的帧（同 ui:comment）。 */
   workspace_id: string
   agent_id: string

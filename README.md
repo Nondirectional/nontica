@@ -162,12 +162,12 @@ mkdir -p ~/.nontica && cp /tmp/nontica.yaml ~/.nontica/config.yaml
 | `POST .../conversations` `{project_id?, agent_id?, title?}` / `GET .../conversations?project_id=&archived=` | 建对话（`project_id` 省略 / `null` = 工作区对话，响应 `project_id: null`；只给 `agent_id` 且该 agent 绑定了项目 → 项目自动带出，响应 `project_id` 反映真实结果；显式 `project_id` 与 agent 绑定的项目不一致 → 400 `agent belongs to another project`；`agent_id` 缺省取 project 默认 agent（工作区对话跳过这一级），再退回 Nino，创建后固定）/ 列表（`updated_at` 倒序；带 `project_id` 过滤时不含工作区对话；`archived` 缺省或 `=0` 仅列活跃，`=1` 仅列已归档（`archived_at` 倒序））。创建、改名、发消息、归档、恢复都会广播 `ui:conversation {conversation}` |
 | `GET/PATCH/DELETE .../conversations/{id}` | 详情 / 改标题（非空、≤ 200 字）/ 归档（→ 204；已归档幂等；有活跃轮次 → 409 `conversation has active tasks`） |
 | `POST .../conversations/{id}/restore` | 恢复归档对话（→ 200 + 对话 JSON 并广播 `ui:conversation`；未归档或不存在 → 404） |
-| `POST .../conversations/{id}/messages` `{prompt, model?, thinking_level?, context_files?}` | 发一条消息 = 入队下一轮 task（响应即 task；`cwd` / `project_id` / `agent_id` 由对话决定，不在请求体里；工作区对话的 task `project_id` 为 null、`cwd` 为工作区目录）。`context_files` 形状与限额同 `POST .../tasks`（图片 `kind: "image"` 直接作为多模态图片送给模型，文件落到 `<cwd>/.nontica/context/<task-id>/` 供 agent 读取）；不传时请求体与不支持附件前完全一致。已归档 → 409 `conversation is archived`；上一轮未结束 → 409 `conversation is busy`。标题为空时用第一条消息自动命名（首行前 40 字） |
+| `POST .../conversations/{id}/messages` `{prompt, model?, thinking_level?, context_files?, codex_skill?}` | 发一条消息 = 入队下一轮 task（响应即 task；`cwd` / `project_id` / `agent_id` 由对话决定，不在请求体里；工作区对话的 task `project_id` 为 null、`cwd` 为工作区目录）。`context_files` 形状与限额同 `POST .../tasks`（图片 `kind: "image"` 直接作为多模态图片送给模型，文件落到 `<cwd>/.nontica/context/<task-id>/` 供 agent 读取）；不传时请求体与不支持附件前完全一致。已归档 → 409 `conversation is archived`；上一轮未结束 → 409 `conversation is busy`。标题为空时用第一条消息自动命名（首行前 40 字） |
 | `GET .../conversations/{id}/messages?after=<task_id>:<seq>` | 按轮次顺序回放全部消息（`{conversation_id, tasks:[{task_id, status, messages}], truncated, next_after}`）；单次上限 5000 行，超出时 `truncated=true`，带 `next_after` 续取 |
-| `GET .../commands?agent_id=&project_id=` | 输入框斜杠命令的缓存（12-13-composer-slash-commands）：pi 在 daemon 机器上、以该 agent 的配置与项目目录探测到的 prompt 模板 / skills（`skill:<name>`）/ 扩展命令。返回 `{commands:[{name, description?, source, path, scope, origin}], fetched_at, runtime_id, pi_version, cwd}`；**从未探测过 → 200 `null`**（与「探测到 0 条命令」区分）。`agent_id` 必填（缺失 400），不属于本 workspace → 404 `agent not found`；`project_id` 省略 = 工作区层对话 |
-| `POST .../commands/refresh` `{agent_id, project_id?}` | 触发一次探测（探测 1–3s，不等结果）：`202 {request_id, dispatched}`，结果经 `ui:commands` 帧回来。agent 绑定的 runtime 在线 → 定向（`dispatched=1`），否则广播给全部在线 runtime（`dispatched` = 在线 runtime 数，0 = 没有在线 runtime，桌面端回落到缓存）。校验同上；`project_id` 不属于本 workspace → 404 `project not found`。桌面端不要把 `cwd` 传进来——它由 server 从 project 推导 |
+| `GET .../commands?agent_id=&project_id=` | 按工作区、Agent、项目、实际目录、引擎和执行机读取命令或技能。可传 `provider`、`runtime_id` 和 `conversation_id` 或 `issue_id`，历史会话按原归属解析。返回 `{provider, commands, runtime_id, cwd, fetched_at, pi_version}`。未探测返回 `null`，探测完成但无可选项返回空列表。 |
+| `POST .../commands/refresh` | 请求体字段同上，返回 `202 {request_id, dispatched}`。结果由 `ui:commands` 推送。绑定或已有原机时只联系该机，未绑定时 Codex 逐机定向，Pi 保留广播。服务端决定目录，过期报告不能覆盖最近请求。 |
 | `POST .../issues` `{title, project_id, description?, default_agent_id?, context_files?, auto_run?}` | 建 issue（`open`）；`project_id` 必填、`cwd` 派生；`description` 就是首条评论（agent 会读到；闲时自动推进的 prompt 也是它）；`auto_run: true` 把 issue 选择加入闲时自动推进 |
-| `POST .../issues/{id}/comments` `{body, agent_id?, notify?, model?, thinking_level?, parent_id?}` | 在 issue 下发言：`dispatch=queued`（新起 run，缺省字段继承 issue 的 `default_agent_id` / `context_files`，固定跑在 issue 的 project 目录）/ `coalesced`（同一 agent 的 run 还在排队，正文追加进它的 prompt）/ `steered`（同一 agent 的 run 正在跑，作为 supplement 注入）/ `none`（`/note` 前缀或 `notify:false`）；响应为评论，`run` 字段带出关联的 task |
+| `POST .../issues/{id}/comments` `{body, agent_id?, notify?, model?, thinking_level?, parent_id?, codex_skill?}` | 在 issue 下发言：`dispatch=queued`（新起 run，缺省字段继承 issue 的 `default_agent_id` / `context_files`，固定跑在 issue 的 project 目录）/ `coalesced`（同一 agent 的 run 还在排队，正文追加进它的 prompt）/ `steered`（同一 agent 的 run 正在跑，作为 supplement 注入）/ `none`（`/note` 前缀或 `notify:false`）；响应为评论，`run` 字段带出关联的 task |
 | `POST .../issues/{id}/runs` | **已下线（404）**：改用 `/comments`；`issue run` 命令是 `issue comment add` 的别名 |
 | `GET .../issues?status=` / `GET .../issues/{id}` / `GET .../issues/{id}/comments?limit=` | 列表 / 详情（详情含 `comments` 与 `runs`，均按创建顺序；run 带 `trigger_comment_id` / `coalesced_comment_ids`）/ 分页评论 |
 | `PATCH .../issues/{id}` `{title?, description?, default_agent_id?, status?, auto_run?}` | 改 issue；`status` 只允许人工转移 `in_review→done|open`、`done→open`、`in_progress→open`（无活跃 run 时，否则 409 `issue has active runs`），其余 409；`auto_run` 选择加入 / 退出闲时自动推进；成功广播 `ui:issue` |
@@ -224,11 +224,11 @@ daemon（`~/.nontica/config.yaml`，CLI 可用 `NONTICA_SERVER_URL` / `NONTICA_D
 | `agent_timeout` | `0` | 单任务上限，0 = 不限 |
 | `pi_executable` | `pi` | pi 可执行文件路径 |
 
-**Codex 任务和持久会话**　先执行迁移至 024、升级 server、设置不同且非空的 `HUMAN_TOKEN` 和 `DAEMON_TOKEN`，再在 daemon 配置中设置 `providers: [codex]` 或 `providers: [pi, codex]`。用运行 daemon 的系统账户配置好 Codex，使用需要 OpenAI 认证的服务时先完成 `codex login`。daemon 会检查账号并分页获取模型，目录经心跳确认后才领取任务。退出登录会在下次探测时清空可用目录，日志提示 `codex login required`。
+**Codex 任务和持久会话**　先执行迁移至 025、升级 server、设置不同且非空的 `HUMAN_TOKEN` 和 `DAEMON_TOKEN`，再在 daemon 配置中设置 `providers: [codex]` 或 `providers: [pi, codex]`。用运行 daemon 的系统账户配置好 Codex，使用需要 OpenAI 认证的服务时先完成 `codex login`。daemon 会检查账号并分页获取模型，目录经心跳确认后才领取任务。退出登录会在下次探测时清空可用目录，日志提示 `codex login required`。
 
 **人工任务使用 YOLO。** 每个任务在自己的工作目录启动独立的 `codex app-server --listen stdio://` 进程。从桌面、API 和 CLI 人工发起的 Codex 任务使用 `never` 和 `danger-full-access`，可直接以执行机账户的权限读写文件、运行命令和访问网络。只把它开放给可信用户和项目。主机及组织策略仍然有效，实际权限不符时任务会报错。
 
-独立人工任务使用临时线程，对话和人工发起的 Issue 运行使用持久线程。模型填目录里的裸 ID 或留空，图片要求实际选中的模型声明支持图片。闲时调度仍跳过 Codex。旧 daemon 不能领取 Codex 持久会话，需要同时上报 `codex-app-server-v1` 和 `codex-sessions-v1`。回退时先排空任务，保留 024 和支持引擎路由的 server，再将 daemon 改为 `providers: [pi]`。
+独立人工任务使用临时线程，对话和人工发起的 Issue 运行使用持久线程。模型填目录里的裸 ID 或留空，图片要求实际选中的模型声明支持图片。闲时调度仍跳过 Codex。旧 daemon 不能领取 Codex 持久会话，需要同时上报 `codex-app-server-v1` 和 `codex-sessions-v1`。回退时先排空任务，保留 025 和支持引擎路由的 server，再将 daemon 改为 `providers: [pi]`。
 
 **桌面配置**　在「设置 → 连接」的本机托管模式填写独立的 human token，选择 Pi、Codex 或两者。按需填写 Codex 可执行文件路径，保存后点「重新连接」。远程模式只控制目标服务器，执行引擎在目标机上配置。切换到新远程地址时须重新填写该站点的令牌，切回本机时留空会恢复本机令牌。点击顶栏「运行时」查看设备、引擎、版本、阻塞原因与模型目录。新建 Agent 时先选引擎，再选执行机、模型和推理强度。普通 Agent 的引擎创建后固定。Nino 切换引擎后先保存，再编辑恢复的配置。
 
@@ -255,6 +255,10 @@ daemon（`~/.nontica/config.yaml`，CLI 可用 `NONTICA_SERVER_URL` / `NONTICA_D
 ```
 
 以 `runtime list` 返回的同引擎模型和档位为准。`thinking_levels` 为 `[]` 时只能使用默认档位，旧目录缺失该字段表示未知。执行机离线时查看会话的原机和绑定，不会自动转移 Codex 历史。桌面对话和 Issue 中的会话也可在空闲时确认重开。
+
+**Codex 技能**　请先升级 server、daemon 和桌面端。通过输入框的命令菜单刷新技能，在空闲的对话或 Issue 中选中技能后输入任务。Pi 继续使用原有斜杠命令。Codex 从执行机的 `skills/list` 读取已启用技能，并在同一个 App Server 中再次核验后作为原生 `skill` 输入发送。
+
+API 在对话消息或触发新运行的 Issue 评论中传入 `codex_skill: {name, path, runtime_id}`，三个值取自同一次目录结果。技能需要支持 `codex-skills-v1` 的 daemon，且只能在来源机器上执行。目录更新后如技能不可用，请刷新并重新选择。运行中的插话和仅记录评论不能附带技能。已有技能任务或 Codex 工具模型时，025 会阻止有损的数据库降级。
 
 **Pi 与 Codex 共用的 MCP 工具（P4）**
 
@@ -341,7 +345,11 @@ pnpm -C desktop dist        # 打包 → desktop/release/nontica-<version>.AppIm
 server / daemon 的 stdout+stderr 逐行追加到 `~/.nontica/desktop.log`，界面右上「日志」可看尾部（远程模式没有本地进程，故不显示「重启服务」与「日志」）。
 连接设置页可切换模式、填 server 地址与 human token、「测试连接」（正常 / token 无效 / 不可达三态）；保存后需点「重新连接」生效。远程模式下连不上会显示「无法连接到 <地址>」，token 错误会显示「token 无效（401）」，两者都带「打开连接设置」入口。
 
-设置页的「模型」模块给**当前工作区**选一个工具模型（`provider/id`，选项来自在线 runtime 的上报模型列表），用于自动生成新对话的标题：对话首轮 turn 完成后，daemon 用该模型跑一次无 session、无工具的一次性 `pi` 调用，把标题换成模型生成的标题（首轮发送时仍先写入首条消息的首行截断标题，避免空窗）。留空 = 不配置，标题保持首行截断（默认行为）。生成失败、该模型不在执行那台机器的模型列表里、或用户手动改过标题时，标题保持不变且不重试；工具模型不影响「后续提问建议」使用的模型。
+在「设置 → 模型」中给当前工作区分别选择 Pi 和 Codex 工具模型，选项来自同引擎在线机器。`PATCH /api/workspaces/{id}` 分别保存 `tool_model`（Pi 的 `provider/id`）和 `codex_tool_model`（Codex 原生模型 ID）。省略或传 `null` 保持原值，传空字符串仅清除对应引擎。
+
+首轮发送时先用消息首行作为标题。完成后，执行机只用该引擎的工具模型生成一次标题。没有配置、原机缺少模型、生成失败或用户已经改名时保留原标题。后续提问建议使用本轮对话模型，按 Agent 的 `followup_suggestions` 开关生成，最多三条。生成时只截取截至该轮的对话内容。Codex 在原机目录中无法确认本轮模型时会跳过建议。辅助调用独立于主线程，失败不重试，也不改动主任务状态。
+
+**Codex 自动标题与建议的限制**　执行机的 Codex 配置须明确选择自定义 `model_provider`，对应的 `[model_providers.<名称>]` 需使用 `wire_api = "responses"` 和无需凭据的 `base_url`（HTTPS 或本机回环 HTTP），并支持非流式 Responses。辅助请求会把生成标题或建议所需的对话片段发给该服务，请仅配置可信服务。daemon 从独立目录读取 Codex 配置，直接发送禁用工具、关闭存储的请求，不复用主会话和登录凭据。仅使用个人 Codex 登录、需要 API 密钥或无法确认隔离时会跳过生成，保留首行标题和任务结果。
 
 ### 已知限制
 

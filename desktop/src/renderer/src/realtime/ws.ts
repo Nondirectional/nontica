@@ -41,7 +41,12 @@ import {
 } from '../../../shared/protocol'
 import { wsUrlFor } from '../../../shared/urls'
 import { backoffDelayMs } from '../../../main/supervisor-logic'
-import { conversationUsageKey, issueUsageKey, type RealtimeStore } from '../store/realtime'
+import {
+  commandCatalogKey,
+  conversationUsageKey,
+  issueUsageKey,
+  type RealtimeStore,
+} from '../store/realtime'
 import type { SupervisorStatus } from '../../../shared/types'
 import { getApi, resetApiErrorStatus } from '../api/client'
 import { clearCommandRequests, markCommandArrived, rememberPendingCatalog } from '../features/composer/command-requests'
@@ -69,6 +74,16 @@ interface FakeSocket {
   onclose: ((ev?: unknown) => void) | null
   onerror: ((ev?: unknown) => void) | null
   onmessage: ((ev: { data: unknown }) => void) | null
+}
+
+function isCodexSkillCommand(command: CommandInfo): boolean {
+  if (command.source !== 'skill' || command.origin !== 'codex') return false
+  const name = command.name.trim()
+  const path = command.path.trim()
+  if (name === '' || name !== command.name || path !== command.path) return false
+  if (name.startsWith('$') || name.includes('/')) return false
+  if (!(path.startsWith('/') || /^[A-Za-z]:[\\/]/.test(path))) return false
+  return /(?:^|[\\/])SKILL\.md$/.test(path)
 }
 
 export class RealtimeClient {
@@ -409,11 +424,20 @@ export class RealtimeClient {
         // workspace 的帧丢掉（切 workspace 时 store 已经清空）。
         const payload: unknown = frame.payload
         if (payload === null || typeof payload !== 'object') break
-        const { workspace_id, agent_id, project_id, runtime_id, cwd, commands, pi_version, fetched_at } = payload as Record<
-          string,
-          unknown
-        >
+        const {
+          workspace_id,
+          provider: rawProvider,
+          agent_id,
+          project_id,
+          runtime_id,
+          cwd,
+          commands,
+          pi_version,
+          fetched_at,
+        } = payload as Record<string, unknown>
         if (typeof workspace_id !== 'string' || workspace_id !== this.opts.store.getCurrentWorkspaceId()) break
+        if (rawProvider !== undefined && rawProvider !== 'pi' && rawProvider !== 'codex') break
+        const provider: 'pi' | 'codex' = rawProvider === 'codex' ? 'codex' : 'pi'
         if (
           typeof agent_id !== 'string' ||
           typeof runtime_id !== 'string' ||
@@ -436,29 +460,78 @@ export class RealtimeClient {
         // 一个合法项也没有的帧丢掉，除非帧里本来就是 `[]`（机器上没有任何自定义
         // 命令）——后者必须落地，否则菜单会一直停在「正在读取」。
         if (commands.length > 0 && infos.length === 0) break
+        if (
+          provider === 'codex' &&
+          (infos.length !== commands.length || infos.some((command) => !isCodexSkillCommand(command)))
+        ) {
+          break
+        }
         const catalog = {
           commands: infos,
           fetchedAt: fetched_at,
           runtimeId: runtime_id,
+          cwd,
           piVersion: typeof pi_version === 'string' ? pi_version : '',
+          provider,
         }
         const projectKey = typeof project_id === 'string' && project_id !== '' ? project_id : null
+        const target = { provider, runtime_id }
         // 帧可能先于列表到达（对话 / issue 行还没载入）：按 agent+project 记一份
         // 待用目录，首屏 loadCommandCatalog 在 store 没命中时取用。
-        rememberPendingCatalog(agent_id, projectKey, catalog)
-        const keys = new Set<string>()
+        rememberPendingCatalog(agent_id, projectKey, catalog, target, cwd)
+        const scopedKeys = new Set<string>()
+        const legacyKeys = new Set<string>()
+        // Add keys only after the row has passed agent/project/cwd checks. The
+        // runtime-less view lets a not-yet-bound session see the catalog, while
+        // the stored runtimeId still comes from the probe's actual machine.
+        // Pi's legacy key is preserved, but only for a genuinely qualified row.
+        const addQualifiedKeys = (base: string, directories: readonly string[]): void => {
+          for (const directory of new Set(directories.map((value) => value.trim()))) {
+            scopedKeys.add(commandCatalogKey(base, provider, runtime_id, directory))
+            scopedKeys.add(commandCatalogKey(base, provider, '', directory))
+          }
+          if (provider === 'pi') legacyKeys.add(base)
+        }
         // 对话键：一个对话 = 一个 pi 会话 = 一条命令目录，过滤条件与 server 侧的
-        // (agent_id, project_id) 一致。
+        // (agent_id, project_id) 一致。cwd 不同不写入，除非旧服务端没有提供项目路径。
         for (const conversation of this.opts.store.getConversations()) {
           if (conversation.agent_id !== agent_id) continue
           if ((conversation.project_id ?? null) !== projectKey) continue
-          keys.add(conversationUsageKey(conversation.id))
+          const base = conversationUsageKey(conversation.id)
+          const project = conversation.project_id ? this.opts.store.getProject(conversation.project_id) : null
+          const expectedCwd = (project?.root_path ?? '').trim()
+          if (conversation.project_id !== null) {
+            if (expectedCwd !== '') {
+              if (expectedCwd !== cwd) continue
+              addQualifiedKeys(base, [expectedCwd])
+            } else {
+              // Project row has not reached the store yet. Keep only the
+              // concrete directory from the frame; never alias it to the
+              // unscoped key where another cwd could later read it.
+              addQualifiedKeys(base, [cwd])
+            }
+          } else {
+            // A project-less conversation's effective cwd is server-owned
+            // (workspaceCwd); the desktop cannot derive it locally.
+            addQualifiedKeys(base, ['', cwd])
+          }
         }
         // issue 键：一个 issue 的 pi 会话按 agent 分，所以每个 issue 都写
-        // (issue, 帧里的 agent)。写的范围比当下需要的宽一点是故意的：
-        // IssueDetail 的 composer agent 随时可能切换。
-        for (const issue of this.opts.store.getIssues()) keys.add(issueUsageKey(issue.id, agent_id))
-        for (const key of keys) {
+        // (issue, agent, 固化 cwd)。只有目录与 issue.cwd 相同才写，避免项目根目录
+        // 修改后把旧 Issue 与新对话/另一 Issue 的目录混在一起。
+        for (const issue of this.opts.store.getIssues()) {
+          if (issue.project_id !== projectKey) continue
+          const base = issueUsageKey(issue.id, agent_id)
+          const project = this.opts.store.getProject(issue.project_id)
+          const frozenCwd = (issue.cwd ?? '').trim()
+          const expectedCwd = frozenCwd || (project?.root_path ?? '').trim()
+          if (expectedCwd !== '' && expectedCwd !== cwd) continue
+          // Only older servers without the frozen issue cwd or project row
+          // reach the empty fallback. Even then, use the frame's concrete cwd
+          // rather than an unscoped key that another directory could consume.
+          addQualifiedKeys(base, [expectedCwd || cwd])
+        }
+        for (const key of new Set([...scopedKeys, ...legacyKeys])) {
           this.opts.store.setCommandCatalog(key, catalog)
           markCommandArrived(key)
         }

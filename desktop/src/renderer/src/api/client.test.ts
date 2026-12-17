@@ -423,6 +423,24 @@ describe('HumanApi', () => {
     expect(JSON.parse(String((fetchMock.mock.calls[1] as [string, RequestInit])[1].body))).toEqual({ agent_id: 'a1' })
   })
 
+  it('sends a scoped Codex catalog request and preserves native skill refs on both inputs', async () => {
+    const fetchMock = okFetch({})
+    vi.stubGlobal('fetch', fetchMock)
+    const api = new HumanApi(() => 'http://127.0.0.1:8080', async () => null, WID)
+    const target = { provider: 'codex' as const, runtime_id: 'r1', conversation_id: 'c1' }
+    const skill = { name: 'review', path: '/repo/.agents/skills/review/SKILL.md', runtime_id: 'r1' }
+    await api.listCommands('a1', 'p1', target)
+    await api.refreshCommands('a1', 'p1', target)
+    await api.sendMessage('c1', { prompt: 'check', codex_skill: skill })
+    await api.createComment('i1', { body: 'check', codex_skill: skill })
+    expect(fetchMock.mock.calls[0]?.[0]).toContain('provider=codex&runtime_id=r1&conversation_id=c1')
+    const body = (index: number): unknown =>
+      JSON.parse(String((fetchMock.mock.calls[index] as [string, RequestInit])[1].body))
+    expect(body(1)).toEqual({ agent_id: 'a1', project_id: 'p1', ...target })
+    expect(body(2)).toMatchObject({ prompt: 'check', codex_skill: skill })
+    expect(body(3)).toMatchObject({ body: 'check', codex_skill: skill })
+  })
+
   it('entity calls without a selected workspace fail fast without a request', async () => {
     const fetchMock = okFetch({ agents: [] })
     vi.stubGlobal('fetch', fetchMock)

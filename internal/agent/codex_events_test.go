@@ -541,9 +541,15 @@ func TestCodexUsageAcrossReroute(t *testing.T) {
 		h.handle(t, "thread/tokenUsage/updated", map[string]any{"threadId": "thread-1", "turnId": "turn-1", "tokenUsage": map[string]any{"total": map[string]any{"inputTokens": n, "outputTokens": n / 2}}})
 	}
 	usage(10)
+	if got := h.events.Result().ActualModel; got != "gpt-test" {
+		t.Fatalf("initial model = %q", got)
+	}
 	h.handle(t, "model/rerouted", map[string]any{"threadId": "thread-1", "turnId": "turn-1", "fromModel": "gpt-test", "toModel": "second"})
 	usage(16)
 	usage(16)
+	if got := h.events.Result().ActualModel; got != "second" {
+		t.Fatalf("rerouted model = %q", got)
+	}
 	want := map[string]TokenUsage{"gpt-test": {Input: 10, Output: 5}, "second": {Input: 6, Output: 3}}
 	if got := h.events.Result().Usage; !reflect.DeepEqual(got, want) {
 		t.Fatalf("wrong model usage %+v", got)

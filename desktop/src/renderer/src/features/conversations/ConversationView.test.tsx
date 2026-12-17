@@ -6,15 +6,18 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { TooltipProvider } from '@non/ui'
 import { ApiError } from '../../api/client'
+import { RealtimeClient } from '../../realtime/ws'
 import { ConversationView } from './ConversationView'
-import { conversationUsageKey, realtimeStore } from '../../store/realtime'
+import { commandCatalogKey, conversationUsageKey, realtimeStore } from '../../store/realtime'
 import { _resetCommandRequestsForTests } from '../composer/command-requests'
 import type {
   Agent,
+  CommandInfo,
   Conversation,
   ConversationMessagesResponse,
   ExecutionSession,
   Message,
+  Project,
   Runtime,
   Task,
 } from '../../../../shared/protocol'
@@ -71,6 +74,18 @@ function conversation(id: string): Conversation {
     agent_id: 'a1',
     title: '计划',
     archived: false,
+    created_at: '2026-11-30T01:00:00Z',
+    updated_at: '2026-11-30T01:00:00Z',
+  }
+}
+
+function project(rootPath = '/repo'): Project {
+  return {
+    id: 'p1',
+    workspace_id: WID,
+    name: 'repo',
+    root_path: rootPath,
+    instruction: '',
     created_at: '2026-11-30T01:00:00Z',
     updated_at: '2026-11-30T01:00:00Z',
   }
@@ -852,7 +867,8 @@ describe('ConversationView 斜杠命令菜单（12-13）', () => {
 
   beforeEach(() => {
     // 目录直接写进 store（等价于 ui:commands 帧 / REST 首屏落库）。
-    realtimeStore.setCommandCatalog(conversationUsageKey('c1'), catalog)
+    realtimeStore.upsertProject(project())
+    realtimeStore.setCommandCatalog(commandCatalogKey(conversationUsageKey('c1'), 'pi', '', '/repo'), catalog)
   })
   afterEach(() => cleanup())
 
@@ -1825,5 +1841,436 @@ describe('ConversationView 会话状态与运行时（12-17）', () => {
     await waitFor(() => expect(toast.warning).toHaveBeenCalledWith('本轮正在取消，等它结束再发送'))
     expect(api.steerTask).not.toHaveBeenCalled()
     expect(textbox.value).toBe('还在吗')
+  })
+})
+
+describe('ConversationView Codex 技能目录与选择', () => {
+  const skill: CommandInfo = {
+    name: 'review',
+    description: '审查代码',
+    source: 'skill',
+    path: '/home/u/.codex/skills/review/SKILL.md',
+    scope: 'user',
+    origin: 'codex',
+  }
+  const codexSkill = {
+    name: 'review',
+    path: skill.path,
+    runtime_id: 'rt1',
+  }
+  const cwd = '/repo'
+  const target = {
+    provider: 'codex' as const,
+    runtime_id: 'rt1',
+    conversation_id: 'c1',
+  }
+
+  function codexConversation(): Conversation {
+    return { ...conversation('c1'), provider: 'codex' }
+  }
+
+  function session(): ExecutionSession {
+    return {
+      provider: 'codex',
+      agent_id: 'a1',
+      generation: 1,
+      state: 'confirmed',
+      runtime_id: 'rt1',
+      model: 'gpt-5-codex',
+    }
+  }
+
+  function catalog(
+    fetchedAt = '2026-12-18T10:00:00Z',
+    commands: CommandInfo[] = [skill],
+    directory = cwd,
+    runtimeId = 'rt1',
+  ) {
+    return {
+      provider: 'codex' as const,
+      commands,
+      fetchedAt,
+      runtimeId,
+      cwd: directory,
+      piVersion: '',
+    }
+  }
+
+  function key(): string {
+    return commandCatalogKey(conversationUsageKey('c1'), 'codex', 'rt1', cwd)
+  }
+
+  function typeInto(textbox: HTMLElement, text: string): void {
+    fireEvent.change(textbox, { target: { value: text } })
+    ;(textbox as HTMLTextAreaElement).setSelectionRange(text.length, text.length)
+    fireEvent.keyUp(textbox, { key: text.slice(-1) })
+  }
+
+  async function renderReady(): Promise<{ textbox: HTMLTextAreaElement; sendMock: ReturnType<typeof vi.fn> }> {
+    realtimeStore.setCommandCatalog(key(), catalog())
+    api.sendMessage.mockResolvedValue({})
+    render(<ConversationView conversation={codexConversation()} />)
+    await screen.findByText('你好')
+    await waitFor(() => expect(screen.getByTestId('execution-session-provider').textContent).toBe('Codex'))
+    await waitFor(() =>
+      expect(api.refreshCommands).toHaveBeenCalledWith('a1', 'p1', target),
+    )
+    return {
+      textbox: screen.getByPlaceholderText('给 Agent 发消息') as HTMLTextAreaElement,
+      sendMock: api.sendMessage,
+    }
+  }
+
+  beforeEach(() => {
+    Object.defineProperty(window.HTMLElement.prototype, 'scrollTo', { value: vi.fn(), configurable: true })
+    realtimeStore.reset()
+    realtimeStore.setCurrentWorkspace(WID)
+    realtimeStore.upsertProject(project())
+    _resetCommandRequestsForTests()
+    vi.clearAllMocks()
+    api.listCommands.mockReset().mockResolvedValue(null)
+    api.refreshCommands.mockReset().mockResolvedValue({ request_id: 'r', dispatched: 0 })
+    api.conversationMessages.mockReset().mockResolvedValue(replay)
+    window.nontica = bridge as unknown as typeof window.nontica
+    bridge.pathForDroppedFile.mockReturnValue('')
+    bridge.selectFiles.mockResolvedValue([])
+    bridge.readClipboardImage.mockResolvedValue(null)
+    bridge.readContextImage.mockResolvedValue(null)
+    api.cancelTask.mockReset().mockResolvedValue(undefined)
+    api.restartConversationSession.mockReset()
+    api.steerTask.mockReset().mockResolvedValue(undefined)
+    api.getConversationSession.mockReset().mockResolvedValue(session())
+  })
+  afterEach(() => {
+    cleanup()
+    realtimeStore.reset()
+    _resetCommandRequestsForTests()
+  })
+
+  it.each(['rt1', ''])('waits for the owner before showing WS skills (binding %s)', async (binding) => {
+    let resolveSession!: (value: ExecutionSession) => void
+    api.getConversationSession.mockReturnValue(new Promise<ExecutionSession>((resolve) => {
+      resolveSession = resolve
+    }))
+    const row = codexConversation()
+    realtimeStore.upsertConversation(row)
+    realtimeStore.upsertConversation({ ...row, id: 'c2' })
+    const client = new RealtimeClient({ url: 'ws://test', store: realtimeStore })
+    for (const [index, machine] of ['rt1', 'rt2'].entries()) {
+      client.handleFrame({
+        type: 'ui:commands',
+        payload: {
+          workspace_id: WID, agent_id: 'a1', project_id: 'p1', cwd,
+          provider: 'codex', runtime_id: machine,
+          commands: [{ ...skill, name: machine }],
+          fetched_at: `2026-12-18T10:00:0${index}Z`,
+        },
+      }, WID)
+    }
+    expect(realtimeStore.getCommandCatalog(commandCatalogKey(conversationUsageKey('c1'), 'codex', '', cwd))?.runtimeId).toBe('rt2')
+    render(<ConversationView conversation={row} />)
+    await screen.findByText('你好')
+    typeInto(screen.getByPlaceholderText('给 Agent 发消息'), '/')
+    expect(screen.queryByTestId('command-item-rt2')).toBeNull()
+    expect(api.refreshCommands).not.toHaveBeenCalled()
+    await act(async () => resolveSession({ ...session(), runtime_id: binding || undefined }))
+    expect(await screen.findByTestId(binding ? 'command-item-rt1' : 'command-item-rt2')).toBeInTheDocument()
+    expect(screen.queryByTestId(binding ? 'command-item-rt2' : 'command-item-rt1')).toBeNull()
+  })
+
+  it('selects a raw Codex skill, sends it as metadata, and clears it after success', async () => {
+    const { textbox, sendMock } = await renderReady()
+    typeInto(textbox, '/')
+    const row = await screen.findByTestId('command-item-review')
+    expect(row.textContent).toContain('review')
+    expect(row.textContent).not.toContain('/review')
+
+    fireEvent.click(row)
+    await waitFor(() => expect(textbox).toHaveValue(''))
+    const chip = screen.getByTestId('selected-codex-skill')
+    expect(chip).toHaveAttribute('data-skill-name', 'review')
+    expect(chip).toHaveAttribute('data-skill-runtime', 'rt1')
+
+    typeInto(textbox, '检查这段改动')
+    fireEvent.click(screen.getByRole('button', { name: '发送' }))
+    await waitFor(() =>
+      expect(sendMock).toHaveBeenCalledWith('c1', {
+        prompt: '检查这段改动',
+        codex_skill: codexSkill,
+      }),
+    )
+    await waitFor(() => expect(screen.queryByTestId('selected-codex-skill')).toBeNull())
+  })
+
+  it('blocks a selected skill on a busy turn instead of steering it or degrading the input', async () => {
+    const { textbox } = await renderReady()
+    typeInto(textbox, '/')
+    fireEvent.click(await screen.findByTestId('command-item-review'))
+    await screen.findByTestId('selected-codex-skill')
+
+    act(() => {
+      realtimeStore.upsertTask({
+        ...runningTurn('t2', 'c1'),
+        provider: 'codex',
+        runtime_id: 'rt1',
+      })
+    })
+    await waitFor(() =>
+      expect(screen.getByTestId('codex-skill-blocked').textContent).toContain('空闲时发起新轮次'),
+    )
+    typeInto(textbox, '补充一点')
+    fireEvent.keyDown(textbox, { key: 'Enter' })
+    await waitFor(() =>
+      expect(toast.warning).toHaveBeenCalledWith(
+        'Codex 技能仅支持空闲时发起新轮次，请等本轮结束后再发送',
+      ),
+    )
+    expect(api.steerTask).not.toHaveBeenCalled()
+    expect(api.sendMessage).not.toHaveBeenCalled()
+    expect(textbox).toHaveValue('补充一点')
+    expect(screen.getByTestId('selected-codex-skill')).toBeInTheDocument()
+  })
+
+  it.each(['rt1', 'rt2'])('keeps an unbound skill when another client starts a turn on %s', async (machine) => {
+    api.getConversationSession.mockResolvedValue({ ...session(), runtime_id: undefined })
+    const unboundKey = commandCatalogKey(conversationUsageKey('c1'), 'codex', '', cwd)
+    realtimeStore.setCommandCatalog(unboundKey, catalog())
+    render(<ConversationView conversation={codexConversation()} />)
+    await screen.findByText('你好')
+    const textbox = screen.getByPlaceholderText('给 Agent 发消息')
+    typeInto(textbox, '/')
+    fireEvent.click(await screen.findByTestId('command-item-review'))
+    await screen.findByTestId('selected-codex-skill')
+    act(() => {
+      realtimeStore.upsertTask({ ...runningTurn('t2', 'c1'), provider: 'codex', runtime_id: machine })
+    })
+    await screen.findByTestId('codex-skill-blocked')
+    typeInto(textbox, '保留我的草稿')
+    fireEvent.keyDown(textbox, { key: 'Enter' })
+    expect(screen.getByTestId('selected-codex-skill')).toHaveAttribute('data-skill-runtime', 'rt1')
+    expect(api.steerTask).not.toHaveBeenCalled()
+    expect(api.sendMessage).not.toHaveBeenCalled()
+    expect(textbox).toHaveValue('保留我的草稿')
+  })
+
+  it('invalidates the selection on a new catalog and never silently sends plain text', async () => {
+    const { textbox, sendMock } = await renderReady()
+    typeInto(textbox, '/')
+    fireEvent.click(await screen.findByTestId('command-item-review'))
+    await screen.findByTestId('selected-codex-skill')
+
+    act(() => {
+      realtimeStore.setCommandCatalog(key(), catalog('2026-12-18T10:05:00Z', []))
+    })
+    await waitFor(() =>
+      expect(screen.getByTestId('codex-skill-blocked').textContent).toContain('技能目录已变化'),
+    )
+    typeInto(textbox, '普通文本')
+    fireEvent.keyDown(textbox, { key: 'Enter' })
+    await waitFor(() =>
+      expect(toast.warning).toHaveBeenCalledWith('技能目录已变化，请取消选择或刷新后重试'),
+    )
+    expect(sendMock).not.toHaveBeenCalled()
+    expect(textbox).toHaveValue('普通文本')
+
+    fireEvent.click(screen.getByTestId('clear-codex-skill'))
+    expect(screen.queryByTestId('selected-codex-skill')).toBeNull()
+    fireEvent.keyDown(textbox, { key: 'Enter' })
+    await waitFor(() => expect(sendMock).toHaveBeenCalledWith('c1', { prompt: '普通文本' }))
+  })
+
+  it('passes the effective runtime/history target to manual refresh', async () => {
+    const { textbox } = await renderReady()
+    // A completed frame clears loading so the manual refresh button is usable.
+    act(() => {
+      realtimeStore.setCommandCatalog(key(), catalog('2026-12-18T10:01:00Z'))
+    })
+    typeInto(textbox, '/')
+    await screen.findByTestId('command-menu-refresh')
+    fireEvent.click(screen.getByTestId('command-menu-refresh'))
+    await waitFor(() =>
+      expect(api.refreshCommands).toHaveBeenLastCalledWith('a1', 'p1', target),
+    )
+  })
+
+  it('revalidates a matching cached catalog and re-probes after reconnect', async () => {
+    await renderReady()
+    api.listCommands.mockClear()
+    api.refreshCommands.mockClear()
+    api.listCommands.mockResolvedValue({
+      provider: 'codex',
+      commands: [skill],
+      fetched_at: '2026-12-18T10:05:00Z',
+      runtime_id: 'rt1',
+      pi_version: '',
+      cwd,
+    })
+
+    act(() => {
+      realtimeStore.applySnapshot({
+        workspace_id: WID,
+        tasks: [],
+        runtimes: [],
+        agents: [],
+        projects: [project()],
+      })
+    })
+
+    await waitFor(() => expect(api.listCommands).toHaveBeenCalledWith('a1', 'p1', target))
+    await waitFor(() => expect(api.refreshCommands).toHaveBeenCalledWith('a1', 'p1', target))
+    await waitFor(() =>
+      expect(realtimeStore.getCommandCatalog(key())?.fetchedAt).toBe('2026-12-18T10:05:00Z'),
+    )
+  })
+
+  it('revalidates a cached catalog when the view mounts after a reconnect snapshot', async () => {
+    realtimeStore.setCommandCatalog(key(), catalog())
+    api.sendMessage.mockResolvedValue({})
+    const first = render(<ConversationView conversation={codexConversation()} />)
+    await screen.findByText('你好')
+    await waitFor(() => expect(api.refreshCommands).toHaveBeenCalledWith('a1', 'p1', target))
+    first.unmount()
+
+    api.listCommands.mockClear()
+    api.refreshCommands.mockClear()
+    api.listCommands.mockResolvedValue({
+      provider: 'codex',
+      commands: [skill],
+      fetched_at: '2026-12-18T10:06:00Z',
+      runtime_id: 'rt1',
+      pi_version: '',
+      cwd,
+    })
+    act(() => {
+      realtimeStore.applySnapshot({
+        workspace_id: WID,
+        tasks: [],
+        runtimes: [],
+        agents: [],
+        projects: [project()],
+      })
+    })
+    render(<ConversationView conversation={codexConversation()} />)
+    await screen.findByText('你好')
+    await waitFor(() => expect(api.listCommands).toHaveBeenCalledWith('a1', 'p1', target))
+    await waitFor(() => expect(api.refreshCommands).toHaveBeenCalledWith('a1', 'p1', target))
+    await waitFor(() =>
+      expect(realtimeStore.getCommandCatalog(key())?.fetchedAt).toBe('2026-12-18T10:06:00Z'),
+    )
+  })
+
+  it('uses the current project root rather than a historical replay cwd for the catalog scope', async () => {
+    const currentRoot = '/new-repo'
+    realtimeStore.upsertProject(project(currentRoot))
+    api.listCommands.mockResolvedValue({
+      provider: 'codex',
+      commands: [skill],
+      fetched_at: '2026-12-18T10:00:00Z',
+      runtime_id: 'rt1',
+      pi_version: '',
+      cwd: currentRoot,
+    })
+    api.sendMessage.mockResolvedValue({})
+
+    render(<ConversationView conversation={codexConversation()} />)
+    await screen.findByText('你好')
+    await waitFor(() => expect(screen.getByTestId('execution-session-provider').textContent).toBe('Codex'))
+    await waitFor(() => expect(api.refreshCommands).toHaveBeenCalledWith('a1', 'p1', target))
+
+    const currentKey = commandCatalogKey(conversationUsageKey('c1'), 'codex', 'rt1', currentRoot)
+    await waitFor(() => expect(realtimeStore.getCommandCatalog(currentKey)?.commands).toHaveLength(1))
+    expect(realtimeStore.getCommandCatalog(key())).toBeNull()
+  })
+
+  it('keeps a selected skill bound to its runtime when a catalog reports another machine', async () => {
+    api.getConversationSession.mockResolvedValue({
+      provider: 'codex',
+      agent_id: 'a1',
+      generation: 1,
+      state: 'confirmed',
+    })
+    const unboundKey = commandCatalogKey(conversationUsageKey('c1'), 'codex', '', cwd)
+    realtimeStore.setCommandCatalog(unboundKey, catalog())
+    api.sendMessage.mockResolvedValue({})
+
+    render(<ConversationView conversation={codexConversation()} />)
+    await screen.findByText('你好')
+    await waitFor(() => expect(screen.getByTestId('execution-session-provider').textContent).toBe('Codex'))
+    const textbox = screen.getByPlaceholderText('给 Agent 发消息') as HTMLTextAreaElement
+    typeInto(textbox, '/')
+    fireEvent.click(await screen.findByTestId('command-item-review'))
+    const chip = await screen.findByTestId('selected-codex-skill')
+    expect(chip).toHaveAttribute('data-skill-runtime', 'rt1')
+
+    act(() => {
+      realtimeStore.setCommandCatalog(
+        unboundKey,
+        catalog('2026-12-18T10:05:00Z', [skill], cwd, 'rt2'),
+      )
+    })
+    await waitFor(() =>
+      expect(screen.getByTestId('codex-skill-blocked').textContent).toContain('技能目录已变化'),
+    )
+    expect(chip).toHaveAttribute('data-skill-runtime', 'rt1')
+
+    typeInto(textbox, '不要换机')
+    fireEvent.click(screen.getByRole('button', { name: '发送' }))
+    await waitFor(() =>
+      expect(toast.warning).toHaveBeenCalledWith('技能目录已变化，请取消选择或刷新后重试'),
+    )
+    expect(api.sendMessage).not.toHaveBeenCalled()
+  })
+
+  it('switches command scope and clears selection when the project root changes while open', async () => {
+    const oldRoot = '/old-repo'
+    const newRoot = '/new-repo'
+    const oldSkill: CommandInfo = {
+      ...skill,
+      name: 'old-skill',
+      path: '/home/u/.codex/skills/old-skill/SKILL.md',
+    }
+    const newSkill: CommandInfo = {
+      ...skill,
+      name: 'new-skill',
+      path: '/home/u/.codex/skills/new-skill/SKILL.md',
+    }
+    realtimeStore.upsertProject(project(oldRoot))
+    const oldKey = commandCatalogKey(conversationUsageKey('c1'), 'codex', 'rt1', oldRoot)
+    const newKey = commandCatalogKey(conversationUsageKey('c1'), 'codex', 'rt1', newRoot)
+    realtimeStore.setCommandCatalog(oldKey, catalog('2026-12-18T10:00:00Z', [oldSkill], oldRoot))
+    api.listCommands.mockResolvedValue({
+      provider: 'codex',
+      commands: [newSkill],
+      fetched_at: '2026-12-18T10:05:00Z',
+      runtime_id: 'rt1',
+      pi_version: '',
+      cwd: newRoot,
+    })
+    api.sendMessage.mockResolvedValue({})
+
+    render(<ConversationView conversation={codexConversation()} />)
+    await screen.findByText('你好')
+    await waitFor(() => expect(screen.getByTestId('execution-session-provider').textContent).toBe('Codex'))
+    const textbox = screen.getByPlaceholderText('给 Agent 发消息') as HTMLTextAreaElement
+    typeInto(textbox, '/')
+    fireEvent.click(await screen.findByTestId('command-item-old-skill'))
+    await screen.findByTestId('selected-codex-skill')
+
+    act(() => {
+      realtimeStore.upsertProject(project(newRoot))
+    })
+    await waitFor(() => expect(screen.queryByTestId('selected-codex-skill')).toBeNull())
+    await waitFor(() =>
+      expect(realtimeStore.getCommandCatalog(newKey)?.commands.map((command) => command.name)).toEqual([
+        'new-skill',
+      ]),
+    )
+    expect(realtimeStore.getCommandCatalog(oldKey)?.commands.map((command) => command.name)).toEqual([
+      'old-skill',
+    ])
+
+    typeInto(textbox, '/')
+    expect(await screen.findByTestId('command-item-new-skill')).toBeInTheDocument()
+    expect(screen.queryByTestId('command-item-old-skill')).toBeNull()
   })
 })

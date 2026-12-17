@@ -9,7 +9,9 @@ import type {
   Agent,
   AutoRunConfig,
   Comment,
+  CodexSkill,
   CommandsResponse,
+  CommandTarget,
   Conversation,
   ConversationMessagesResponse,
   ExecutionSession,
@@ -92,6 +94,7 @@ export interface CreateIssueInput {
  * the comment is recorded without triggering a run; otherwise a run is
  * queued (or coalesced into the queued run / steered into the live one). */
 export interface CreateCommentInput {
+  codex_skill?: CodexSkill
   body: string
   agent_id?: string
   model?: string
@@ -175,6 +178,7 @@ export interface UpdateWorkspaceInput {
   name?: string
   auto_run_config?: AutoRunConfig
   tool_model?: string
+  codex_tool_model?: string
 }
 
 export class ApiError extends Error {
@@ -343,6 +347,7 @@ export class HumanApi {
         model: input.model ?? '',
         thinking_level: input.thinking_level ?? '',
         notify: input.notify ?? true,
+        codex_skill: input.codex_skill,
         ...(input.parent_id !== undefined ? { parent_id: input.parent_id } : {}),
       }),
     })
@@ -520,12 +525,13 @@ export class HumanApi {
    *  request. */
   async sendMessage(
     conversationId: string,
-    input: { prompt: string; model?: string; thinking_level?: string; context_files?: TaskContextFileInput[] },
+    input: { prompt: string; model?: string; thinking_level?: string; codex_skill?: CodexSkill; context_files?: TaskContextFileInput[] },
   ): Promise<Task> {
     return this.request<Task>(this.wsPath(`/conversations/${conversationId}/messages`), {
       method: 'POST',
       body: JSON.stringify({
         prompt: input.prompt,
+        codex_skill: input.codex_skill,
         model: input.model ?? '',
         thinking_level: input.thinking_level ?? '',
         ...(input.context_files !== undefined && input.context_files.length > 0
@@ -548,9 +554,12 @@ export class HumanApi {
   /** 命令目录的缓存快照（首屏）。`null` = 这个 (agent, project) 从没被探测过；
    *  旧 server 没有这条路由（404），调用方捕获后只显示内置命令。
    *  `projectId` 为 null / '' = 工作区层对话，不带该查询参数。 */
-  async listCommands(agentId: string, projectId: string | null): Promise<CommandsResponse> {
+  async listCommands(agentId: string, projectId: string | null, target?: CommandTarget): Promise<CommandsResponse> {
     const params = new URLSearchParams({ agent_id: agentId })
     if (projectId !== null && projectId !== '') params.set('project_id', projectId)
+    for (const [key, value] of Object.entries(target ?? {})) {
+      if (value) params.set(key, value)
+    }
     // 200 + `null` = 从未探测过，不是错误（见 request 的 allowNullBody）。
     return this.request<CommandsResponse>(this.wsPath(`/commands?${params.toString()}`), undefined, {
       allowNullBody: true,
@@ -559,12 +568,13 @@ export class HumanApi {
 
   /** 让 server 去 daemon 侧重新探测（202，不等结果：结果只经 ui:commands 回来）。
    *  `dispatched: 0` 表示当前没有在线 runtime，desktop 15s 后自行回落缓存。 */
-  async refreshCommands(agentId: string, projectId: string | null): Promise<RefreshCommandsResponse> {
+  async refreshCommands(agentId: string, projectId: string | null, target?: CommandTarget): Promise<RefreshCommandsResponse> {
     return this.request<RefreshCommandsResponse>(this.wsPath('/commands/refresh'), {
       method: 'POST',
       // project_id 为空时整键省略：server 用「没有这个键」表示工作区层对话。
       body: JSON.stringify({
         agent_id: agentId,
+        ...target,
         ...(projectId !== null && projectId !== '' ? { project_id: projectId } : {}),
       }),
     })

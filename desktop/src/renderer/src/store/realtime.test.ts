@@ -4,6 +4,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
   RealtimeStore,
+  commandCatalogKey,
   conversationUsageKey,
   issueUsageKey,
   mergeComments,
@@ -1282,5 +1283,25 @@ describe('command catalog (12-13)', () => {
     store.removeProject('p1')
     expect(store.getCommandCatalog(conversationKey)).toBeNull()
     expect(store.getCommandCatalog(issueKey)).toBeNull()
+  })
+
+  it('isolates provider, runtime and cwd while keeping the legacy Pi key', () => {
+    const base = conversationUsageKey('c1')
+    expect(commandCatalogKey(base)).toBe(base)
+    const pi = commandCatalogKey(base, 'pi', 'rt1', '/repo')
+    const codex = commandCatalogKey(base, 'codex', 'rt1', '/repo')
+    const otherCwd = commandCatalogKey(base, 'codex', 'rt1', '/other')
+    const otherRuntime = commandCatalogKey(base, 'codex', 'rt2', '/repo')
+    expect(new Set([base, pi, codex, otherCwd, otherRuntime]).size).toBe(5)
+
+    const store = new RealtimeStore()
+    store.setCurrentWorkspace(WID_A)
+    store.upsertProject(project('p1'))
+    store.upsertConversation(conversation('c1'))
+    store.setCommandCatalog(codex, catalog('codex-review', '2026-12-18T10:00:00Z'))
+    store.setCommandCatalog(otherCwd, catalog('other-cwd', '2026-12-18T10:00:00Z'))
+    store.removeProject('p1')
+    expect(store.getCommandCatalog(codex)).toBeNull()
+    expect(store.getCommandCatalog(otherCwd)).toBeNull()
   })
 })

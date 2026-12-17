@@ -157,7 +157,18 @@ func codexTurnParams(threadID, prompt string, opts ExecOptions) (map[string]any,
 	if threadID == "" {
 		return nil, errors.New("codex turn requires a thread id")
 	}
-	input := []map[string]any{{"type": "text", "text": prompt}}
+	if err = validateCodexSkill(opts.CodexSkill); err != nil {
+		return nil, err
+	}
+	input := make([]map[string]any, 0, len(opts.Images)+2)
+	if opts.CodexSkill != nil {
+		input = append(input, map[string]any{
+			"type": "skill",
+			"name": opts.CodexSkill.Name,
+			"path": opts.CodexSkill.Path,
+		})
+	}
+	input = append(input, map[string]any{"type": "text", "text": prompt})
 	for _, image := range opts.Images {
 		if image.Type != "image" || !codexImageMIME[image.MimeType] || image.Data == "" {
 			return nil, fmt.Errorf("unsupported codex image type %q or MIME %q", image.Type, image.MimeType)

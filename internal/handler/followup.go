@@ -72,6 +72,8 @@ func (h *Handler) FollowupContext(w http.ResponseWriter, r *http.Request) {
 
 	turns, err := h.DB.ListConversationTasksTail(r.Context(), db.ListConversationTasksTailParams{
 		ConversationID: task.ConversationID,
+		ThroughTime:    task.CreatedAt,
+		ThroughID:      task.ID,
 		Lim:            followupContextTurns,
 	})
 	if err != nil {

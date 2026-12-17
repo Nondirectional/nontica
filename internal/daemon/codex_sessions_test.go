@@ -38,14 +38,14 @@ func TestCodexSessionCapabilitiesAdvertised(t *testing.T) {
 		t.Fatalf("runtimes: %+v", req.Runtimes)
 	}
 	caps := req.Runtimes[0].Capabilities
-	if !slices.Contains(caps, protocol.CapabilityCodex) || !slices.Contains(caps, protocol.CapabilityCodexSessions) {
+	if !slices.Contains(caps, protocol.CapabilityCodex) || !slices.Contains(caps, protocol.CapabilityCodexSessions) || !slices.Contains(caps, protocol.CapabilityCodexSkills) {
 		t.Fatalf("register capabilities = %v", caps)
 	}
 	if caps := d.registerRequest(protocol.ProviderPi, "pi 1.0").Runtimes[0].Capabilities; len(caps) != 0 {
 		t.Fatalf("pi capabilities = %v", caps)
 	}
 	ids, claimCaps := d.claimTargets()
-	if !slices.Contains(ids, "r") || !slices.Contains(claimCaps, protocol.CapabilityCodex) || !slices.Contains(claimCaps, protocol.CapabilityCodexSessions) {
+	if !slices.Contains(ids, "r") || !slices.Contains(claimCaps, protocol.CapabilityCodex) || !slices.Contains(claimCaps, protocol.CapabilityCodexSessions) || !slices.Contains(claimCaps, protocol.CapabilityCodexSkills) {
 		t.Fatalf("claim ids=%v caps=%v", ids, claimCaps)
 	}
 }
@@ -67,6 +67,12 @@ func TestValidateCodexSessionRoutes(t *testing.T) {
 		allowed bool
 	}{
 		{"fresh-conversation", func(task *protocol.ClaimedTask) {}, true},
+		{"skill-on-owner", func(task *protocol.ClaimedTask) {
+			task.CodexSkill = &protocol.CodexSkill{Name: "review", Path: "/repo/SKILL.md", RuntimeID: "r"}
+		}, true},
+		{"skill-from-another-runtime", func(task *protocol.ClaimedTask) {
+			task.CodexSkill = &protocol.CodexSkill{Name: "review", Path: "/repo/SKILL.md", RuntimeID: "other"}
+		}, false},
 		{"fresh-issue", func(task *protocol.ClaimedTask) {
 			task.ConversationID, task.IssueID = "", "issue"
 		}, true},

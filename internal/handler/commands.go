@@ -14,10 +14,9 @@ import (
 	db "nontica/pkg/db/generated"
 )
 
-// pi command catalog (12-13-composer-slash-commands).
+// Engine-specific command catalog (12-13-composer-slash-commands).
 //
-// The composer's slash-command menu lists what pi can actually run on the
-// daemon machine (prompt templates, skills, extension commands). Only the
+// The composer lists Pi commands or enabled native Codex skills. Only the
 // daemon can enumerate that, so the flow is: POST …/commands/refresh asks a
 // daemon to probe (`daemon:request_commands`), the daemon answers over HTTP
 // (POST /api/daemon/runtime-commands), the server caches the answer in
@@ -30,9 +29,10 @@ import (
 // fallback for a daemon that never answers at all (old daemon).
 
 // commandCatalogResponse is the GET …/commands body for a stored catalog.
-// A never-probed (agent, project) pair answers `null` instead, so the client
+// A never-probed target answers `null` instead, so the client
 // can tell "no catalog yet" from "a catalog with zero commands".
 type commandCatalogResponse struct {
+	Provider string                 `json:"provider"`
 	Commands []protocol.CommandInfo `json:"commands"`
 	// FetchedAt is when the server stored the probe answer (RFC3339Nano).
 	FetchedAt string `json:"fetched_at"`
@@ -49,8 +49,12 @@ type commandCatalogResponse struct {
 // omitted for a workspace-level conversation, whose cwd is the workspace
 // directory.
 type refreshCommandsRequest struct {
-	AgentID   string `json:"agent_id"`
-	ProjectID string `json:"project_id"`
+	Provider       string `json:"provider"`
+	RuntimeID      string `json:"runtime_id"`
+	ConversationID string `json:"conversation_id"`
+	IssueID        string `json:"issue_id"`
+	AgentID        string `json:"agent_id"`
+	ProjectID      string `json:"project_id"`
 }
 
 // refreshCommandsResponse echoes what was dispatched: request_id is the
@@ -129,24 +133,45 @@ func (h *Handler) ReportRuntimeCommands(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusInternalServerError, "failed to load agent")
 		return
 	}
-	if runtime.Provider != protocol.ProviderPi || agent.Provider != protocol.ProviderPi {
-		writeError(w, http.StatusBadRequest, "command catalogs require a Pi runtime and agent")
+	provider := req.Provider
+	legacy := provider == "" && req.WorkspaceID == ""
+	if provider == "" {
+		provider = protocol.ProviderPi
+	}
+	if provider != runtime.Provider {
+		writeError(w, http.StatusBadRequest, "command catalog provider mismatch")
+		return
+	}
+	if !legacy && req.WorkspaceID != uuidString(agent.WorkspaceID) {
+		writeError(w, http.StatusNotFound, "workspace not found")
 		return
 	}
 	if projectID.Valid {
-		// Validation happens here and only here: a foreign project id would
-		// otherwise store a row no GET can ever find (a silent leak of another
-		// workspace's project into this agent's key space).
-		if _, projectErr := h.DB.GetProjectInWorkspace(ctx, db.GetProjectInWorkspaceParams{
-			ID:          projectID,
-			WorkspaceID: agent.WorkspaceID,
-		}); projectErr != nil {
-			if errors.Is(projectErr, pgx.ErrNoRows) {
-				writeError(w, http.StatusNotFound, "project not found")
+		_, projectErr := h.DB.GetProjectInWorkspace(ctx, db.GetProjectInWorkspaceParams{ID: projectID, WorkspaceID: agent.WorkspaceID})
+		if errors.Is(projectErr, pgx.ErrNoRows) {
+			writeError(w, http.StatusNotFound, "project not found")
+			return
+		}
+		if projectErr != nil {
+			writeError(w, 500, "failed to load project")
+			return
+		}
+		// Historical issues retain the cwd captured at creation. A matching
+		// probe ID and the exact stored cwd below authorize that directory even
+		// if the project has since moved.
+	} else if !legacy {
+		dir, dirErr := workspaceCwd(agent.WorkspaceID)
+		if dirErr != nil || dir != cwd {
+			writeError(w, 409, "command directory changed")
+			return
+		}
+	}
+	if provider == protocol.ProviderCodex {
+		for _, c := range req.Commands {
+			if !validSkillEntry(c) {
+				writeError(w, 400, "invalid codex skill")
 				return
 			}
-			writeError(w, http.StatusInternalServerError, "failed to load project")
-			return
 		}
 	}
 
@@ -162,14 +187,26 @@ func (h *Handler) ReportRuntimeCommands(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	row, err := h.DB.UpsertRuntimeCommands(ctx, db.UpsertRuntimeCommandsParams{
-		RuntimeID: runtimeID,
-		AgentID:   agentID,
-		ProjectID: projectID,
-		Cwd:       cwd,
-		Commands:  raw,
-		PiVersion: sanitizeText(req.PiVersion),
+	// Only the last dispatched refresh may publish, including when Nino
+	// has switched engines since this historical session was created.
+	row, err := h.DB.FinishCommandProbe(ctx, db.FinishCommandProbeParams{
+		RuntimeID: runtimeID, AgentID: agentID, ProjectID: projectID, Cwd: cwd,
+		Commands: raw, PiVersion: sanitizeText(req.PiVersion), ProbeID: req.RequestID,
 	})
+	if errors.Is(err, pgx.ErrNoRows) && legacy {
+		if agent.Provider != protocol.ProviderPi {
+			writeError(w, http.StatusBadRequest, "uncorrelated legacy report for a non-Pi agent")
+			return
+		}
+		row, err = h.DB.UpsertLegacyPiCommands(ctx, db.UpsertLegacyPiCommandsParams{
+			RuntimeID: runtimeID, AgentID: agentID, ProjectID: projectID, Cwd: cwd,
+			Commands: raw, PiVersion: sanitizeText(req.PiVersion),
+		})
+	}
+	if errors.Is(err, pgx.ErrNoRows) {
+		writeError(w, 409, "stale command probe")
+		return
+	}
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to store runtime commands")
 		return
@@ -178,6 +215,7 @@ func (h *Handler) ReportRuntimeCommands(w http.ResponseWriter, r *http.Request) 
 	// After commit (hook rule): the frame carries the DB stamp, not the
 	// daemon's clock, so two frames from different machines order correctly.
 	h.Notifier.NotifyCommands(uuidString(agent.WorkspaceID), protocol.UICommandsPayload{
+		Provider:    provider,
 		WorkspaceID: uuidString(agent.WorkspaceID),
 		AgentID:     uuidString(row.AgentID),
 		ProjectID:   uuidString(row.ProjectID),
@@ -190,49 +228,142 @@ func (h *Handler) ReportRuntimeCommands(w http.ResponseWriter, r *http.Request) 
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// ListCommands returns the cached catalog for one (agent, project) pair.
+// commandTarget is resolved from authoritative workspace and session rows.
+// Caller-supplied provider/runtime values constrain that result, never override
+// an existing engine, original machine or binding.
+type commandTarget struct {
+	agent                db.Agent
+	provider             string
+	runtimeID, projectID pgtype.UUID
+	cwd                  string
+}
+
+func (h *Handler) resolveCommandTarget(w http.ResponseWriter, r *http.Request, ws db.Workspace, req refreshCommandsRequest) (commandTarget, bool) {
+	var target commandTarget
+	var agentID, conversationID, issueID, requestedRuntime pgtype.UUID
+	for _, param := range []struct {
+		name, raw string
+		out       *pgtype.UUID
+	}{
+		{"agent_id", req.AgentID, &agentID}, {"project_id", req.ProjectID, &target.projectID},
+		{"conversation_id", req.ConversationID, &conversationID}, {"issue_id", req.IssueID, &issueID},
+		{"runtime_id", req.RuntimeID, &requestedRuntime},
+	} {
+		if strings.TrimSpace(param.raw) == "" {
+			continue
+		}
+		id, err := parseUUID(strings.TrimSpace(param.raw))
+		if err != nil {
+			writeError(w, 400, param.name+" must be a UUID")
+			return target, false
+		}
+		*param.out = id
+	}
+	if !agentID.Valid {
+		writeError(w, 400, "agent_id is required")
+		return target, false
+	}
+	if conversationID.Valid && issueID.Valid {
+		writeError(w, 400, "choose only one session")
+		return target, false
+	}
+	ctx := r.Context()
+	agent, err := h.DB.GetAgentInWorkspace(ctx, db.GetAgentInWorkspaceParams{ID: agentID, WorkspaceID: ws.ID})
+	if errors.Is(err, pgx.ErrNoRows) {
+		writeError(w, 404, "agent not found")
+		return target, false
+	}
+	if err != nil {
+		writeError(w, 500, "failed to load agent")
+		return target, false
+	}
+	target.agent = agent
+	target.provider = agent.Provider
+	target.runtimeID = agent.RuntimeID
+	var session db.ExecutionSession
+	switch {
+	case conversationID.Valid:
+		conv, ok := h.loadConversationInWorkspace(w, r, ws.ID, conversationID)
+		if !ok {
+			return target, false
+		}
+		if conv.AgentID != agentID || conv.ProjectID != target.projectID {
+			writeError(w, 400, "conversation scope mismatch")
+			return target, false
+		}
+		session, err = h.DB.GetConversationSession(ctx, db.GetConversationSessionParams{WorkspaceID: ws.ID, ConversationID: conversationID})
+	case issueID.Valid:
+		issue, ok := h.loadIssueInWorkspace(w, r, ws.ID, issueID)
+		if !ok {
+			return target, false
+		}
+		if issue.ProjectID != target.projectID {
+			writeError(w, 400, "issue scope mismatch")
+			return target, false
+		}
+		target.cwd = issue.Cwd
+		session, err = h.DB.GetIssueAgentSession(ctx, db.GetIssueAgentSessionParams{WorkspaceID: ws.ID, IssueID: issueID, AgentID: agentID})
+		if errors.Is(err, pgx.ErrNoRows) {
+			err = nil
+		} // first comment
+	}
+	if err != nil {
+		writeError(w, 500, "failed to load command session")
+		return target, false
+	}
+	if session.ID.Valid {
+		target.provider = session.Provider
+		target.runtimeID = session.RuntimeID
+		if !target.runtimeID.Valid {
+			target.runtimeID = session.BoundRuntimeID
+		}
+	}
+	if req.Provider != "" && req.Provider != target.provider {
+		writeError(w, 409, "command provider changed")
+		return target, false
+	}
+	if requestedRuntime.Valid {
+		if target.runtimeID.Valid && requestedRuntime != target.runtimeID {
+			writeError(w, 409, "command runtime changed")
+			return target, false
+		}
+		target.runtimeID = requestedRuntime
+	}
+	if issueID.Valid {
+		return target, true
+	}
+	if target.projectID.Valid {
+		project, ok := h.loadProjectInWorkspace(w, r, ws, target.projectID)
+		if !ok {
+			return target, false
+		}
+		target.cwd = project.RootPath
+	} else {
+		target.cwd, err = workspaceCwd(ws.ID)
+		if err != nil {
+			writeError(w, 503, "workspaces root is not configured on this server")
+			return target, false
+		}
+	}
+	return target, true
+}
+
 func (h *Handler) ListCommands(w http.ResponseWriter, r *http.Request) {
 	ws, ok := h.requireWorkspaceValue(w, r)
 	if !ok {
 		return
 	}
-	rawAgentID := strings.TrimSpace(r.URL.Query().Get("agent_id"))
-	if rawAgentID == "" {
-		writeError(w, http.StatusBadRequest, "agent_id is required")
+	params := r.URL.Query()
+	req := refreshCommandsRequest{AgentID: params.Get("agent_id"), ProjectID: params.Get("project_id"),
+		Provider: params.Get("provider"), RuntimeID: params.Get("runtime_id"), ConversationID: params.Get("conversation_id"), IssueID: params.Get("issue_id")}
+	target, ok := h.resolveCommandTarget(w, r, ws, req)
+	if !ok {
 		return
 	}
-	agentID, err := parseUUID(rawAgentID)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "agent_id must be a UUID")
-		return
-	}
-	var projectID pgtype.UUID
-	if raw := strings.TrimSpace(r.URL.Query().Get("project_id")); raw != "" {
-		projectID, err = parseUUID(raw)
-		if err != nil {
-			writeError(w, http.StatusBadRequest, "project_id must be a UUID")
-			return
-		}
-	}
-
-	ctx := r.Context()
-	// Workspace-scoped agent lookup: a UUID from another workspace is a 404,
-	// never a leak of whether it exists.
-	if _, agentErr := h.DB.GetAgentInWorkspace(ctx, db.GetAgentInWorkspaceParams{
-		ID:          agentID,
-		WorkspaceID: ws.ID,
-	}); agentErr != nil {
-		if errors.Is(agentErr, pgx.ErrNoRows) {
-			writeError(w, http.StatusNotFound, "agent not found")
-			return
-		}
-		writeError(w, http.StatusInternalServerError, "failed to load agent")
-		return
-	}
-
-	row, err := h.DB.ListLatestRuntimeCommands(ctx, db.ListLatestRuntimeCommandsParams{
-		AgentID:   agentID,
-		ProjectID: projectID,
+	// Pre-P6 Pi clients did not provide a workspace-directory identity.
+	exact := target.projectID.Valid || req.Provider != "" || target.provider != protocol.ProviderPi
+	row, err := h.DB.ListLatestRuntimeCommands(r.Context(), db.ListLatestRuntimeCommandsParams{
+		AgentID: target.agent.ID, ProjectID: target.projectID, Provider: target.provider, RuntimeID: target.runtimeID, Cwd: pgtype.Text{String: target.cwd, Valid: exact},
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		// Never probed: an explicit JSON null, not an empty catalog (the
@@ -247,6 +378,7 @@ func (h *Handler) ListCommands(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, commandCatalogResponse{
+		Provider:  target.provider,
 		Commands:  decodeRuntimeCommands(row.Commands),
 		FetchedAt: timestamp(row.FetchedAt),
 		RuntimeID: uuidString(row.RuntimeID),
@@ -255,14 +387,9 @@ func (h *Handler) ListCommands(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// RefreshCommands asks a daemon to probe its catalog and answers immediately.
-//
-// Target selection: an agent whose bound runtime is online gets a directed
-// request; otherwise the request is broadcast (an empty runtime id) to every
-// online runtime, because the agent may be unbound or its usual runtime may be
-// down while another one on the same machine can still answer. Any daemon's
-// answer lands in the cache and is broadcast, so "first answer wins" is the
-// intended behaviour of a broadcast.
+// RefreshCommands reserves each cache key before asking the daemon. A
+// Codex refresh always targets individual runtime IDs. Broadcasting it would
+// also start Pi probes on pre-upgrade daemons that ignore the provider field.
 func (h *Handler) RefreshCommands(w http.ResponseWriter, r *http.Request) {
 	ws, ok := h.requireWorkspaceValue(w, r)
 	if !ok {
@@ -272,120 +399,48 @@ func (h *Handler) RefreshCommands(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &req) {
 		return
 	}
-	rawAgentID := strings.TrimSpace(req.AgentID)
-	if rawAgentID == "" {
-		writeError(w, http.StatusBadRequest, "agent_id is required")
+	target, ok := h.resolveCommandTarget(w, r, ws, req)
+	if !ok {
 		return
 	}
-	agentID, err := parseUUID(rawAgentID)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "agent_id must be a UUID")
-		return
-	}
-	var projectID pgtype.UUID
-	if raw := strings.TrimSpace(req.ProjectID); raw != "" {
-		projectID, err = parseUUID(raw)
-		if err != nil {
-			writeError(w, http.StatusBadRequest, "project_id must be a UUID")
-			return
-		}
-	}
-
 	ctx := r.Context()
-	agent, err := h.DB.GetAgentInWorkspace(ctx, db.GetAgentInWorkspaceParams{
-		ID:          agentID,
-		WorkspaceID: ws.ID,
-	})
-	if errors.Is(err, pgx.ErrNoRows) {
-		writeError(w, http.StatusNotFound, "agent not found")
-		return
-	}
+	online, err := h.onlineRuntimes(ctx, h.DB, target.provider)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to load agent")
+		writeError(w, 500, "failed to load runtimes")
 		return
 	}
-
-	// The probe must run in the same directory a task for this agent would run
-	// in: the project root, or the workspace directory for a project-less
-	// conversation. The daemon never derives cwd itself.
-	cwd := ""
-	if projectID.Valid {
-		project, projectErr := h.DB.GetProjectInWorkspace(ctx, db.GetProjectInWorkspaceParams{
-			ID:          projectID,
-			WorkspaceID: ws.ID,
+	result := refreshCommandsResponse{RequestID: uuid.NewString()}
+	payload := protocol.DaemonRequestCommandsPayload{
+		RequestID: result.RequestID, WorkspaceID: uuidString(ws.ID), Provider: target.provider,
+		AgentID: uuidString(target.agent.ID), ProjectID: uuidString(target.projectID), Cwd: target.cwd,
+	}
+	if target.provider == protocol.ProviderPi {
+		payload.Agent = agentMCPSnapshot(target.agent.Skills)
+	}
+	broadcast := !target.runtimeID.Valid && target.provider == protocol.ProviderPi
+	for _, rt := range online {
+		if target.runtimeID.Valid && rt.ID != target.runtimeID {
+			continue
+		}
+		err = h.DB.BeginCommandProbe(ctx, db.BeginCommandProbeParams{
+			RuntimeID: rt.ID, AgentID: target.agent.ID, ProjectID: target.projectID, Cwd: target.cwd, ProbeID: result.RequestID,
 		})
-		if errors.Is(projectErr, pgx.ErrNoRows) {
-			writeError(w, http.StatusNotFound, "project not found")
+		if err != nil {
+			writeError(w, 500, "failed to start command probe")
 			return
 		}
-		if projectErr != nil {
-			writeError(w, http.StatusInternalServerError, "failed to load project")
-			return
-		}
-		cwd = project.RootPath
-	} else {
-		workspaceDir, cwdErr := workspaceCwd(ws.ID)
-		if cwdErr != nil {
-			// Same reason SendMessage answers 503: no HOME and no override means
-			// there is no directory to probe in.
-			writeError(w, http.StatusServiceUnavailable, "workspaces root is not configured on this server")
-			return
-		}
-		cwd = workspaceDir
-	}
-
-	if agent.Provider != protocol.ProviderPi {
-		writeJSON(w, http.StatusAccepted, refreshCommandsResponse{RequestID: uuid.NewString()})
-		return
-	}
-	runtimeID := ""
-	dispatched := 0
-	if agent.RuntimeID.Valid {
-		rt, rtErr := h.DB.GetAgentRuntime(ctx, agent.RuntimeID)
-		switch {
-		case rtErr == nil && rt.Provider == protocol.ProviderPi && rt.Status == "online":
-			runtimeID = uuidString(rt.ID)
-			dispatched = 1
-		case rtErr != nil && !errors.Is(rtErr, pgx.ErrNoRows):
-			writeError(w, http.StatusInternalServerError, "failed to load runtime")
-			return
+		result.Dispatched++
+		if !broadcast {
+			payload.RuntimeID = uuidString(rt.ID)
+			h.Notifier.RequestCommands(payload.RuntimeID, payload)
 		}
 	}
-	if runtimeID == "" {
-		runtimes, listErr := h.DB.ListAgentRuntimes(ctx)
-		if listErr != nil {
-			writeError(w, http.StatusInternalServerError, "failed to load runtimes")
-			return
-		}
-		for _, rt := range runtimes {
-			if rt.Provider == protocol.ProviderPi && rt.Status == "online" {
-				dispatched++
-			}
-		}
+	if broadcast && result.Dispatched > 0 {
+		h.Notifier.RequestCommands("", payload)
 	}
-
-	requestID := uuid.NewString()
-	// The agent configuration travels with the request (snapshot): the daemon
-	// must not open a second read path, and the catalog has to reflect the
-	// flags the next task run would use.
-	h.Notifier.RequestCommands(runtimeID, protocol.DaemonRequestCommandsPayload{
-		RequestID: requestID,
-		RuntimeID: runtimeID,
-		AgentID:   uuidString(agent.ID),
-		ProjectID: uuidString(projectID),
-		Cwd:       cwd,
-		Agent:     agentMCPSnapshot(agent.Skills),
-	})
-
-	// 202: the probe is asynchronous and its result arrives as ui:commands.
-	// dispatched == 0 is a valid answer (no online runtime): the desktop shows
-	// its cached list and stops loading after its 15 s fallback.
-	writeJSON(w, http.StatusAccepted, refreshCommandsResponse{RequestID: requestID, Dispatched: dispatched})
+	writeJSON(w, http.StatusAccepted, result)
 }
 
-// decodeRuntimeCommands reads the commands JSONB column. An empty or invalid
-// value is an empty list, so the wire never carries `null` where the desktop
-// expects an array.
 func decodeRuntimeCommands(raw []byte) []protocol.CommandInfo {
 	commands := []protocol.CommandInfo{}
 	if len(raw) > 0 {

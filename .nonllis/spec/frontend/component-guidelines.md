@@ -50,6 +50,8 @@ kit 0.10.0 给 `ChatComposer` 加了 4 个可选 prop，全部向后兼容（不
 - **Enter / Tab / ↑↓ 在 `onKeyDownCapture` 里截获**，Escape **不** `stopPropagation()`、也不 `preventDefault()`：`@non/ui` 的 `ChatComposer` 把 `textareaProps` 经 `Textarea` 的 `...rest` 透传到**同一个** `<textarea>`，kit 自己的 `handleKeyDown`（Enter → `onSubmit`）挂在 bubble 阶段。React 合成事件 capture 先于 bubble，所以 `preventDefault() + stopPropagation()` 是「菜单开着时 Enter 只补全、不发送」的唯一机制；删掉任何一个，`ConversationView` / `IssueDetail` 的 wiring 用例立刻变红（已做 mutation 验证）。Escape 只关菜单，让 Radix 的 DismissableLayer（document capture）继续拿得到这个键——理由与 §`FloatingMenu` 完全相同。菜单组件自己**不挂**任何 `window` / `document` 监听。
 - **`@non/ui` 不改**：需要的两个扩展点（`accessory` 插槽、`textareaProps` 透传）kit 已经给了。菜单渲染在 composer 外层容器的 `relative` 里，`absolute bottom-full` 向上弹（同 `components/FloatingMenu.tsx` 的方向），不用 Radix、不用 portal，最多 `max-h-64 overflow-y-auto`。**不要**为了定位去 wrap 输入框或改 kit 的内距（§accessory 那一节的禁令同样适用）。
 - 高亮 / 打开状态由 `useSlashCommandMenu` 持有（`activeIndex` 跟查询词绑定，查询一变回到第一行；Esc 用 `dismissedKey = start:end:query` 记住「这个片段别再弹」，片段一变立刻恢复）。菜单组件是**纯展示 + 回调**（不碰 store / api），所以它的契约测试不需要任何 mock；而「输入 `/` → Enter 不发送」这条边必须在 `ConversationView.test.tsx` 与 `IssueDetail.test.tsx` 里各有一条真渲染 `ChatComposer` 的 wiring 用例——组件级测试覆盖不到 prop 接线（quality-guidelines §Testing rules）。`IssueDetail` 的 `/note` 用例还要锁住「补全后 `issue-note-hint` 出现、body 以 `/note` 开头」（服务端剥前缀 = 不触发 run）。
+- Pi 选项保持斜杠文本补全。选中 Codex 技能时移除触发片段并展示可取消的技能标签，输入正文不加斜杠前缀。对话和 Issue 均在新一轮请求中附加 `codex_skill: { name, path, runtime_id }`。在真实 composer 测试中校验发送的对象和取消操作。
+
 - 命令目录的 store 侧规则见 `state-management.md` §Command catalog；探测 / 节流 / 15 s 回落住在 `features/composer/command-requests.ts`。
 
 ## Where components live
@@ -427,21 +429,7 @@ The daemon persists **one row per pi delta** for `text` (`internal/agent/pi.go` 
   `GeneralPanel.accent.test.tsx` (stored-value echo, the `resetModules` file). jsdom does not load
   `index.css`, so「the variable actually changed」is verified on a real run only — tests assert the
   attribute, which is the CSS rule's sole input.
-- **`ModelPanel` (`features/settings/ModelPanel.tsx`) is the 模型 section's detail (since
-  12-11-conversation-title-tool-model)** and the **only settings module that reads the realtime store**:
-  `useCurrentWorkspace()` + `useRuntimes()` feed `modelOptions(runtimes, '')` (the Agents form's
-  `features/agents/model-options.ts` — the `INHERIT_MODEL` sentinel is the「留空」choice because kit
-  `Select` ignores `''`). Three bands like `ConnectionPanel` (it has a real submit: 保存). The **canvas-branch
-  rule still holds**: with no current workspace the panel renders a disabled state plus
-  「先选择一个工作区」 and never blocks entering 设置; `view === 'settings'` stays tested before onboarding.
-  Save sends **only** `{ tool_model }` (`''` clears the column server-side, absent key keeps it) via
-  `getApi().updateWorkspace(ws.id, …)`; the new row arrives through the `ui:workspace` frame, so there is no
-  optimistic write and `baseline` (the last saved value) is what disables 保存 until the form is dirty.
-  A saved selector that **no online runtime offers** is flagged with a warning `Banner` but stays savable —
-  the machine that actually runs the turn makes the final call (backend `D3`: skip, never fall back to the
-  turn's model). `useAlive()` guards the in-flight save only (toast is global). Tests: `ModelPanel.test.tsx`
-  (save body `{tool_model}`, `""` clear, unknown-selector warning, no-workspace degraded state, failure toast)
-  and `SettingsPage.test.tsx` / `App.test.tsx` pin the three-row registry order.
+- **`ModelPanel`** reads the current workspace and online runtimes. Build separate options using `modelOptions(runtimes, '', engine)`. Keep Pi `tool_model` (provider/id) separate from Codex `codex_tool_model` (native ID), even for identical strings. Keep a missing saved selector visible with a warning. Remount the form on workspace changes, disable it without a workspace and guard async updates with `useAlive`. PATCH only changed fields. An empty string clears that selector. Show the credential-free Responses requirement. These settings affect first-turn titles. Suggestions use the turn model and Agent switch.
 - **Skeleton**: `SidebarPanel` (`useSidebarState('nontica.sidebar.settings')`, its own width / fold
   preference) with `<ul aria-label="设置模块">` of single-line rows (`icon` + title, the §Light sidebar
   list row classes, `divide-y divide-border`), `aria-current="true"` + `data-settings-selected` on the

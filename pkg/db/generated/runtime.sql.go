@@ -11,6 +11,34 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const beginCommandProbe = `-- name: BeginCommandProbe :exec
+INSERT INTO runtime_commands(runtime_id, agent_id, project_id, cwd, probe_id, catalog_ready)
+VALUES ($1, $2, $3::uuid, $4, $5, false)
+ON CONFLICT (runtime_id, agent_id, project_id, cwd) DO UPDATE
+SET probe_id = EXCLUDED.probe_id
+`
+
+type BeginCommandProbeParams struct {
+	RuntimeID pgtype.UUID
+	AgentID   pgtype.UUID
+	ProjectID pgtype.UUID
+	Cwd       string
+	ProbeID   string
+}
+
+// Agent and runtime UUIDs already identify workspace and engine respectively.
+// Register the latest request per exact machine, agent, project and directory.
+func (q *Queries) BeginCommandProbe(ctx context.Context, arg BeginCommandProbeParams) error {
+	_, err := q.db.Exec(ctx, beginCommandProbe,
+		arg.RuntimeID,
+		arg.AgentID,
+		arg.ProjectID,
+		arg.Cwd,
+		arg.ProbeID,
+	)
+	return err
+}
+
 const countActiveTasksByRuntime = `-- name: CountActiveTasksByRuntime :one
 SELECT count(*)::bigint FROM task
 WHERE runtime_id = $1 AND status IN ('dispatched', 'running')
@@ -32,6 +60,50 @@ DELETE FROM agent_runtime WHERE daemon_id = $1
 func (q *Queries) DeleteAgentRuntime(ctx context.Context, daemonID string) error {
 	_, err := q.db.Exec(ctx, deleteAgentRuntime, daemonID)
 	return err
+}
+
+const finishCommandProbe = `-- name: FinishCommandProbe :one
+UPDATE runtime_commands SET commands = $1, pi_version = $2,
+    catalog_ready=true, fetched_at=clock_timestamp(), probe_id='done'
+WHERE runtime_id = $3 AND agent_id = $4 AND cwd = $5
+  AND project_id IS NOT DISTINCT FROM $6::uuid
+  AND probe_id = $7 AND probe_id NOT IN ('','done')
+RETURNING runtime_id, agent_id, project_id, cwd, commands, pi_version, fetched_at, probe_id, catalog_ready
+`
+
+type FinishCommandProbeParams struct {
+	Commands  []byte
+	PiVersion string
+	RuntimeID pgtype.UUID
+	AgentID   pgtype.UUID
+	Cwd       string
+	ProjectID pgtype.UUID
+	ProbeID   string
+}
+
+func (q *Queries) FinishCommandProbe(ctx context.Context, arg FinishCommandProbeParams) (RuntimeCommand, error) {
+	row := q.db.QueryRow(ctx, finishCommandProbe,
+		arg.Commands,
+		arg.PiVersion,
+		arg.RuntimeID,
+		arg.AgentID,
+		arg.Cwd,
+		arg.ProjectID,
+		arg.ProbeID,
+	)
+	var i RuntimeCommand
+	err := row.Scan(
+		&i.RuntimeID,
+		&i.AgentID,
+		&i.ProjectID,
+		&i.Cwd,
+		&i.Commands,
+		&i.PiVersion,
+		&i.FetchedAt,
+		&i.ProbeID,
+		&i.CatalogReady,
+	)
+	return i, err
 }
 
 const getAgentRuntime = `-- name: GetAgentRuntime :one
@@ -94,24 +166,32 @@ func (q *Queries) ListAgentRuntimes(ctx context.Context) ([]AgentRuntime, error)
 }
 
 const listLatestRuntimeCommands = `-- name: ListLatestRuntimeCommands :one
-SELECT runtime_id, agent_id, project_id, cwd, commands, pi_version, fetched_at FROM runtime_commands
-WHERE agent_id = $1
-  AND project_id IS NOT DISTINCT FROM $2::uuid
-ORDER BY fetched_at DESC, runtime_id
-LIMIT 1
+SELECT c.runtime_id, c.agent_id, c.project_id, c.cwd, c.commands, c.pi_version, c.fetched_at, c.probe_id, c.catalog_ready FROM runtime_commands c
+JOIN agent_runtime r ON r.id=c.runtime_id
+WHERE c.agent_id = $1 AND r.provider = $2
+  AND c.project_id IS NOT DISTINCT FROM $3::uuid
+  AND c.catalog_ready
+  AND ($4::uuid IS NULL OR c.runtime_id=$4::uuid)
+  AND ($5::text IS NULL OR c.cwd=$5::text)
+ORDER BY c.fetched_at DESC, c.runtime_id LIMIT 1
 `
 
 type ListLatestRuntimeCommandsParams struct {
 	AgentID   pgtype.UUID
+	Provider  string
 	ProjectID pgtype.UUID
+	RuntimeID pgtype.UUID
+	Cwd       pgtype.Text
 }
 
-// The newest cached catalog for one agent in one project scope; a NULL
-// project_id means the workspace-level conversation. cwd is not filtered here:
-// when a project's root_path changed, the newest probe (new cwd) wins and the
-// old row stays behind as a harmless cache entry that the runtime FK clears.
 func (q *Queries) ListLatestRuntimeCommands(ctx context.Context, arg ListLatestRuntimeCommandsParams) (RuntimeCommand, error) {
-	row := q.db.QueryRow(ctx, listLatestRuntimeCommands, arg.AgentID, arg.ProjectID)
+	row := q.db.QueryRow(ctx, listLatestRuntimeCommands,
+		arg.AgentID,
+		arg.Provider,
+		arg.ProjectID,
+		arg.RuntimeID,
+		arg.Cwd,
+	)
 	var i RuntimeCommand
 	err := row.Scan(
 		&i.RuntimeID,
@@ -121,6 +201,8 @@ func (q *Queries) ListLatestRuntimeCommands(ctx context.Context, arg ListLatestR
 		&i.Commands,
 		&i.PiVersion,
 		&i.FetchedAt,
+		&i.ProbeID,
+		&i.CatalogReady,
 	)
 	return i, err
 }
@@ -314,17 +396,16 @@ func (q *Queries) UpsertAgentRuntime(ctx context.Context, arg UpsertAgentRuntime
 	return i, err
 }
 
-const upsertRuntimeCommands = `-- name: UpsertRuntimeCommands :one
+const upsertLegacyPiCommands = `-- name: UpsertLegacyPiCommands :one
 INSERT INTO runtime_commands (runtime_id, agent_id, project_id, cwd, commands, pi_version)
 VALUES ($1, $2, $3::uuid, $4, $5::jsonb, $6)
 ON CONFLICT (runtime_id, agent_id, project_id, cwd) DO UPDATE
-SET commands = EXCLUDED.commands,
-    pi_version = EXCLUDED.pi_version,
-    fetched_at = now()
-RETURNING runtime_id, agent_id, project_id, cwd, commands, pi_version, fetched_at
+SET commands = EXCLUDED.commands, pi_version = EXCLUDED.pi_version, fetched_at = clock_timestamp()
+WHERE runtime_commands.probe_id=''
+RETURNING runtime_id, agent_id, project_id, cwd, commands, pi_version, fetched_at, probe_id, catalog_ready
 `
 
-type UpsertRuntimeCommandsParams struct {
+type UpsertLegacyPiCommandsParams struct {
 	RuntimeID pgtype.UUID
 	AgentID   pgtype.UUID
 	ProjectID pgtype.UUID
@@ -333,14 +414,10 @@ type UpsertRuntimeCommandsParams struct {
 	PiVersion string
 }
 
-// One probe answer for a (runtime, agent, project, cwd) key
-// (12-13-composer-slash-commands). runtime_commands_key is UNIQUE NULLS NOT
-// DISTINCT, so a NULL project_id (workspace-level conversation) collides with
-// itself and repeated probes rewrite one row instead of piling up. fetched_at
-// is now() on purpose: the server owns frame ordering, the daemon's clock must
-// never decide which catalog is newer.
-func (q *Queries) UpsertRuntimeCommands(ctx context.Context, arg UpsertRuntimeCommandsParams) (RuntimeCommand, error) {
-	row := q.db.QueryRow(ctx, upsertRuntimeCommands,
+// Pre-upgrade Pi reports may have no matching server request. They must
+// never overwrite a catalog managed by the correlated refresh path.
+func (q *Queries) UpsertLegacyPiCommands(ctx context.Context, arg UpsertLegacyPiCommandsParams) (RuntimeCommand, error) {
+	row := q.db.QueryRow(ctx, upsertLegacyPiCommands,
 		arg.RuntimeID,
 		arg.AgentID,
 		arg.ProjectID,
@@ -357,6 +434,8 @@ func (q *Queries) UpsertRuntimeCommands(ctx context.Context, arg UpsertRuntimeCo
 		&i.Commands,
 		&i.PiVersion,
 		&i.FetchedAt,
+		&i.ProbeID,
+		&i.CatalogReady,
 	)
 	return i, err
 }

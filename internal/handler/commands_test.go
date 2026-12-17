@@ -407,6 +407,7 @@ func TestNotifyCommandsFrameShape(t *testing.T) {
 
 	notifier := NewHubNotifier(nil, hub)
 	notifier.NotifyCommands("ws-a", protocol.UICommandsPayload{
+		Provider:    protocol.ProviderPi,
 		WorkspaceID: "ws-a",
 		AgentID:     "agent-1",
 		RuntimeID:   "runtime-1",
@@ -432,7 +433,7 @@ func TestNotifyCommandsFrameShape(t *testing.T) {
 	if err := json.Unmarshal(msg.Payload, &keys); err != nil {
 		t.Fatalf("unmarshal payload keys %s: %v", msg.Payload, err)
 	}
-	for _, want := range []string{"workspace_id", "agent_id", "runtime_id", "cwd", "commands", "fetched_at"} {
+	for _, want := range []string{"provider", "workspace_id", "agent_id", "runtime_id", "cwd", "commands", "fetched_at"} {
 		if _, ok := keys[want]; !ok {
 			t.Fatalf("payload is missing %q: %s", want, msg.Payload)
 		}
@@ -447,7 +448,7 @@ func TestNotifyCommandsFrameShape(t *testing.T) {
 	if err := json.Unmarshal(msg.Payload, &payload); err != nil {
 		t.Fatalf("unmarshal payload %s: %v", msg.Payload, err)
 	}
-	if payload.WorkspaceID != "ws-a" || payload.AgentID != "agent-1" || payload.RuntimeID != "runtime-1" || payload.Cwd != "/repo" {
+	if payload.Provider != protocol.ProviderPi || payload.WorkspaceID != "ws-a" || payload.AgentID != "agent-1" || payload.RuntimeID != "runtime-1" || payload.Cwd != "/repo" {
 		t.Fatalf("payload = %+v", payload)
 	}
 	if len(payload.Commands) != 1 || payload.Commands[0].Name != "review" || payload.Commands[0].Description != "审查改动" {
@@ -458,7 +459,7 @@ func TestNotifyCommandsFrameShape(t *testing.T) {
 	}
 }
 
-func TestCommandsRejectCodexCatalogs(t *testing.T) {
+func TestCommandsRejectCrossEngineCatalogs(t *testing.T) {
 	pool := newTestPool(t)
 	notifier := &fakeNotifier{}
 	_, q, router := newUIHandler(t, pool, notifier)

@@ -8,7 +8,9 @@
 // 触发规则（design §7.1 / prd D2）：只有**行首**的 `/` 才算命令，行中的
 // `/` 是普通文本（`路径 /Users/x`、`foo /bar`）。
 
-import type { CommandInfo } from '../../../../shared/protocol'
+import type { CodexSkill, CommandInfo } from '../../../../shared/protocol'
+
+export type SlashCommandProvider = 'pi' | 'codex'
 
 /** 命令项的种类，决定图标 / 标签 / 排序与是否受 busy 影响。 */
 export type SlashCommandKind = 'builtin' | 'prompt' | 'skill' | 'extension'
@@ -22,6 +24,9 @@ export interface SlashCommand {
   name: string
   description: string
   kind: SlashCommandKind
+  /** Codex skills are selected as request metadata, never completed as slash text. */
+  provider?: SlashCommandProvider
+  codexSkill?: CodexSkill
   /** 来源标签（内置 / 用户 / 项目 / 技能 / 扩展）；用 `commandSourceLabel` 读。 */
   sourceLabel?: string
   /** 内置命令只在列出的场景出现；缺省 = 全场景。pi 命令不受此限。 */
@@ -105,6 +110,26 @@ function builtinAppliesIn(cmd: SlashCommand, scope: ComposerScope): boolean {
   return cmd.scopes === undefined || cmd.scopes.includes(scope)
 }
 
+export interface SlashCommandBuildOptions {
+  provider?: SlashCommandProvider
+  runtimeId?: string
+}
+
+/** Validate the native Codex catalog row before it can become a selectable
+ *  skill. The daemon is authoritative; this guard prevents a malformed or
+ *  cross-provider frame from turning into a `codex_skill` request field. */
+export function codexSkillFromCommand(info: CommandInfo, runtimeId: string): CodexSkill | null {
+  if (info.source !== 'skill' || info.origin !== 'codex') return null
+  const name = info.name.trim()
+  const path = info.path.trim()
+  const runtime = runtimeId.trim()
+  if (runtime === '' || name === '' || name !== info.name || path !== info.path) return null
+  if (name.startsWith('$') || name.includes('/')) return null
+  if (!(path.startsWith('/') || /^[A-Za-z]:[\\/]/.test(path))) return null
+  if (!/(?:^|[\\/])SKILL\.md$/.test(path)) return null
+  return { name, path, runtime_id: runtime }
+}
+
 /**
  * 菜单的完整候选集：内置命令 ∪ daemon 探测到的 pi 命令，去重 + 排序。
  *
@@ -115,13 +140,35 @@ function builtinAppliesIn(cmd: SlashCommand, scope: ComposerScope): boolean {
  * - **busy 置灰**：扩展命令不能进 pi 的 `steer` / `follow_up`（只能 `prompt`），
  *   run 进行中发给它没有意义，所以带 `disabledReason`（design D8）。
  */
-export function toSlashCommands(catalog: CommandInfo[] | undefined, busy: boolean, scope: ComposerScope): SlashCommand[] {
+export function toSlashCommands(
+  catalog: CommandInfo[] | undefined,
+  busy: boolean,
+  scope: ComposerScope,
+  options: SlashCommandBuildOptions = {},
+): SlashCommand[] {
+  const provider: SlashCommandProvider = options.provider === 'codex' ? 'codex' : 'pi'
   const byName = new Map<string, SlashCommand>()
   for (const builtin of BUILTIN_COMMANDS) {
     if (!builtinAppliesIn(builtin, scope)) continue
     byName.set(builtin.name, builtin)
   }
   for (const info of catalog ?? []) {
+    if (provider === 'codex') {
+      const codexSkill = codexSkillFromCommand(info, options.runtimeId ?? '')
+      if (codexSkill === null) continue
+      if (byName.get(codexSkill.name)?.kind === 'builtin') continue
+      byName.set(codexSkill.name, {
+        name: codexSkill.name,
+        description: info.description ?? '',
+        kind: 'skill',
+        provider: 'codex',
+        codexSkill,
+        sourceLabel: 'Codex',
+        ...(busy ? { disabledReason: '运行中不可用，请等本轮结束' } : {}),
+      })
+      continue
+    }
+    if (info.origin === 'codex') continue
     // 内置同名优先：已经被内置占用的名字不再被 pi 覆盖。
     if (byName.get(info.name)?.kind === 'builtin') continue
     const kind = kindOfSource(info.source)
@@ -172,6 +219,22 @@ export function applyCompletion(
   return {
     value: value.slice(0, start) + completed + value.slice(end),
     caret: start + completed.length,
+  }
+}
+
+/** Selecting a Codex skill removes the `/query` picker segment instead of
+ *  inserting `/name `: Codex receives the raw skill object beside a normal
+ *  prompt, with no Pi protocol text leaking into the input. */
+export function clearSlashSegment(
+  value: string,
+  start: number,
+  end: number,
+): { value: string; caret: number } {
+  let removeEnd = end
+  if (value[removeEnd] === ' ' || value[removeEnd] === '\t') removeEnd += 1
+  return {
+    value: value.slice(0, start) + value.slice(removeEnd),
+    caret: start,
   }
 }
 

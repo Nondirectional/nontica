@@ -6,7 +6,9 @@ import { describe, expect, it } from 'vitest'
 import {
   BUILTIN_COMMANDS,
   applyCompletion,
+  clearSlashSegment,
   commandSourceLabel,
+  codexSkillFromCommand,
   filterCommands,
   parseSlashCommand,
   toSlashCommands,
@@ -152,5 +154,83 @@ describe('applyCompletion', () => {
     expect(applyCompletion('第一行\n/rev', 4, 8, 'review')).toEqual({ value: '第一行\n/review ', caret: 12 })
     // 片段后面还有文字时保留它们。
     expect(applyCompletion('/re 后面', 0, 3, 'review')).toEqual({ value: '/review  后面', caret: 8 })
+  })
+})
+
+describe('Codex native skills', () => {
+  const codexCatalog: CommandInfo[] = [
+    info({
+      name: 'review',
+      description: '审查代码',
+      source: 'skill',
+      path: '/home/u/.codex/skills/review/SKILL.md',
+      origin: 'codex',
+    }),
+    info({
+      name: '$ship',
+      source: 'skill',
+      path: '/home/u/.codex/skills/ship/SKILL.md',
+      origin: 'codex',
+    }),
+    info({
+      name: 'template',
+      source: 'prompt',
+      path: '/home/u/.codex/prompts/template.md',
+      origin: 'top-level',
+    }),
+  ]
+
+  it('keeps raw Codex skill names and never turns them into Pi completion text', () => {
+    const commands = toSlashCommands(codexCatalog, false, 'conversation', {
+      provider: 'codex',
+      runtimeId: 'rt1',
+    })
+    expect(commands.map((command) => command.name)).toEqual(['review'])
+    expect(commands[0]).toMatchObject({
+      name: 'review',
+      kind: 'skill',
+      provider: 'codex',
+      sourceLabel: 'Codex',
+      codexSkill: {
+        name: 'review',
+        path: '/home/u/.codex/skills/review/SKILL.md',
+        runtime_id: 'rt1',
+      },
+    })
+    expect(commandSourceLabel(commands[0])).toBe('Codex')
+  })
+
+  it('disables Codex skills while busy and rejects malformed catalog rows', () => {
+    const commands = toSlashCommands(
+      [
+        ...codexCatalog,
+        info({
+          name: 'relative',
+          source: 'skill',
+          path: 'skills/relative/SKILL.md',
+          origin: 'codex',
+        }),
+      ],
+      true,
+      'issue',
+      { provider: 'codex', runtimeId: 'rt1' },
+    )
+    expect(commands.map((command) => command.name)).toEqual(['note', 'review'])
+    expect(commands.find((command) => command.name === 'review')?.disabledReason).toBe(
+      '运行中不可用，请等本轮结束',
+    )
+    expect(codexSkillFromCommand(codexCatalog[1], 'rt1')).toBeNull()
+    expect(codexSkillFromCommand(codexCatalog[0], '')).toBeNull()
+  })
+
+  it('removes the picker segment without inserting /name into the prompt', () => {
+    expect(clearSlashSegment('/rev 检查这段代码', 0, 4)).toEqual({
+      value: '检查这段代码',
+      caret: 0,
+    })
+    expect(clearSlashSegment('第一行\n/rev', 4, 8)).toEqual({
+      value: '第一行\n',
+      caret: 4,
+    })
   })
 })

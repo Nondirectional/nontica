@@ -17,10 +17,19 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { KeyboardEvent, SyntheticEvent, TextareaHTMLAttributes } from 'react'
-import { useCommandCatalog } from '../../store/hooks'
-import { loadCommandCatalog, requestCommands } from './command-requests'
-import { applyCompletion, filterCommands, parseSlashCommand, toSlashCommands } from './slash-commands'
-import type { ComposerScope, SlashCommand } from './slash-commands'
+import type { CodexSkill, CommandTarget } from '../../../../shared/protocol'
+import { useCommandCatalog, useSnapshotRevision } from '../../store/hooks'
+import { commandCatalogKey, type CommandCatalog } from '../../store/realtime'
+import { loadCommandCatalog, needsCatalogSnapshotRefresh, requestCommands } from './command-requests'
+import {
+  applyCompletion,
+  clearSlashSegment,
+  codexSkillFromCommand,
+  filterCommands,
+  parseSlashCommand,
+  toSlashCommands,
+} from './slash-commands'
+import type { ComposerScope, SlashCommand, SlashCommandProvider } from './slash-commands'
 import type { ComposerCommandMenuProps } from './ComposerCommandMenu'
 
 export interface UseSlashCommandMenuOptions {
@@ -34,6 +43,16 @@ export interface UseSlashCommandMenuOptions {
   commandKey: string
   agentId: string
   projectId: string | null
+  /** Effective engine/history target; legacy callers default to Pi. */
+  provider?: SlashCommandProvider
+  /** An unresolved session must not read the unbound runtime view. */
+  targetPending: boolean
+  runtimeId?: string
+  /** Effective directory for the next turn (frozen Issue cwd or the current
+   *  project root for a conversation). */
+  cwd?: string
+  conversationId?: string
+  issueId?: string
   /** 调用方的 setDraft / setComposerText。 */
   onChangeText: (text: string) => void
 }
@@ -45,6 +64,11 @@ export interface SlashCommandMenuApi {
   menu: ComposerCommandMenuProps
   /** 给 `ChatComposer` 的 `onValueChange`：记住光标 + 调用方原逻辑。 */
   onChangeText: (text: string) => void
+  /** Candidate Codex skill. Only send when blockedReason is null. */
+  selectedSkill: CodexSkill | null
+  /** Non-null means the selection is stale or the current turn cannot use it. */
+  selectedSkillBlockedReason: string | null
+  clearSelectedSkill: () => void
 }
 
 /** 把光标夹进 `[0, length]`：受控 textarea 换值后旧的 selectionStart 可能越界。 */
@@ -53,8 +77,43 @@ function clampCaret(caret: number, length: number): number {
   return Math.max(0, Math.min(caret, length))
 }
 
+function catalogMatchesScope(
+  catalog: CommandCatalog | null,
+  provider: SlashCommandProvider,
+  runtimeId: string,
+  cwd: string,
+): boolean {
+  if (catalog === null) return false
+  if ((catalog.provider ?? 'pi') !== provider) return false
+  if (runtimeId !== '' && catalog.runtimeId !== runtimeId) return false
+  if (cwd !== '') {
+    if (provider === 'codex' && catalog.cwd !== cwd) return false
+    if (catalog.cwd !== undefined && catalog.cwd !== cwd) return false
+  }
+  return true
+}
+
 export function useSlashCommandMenu(opts: UseSlashCommandMenuOptions): SlashCommandMenuApi {
-  const { value, scope, busy, commandKey, agentId, projectId, onChangeText } = opts
+  const {
+    value,
+    scope,
+    busy,
+    commandKey,
+    targetPending,
+    agentId,
+    projectId,
+    onChangeText,
+  } = opts
+  const provider: SlashCommandProvider = opts.provider === 'codex' ? 'codex' : 'pi'
+  const runtimeId = (opts.runtimeId ?? '').trim()
+  const cwd = (opts.cwd ?? '').trim()
+  const conversationId = (opts.conversationId ?? '').trim()
+  const issueId = (opts.issueId ?? '').trim()
+  const scopedKey = commandCatalogKey(commandKey, provider, runtimeId, cwd)
+  // Binding can change on an incoming task frame. Keep the original skill
+  // visible and block an incompatible send until it is cleared or reselected.
+  const scopeKey = [commandKey, provider, cwd, agentId, projectId ?? '', conversationId, issueId].join('|')
+  const snapshotRevision = useSnapshotRevision()
   /** 光标位置。onKeyUp / onClick / onSelect / onMouseDown / onChange 都会刷新它；
    *  input 是受控的，所以这个值只用来判定「光标是否还在斜杠片段里」。 */
   const [caret, setCaret] = useState(0)
@@ -65,25 +124,83 @@ export function useSlashCommandMenu(opts: UseSlashCommandMenuOptions): SlashComm
   const [active, setActive] = useState<{ query: string; index: number }>({ query: '', index: 0 })
   /** 最近一次见到的 textarea：补全后要把光标放回去，而 `ChatComposer` 不转发 ref。 */
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
+  const [selection, setSelection] = useState<{ scopeKey: string; skill: CodexSkill } | null>(null)
 
-  const catalog = useCommandCatalog(commandKey)
+  const target = useMemo<CommandTarget>(
+    () => ({
+      provider,
+      ...(runtimeId !== '' ? { runtime_id: runtimeId } : {}),
+      ...(conversationId !== '' ? { conversation_id: conversationId } : {}),
+      ...(issueId !== '' ? { issue_id: issueId } : {}),
+    }),
+    [provider, runtimeId, conversationId, issueId],
+  )
+  const catalog = useCommandCatalog(scopedKey)
+  const usableCatalog =
+    !targetPending && catalog !== null && (catalog.fetchedAt === '' || catalogMatchesScope(catalog, provider, runtimeId, cwd))
+      ? catalog
+      : null
   const parsed = parseSlashCommand(value, caret)
   const query = parsed?.query ?? ''
   const segmentKey = parsed !== null ? `${parsed.start}:${parsed.end}:${parsed.query}` : null
   const open = parsed !== null && segmentKey !== dismissedKey
 
-  // 目录：挂载 / 换键时读一次缓存（REST 首屏），再触发一次探测（5 分钟内同键
-  // 不重复，见 command-requests.ts）。换 agent / 换项目 = 换键，所以键变化就够。
+  // 目录：挂载 / 换键时读缓存（REST 首屏）再探测（5 分钟内同键不重复）。
+  // agent / 项目 / 引擎 / 原机 / cwd 任一变化都换键；每次 snapshot（含重连
+  // 以及重连后才挂载的页面）绕过节流并强制重读 REST / 重新探测，以补回
+  // 连接断开期间丢失的 ui:commands 帧。
   // 没有 agent（issue 既无默认 agent、也没有 Nino）时 server 会 400：干脆不问。
   useEffect(() => {
-    if (agentId === '') return
-    void loadCommandCatalog(commandKey, agentId, projectId)
-    requestCommands(commandKey, agentId, projectId)
-  }, [commandKey, agentId, projectId])
+    if (targetPending || agentId === '') return
+    const revalidate = needsCatalogSnapshotRefresh(scopedKey, snapshotRevision)
+    void loadCommandCatalog(scopedKey, agentId, projectId, target, cwd, { revalidate })
+    requestCommands(scopedKey, agentId, projectId, { target, cwd, force: revalidate })
+  }, [scopedKey, agentId, projectId, target, cwd, snapshotRevision, targetPending])
+
+  useEffect(() => {
+    setSelection((prev) => (prev !== null && prev.scopeKey !== scopeKey ? null : prev))
+  }, [scopeKey])
+
+  const selectionCandidate = selection?.scopeKey === scopeKey ? selection.skill : null
+  const matchingCommand =
+    selectionCandidate !== null &&
+    usableCatalog !== null &&
+    selectionCandidate.runtime_id === usableCatalog.runtimeId
+      ? usableCatalog.commands.find(
+          (command) =>
+            command.name === selectionCandidate.name && command.path === selectionCandidate.path,
+        )
+      : undefined
+  const validatedSkill =
+    matchingCommand !== undefined && usableCatalog !== null
+      ? codexSkillFromCommand(matchingCommand, usableCatalog.runtimeId)
+      : null
+  const selectedSkill =
+    selectionCandidate === null
+      ? null
+      : validatedSkill !== null
+        ? validatedSkill
+        : selectionCandidate
+  let selectedSkillBlockedReason: string | null = null
+  if (selectionCandidate !== null) {
+    if (validatedSkill === null) {
+      selectedSkillBlockedReason = '技能目录已变化，请取消选择或刷新后重试'
+    } else if (busy) {
+      selectedSkillBlockedReason = 'Codex 技能仅支持空闲时发起新轮次，请等本轮结束后再发送'
+    }
+  }
+  const selectedSkillName = validatedSkill !== null ? (selectionCandidate?.name ?? null) : null
 
   const commands = useMemo(
-    () => filterCommands(toSlashCommands(catalog?.commands, busy, scope), query),
-    [catalog, busy, scope, query],
+    () =>
+      filterCommands(
+        toSlashCommands(usableCatalog?.commands, busy, scope, {
+          provider,
+          runtimeId: usableCatalog?.runtimeId ?? runtimeId,
+        }),
+        query,
+      ),
+    [usableCatalog, busy, scope, query, provider, runtimeId],
   )
   const activeIndex = active.query === query ? Math.min(active.index, Math.max(0, commands.length - 1)) : 0
   const setActiveIndex = useCallback(
@@ -92,13 +209,25 @@ export function useSlashCommandMenu(opts: UseSlashCommandMenuOptions): SlashComm
   )
 
   const refresh = useCallback(() => {
-    requestCommands(commandKey, agentId, projectId, { force: true })
-  }, [commandKey, agentId, projectId])
+    if (targetPending || agentId === '') return
+    requestCommands(scopedKey, agentId, projectId, { force: true, target, cwd })
+  }, [scopedKey, agentId, projectId, target, cwd, targetPending])
 
   const pick = useCallback(
     (cmd: SlashCommand) => {
       if (parsed === null) return
-      const next = applyCompletion(value, parsed.start, parsed.end, cmd.name)
+      if (cmd.codexSkill !== undefined) {
+        if (busy || cmd.disabledReason !== undefined) return
+        const already =
+          selectionCandidate?.name === cmd.codexSkill.name &&
+          selectionCandidate.path === cmd.codexSkill.path &&
+          selectionCandidate.runtime_id === cmd.codexSkill.runtime_id
+        setSelection(already ? null : { scopeKey, skill: cmd.codexSkill })
+      }
+      const next =
+        cmd.codexSkill !== undefined
+          ? clearSlashSegment(value, parsed.start, parsed.end)
+          : applyCompletion(value, parsed.start, parsed.end, cmd.name)
       // 先同步光标状态：下一次 render 用新文本 + 新光标判定片段，菜单因此当即关闭
       // （`/name ` 的光标在尾空格之后，已不在片段内）。
       setCaret(clampCaret(next.caret, next.value.length))
@@ -113,7 +242,7 @@ export function useSlashCommandMenu(opts: UseSlashCommandMenuOptions): SlashComm
         el.setSelectionRange(next.caret, next.caret)
       }, 0)
     },
-    [parsed, value, onChangeText],
+    [parsed, value, onChangeText, busy, selectionCandidate, scopeKey],
   )
 
   const syncCaret = useCallback((event: SyntheticEvent<HTMLTextAreaElement>) => {
@@ -173,7 +302,7 @@ export function useSlashCommandMenu(opts: UseSlashCommandMenuOptions): SlashComm
     [handleKeyDownCapture, syncCaret],
   )
 
-  const hasCatalog = catalog !== null && catalog.fetchedAt !== ''
+  const hasCatalog = usableCatalog !== null && usableCatalog.fetchedAt !== ''
   const menu = useMemo<ComposerCommandMenuProps>(
     () => ({
       open,
@@ -182,12 +311,36 @@ export function useSlashCommandMenu(opts: UseSlashCommandMenuOptions): SlashComm
       onActiveIndexChange: setActiveIndex,
       onPick: pick,
       onRefresh: refresh,
-      loading: catalog?.loading ?? false,
+      loading: targetPending || (usableCatalog?.loading ?? false),
       hasCatalog,
-      fetchedAt: hasCatalog ? (catalog?.fetchedAt ?? null) : null,
+      fetchedAt: hasCatalog ? (usableCatalog?.fetchedAt ?? null) : null,
+      provider,
+      selectedSkillName,
     }),
-    [open, commands, activeIndex, setActiveIndex, pick, refresh, catalog, hasCatalog],
+    [
+      open,
+      commands,
+      activeIndex,
+      setActiveIndex,
+      pick,
+      refresh,
+      targetPending,
+      usableCatalog,
+      hasCatalog,
+      provider,
+      selectionCandidate,
+      selectedSkillName,
+    ],
   )
 
-  return { textareaProps, menu, onChangeText: handleValueChange }
+  const clearSelectedSkill = useCallback(() => setSelection(null), [])
+
+  return {
+    textareaProps,
+    menu,
+    onChangeText: handleValueChange,
+    selectedSkill,
+    selectedSkillBlockedReason,
+    clearSelectedSkill,
+  }
 }

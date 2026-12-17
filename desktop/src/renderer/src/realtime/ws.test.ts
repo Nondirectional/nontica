@@ -14,7 +14,14 @@ import {
   workspaceWsUrl,
   type WSClientOptions,
 } from './ws'
-import { RealtimeStore, WORKSPACE_STORAGE_KEY, conversationUsageKey, issueUsageKey, realtimeStore } from '../store/realtime'
+import {
+  commandCatalogKey,
+  RealtimeStore,
+  WORKSPACE_STORAGE_KEY,
+  conversationUsageKey,
+  issueUsageKey,
+  realtimeStore,
+} from '../store/realtime'
 import { _resetCommandRequestsForTests, COMMAND_LOADING_FALLBACK_MS, loadCommandCatalog, rememberPendingCatalog, requestCommands } from '../features/composer/command-requests'
 import {
   EventUISnapshot,
@@ -907,7 +914,7 @@ describe('frames', () => {
     store.upsertConversation(conversationRow('c2', 'a1', 'p2'))
     store.upsertConversation(conversationRow('c3', 'a-other', 'p1'))
     store.upsertConversation(conversationRow('c4', 'a1', null))
-    store.upsertIssue(issueRow('i1'))
+    store.upsertIssue({ ...issueRow('i1'), cwd: '/repo' })
     const client = new RealtimeClient(env.opts(`ws://x/api/workspaces/${WID_A}/ws`))
     client.connect()
     const socket = FakeSocket.instances[0]
@@ -935,17 +942,190 @@ describe('frames', () => {
       'skill:ship',
     ])
     expect(store.getCommandCatalog(conversationUsageKey('c1'))?.piVersion).toBe('pi 1.2.3')
+    expect(
+      store.getCommandCatalog(
+        commandCatalogKey(conversationUsageKey('c1'), 'pi', 'rt1', '/repo'),
+      )?.commands,
+    ).toHaveLength(2)
+    expect(
+      store.getCommandCatalog(
+        commandCatalogKey(conversationUsageKey('c1'), 'pi', '', '/repo'),
+      )?.runtimeId,
+    ).toBe('rt1')
     expect(store.getCommandCatalog(conversationUsageKey('c2'))).toBeNull()
     expect(store.getCommandCatalog(conversationUsageKey('c3'))).toBeNull()
     // issue 键按 (issue, 帧里的 agent) 写。
     expect(store.getCommandCatalog(issueUsageKey('i1', 'a1'))?.commands).toHaveLength(2)
+    expect(
+      store.getCommandCatalog(
+        commandCatalogKey(issueUsageKey('i1', 'a1'), 'pi', '', '/repo'),
+      )?.commands,
+    ).toHaveLength(2)
 
     // 工作区层对话（没有 project_id）：只有它匹配。
     socket.receive({ type: EventUICommands, payload: { ...base, project_id: undefined } })
     expect(store.getCommandCatalog(conversationUsageKey('c4'))?.commands).toHaveLength(2)
+    expect(
+      store.getCommandCatalog(
+        commandCatalogKey(conversationUsageKey('c4'), 'pi', 'rt1', ''),
+      )?.commands,
+    ).toHaveLength(2)
     expect(store.getCommandCatalog(conversationUsageKey('c1'))?.fetchedAt).toBe('2026-12-13T10:00:00Z')
 
     client.close()
+  })
+
+  it('keeps same-cwd Pi legacy keys scoped to the matching project and issue cwd', () => {
+    _resetCommandRequestsForTests()
+    try {
+      const env = makeEnv()
+      const store = env.store
+      store.setCurrentWorkspace(WID_A)
+      store.upsertProject({ ...projectRow('p1'), root_path: '/repo' })
+      store.upsertProject({ ...projectRow('p2'), root_path: '/repo' })
+      store.upsertConversation(conversationRow('c1', 'a1', 'p1'))
+      store.upsertConversation(conversationRow('c2', 'a1', 'p2'))
+      store.upsertIssue({ ...issueRow('i1', 'p1'), cwd: '/repo' })
+      store.upsertIssue({ ...issueRow('i2', 'p2'), cwd: '/repo' })
+      store.upsertIssue({ ...issueRow('i-old', 'p1'), cwd: '/old-repo' })
+      const client = new RealtimeClient(env.opts(`ws://x/api/workspaces/${WID_A}/ws`))
+      client.connect()
+      const socket = FakeSocket.instances[0]
+      socket.open()
+
+      socket.receive({
+        type: EventUICommands,
+        payload: {
+          workspace_id: WID_A,
+          provider: 'pi',
+          agent_id: 'a1',
+          project_id: 'p1',
+          runtime_id: 'rt1',
+          cwd: '/repo',
+          commands: [{
+            name: 'review',
+            source: 'prompt',
+            path: '/p/review.md',
+            scope: 'user',
+            origin: 'top-level',
+          }],
+          fetched_at: '2026-12-18T10:00:00Z',
+        },
+      })
+
+      const c1 = conversationUsageKey('c1')
+      const c2 = conversationUsageKey('c2')
+      expect(store.getCommandCatalog(c1)?.runtimeId).toBe('rt1')
+      expect(store.getCommandCatalog(commandCatalogKey(c1, 'pi', 'rt1', '/repo'))?.runtimeId).toBe('rt1')
+      expect(store.getCommandCatalog(commandCatalogKey(c1, 'pi', '', '/repo'))?.runtimeId).toBe('rt1')
+      expect(store.getCommandCatalog(c2)).toBeNull()
+      expect(store.getCommandCatalog(commandCatalogKey(c2, 'pi', 'rt1', '/repo'))).toBeNull()
+      expect(store.getCommandCatalog(commandCatalogKey(c2, 'pi', '', '/repo'))).toBeNull()
+
+      const i1 = issueUsageKey('i1', 'a1')
+      const i2 = issueUsageKey('i2', 'a1')
+      const iOld = issueUsageKey('i-old', 'a1')
+      expect(store.getCommandCatalog(i1)?.commands).toHaveLength(1)
+      expect(store.getCommandCatalog(commandCatalogKey(i1, 'pi', 'rt1', '/repo'))?.commands).toHaveLength(1)
+      expect(store.getCommandCatalog(commandCatalogKey(i1, 'pi', '', '/repo'))?.commands).toHaveLength(1)
+      expect(store.getCommandCatalog(i2)).toBeNull()
+      expect(store.getCommandCatalog(commandCatalogKey(i2, 'pi', 'rt1', '/repo'))).toBeNull()
+      expect(store.getCommandCatalog(commandCatalogKey(i2, 'pi', '', '/repo'))).toBeNull()
+      expect(store.getCommandCatalog(iOld)).toBeNull()
+      expect(store.getCommandCatalog(commandCatalogKey(iOld, 'pi', 'rt1', '/old-repo'))).toBeNull()
+      expect(store.getCommandCatalog(commandCatalogKey(iOld, 'pi', 'rt1', '/repo'))).toBeNull()
+      client.close()
+    } finally {
+      _resetCommandRequestsForTests()
+    }
+  })
+
+  it('writes qualified Codex catalogs to concrete and runtime-less views, including project-less empty cwd', () => {
+    _resetCommandRequestsForTests()
+    try {
+      const env = makeEnv()
+      const store = env.store
+      store.setCurrentWorkspace(WID_A)
+      store.upsertProject({ ...projectRow('p1'), root_path: '/repo' })
+      store.upsertConversation(conversationRow('c1', 'a1', 'p1'))
+      store.upsertConversation(conversationRow('c2', 'a1', 'p2'))
+      store.upsertConversation(conversationRow('c4', 'a1', null))
+      store.upsertIssue({ ...issueRow('i1', 'p1'), cwd: '/repo' })
+      store.upsertIssue({ ...issueRow('i2', 'p2'), cwd: '/repo' })
+      const client = new RealtimeClient(env.opts(`ws://x/api/workspaces/${WID_A}/ws`))
+      client.connect()
+      const socket = FakeSocket.instances[0]
+      socket.open()
+      const skill: CommandInfo = {
+        name: 'review',
+        description: '审查',
+        source: 'skill',
+        path: '/home/u/.codex/skills/review/SKILL.md',
+        scope: 'user',
+        origin: 'codex',
+      }
+      const frame = {
+        workspace_id: WID_A,
+        provider: 'codex',
+        agent_id: 'a1',
+        project_id: 'p1',
+        runtime_id: 'rt1',
+        cwd: '/repo',
+        commands: [skill],
+        fetched_at: '2026-12-18T10:00:00Z',
+      }
+      socket.receive({ type: EventUICommands, payload: frame })
+
+      const c1 = conversationUsageKey('c1')
+      const concreteC1 = commandCatalogKey(c1, 'codex', 'rt1', '/repo')
+      const unboundC1 = commandCatalogKey(c1, 'codex', '', '/repo')
+      expect(store.getCommandCatalog(concreteC1)).toMatchObject({
+        provider: 'codex',
+        runtimeId: 'rt1',
+        cwd: '/repo',
+      })
+      expect(store.getCommandCatalog(unboundC1)).toMatchObject({
+        provider: 'codex',
+        runtimeId: 'rt1',
+        cwd: '/repo',
+      })
+      expect(store.getCommandCatalog(c1)).toBeNull()
+      expect(store.getCommandCatalog(commandCatalogKey(c1, 'codex', 'rt1', '/other'))).toBeNull()
+      expect(store.getCommandCatalog(commandCatalogKey(conversationUsageKey('c2'), 'codex', 'rt1', '/repo'))).toBeNull()
+      expect(store.getCommandCatalog(commandCatalogKey(conversationUsageKey('c2'), 'codex', '', '/repo'))).toBeNull()
+
+      const i1 = issueUsageKey('i1', 'a1')
+      expect(store.getCommandCatalog(commandCatalogKey(i1, 'codex', 'rt1', '/repo'))?.commands).toHaveLength(1)
+      expect(store.getCommandCatalog(commandCatalogKey(i1, 'codex', '', '/repo'))?.runtimeId).toBe('rt1')
+      expect(store.getCommandCatalog(commandCatalogKey(issueUsageKey('i2', 'a1'), 'codex', 'rt1', '/repo'))).toBeNull()
+      expect(store.getCommandCatalog(commandCatalogKey(issueUsageKey('i2', 'a1'), 'codex', '', '/repo'))).toBeNull()
+
+      // A project-less conversation's server-owned cwd differs from every
+      // project, while its desktop hook can only ask with cwd=''.
+      socket.receive({
+        type: EventUICommands,
+        payload: {
+          ...frame,
+          project_id: undefined,
+          cwd: '/workspace-root/c4',
+          fetched_at: '2026-12-18T10:01:00Z',
+        },
+      })
+      const c4 = conversationUsageKey('c4')
+      expect(store.getCommandCatalog(commandCatalogKey(c4, 'codex', 'rt1', '/workspace-root/c4'))?.cwd).toBe(
+        '/workspace-root/c4',
+      )
+      expect(store.getCommandCatalog(commandCatalogKey(c4, 'codex', '', ''))).toMatchObject({
+        runtimeId: 'rt1',
+        cwd: '/workspace-root/c4',
+      })
+      expect(store.getCommandCatalog(commandCatalogKey(c4, 'codex', 'rt1', ''))?.cwd).toBe(
+        '/workspace-root/c4',
+      )
+      client.close()
+    } finally {
+      _resetCommandRequestsForTests()
+    }
   })
 
   it('drops foreign-workspace and malformed ui:commands frames without throwing (12-13)', () => {
@@ -1037,6 +1217,186 @@ describe('frames', () => {
     } finally {
       _resetCommandRequestsForTests()
       vi.useRealTimers()
+    }
+  })
+
+  it('isolates Codex command frames by provider, runtime and effective cwd', () => {
+    const env = makeEnv()
+    const store = env.store
+    store.setCurrentWorkspace(WID_A)
+    store.upsertProject({ ...projectRow('p1'), root_path: '/new-repo' })
+    store.upsertConversation(conversationRow('c1', 'a1', 'p1'))
+    store.upsertIssue({ ...issueRow('i-old', 'p1'), cwd: '/old-repo' })
+    store.upsertIssue({ ...issueRow('i-new', 'p1'), cwd: '/new-repo' })
+
+    const client = new RealtimeClient(env.opts(`ws://x/api/workspaces/${WID_A}/ws`))
+    client.connect()
+    const socket = FakeSocket.instances[0]
+    socket.open()
+    const skill: CommandInfo = {
+      name: 'review',
+      description: '审查',
+      source: 'skill',
+      path: '/home/u/.codex/skills/review/SKILL.md',
+      scope: 'user',
+      origin: 'codex',
+    }
+    socket.receive({
+      type: EventUICommands,
+      payload: {
+        workspace_id: WID_A,
+        provider: 'codex',
+        agent_id: 'a1',
+        project_id: 'p1',
+        runtime_id: 'rt1',
+        cwd: '/old-repo',
+        commands: [skill],
+        fetched_at: '2026-12-18T10:00:00Z',
+      },
+    })
+
+    const oldKey = commandCatalogKey(issueUsageKey('i-old', 'a1'), 'codex', 'rt1', '/old-repo')
+    expect(store.getCommandCatalog(oldKey)).toMatchObject({
+      provider: 'codex',
+      cwd: '/old-repo',
+      runtimeId: 'rt1',
+    })
+    // Same project/agent/runtime, but another frozen cwd or runtime must not
+    // receive the catalog.
+    expect(
+      store.getCommandCatalog(commandCatalogKey(issueUsageKey('i-new', 'a1'), 'codex', 'rt1', '/new-repo')),
+    ).toBeNull()
+    expect(
+      store.getCommandCatalog(commandCatalogKey(conversationUsageKey('c1'), 'codex', 'rt1', '/new-repo')),
+    ).toBeNull()
+    expect(store.getCommandCatalog(issueUsageKey('i-old', 'a1'))).toBeNull()
+    expect(
+      store.getCommandCatalog(commandCatalogKey(issueUsageKey('i-old', 'a1'), 'codex', 'rt2', '/old-repo')),
+    ).toBeNull()
+
+    // A frame for the moved project root refreshes the new conversation and
+    // new-cwd issue, but leaves the frozen-cwd issue untouched.
+    socket.receive({
+      type: EventUICommands,
+      payload: {
+        workspace_id: WID_A,
+        provider: 'codex',
+        agent_id: 'a1',
+        project_id: 'p1',
+        runtime_id: 'rt1',
+        cwd: '/new-repo',
+        commands: [skill],
+        fetched_at: '2026-12-18T10:06:00Z',
+      },
+    })
+    expect(
+      store.getCommandCatalog(commandCatalogKey(conversationUsageKey('c1'), 'codex', 'rt1', '/new-repo'))
+        ?.fetchedAt,
+    ).toBe('2026-12-18T10:06:00Z')
+    expect(
+      store.getCommandCatalog(commandCatalogKey(issueUsageKey('i-new', 'a1'), 'codex', 'rt1', '/new-repo'))
+        ?.fetchedAt,
+    ).toBe('2026-12-18T10:06:00Z')
+    expect(store.getCommandCatalog(oldKey)?.fetchedAt).toBe('2026-12-18T10:00:00Z')
+
+    // A Codex frame containing a Pi prompt row is malformed and dropped whole.
+    socket.receive({
+      type: EventUICommands,
+      payload: {
+        workspace_id: WID_A,
+        provider: 'codex',
+        agent_id: 'a1',
+        project_id: 'p1',
+        runtime_id: 'rt2',
+        cwd: '/old-repo',
+        commands: [{ ...skill, source: 'prompt', origin: 'top-level' }],
+        fetched_at: '2026-12-18T10:05:00Z',
+      },
+    })
+    expect(
+      store.getCommandCatalog(commandCatalogKey(issueUsageKey('i-old', 'a1'), 'codex', 'rt2', '/old-repo')),
+    ).toBeNull()
+    client.close()
+  })
+
+  it('buffers frames for runtime-less, project-less and Pi project consumers before rows load', async () => {
+    realtimeStore.reset()
+    realtimeStore.setCurrentWorkspace(WID_A)
+    _resetCommandRequestsForTests()
+    listCommandsMock.mockReset().mockResolvedValue(null)
+    const env = makeEnv(realtimeStore)
+    const store = env.store
+    const client = new RealtimeClient(env.opts(`ws://x/api/workspaces/${WID_A}/ws`))
+    client.connect()
+    const socket = FakeSocket.instances[0]
+    socket.open()
+    const skill: CommandInfo = {
+      name: 'review',
+      description: '审查',
+      source: 'skill',
+      path: '/home/u/.codex/skills/review/SKILL.md',
+      scope: 'user',
+      origin: 'codex',
+    }
+    try {
+      // No conversation row exists yet. The hook will later ask with
+      // runtimeId='' and cwd='' because project-less cwd is server-owned.
+      socket.receive({
+        type: EventUICommands,
+        payload: {
+          workspace_id: WID_A,
+          provider: 'codex',
+          agent_id: 'a1',
+          runtime_id: 'rt1',
+          cwd: '/workspace-root/c-pending-codex',
+          commands: [skill],
+          fetched_at: '2026-12-18T10:00:00Z',
+        },
+      })
+      const codexKey = commandCatalogKey(conversationUsageKey('c-pending-codex'), 'codex', '', '')
+      expect(store.getCommandCatalog(codexKey)).toBeNull()
+      await loadCommandCatalog(codexKey, 'a1', null, { provider: 'codex' }, '')
+      expect(store.getCommandCatalog(codexKey)).toMatchObject({
+        provider: 'codex',
+        runtimeId: 'rt1',
+        cwd: '/workspace-root/c-pending-codex',
+      })
+
+      // A Pi project probe received before the conversation list must also be
+      // visible to the runtime-less hook partition keyed by project cwd.
+      socket.receive({
+        type: EventUICommands,
+        payload: {
+          workspace_id: WID_A,
+          provider: 'pi',
+          agent_id: 'a2',
+          project_id: 'p-pending',
+          runtime_id: 'rt-pi',
+          cwd: '/repo',
+          commands: [{
+            name: 'ship',
+            source: 'prompt',
+            path: '/p/ship.md',
+            scope: 'project',
+            origin: 'top-level',
+          }],
+          pi_version: 'pi 9.9.9',
+          fetched_at: '2026-12-18T10:01:00Z',
+        },
+      })
+      const piKey = commandCatalogKey(conversationUsageKey('c-pending-pi'), 'pi', '', '/repo')
+      await loadCommandCatalog(piKey, 'a2', 'p-pending', { provider: 'pi' }, '/repo')
+      expect(store.getCommandCatalog(piKey)).toMatchObject({
+        provider: 'pi',
+        runtimeId: 'rt-pi',
+        piVersion: 'pi 9.9.9',
+        cwd: '/repo',
+      })
+      expect(listCommandsMock).not.toHaveBeenCalled()
+    } finally {
+      client.close()
+      _resetCommandRequestsForTests()
+      listCommandsMock.mockReset().mockResolvedValue(null)
     }
   })
 

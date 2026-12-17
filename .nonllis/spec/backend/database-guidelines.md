@@ -103,6 +103,15 @@ The regression this prevents was real: the first cut mapped `runtime_id: ""` to 
 - Nullable columns map to `pgtype.Text` / `pgtype.Timestamptz` / `pgtype.UUID`; always check `.Valid` before `.String` / `.Time`.
 - Timestamps round-trip through the daemon as **RFC3339Nano strings**. `dispatched_at` is the claim generation: the server compares it with `= @dispatched_at` (microsecond precision), so the handler validates `Nanoseond()%1000 == 0` before touching the DB (`internal/handler/daemon.go` StartTask).
 
+### Skill catalogs and dispatch
+
+Apply `025_codex_assist` before upgrading the server, then upgrade daemons and clients. Rollback rejects existing Codex tool selectors and skill inputs, including terminal tasks. Preserve the schema when disabling Codex.
+
+- Resolve the workspace through the Agent. For history use the session's provider and original or bound runtime. Issues retain their creation cwd. A conversation uses the current project root or the workspace directory. Never take a probe cwd from the UI.
+- Reserve each (runtime, Agent, nullable project, cwd) with `BeginCommandProbe` before notifying. `FinishCommandProbe` requires the exact tuple and latest probe ID, stamps server time and consumes the ID. Publish only successful writes. Keep the last ready catalog while refreshing. A placeholder reads as `null`, a completed empty probe as `commands: []`. A legacy Pi report cannot overwrite a correlated row. Filter by the joined runtime's provider.
+- Attach `codex_skill` and `target_runtime_id` inside the new message/comment transaction, after the session trigger. A mismatch rolls back both writes. A skill requires `codex-skills-v1` in addition to session support. Retries retain the skill and machine.
+- A queued skill can pin a machine before the first claim binds the session. Check later overrides against that machine. Only ordinary siblings wait for queued skills in the same generation. Two skills can coexist if orphan recovery and a new comment interleave. Blocking both would deadlock the queue. Preserve the normal single-active-run check. See `TestCodexCatalogAndSkillDispatch`.
+
 ### Task routing
 
 - Validate explicit overrides in the write transaction after the trigger fixes the session owner. A coalesced queued comment needs the same check as a new queued run. Roll back both comment and prompt edits on rejection. Existing Pi glob support remains.

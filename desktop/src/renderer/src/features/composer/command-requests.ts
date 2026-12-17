@@ -9,9 +9,9 @@
 // 组件通过 `useCommandCatalog` 读——数据流与 context usage 完全一致
 // （REST 首屏 + 帧刷新，见 spec/frontend/state-management.md）。
 
-import type { CommandInfo } from '../../../../shared/protocol'
+import type { CommandInfo, CommandTarget } from '../../../../shared/protocol'
 import { getApi } from '../../api/client'
-import { realtimeStore } from '../../store/realtime'
+import { realtimeStore, stampMicros } from '../../store/realtime'
 
 /** 同一个键 5 分钟内不重复探测（prd D6）；「刷新命令」按钮用 force 绕过。 */
 export const COMMAND_REQUEST_THROTTLE_MS = 5 * 60_000
@@ -20,7 +20,30 @@ export const COMMAND_REQUEST_THROTTLE_MS = 5 * 60_000
  *  store 里保留旧目录，菜单回到「上次读取 n 分钟前」。 */
 export const COMMAND_LOADING_FALLBACK_MS = 15_000
 
-type CatalogPayload = { commands: CommandInfo[]; fetchedAt: string; runtimeId: string; piVersion: string }
+export type CommandProvider = 'pi' | 'codex'
+
+type CatalogPayload = {
+  commands: CommandInfo[]
+  fetchedAt: string
+  runtimeId: string
+  piVersion: string
+  provider?: CommandProvider
+  cwd?: string
+}
+
+export interface CommandRequestOptions {
+  force?: boolean
+  /** Provider/runtime/history target. Omitted only by older call sites and tests. */
+  target?: CommandTarget
+  /** Effective cwd used to keep same-project directories apart. */
+  cwd?: string
+}
+
+export interface CommandCatalogLoadOptions {
+  /** Re-read the persisted catalog even when the store already has a matching
+   *  entry. Used after reconnect, when a ui:commands frame may have been lost. */
+  revalidate?: boolean
+}
 
 /** key → 上次发起探测的时间（epoch ms）。 */
 const lastRequestedAt = new Map<string, number>()
@@ -33,11 +56,54 @@ const fallbackTimers = new Map<string, ReturnType<typeof setTimeout>>()
  * issue / 对话上、列表稍后才载入，也能立刻拿到目录。
  */
 const pendingCatalog = new Map<string, CatalogPayload>()
+/** key → last ui:snapshot revision already reconciled for that catalog.
+ *  Module-level so a view mounted after reconnect still revalidates a cached
+ *  catalog whose ui:commands frame was lost while no composer was mounted. */
+const reconciledSnapshotByKey = new Map<string, number>()
 /** 旧 server（无 /commands 路由）只提示一次，免得每次挂载都刷屏。 */
 let loggedMissingRoute = false
+/** Workspace switches invalidate in-flight HTTP/refresh continuations. */
+let requestEpoch = 0
 
 function agentProjectKey(agentId: string, projectId: string | null): string {
   return `${agentId}:${projectId ?? ''}`
+}
+
+function providerOf(catalog: { provider?: CommandProvider }): CommandProvider {
+  return catalog.provider === 'codex' ? 'codex' : 'pi'
+}
+
+function pendingKey(
+  agentId: string,
+  projectId: string | null,
+  target?: CommandTarget,
+  cwd = '',
+): string {
+  const provider: CommandProvider = target?.provider === 'codex' ? 'codex' : 'pi'
+  const runtime = (target?.runtime_id ?? '').trim()
+  const directory = cwd.trim()
+  const base = agentProjectKey(agentId, projectId)
+  if (provider === 'pi' && runtime === '' && directory === '') return base
+  return `${base}|${provider}|${runtime}|${encodeURIComponent(directory)}`
+}
+
+function matchesTarget(catalog: CatalogPayload, target?: CommandTarget, cwd = ''): boolean {
+  if (target?.provider !== undefined && providerOf(catalog) !== target.provider) return false
+  const requestedRuntime = (target?.runtime_id ?? '').trim()
+  if (requestedRuntime !== '' && catalog.runtimeId !== requestedRuntime) return false
+  const requestedCwd = cwd.trim()
+  if (requestedCwd !== '') {
+    if (target?.provider === 'codex') {
+      if (catalog.cwd !== requestedCwd) return false
+    } else if (catalog.cwd !== undefined && catalog.cwd !== requestedCwd) {
+      return false
+    }
+  }
+  return true
+}
+
+function isCurrentRequest(epoch: number, workspaceId: string | null): boolean {
+  return epoch === requestEpoch && realtimeStore.getCurrentWorkspaceId() === workspaceId
 }
 
 function clearFallback(key: string): void {
@@ -49,10 +115,13 @@ function clearFallback(key: string): void {
 
 function armFallback(key: string): void {
   clearFallback(key)
+  const epoch = requestEpoch
+  const workspaceId = realtimeStore.getCurrentWorkspaceId()
   fallbackTimers.set(
     key,
     setTimeout(() => {
       fallbackTimers.delete(key)
+      if (!isCurrentRequest(epoch, workspaceId)) return
       realtimeStore.setCommandLoading(key, false)
     }, COMMAND_LOADING_FALLBACK_MS),
   )
@@ -64,14 +133,54 @@ export function markCommandArrived(key: string): void {
   clearFallback(key)
 }
 
+/** Consume one snapshot revision for a catalog key. The first mount and every
+ *  subsequent snapshot (reconnect) require one REST revalidation and force
+ *  refresh; ordinary target changes between snapshots keep normal throttling. */
+export function needsCatalogSnapshotRefresh(key: string, snapshotRevision: number): boolean {
+  if (reconciledSnapshotByKey.get(key) === snapshotRevision) return false
+  reconciledSnapshotByKey.set(key, snapshotRevision)
+  return true
+}
+
 /** 把一份目录记进「帧先于列表」的待用表（由 realtime/ws.ts 的 `ui:commands`
  *  分支调用）。收到真正的帧就说明探测完成，同键的回落定时器一并清掉。 */
 export function rememberPendingCatalog(
   agentId: string,
   projectId: string | null,
   catalog: CatalogPayload,
+  target?: CommandTarget,
+  cwd?: string,
 ): void {
-  pendingCatalog.set(agentProjectKey(agentId, projectId), catalog)
+  const provider: CommandProvider = target?.provider ?? catalog.provider ?? 'pi'
+  const payload: CatalogPayload = {
+    ...catalog,
+    provider,
+    ...(catalog.cwd !== undefined ? {} : cwd !== undefined ? { cwd } : {}),
+  }
+  const concreteCwd = (catalog.cwd ?? cwd ?? '').trim()
+  const runtimeTarget: CommandTarget = { ...(target ?? {}), provider }
+  const unboundTarget: CommandTarget = { provider }
+  // A conversation without a project has a server-owned workspace cwd that
+  // the desktop cannot derive. Its hook therefore asks with cwd=''. Write
+  // both the frame's concrete cwd and that unscoped view; the catalog keeps
+  // the frame's real runtime_id/cwd metadata, so selection validation remains
+  // pinned to the source machine.
+  const directories = new Set(
+    projectId === null ? [concreteCwd, ''] : [concreteCwd],
+  )
+  for (const directory of directories) {
+    for (const keyTarget of [runtimeTarget, unboundTarget]) {
+      const key = pendingKey(agentId, projectId, keyTarget, directory)
+      const previous = pendingCatalog.get(key)
+      // A slower machine may deliver an older probe after a newer one while
+      // no composer is mounted. Keep the same last-write-wins-by-timestamp
+      // rule as the store, so the runtime-less view cannot regress to it.
+      if (previous !== undefined && stampMicros(previous.fetchedAt) > stampMicros(payload.fetchedAt)) {
+        continue
+      }
+      pendingCatalog.set(key, payload)
+    }
+  }
 }
 
 /**
@@ -84,19 +193,26 @@ export function requestCommands(
   key: string,
   agentId: string,
   projectId: string | null,
-  opts: { force?: boolean } = {},
+  opts: CommandRequestOptions = {},
 ): void {
   const now = Date.now()
   const last = lastRequestedAt.get(key)
   if (opts.force !== true && last !== undefined && now - last < COMMAND_REQUEST_THROTTLE_MS) return
   lastRequestedAt.set(key, now)
-  realtimeStore.setCommandLoading(key, true)
+  realtimeStore.setCommandLoading(key, true, opts.target?.provider ?? 'pi', opts.cwd ?? '')
   armFallback(key)
+  const epoch = requestEpoch
+  const workspaceId = realtimeStore.getCurrentWorkspaceId()
   // 202 只代表「已经下发 / 广播」，结果仍然只经 ui:commands 回来：
   // loading 保持到帧到达或 15s 超时。
-  getApi()
-    .refreshCommands(agentId, projectId)
+  const api = getApi()
+  const pending =
+    opts.target === undefined
+      ? api.refreshCommands(agentId, projectId)
+      : api.refreshCommands(agentId, projectId, opts.target)
+  pending
     .catch((err: unknown) => {
+      if (!isCurrentRequest(epoch, workspaceId)) return
       clearFallback(key)
       realtimeStore.setCommandLoading(key, false)
       logRefreshFailure(err)
@@ -109,22 +225,50 @@ export function requestCommands(
  *
  * 服务器把 `fetched_at` 交给 `setCommandCatalog` 去旧，所以这里不需要比较。
  */
-export async function loadCommandCatalog(key: string, agentId: string, projectId: string | null): Promise<void> {
-  const pending = pendingCatalog.get(agentProjectKey(agentId, projectId))
-  if (pending !== undefined) realtimeStore.setCommandCatalog(key, pending)
-  // 帧（或刚取用的待用目录）已经给了这个键一份数据：不必再问一次 REST。
+export async function loadCommandCatalog(
+  key: string,
+  agentId: string,
+  projectId: string | null,
+  target?: CommandTarget,
+  cwd?: string,
+  opts: CommandCatalogLoadOptions = {},
+): Promise<void> {
+  const pending = pendingCatalog.get(pendingKey(agentId, projectId, target, cwd ?? ''))
+  if (pending !== undefined && matchesTarget(pending, target, cwd)) {
+    realtimeStore.setCommandCatalog(key, pending)
+  }
+  // 帧（或刚取用的待用目录）已经给了这个键一份数据：常态不必再问一次
+  // REST；重连时必须重读，否则丢失的 ui:commands 帧永远不会补回来。
   const existing = realtimeStore.getCommandCatalog(key)
-  if (existing !== null && existing.fetchedAt !== '') return
+  if (
+    opts.revalidate !== true &&
+    existing !== null &&
+    existing.fetchedAt !== '' &&
+    matchesTarget(existing, target, cwd)
+  ) {
+    return
+  }
+  const epoch = requestEpoch
+  const workspaceId = realtimeStore.getCurrentWorkspaceId()
   try {
-    const res = await getApi().listCommands(agentId, projectId)
-    if (res === null) return
-    realtimeStore.setCommandCatalog(key, {
+    const api = getApi()
+    const res =
+      target === undefined
+        ? await api.listCommands(agentId, projectId)
+        : await api.listCommands(agentId, projectId, target)
+    if (!isCurrentRequest(epoch, workspaceId) || res === null) return
+    const catalog: CatalogPayload = {
       commands: res.commands,
       fetchedAt: res.fetched_at,
       runtimeId: res.runtime_id,
       piVersion: res.pi_version ?? '',
-    })
+      provider: res.provider === 'codex' ? 'codex' : 'pi',
+      ...(res.cwd !== undefined ? { cwd: res.cwd } : {}),
+    }
+    if (!matchesTarget(catalog, target, cwd)) return
+    realtimeStore.setCommandCatalog(key, catalog)
   } catch (err: unknown) {
+    if (!isCurrentRequest(epoch, workspaceId)) return
     logRefreshFailure(err)
   }
 }
@@ -141,10 +285,12 @@ function logRefreshFailure(err: unknown): void {
  *  压掉，而且一个在途的 15s 回落定时器会在新 workspace 的 store 里凭空写一条
  *  loading 占位。由 `realtime/ws.ts` 的 `switchWorkspace`（唯一切换入口）调用。 */
 export function clearCommandRequests(): void {
+  requestEpoch += 1
   for (const timer of fallbackTimers.values()) clearTimeout(timer)
   fallbackTimers.clear()
   lastRequestedAt.clear()
   pendingCatalog.clear()
+  reconciledSnapshotByKey.clear()
 }
 
 /** 测试专用：`clearCommandRequests` + 日志去重位（模块级、与 workspace 无关）。 */
