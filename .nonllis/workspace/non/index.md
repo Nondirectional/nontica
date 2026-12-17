@@ -8,8 +8,8 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-1.md`
-- **Total Sessions**: 11
-- **Last Active**: 2026-12-16
+- **Total Sessions**: 12
+- **Last Active**: 2026-12-17
 <!-- @@@/auto:current-status -->
 
 ---
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-1.md` | ~517 | Active |
+| `journal-1.md` | ~553 | Active |
 <!-- @@@/auto:active-documents -->
 
 ---
@@ -29,6 +29,7 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 12 | 2026-12-17 | 移除 Agent 独立 MCP 配置并固定继承 Pi MCP 和扩展 | `81e516e` | `main` |
 | 11 | 2026-12-16 | 切换会话首屏自动瞬时滚动到底部 | `ffef86a` | `main` |
 | 10 | 2026-12-15 | 回到底部一次点击即到底（去掉平滑滚动） | `f4446a4` | `main` |
 | 9 | 2026-12-13 | 对话页输入支持附件（图片多模态 + 文件） | `809e937f8acb74fa7962773fc39d5c7043ce9ebd` | `main` |

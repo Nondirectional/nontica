@@ -515,3 +515,39 @@
 ### Next Steps
 
 - 如需真机确认，可在 Electron dev 中长对话间切换观察首屏瞬时到底且无「回到底部」闪出
+
+
+## Session 12: 移除 Agent 独立 MCP 配置并固定继承 Pi MCP 和扩展
+<!-- nonllis:session 12 -->
+
+**Date**: 2026-12-17
+**Task**: 12-17-agent-inheritance
+**Branch**: `main`
+
+### Summary
+
+桌面和 CLI 移除四项配置，服务端统一对所有 Agent 开启 Pi MCP 与扩展继承，保留旧服务器列表但停止下发。
+
+### Decisions
+
+- HTTP、WS、任务领取和斜杠命令刷新共用有效配置，忽略旧请求字段。新 Agent 和 Nino 写入固定值，不回填或执行历史命令。保留低层对旧服务端的兼容。
+- 独立评审通过，未发现新增缺陷。规范与 README 随工作提交更新。
+- dispatch: worker=3(CLI ~1.5m, desktop ~4m, server ~6.5m) reviewer=1(~2m)
+- 线程分工：调研 01a28400-c77d-7de1-9273-6797319da78d，CLI 01a28403-15d1-7301-a10a-a8cd73253e7d，桌面 01a28403-1627-7500-9747-3ba735152e49，服务端 01a28403-15ff-7053-b809-a55f043343f5，评审 01a28409-62a5-7282-b974-04f81729668b。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `81e516e` | feat(agents): 移除独立 MCP 配置并统一继承 Pi MCP 和扩展 |
+
+### Testing
+
+- [OK] go build ./...、go vet ./...、CLI Darwin/Windows vet 通过。golangci-lint 增量 0，全量 13 项与 9150b67 的输出完全相同。
+- [OK] 隔离 PG17 下 go test -race -count=1 -p 1 -v ./... 354 项顶层通过，真实 Pi 集成跳过。旧数据与新建/Nino DB 断言通过。
+- [OK] 临时 server、daemon 和模拟 Pi 验证任务与命令刷新无禁用参数及旧列表注入。真实 WS 快照与 ui:agent 推送符合固定策略。
+- [OK] 桌面 tsc 与 build 通过，定向 117 项通过。全量 1008 通过、7 跳过，退出 1，ConnectionPanel.test.tsx:283 的未处理拒绝在 9150b67 复现。未做人工 GUI 操作。
+
+### Status
+
+[OK] **Completed**
