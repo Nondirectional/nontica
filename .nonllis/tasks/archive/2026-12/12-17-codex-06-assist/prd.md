@@ -1,6 +1,6 @@
 # Codex 6/7 · Codex 技能目录、会话标题与后续建议
 
-[父任务](../../../12-17-codex-runtime/prd.md) · [本阶段设计](design.md) · [整体设计](../../../12-17-codex-runtime/design.md)
+[父任务](../12-17-codex-runtime/prd.md) · [本阶段设计](design.md) · [整体设计](../12-17-codex-runtime/design.md)
 
 ## Goal
 

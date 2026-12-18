@@ -34,7 +34,7 @@
 - [x] P4 两端使用同一 MCP 服务，通过全部旧工具操作的契约测试。越权、过期、伪造来源被拒绝，无长期令牌注入或重复工具。
 - [x] P5 Desktop、CLI、API 可创建 Agent、查看运行时、切换 Nino、识别历史会话实际引擎和阻塞原因。三端输入相同的无效选择得到一致的错误，桌面重连回放不重不漏。
 - [x] P6 纯 Codex 环境能发现和使用技能、生成首轮标题与后续建议。不可用时保留已有标题和主任务结果。
-- [ ] P7 人工与自动轮次在同一 Issue 交替运行也按本轮策略执行。自动任务不能通过委派进入 YOLO，预算和时区规则有效。混合版本、回退演练、项目检查与独立评审有可追溯结果。
+- [x] P7 人工与自动轮次在同一 Issue 交替运行也按本轮策略执行。自动任务不能通过委派进入 YOLO，预算和时区规则有效。混合版本、回退演练、项目检查与独立评审有可追溯结果。
 
 ## Plan
 
@@ -42,12 +42,12 @@
 
 | 阶段 | 交付物 | 前置 | 分片 | 阶段验收命令 |
 |---|---|---|---:|---|
-| P1 | [多运行时注册、模型隔离与任务调度](../archive/2026-12/12-17-codex-01-routing/prd.md) · [设计](../archive/2026-12/12-17-codex-01-routing/design.md) | 无 | 5 | `go test -race -count=1 ./internal/service ./internal/handler ./internal/daemon` |
-| P2 | [Codex App Server 单次执行与权限控制](../archive/2026-12/12-17-codex-02-app-server/prd.md) · [设计](../archive/2026-12/12-17-codex-02-app-server/design.md) | P1 | 6 | `go test -race ./internal/agent ./internal/daemon` |
-| P3 | [会话恢复、Nino 切换与历史兼容](../archive/2026-12/12-17-codex-03-sessions/prd.md) · [设计](../archive/2026-12/12-17-codex-03-sessions/design.md) | P2 | 5 | `go test -race -count=1 ./internal/handler ./internal/daemon` |
-| P4 | [Pi 与 Codex 共用 nontica MCP Server](../archive/2026-12/12-17-codex-04-mcp/prd.md) · [设计](../archive/2026-12/12-17-codex-04-mcp/design.md) | P3 | 7 | `go test -race -count=1 ./cmd/nontica/... ./internal/...` |
-| P5 | [桌面端、CLI 与 API 的运行时体验](../archive/2026-12/12-17-codex-05-clients/prd.md) · [设计](../archive/2026-12/12-17-codex-05-clients/design.md) | P3 | 6 | `go test ./cmd/nontica && pnpm -C desktop exec tsc --noEmit` |
-| P6 | [Codex 技能目录、会话标题与后续建议](../archive/2026-12/12-17-codex-06-assist/prd.md) · [设计](../archive/2026-12/12-17-codex-06-assist/design.md) | P4、P5 | 6 | `go test ./internal/daemon && pnpm -C desktop test` |
+| P1 | [多运行时注册、模型隔离与任务调度](../12-17-codex-01-routing/prd.md) · [设计](../12-17-codex-01-routing/design.md) | 无 | 5 | `go test -race -count=1 ./internal/service ./internal/handler ./internal/daemon` |
+| P2 | [Codex App Server 单次执行与权限控制](../12-17-codex-02-app-server/prd.md) · [设计](../12-17-codex-02-app-server/design.md) | P1 | 6 | `go test -race ./internal/agent ./internal/daemon` |
+| P3 | [会话恢复、Nino 切换与历史兼容](../12-17-codex-03-sessions/prd.md) · [设计](../12-17-codex-03-sessions/design.md) | P2 | 5 | `go test -race -count=1 ./internal/handler ./internal/daemon` |
+| P4 | [Pi 与 Codex 共用 nontica MCP Server](../12-17-codex-04-mcp/prd.md) · [设计](../12-17-codex-04-mcp/design.md) | P3 | 7 | `go test -race -count=1 ./cmd/nontica/... ./internal/...` |
+| P5 | [桌面端、CLI 与 API 的运行时体验](../12-17-codex-05-clients/prd.md) · [设计](../12-17-codex-05-clients/design.md) | P3 | 6 | `go test ./cmd/nontica && pnpm -C desktop exec tsc --noEmit` |
+| P6 | [Codex 技能目录、会话标题与后续建议](../12-17-codex-06-assist/prd.md) · [设计](../12-17-codex-06-assist/design.md) | P4、P5 | 6 | `go test ./internal/daemon && pnpm -C desktop test` |
 | P7 | [闲时自动推进、混合运行回归与发布验收](../12-17-codex-07-autorun/prd.md) · [设计](../12-17-codex-07-autorun/design.md) | P1–P6 | 6 | `go test -race -count=1 -v ./... && pnpm -C desktop build` |
 
 先上线服务端路由保护，再开放 Codex 领取。P4 与 P5 可在接口稳定后并行，服务端共用文件串行合并。自动调度开放前必须先验收 P2 权限映射和 P4 工具授权。每阶段执行对应规范和独立评审。DB 测试设置已迁移的独立测试库并确认有实际 PASS。父任务汇总各阶段验收，不重复实现子任务。
@@ -66,3 +66,21 @@
 - Q8B 允许闲时自动推进，受沙箱限制，不等待人工。
 - Q9C 完整 nontica 管理工具由 Pi 与 Codex 共用的 MCP Server 提供。
 - Q10C 原生能力、技能目录、自动标题与后续建议全部纳入。
+
+## 最终验收 · 2026-12-18
+
+7 个子任务共 41 个实施分片已交付。上表链接到各阶段需求与设计，具体评审及命令记录见 `.nonllis/workspace/non/journal-1.md` 的 Session 13–19。
+
+| 阶段 | 工作提交 | 交付与证据 |
+|---|---|---|
+| P1 | `fa58ccf` | 显式引擎选择、旧 Pi 注册、独立目录、按能力领取和整机槽位上限 |
+| P2 | `b4326bd` | 每轮独立 App Server、流式输入输出、取消与进程清理 |
+| P3 | `0e00893` | 固化会话引擎与原机，验证 Nino 切换、线程恢复与历史丢失重开 |
+| P4 | `73820e8` | 两端共用按本轮身份授权的 MCP，验证撤权、作用域和删除确认 |
+| P5 | `1ba569c` | Desktop、CLI、API 配置与运行时展示，验证重连、取消和会话重开 |
+| P6 | `4edbe15` | Codex 原生技能、按引擎配置的标题模型与隔离建议 |
+| P7 | `63f4187` | [自动推进、恢复与回退记录](../12-17-codex-07-autorun/prd.md) 包含三轮策略切换、双 daemon 同机演练及全量检查 |
+
+人工 Codex 轮次按已批准的 YOLO 运行。闲时任务需工作区和 Issue 选择加入、独立凭据及声明自动能力的执行机。委派保留自动来源和沙箱。若自动任务失败或取消且没有重试子任务，需人工检查后重新开启对应 Issue 的自动推进。上线和回退按仓库 README 执行，先迁移至 026 再升级服务端与客户端。
+
+实机证据来自真实 CLI、回环模拟模型和同机隔离身份。没有验证远程模型对插话的实际采纳、跨物理机网络或 Electron 人工操作。常规 Codex 登录可用于主任务。辅助标题与建议仅支持可安全隔离的显式无认证 Responses 提供方，其他配置保留原有标题和主任务结果。未发布到生产环境。

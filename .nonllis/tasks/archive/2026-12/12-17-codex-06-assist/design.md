@@ -1,6 +1,6 @@
 # Codex 6/7 · Codex 技能目录、会话标题与后续建议 设计
 
-[阶段需求](prd.md) · [共用契约](../../../12-17-codex-runtime/design.md)
+[阶段需求](prd.md) · [共用契约](../12-17-codex-runtime/design.md)
 
 ## 模块边界与取舍
 

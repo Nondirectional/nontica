@@ -1,6 +1,6 @@
 # Codex 5/7 · 桌面端、CLI 与 API 的运行时体验
 
-[父任务](../../../12-17-codex-runtime/prd.md) · [本阶段设计](design.md) · [整体设计](../../../12-17-codex-runtime/design.md)
+[父任务](../12-17-codex-runtime/prd.md) · [本阶段设计](design.md) · [整体设计](../12-17-codex-runtime/design.md)
 
 ## Goal
 

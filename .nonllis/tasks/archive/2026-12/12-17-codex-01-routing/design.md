@@ -1,6 +1,6 @@
 # Codex 1/7 · 多运行时注册、模型隔离与任务调度 设计
 
-[阶段需求](prd.md) · [共用契约](../../../12-17-codex-runtime/design.md)
+[阶段需求](prd.md) · [共用契约](../12-17-codex-runtime/design.md)
 
 ## 模块边界与取舍
 

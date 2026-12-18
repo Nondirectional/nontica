@@ -1,6 +1,6 @@
 # Codex 3/7 · 会话恢复、Nino 切换与历史兼容
 
-[父任务](../../../12-17-codex-runtime/prd.md) · [本阶段设计](design.md) · [整体设计](../../../12-17-codex-runtime/design.md)
+[父任务](../12-17-codex-runtime/prd.md) · [本阶段设计](design.md) · [整体设计](../12-17-codex-runtime/design.md)
 
 ## Goal
 
