@@ -35,6 +35,7 @@ SET status = CASE WHEN t.provider = 'codex' THEN 'pending' ELSE 'delivered' END,
     delivered_at = now()
 FROM task t
 WHERE t.id = s.task_id
+  AND t.source <> 'auto'
   AND t.status = 'running'
   AND s.task_id = @task_id
   AND s.status = 'pending'

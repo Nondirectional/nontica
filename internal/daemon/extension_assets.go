@@ -34,9 +34,9 @@ func ensureMCPExtensionPath(logger *slog.Logger) (string, error) {
 func ensureExtensionAsset(logger *slog.Logger, name string, content []byte) (string, error) {
 	extensionAssetsMu.Lock()
 	defer extensionAssetsMu.Unlock()
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return "", fmt.Errorf("resolve home dir for extension %q: %w", name, err)
+	home, homeErr := os.UserHomeDir()
+	if homeErr != nil {
+		return "", fmt.Errorf("resolve home dir for extension %q: %w", name, homeErr)
 	}
 	dir := filepath.Join(home, ".nontica", "extensions")
 	if err := os.MkdirAll(dir, 0o755); err != nil {

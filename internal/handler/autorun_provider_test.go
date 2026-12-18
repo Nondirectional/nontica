@@ -28,10 +28,10 @@ func seedAutoRunAgent(t *testing.T, q *db.Queries, env testEnv, provider, name s
 	return agent
 }
 
-// TestAutoRunSkipsCodexWithoutSpendingBudget pins the P1 gate: the scheduler
-// keeps Codex issues open and uses the whole budget for eligible Pi issues.
-// The skip happens in enqueueIssueRun after agent resolution and before any
-// first-comment, task or issue-status write.
+// TestAutoRunSkipsCodexWithoutSpendingBudget covers pre-P7 registrations. The scheduler
+// keeps unsupported Codex issues open and uses the whole budget for eligible Pi issues.
+// The skip happens in enqueueIssueRun by rolling back all writes after
+// checking the frozen session and target.
 func TestAutoRunSkipsCodexWithoutSpendingBudget(t *testing.T) {
 	pool := newTestPool(t)
 	notifier := &fakeNotifier{}
@@ -42,7 +42,7 @@ func TestAutoRunSkipsCodexWithoutSpendingBudget(t *testing.T) {
 	codexAgent := seedAutoRunAgent(t, q, env, protocol.ProviderCodex, "auto-codex")
 	piAgent := seedAutoRunAgent(t, q, env, protocol.ProviderPi, "auto-pi")
 
-	codexIssue := seedAutoRunIssue(t, q, env, codexAgent.ID, "codex must wait for P7")
+	codexIssue := seedAutoRunIssue(t, q, env, codexAgent.ID, "legacy runtime lacks unattended capability")
 	piIssue := seedAutoRunIssue(t, q, env, piAgent.ID, "pi may run now")
 	// The scheduler reads issue rows from ListOpenAutoRunIssues; use the row
 	// it will actually see, not the INSERT return value, when pinning order.
@@ -114,7 +114,7 @@ func TestAutoRunSkipsCodexWithoutSpendingBudget(t *testing.T) {
 
 // TestAutoRunProjectDefaultCodexSkipsWithoutFirstComment pins the review
 // finding: when Codex comes from the project default rather than the issue,
-// the single transaction must resolve it before creating the synthetic first
+// the single transaction must still roll back the synthetic first
 // member comment. A skipped issue leaves no comment, task or budget use.
 func TestAutoRunProjectDefaultCodexSkipsWithoutFirstComment(t *testing.T) {
 	pool := newTestPool(t)

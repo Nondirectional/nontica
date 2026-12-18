@@ -12,7 +12,7 @@ import (
 )
 
 const getRunMCPScope = `-- name: GetRunMCPScope :one
-SELECT t.workspace_id, t.project_id, t.agent_id, t.conversation_id, t.issue_id, t.source
+SELECT t.workspace_id, t.project_id, t.agent_id, t.conversation_id, t.issue_id, t.source, t.provider, r.codex_auto
 FROM task t
 JOIN agent_runtime r ON r.id=t.runtime_id AND r.provider=t.provider
 JOIN agent a ON a.id=t.agent_id AND a.workspace_id=t.workspace_id
@@ -47,6 +47,8 @@ type GetRunMCPScopeRow struct {
 	ConversationID pgtype.UUID
 	IssueID        pgtype.UUID
 	Source         string
+	Provider       string
+	CodexAuto      bool
 }
 
 // Resolve authority in a single snapshot. A live daemon heartbeat renews
@@ -68,6 +70,8 @@ func (q *Queries) GetRunMCPScope(ctx context.Context, arg GetRunMCPScopeParams) 
 		&i.ConversationID,
 		&i.IssueID,
 		&i.Source,
+		&i.Provider,
+		&i.CodexAuto,
 	)
 	return i, err
 }

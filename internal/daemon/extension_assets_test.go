@@ -29,8 +29,8 @@ func TestEnsureExtensionAssetsSweepsOrphanTmp(t *testing.T) {
 	}
 	dir := filepath.Dir(path)
 	orphan := filepath.Join(dir, ".nontica-orphan.tmp")
-	if err := os.WriteFile(orphan, []byte("stranded"), 0o644); err != nil {
-		t.Fatalf("seed orphan: %v", err)
+	if writeErr := os.WriteFile(orphan, []byte("stranded"), 0o644); writeErr != nil {
+		t.Fatalf("seed orphan: %v", writeErr)
 	}
 
 	// Asset bytes are already up to date, so the only work left is the sweep.
@@ -76,15 +76,15 @@ func TestEnsureExtensionAssets(t *testing.T) {
 			if !bytes.Equal(got, tc.content) {
 				t.Fatalf("%s: written content does not match the embedded bytes", path)
 			}
-			if info, err := os.Stat(path); err != nil {
-				t.Fatalf("stat extension: %v", err)
+			if info, statErr := os.Stat(path); statErr != nil {
+				t.Fatalf("stat extension: %v", statErr)
 			} else if info.Mode().Perm() != 0o644 {
 				t.Fatalf("%s: mode = %v, want 0644", path, info.Mode().Perm())
 			}
 
 			// Drifted content is replaced with the embedded bytes.
-			if err := os.WriteFile(path, []byte("// drifted\n"), 0o644); err != nil {
-				t.Fatalf("seed drift: %v", err)
+			if writeErr := os.WriteFile(path, []byte("// drifted\n"), 0o644); writeErr != nil {
+				t.Fatalf("seed drift: %v", writeErr)
 			}
 			repaired, err := tc.ensure(logger)
 			if err != nil {
@@ -105,11 +105,11 @@ func TestEnsureExtensionAssets(t *testing.T) {
 			// dir sealed read-only, any write attempt (temp file + rename)
 			// would fail, so a clean return proves the skip.
 			dir := filepath.Dir(path)
-			if err := os.Chmod(dir, 0o555); err != nil {
-				t.Fatalf("seal extensions dir: %v", err)
+			if chmodErr := os.Chmod(dir, 0o555); chmodErr != nil {
+				t.Fatalf("seal extensions dir: %v", chmodErr)
 			}
-			if _, err := tc.ensure(logger); err != nil {
-				t.Fatalf("ensure with up-to-date file: %v (must not write when content matches)", err)
+			if _, ensureErr := tc.ensure(logger); ensureErr != nil {
+				t.Fatalf("ensure with up-to-date file: %v (must not write when content matches)", ensureErr)
 			}
 			// Restore so the temp-dir cleanup can walk in.
 			_ = os.Chmod(dir, 0o755)

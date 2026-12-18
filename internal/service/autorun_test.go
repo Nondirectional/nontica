@@ -1,4 +1,4 @@
-package handler
+package service
 
 import (
 	"strings"
@@ -142,10 +142,10 @@ func TestValidateAutoRunConfig(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			cfg, err := validateAutoRunConfig([]byte(tt.raw))
+			cfg, err := ValidateAutoRunConfig([]byte(tt.raw))
 			if tt.want == "" {
 				if err != nil {
-					t.Fatalf("validateAutoRunConfig(%s) error = %v, want nil", tt.raw, err)
+					t.Fatalf("ValidateAutoRunConfig(%s) error = %v, want nil", tt.raw, err)
 				}
 				if tt.name == "max_in_flight defaults to 2" && cfg.MaxInFlight != defaultAutoRunMaxInFlight {
 					t.Fatalf("absent max_in_flight = %d, want %d", cfg.MaxInFlight, defaultAutoRunMaxInFlight)
@@ -153,10 +153,10 @@ func TestValidateAutoRunConfig(t *testing.T) {
 				return
 			}
 			if err == nil {
-				t.Fatalf("validateAutoRunConfig(%s) = %+v, want error containing %q", tt.raw, cfg, tt.want)
+				t.Fatalf("ValidateAutoRunConfig(%s) = %+v, want error containing %q", tt.raw, cfg, tt.want)
 			}
 			if !strings.Contains(err.Error(), tt.want) {
-				t.Fatalf("validateAutoRunConfig(%s) error = %q, want containing %q", tt.raw, err.Error(), tt.want)
+				t.Fatalf("ValidateAutoRunConfig(%s) error = %q, want containing %q", tt.raw, err.Error(), tt.want)
 			}
 		})
 	}

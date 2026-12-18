@@ -180,11 +180,66 @@ func TestCodexCatalogAndSkillDispatch(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// An automatic orphan can release its slot just before a human queues
+	// a skill. The bound owner must be able to drain both, skill first.
+	if _, err = pool.Exec(ctx, `UPDATE agent_runtime SET codex_auto=true WHERE id=$1`, rt.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = pool.Exec(ctx, `UPDATE workspace SET auto_run_config='{"enabled":true}' WHERE id=$1`, env.WS.ID); err != nil {
+		t.Fatal(err)
+	}
+	issue = seedAutoRunIssue(t, q, env, a.ID, "automatic recovery")
+	comments = ws + "/issues/" + uuidString(issue.ID) + "/comments"
+	parent, err := h.EnqueueAutoRun(ctx, env.WS, issue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner := autoRuntimeFixture{daemonID: rt.DaemonID, runtimeID: rt.ID, runtime: rt}
+	requireAutoClaim(t, claimAutoTask(t, router, owner, autoCapabilities(true)), uuidString(parent.ID), owner)
+	failed, err = q.FailActiveTasksForRuntime(ctx, rt.ID)
+	if err != nil || len(failed) != 1 || failed[0].ID != parent.ID {
+		t.Fatalf("automatic recovery: %+v, %v", failed, err)
+	}
+	add("human skill during automatic recovery", 201)
+	retry, err = h.Svc.RetryFailedTask(ctx, failed[0])
+	if err != nil || retry == nil {
+		t.Fatalf("missing automatic retry: %+v, %v", retry, err)
+	}
+	if batch := claim(rt, true); len(batch) != 1 || batch[0].CodexSkill == nil || batch[0].Source != "api" {
+		t.Fatalf("automatic retry blocked a skill: %+v", batch)
+	}
+	if _, err = q.FailActiveTasksForRuntime(ctx, rt.ID); err != nil {
+		t.Fatal(err)
+	}
+	requireAutoClaim(t, claimAutoTask(t, router, owner, autoCapabilities(true)), uuidString(retry.ID), owner)
+	if _, err = q.FailActiveTasksForRuntime(ctx, rt.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = pool.Exec(ctx, `UPDATE agent_runtime SET codex_auto=false WHERE id=$1`, rt.ID); err != nil {
+		t.Fatal(err)
+	}
 	// Check initial ownership separately on a fresh, unbound issue.
 	issue = seedIssueFor(t, q, env, a.ID, "unbound")
 	comments = ws + "/issues/" + uuidString(issue.ID) + "/comments"
 	add("inspect", 201)
 	add("must not coalesce", 409)
+	// A queued skill on a pre-auto machine must not reserve a workspace
+	// slot on the strength of a second, incompatible owner's capabilities.
+	if _, err = pool.Exec(ctx, `UPDATE agent_runtime SET codex_auto=true WHERE id=$1`, other.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = pool.Exec(ctx, `UPDATE issue SET auto_run=true WHERE id=$1`, issue.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = pool.Exec(ctx, `UPDATE workspace SET auto_run_config='{"enabled":true}' WHERE id=$1`, env.WS.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, autoErr := h.EnqueueAutoRun(ctx, env.WS, issue); autoErr == nil {
+		t.Fatal("queued skill allowed auto admission")
+	}
+	if n, countErr := q.CountActiveAutoRunTasks(ctx, env.WS.ID); countErr != nil || n != 0 {
+		t.Fatalf("skill blocked budget %d %v", n, countErr)
+	}
 	// Reject an override supported only on B while the queued skill pins A.
 	requireStatus(t, postBody(t, router, comments, map[string]string{"body": "wrong machine", "model": "only-b"}), 400)
 	// B can run the second model, but must not claim that ordinary task

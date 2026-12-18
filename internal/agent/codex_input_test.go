@@ -140,8 +140,8 @@ func TestCheckCodexThread(t *testing.T) {
 		t.Fatalf("threadID=%q model=%q", threadID, model)
 	}
 
-	autoResponse := json.RawMessage(`{"approvalPolicy":"never","sandbox":{"type":"workspaceWrite","networkAccess":false,"writableRoots":[]},"thread":{"id":"thread-2"},"model":"m2"}`)
-	threadID, model, err = checkCodexThread(ExecOptions{Source: "auto"}, autoResponse)
+	autoResponse := json.RawMessage(`{"approvalPolicy":"never","sandbox":{"type":"workspaceWrite","networkAccess":false,"writableRoots":[],"excludeTmpdirEnvVar":true,"excludeSlashTmp":true},"cwd":"/tmp/work","thread":{"id":"thread-2"},"model":"m2"}`)
+	threadID, model, err = checkCodexThread(ExecOptions{Source: "auto", Cwd: "/tmp/work"}, autoResponse)
 	if err != nil {
 		t.Fatalf("checkCodexThread(auto): %v", err)
 	}
@@ -168,8 +168,8 @@ func TestCheckCodexThread(t *testing.T) {
 		{"wrong approval", "api", `{"approvalPolicy":"on-request","sandbox":{"type":"dangerFullAccess"},"thread":{"id":"thread-1"},"model":"m1"}`},
 		{"wrong sandbox", "api", `{"approvalPolicy":"never","sandbox":{"type":"workspaceWrite"},"thread":{"id":"thread-1"},"model":"m1"}`},
 		{"auto inherits yolo sandbox", "auto", string(response)},
-		{"auto network enabled", "auto", `{"approvalPolicy":"never","sandbox":{"type":"workspaceWrite","networkAccess":true,"writableRoots":[]},"thread":{"id":"thread-2"},"model":"m2"}`},
-		{"auto writable roots", "auto", `{"approvalPolicy":"never","sandbox":{"type":"workspaceWrite","networkAccess":false,"writableRoots":["/tmp"]},"thread":{"id":"thread-2"},"model":"m2"}`},
+		{"auto network enabled", "auto", `{"approvalPolicy":"never","sandbox":{"type":"workspaceWrite","networkAccess":true,"writableRoots":[],"excludeTmpdirEnvVar":true,"excludeSlashTmp":true},"cwd":"/tmp/work","thread":{"id":"thread-2"},"model":"m2"}`},
+		{"auto writable roots", "auto", `{"approvalPolicy":"never","sandbox":{"type":"workspaceWrite","networkAccess":false,"writableRoots":["/private/tmp"],"excludeTmpdirEnvVar":true,"excludeSlashTmp":true},"cwd":"/tmp/work","thread":{"id":"thread-2"},"model":"m2"}`},
 		{"missing thread id", "api", `{"approvalPolicy":"never","sandbox":{"type":"dangerFullAccess"},"thread":{},"model":"m1"}`},
 		{"missing model", "api", `{"approvalPolicy":"never","sandbox":{"type":"dangerFullAccess"},"thread":{"id":"thread-1"},"model":""}`},
 	} {
@@ -195,7 +195,7 @@ func TestCodexTurnParams(t *testing.T) {
 		"threadId":       codexTestThreadID,
 		"input":          []map[string]any{{"type": "text", "text": "hello"}},
 		"approvalPolicy": "never",
-		"sandboxPolicy":  map[string]any{"type": "workspaceWrite", "networkAccess": false, "writableRoots": []string{}},
+		"sandboxPolicy":  map[string]any{"type": "workspaceWrite", "networkAccess": false, "writableRoots": []string{}, "excludeTmpdirEnvVar": true, "excludeSlashTmp": true},
 		"cwd":            "/tmp/work",
 		"model":          "m1",
 		"effort":         "high",

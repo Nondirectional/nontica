@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -16,11 +17,6 @@ import (
 	"nontica/internal/service"
 	db "nontica/pkg/db/generated"
 )
-
-// errAutoRunCodexDisabled is returned inside the enqueue transaction after
-// the single agent resolution and before any scheduler-owned write.
-// Unattended Codex runs open in P7.
-var errAutoRunCodexDisabled = errors.New("auto-run is disabled for Codex before P7")
 
 // Issue endpoints (11-28-issue-layer). An issue is the human-facing unit of
 // work; each run under it is an ordinary task whose issue_id points back here.
@@ -565,33 +561,9 @@ func (h *Handler) DeleteIssue(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// issueRunParams carries what varies between the HTTP run endpoint and the
-// auto-run scheduler; everything else (cwd, project, workspace, issue link,
-// agent fallback chain) is inherited from the issue.
-type issueRunParams struct {
-	AgentRawID    string
-	Source        string
-	Priority      int32
-	Prompt        string
-	Model         string
-	ThinkingLevel string
-	ContextFiles  []protocol.TaskContextFile
-	// TriggerCommentID links the run to the member comment it answers
-	// (12-03); zero for a run nobody commented into.
-	TriggerCommentID pgtype.UUID
-	// AdvanceIssue moves the issue open → in_progress inside the enqueue
-	// transaction. Only the auto-run scheduler sets it: a scheduler-created
-	// run must take the issue out of the candidate pool immediately (AC5),
-	// while a human-issued run leaves the transition to the claim path
-	// (advanceIssueOnStart).
-	AdvanceIssue bool
-}
-
-// enqueueIssueRun creates a run (task) under issue inside one transaction
-// (FOR SHARE the project → resolve the agent → insert the task → commit) and
-// notifies daemon + UI. Shared by the HTTP endpoint and the idle auto-run
-// scheduler (design §2); the caller has validated prompt / context files.
-func (h *Handler) enqueueIssueRun(ctx context.Context, ws db.Workspace, issue db.Issue, params issueRunParams) (db.Task, error) {
+// enqueueIssueRun locks the current candidate before reserving budget.
+// The list and count read by the tick are hints, never admission authority.
+func (h *Handler) enqueueIssueRun(ctx context.Context, ws db.Workspace, candidate db.Issue, clock func() time.Time) (db.Task, error) {
 	tx, err := h.Svc.Pool.Begin(ctx)
 	if err != nil {
 		return db.Task{}, err
@@ -599,107 +571,89 @@ func (h *Handler) enqueueIssueRun(ctx context.Context, ws db.Workspace, issue db
 	defer func() { _ = tx.Rollback(ctx) }()
 	q := db.New(tx)
 
+	issue, err := q.GetIssueForUpdate(ctx, db.GetIssueForUpdateParams{ID: candidate.ID, WorkspaceID: ws.ID})
+	if err != nil {
+		return db.Task{}, err
+	}
+	if !issue.AutoRun || issue.Status != service.IssueStatusOpen {
+		return db.Task{}, errors.New("issue no longer eligible for auto-run")
+	}
+	normalised, _, err := validateContextFiles(decodeContextFiles(issue.ContextFiles))
+	if err != nil {
+		return db.Task{}, fmt.Errorf("issue context files: %w", err)
+	}
 	// Same single-transaction shape as CreateTask: the FOR SHARE read keeps
 	// the project alive until the task insert commits.
 	project, err := q.GetProjectForShare(ctx, issue.ProjectID)
 	if err != nil {
 		return db.Task{}, fmt.Errorf("load project: %w", err)
 	}
-	agent, err := h.resolveAgentForTaskCtx(ctx, ws.ID, params.AgentRawID, &project)
+	agent, err := h.resolveAgentForTaskCtx(ctx, ws.ID, uuidString(issue.DefaultAgentID), &project)
 	if err != nil {
 		return db.Task{}, err
 	}
-	if params.Source == taskSourceAuto {
-		// An existing Issue session can use a different engine from Nino's
-		// current default. Recheck the inserted snapshot before commit too.
-		provider := agent.Provider
-		session, sessionErr := q.GetIssueAgentSession(ctx, db.GetIssueAgentSessionParams{WorkspaceID: ws.ID, IssueID: issue.ID, AgentID: agent.ID})
-		if sessionErr == nil {
-			provider = session.Provider
-		} else if !errors.Is(sessionErr, pgx.ErrNoRows) {
-			return db.Task{}, sessionErr
-		}
-		if provider == protocol.ProviderCodex {
-			return db.Task{}, errAutoRunCodexDisabled
-		}
+	// A queued manual skill can pin an unbound session to a legacy
+	// machine. Let existing work establish ownership before admitting more.
+	active, err := q.CountActiveRuns(ctx, issue.ID)
+	if err != nil {
+		return db.Task{}, err
 	}
-	// Scheduler runs need a first member comment as their prompt and trigger.
-	// Fetch it in the same transaction as the task: a Codex issue has already
-	// returned above, so this write is only reached for an eligible run and
-	// races with manual comments resolve against the same transaction.
-	triggerCommentID := params.TriggerCommentID
-	prompt := params.Prompt
-	if params.Source == taskSourceAuto && !triggerCommentID.Valid {
-		first, firstErr := q.GetFirstMemberComment(ctx, issue.ID)
-		if firstErr != nil && !errors.Is(firstErr, pgx.ErrNoRows) {
-			return db.Task{}, fmt.Errorf("issue first comment: %w", firstErr)
+	if active != 0 {
+		return db.Task{}, errors.New("issue already has active work")
+	}
+	if err = service.AdmitAutoRun(ctx, q, ws.ID, clock); err != nil {
+		return db.Task{}, err
+	}
+	first, firstErr := q.GetFirstMemberComment(ctx, issue.ID)
+	if firstErr != nil && !errors.Is(firstErr, pgx.ErrNoRows) {
+		return db.Task{}, fmt.Errorf("issue first comment: %w", firstErr)
+	}
+	prompt := strings.TrimSpace(first.Body)
+	if firstErr != nil || prompt == "" {
+		prompt = issue.Title
+		if desc := strings.TrimSpace(issue.Description); desc != "" {
+			prompt += "\n\n" + desc
 		}
-		prompt = strings.TrimSpace(first.Body)
-		if firstErr != nil || prompt == "" {
-			prompt = issue.Title
-			if desc := strings.TrimSpace(issue.Description); desc != "" {
-				prompt += "\n\n" + desc
-			}
-			first, firstErr = q.InsertIssueComment(ctx, db.InsertIssueCommentParams{
-				IssueID:    issue.ID,
-				AuthorType: service.CommentAuthorMember,
-				Type:       service.CommentTypeComment,
-				Body:       prompt,
-				Dispatch:   service.CommentDispatchNone,
-			})
-			if firstErr != nil {
-				return db.Task{}, fmt.Errorf("issue first comment insert: %w", firstErr)
-			}
+		first, firstErr = q.InsertIssueComment(ctx, db.InsertIssueCommentParams{
+			IssueID:    issue.ID,
+			AuthorType: service.CommentAuthorMember,
+			Type:       service.CommentTypeComment,
+			Body:       prompt,
+			Dispatch:   service.CommentDispatchNone,
+		})
+		if firstErr != nil {
+			return db.Task{}, fmt.Errorf("issue first comment insert: %w", firstErr)
 		}
-		triggerCommentID = first.ID
 	}
 	task, err := q.CreateTask(ctx, db.CreateTaskParams{
-		AgentID:       agent.ID,
-		Source:        params.Source,
-		Priority:      params.Priority,
-		Prompt:        prompt,
-		Cwd:           issue.Cwd,
-		ProjectID:     issue.ProjectID,
-		WorkspaceID:   issue.WorkspaceID,
-		IssueID:       issue.ID,
-		Model:         pgtype.Text{String: params.Model, Valid: params.Model != ""},
-		ThinkingLevel: pgtype.Text{String: params.ThinkingLevel, Valid: params.ThinkingLevel != ""},
-		ContextFiles:  encodeContextFiles(params.ContextFiles),
+		AgentID: agent.ID, Source: taskSourceAuto, Prompt: prompt, Cwd: issue.Cwd, ProjectID: issue.ProjectID,
+		WorkspaceID: issue.WorkspaceID, IssueID: issue.ID, ContextFiles: encodeContextFiles(normalised),
 	})
 	if err != nil {
 		return db.Task{}, fmt.Errorf("create task: %w", err)
 	}
-	if params.Source == taskSourceAuto && task.Provider == protocol.ProviderCodex {
-		return db.Task{}, errAutoRunCodexDisabled
-	}
-	if triggerCommentID.Valid {
-		if err = q.SetTaskTriggerComment(ctx, db.SetTaskTriggerCommentParams{ID: task.ID, CommentID: triggerCommentID}); err != nil {
-			return db.Task{}, fmt.Errorf("link trigger comment: %w", err)
+	if task.Provider == protocol.ProviderCodex {
+		if err = h.checkAutoCodex(ctx, q, task); err != nil {
+			return db.Task{}, err
 		}
-		task.TriggerCommentID = triggerCommentID
 	}
-	advanced := false
-	if params.AdvanceIssue {
-		// The open → in_progress CAS doubles as the scheduler's dedup: the
-		// candidate query only selects status='open', so an issue that is
-		// already queued cannot be picked again on the next tick. (A manual
-		// run keeps the claim-time transition in service.advanceIssueOnStart.)
-		advanced, err = service.TransitionIssueStatus(q, ctx, issue.ID, service.IssueStatusOpen, service.IssueStatusInProgress)
-		if err != nil {
-			return db.Task{}, fmt.Errorf("advance issue on auto enqueue: %w", err)
-		}
+	if err = q.SetTaskTriggerComment(ctx, db.SetTaskTriggerCommentParams{ID: task.ID, CommentID: first.ID}); err != nil {
+		return db.Task{}, fmt.Errorf("link trigger comment: %w", err)
+	}
+	task.TriggerCommentID = first.ID
+	advanced, err := service.TransitionIssueStatus(q, ctx, issue.ID, service.IssueStatusOpen, service.IssueStatusInProgress)
+	if err != nil {
+		return db.Task{}, fmt.Errorf("advance issue on auto enqueue: %w", err)
+	}
+	if !advanced {
+		return db.Task{}, errors.New("issue no longer open")
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return db.Task{}, fmt.Errorf("commit: %w", err)
 	}
 	h.notifyTaskQueued(ctx, uuidString(task.TargetRuntimeID), uuidString(task.ID))
 	h.notifyTaskUpserted(newTaskResponse(task))
-	if advanced {
-		// The issue row changed inside the same tx; push it after commit like
-		// every other issue transition, or the desktop shows「待处理」until the
-		// run reaches a terminal state.
-		h.notifyIssueChanged(ctx, issue.ID)
-	}
+	h.notifyIssueChanged(ctx, issue.ID)
 	return task, nil
 }
 

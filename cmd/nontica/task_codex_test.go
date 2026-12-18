@@ -174,7 +174,7 @@ func TestTaskListGetCancelAndSteerForCodex(t *testing.T) {
 		"POLICY",
 		"wait:runtime-",
 		"YOLO",
-		"未开放",
+		"工作区可写",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("task list missing %q:\n%s", want, out)

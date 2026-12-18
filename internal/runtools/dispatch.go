@@ -53,6 +53,10 @@ func Call(ctx context.Context, scope Scope, params json.RawMessage, api CallAPI)
 	case "auto":
 		switch action {
 		case "list_agents", "list_projects", "list_issues", "get_task":
+		case issueActionRun:
+			if !scope.AutoDelegate {
+				return result("unattended runs have read-only access and cannot delegate or modify work", true)
+			}
 		default:
 			return result("unattended runs have read-only access and cannot delegate or modify work", true)
 		}

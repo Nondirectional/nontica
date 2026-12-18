@@ -559,6 +559,10 @@ func (h *Handler) SteerTask(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if task.Source == taskSourceAuto {
+		writeError(w, http.StatusConflict, "unattended runs do not accept steering")
+		return
+	}
 	if task.Status != "running" {
 		writeError(w, http.StatusConflict, "task is not running")
 		return

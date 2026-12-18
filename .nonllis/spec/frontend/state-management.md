@@ -78,6 +78,7 @@ responses for an issue the user already left; after a successful `createComment`
 then deduped by id). `/note …` is sent verbatim (the server strips the prefix and implies `notify:false`);
 the floating send-mode bar's 「仅记录」 chip (`<button aria-pressed data-testid="issue-notify-only">`, since 12-04-issue-composer-floating-mode-bar; a kit `Checkbox` before that, a native `<input type=checkbox>` before 12-04-issue-detail-chat-layout) sends `notify:false`.
 
+- An `agent` row with `type=comment` is an automatic delegation. Render the sending Agent, the delegation text and the child run via `runsForComment`. Keep it distinct from the member's prompt and the Agent's result. See `CommentTimeline.test.tsx`.
 - `CommentTimeline.tsx` renders the four row kinds (`member` bubble + dispatch receipt; `agent` = Markdown +
   link to its run; `system` = `run_error` / `run_cancelled` as a pre block; `status_change` as a centred
   divider). `runsForComment(comment, runs, comments)` (third arg = the whole timeline, to pick the earliest comment referencing a coalesced run) hangs the run whose `trigger_comment_id` is the comment **and**

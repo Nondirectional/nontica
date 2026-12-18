@@ -75,6 +75,7 @@ func (h *Handler) DaemonRegister(w http.ResponseWriter, r *http.Request) {
 			// 旧 daemon 不发该字段 → Valid=false → NULL，与「未知」语义一致。
 			DaemonVersion:      pgtype.Text{String: req.DaemonVersion, Valid: req.DaemonVersion != ""},
 			MaxConcurrentTasks: maxConcurrent,
+			CodexAuto:          provider == protocol.ProviderCodex && slices.Contains(rt.Capabilities, protocol.CapabilityCodexSessions) && slices.Contains(rt.Capabilities, protocol.CapabilityCodexAuto),
 		})
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "failed to register runtime")
@@ -318,7 +319,7 @@ func (h *Handler) ClaimTasks(w http.ResponseWriter, r *http.Request) {
 	}
 
 	tasks, claimErr := h.Svc.ClaimTasksWithCapabilities(ctx, runtimeIDs, req.MaxTasks, h.Cfg.RuntimeStaleSeconds,
-		slices.Contains(req.Capabilities, protocol.CapabilityCodexSessions), slices.Contains(req.Capabilities, protocol.CapabilityCodexSkills))
+		slices.Contains(req.Capabilities, protocol.CapabilityCodexSessions), slices.Contains(req.Capabilities, protocol.CapabilityCodexSkills), slices.Contains(req.Capabilities, protocol.CapabilityCodexAuto))
 	if claimErr != nil {
 		slog.Warn("claim partially failed", "err", claimErr, "claimed", len(tasks))
 		if len(tasks) == 0 {

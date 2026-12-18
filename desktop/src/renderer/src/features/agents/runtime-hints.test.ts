@@ -25,11 +25,12 @@ function runtime(over: Partial<Runtime> = {}): Runtime {
 }
 
 describe('runtime hints', () => {
-  it('explains the currently available manual YOLO permission without claiming idle runs are open', () => {
+  it('separates manual YOLO from workspace-write idle runs and unknown sources', () => {
     expect(CODEX_PERMISSION_NOTICE).toContain('人工发起的 Codex 任务使用 YOLO')
-    expect(CODEX_PERMISSION_NOTICE).toContain('闲时自动任务尚未开放')
-    expect(CODEX_PERMISSION_NOTICE).toContain('工作区可写沙箱')
-    expect(providerPermissionLabel('codex')).toContain('尚未开放')
+    expect(CODEX_PERMISSION_NOTICE).toContain('闲时自动任务使用工作区可写沙箱')
+    expect(CODEX_PERMISSION_NOTICE).toContain('无额外网络，不等待人工')
+    expect(CODEX_PERMISSION_NOTICE).toContain('来源不明的任务不会按 YOLO 执行')
+    expect(providerPermissionLabel('codex')).toBe('人工 YOLO；闲时自动任务工作区可写、无额外网络')
     expect(providerPermissionLabel('pi')).toBeNull()
   })
 

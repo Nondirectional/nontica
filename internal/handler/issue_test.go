@@ -549,8 +549,8 @@ func TestListIssuesProjectFilter(t *testing.T) {
 	}
 
 	// Without the parameter, every issue lists (old behaviour).
-	if got := listIssues(wsPath(env) + "/issues"); len(got) != 3 {
-		t.Fatalf("unfiltered list returned %d issues, want 3", len(got))
+	if unfiltered := listIssues(wsPath(env) + "/issues"); len(unfiltered) != 3 {
+		t.Fatalf("unfiltered list returned %d issues, want 3", len(unfiltered))
 	}
 
 	// A non-UUID project_id is a 400.

@@ -22,6 +22,15 @@ import (
 
 type toolOriginKey struct{}
 
+func canAutoDelegate(owner db.GetRunMCPScopeRow) bool {
+	return owner.Source == taskSourceAuto && owner.Provider == protocol.ProviderCodex && owner.CodexAuto && owner.IssueID.Valid && owner.ProjectID.Valid && !owner.ConversationID.Valid
+}
+
+func autoOrigin(ctx context.Context) bool {
+	grant, ok := ctx.Value(toolOriginKey{}).(toolGrant)
+	return ok && grant.owner.Source == taskSourceAuto
+}
+
 func toolOrigin(ctx context.Context) pgtype.UUID {
 	grant, _ := ctx.Value(toolOriginKey{}).(toolGrant)
 	return grant.identity.TaskID
@@ -63,7 +72,8 @@ func (h *Handler) RunMCP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	scope := runtools.Scope{
-		TaskID: uuidString(id), WorkspaceID: uuidString(row.WorkspaceID), ProjectID: uuidString(row.ProjectID),
+		AutoDelegate: canAutoDelegate(row),
+		TaskID:       uuidString(id), WorkspaceID: uuidString(row.WorkspaceID), ProjectID: uuidString(row.ProjectID),
 		AgentID: uuidString(row.AgentID), IssueID: uuidString(row.IssueID), ConversationID: uuidString(row.ConversationID), Source: row.Source,
 	}
 	ctx = context.WithValue(ctx, toolOriginKey{}, toolGrant{identity, row})
@@ -89,6 +99,10 @@ func (h *Handler) workspaceToolAPI(identity db.GetRunMCPScopeParams, owner db.Ge
 		r.Get("/issues", h.ListIssues)
 		r.Get("/tasks/{id}", h.GetTask)
 		if owner.Source == taskSourceAuto {
+			if canAutoDelegate(owner) {
+				r.Get("/issues/{id}", h.GetIssue)
+				r.Post("/issues/{id}/comments", h.CreateComment)
+			}
 			return
 		}
 		r.Get("/issues/{id}", h.GetIssue)

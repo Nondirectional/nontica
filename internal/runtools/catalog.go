@@ -41,7 +41,13 @@ var frozen = mustFreezeContract(contractJSON)
 // contract data.
 func Catalog(scope Scope) []Tool {
 	if strings.EqualFold(strings.TrimSpace(scope.Source), "auto") {
-		return []Tool{cloneTool(frozen.autoAPITool)}
+		tools := []Tool{cloneTool(frozen.autoAPITool)}
+		if scope.AutoDelegate {
+			run, _ := findTool(frozen.tools, issueActionRun)
+			run.Description = "Queue a separate unattended run for an open Issue opted into automatic work in this project, with the same agent and sandbox. Requires an idle window and available budget. Cannot join an active run."
+			tools = append(tools, cloneTool(run))
+		}
+		return tools
 	}
 
 	hasProject := strings.TrimSpace(scope.ProjectID) != ""

@@ -28,7 +28,7 @@ func startAutoRunScheduler(ctx context.Context, h *handler.Handler) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			runAutoRunTick(ctx, h, time.Now())
+			runAutoRunTick(ctx, h, time.Time{})
 		}
 	}
 }

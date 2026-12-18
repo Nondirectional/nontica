@@ -108,10 +108,23 @@ WHERE id = (
                 SELECT 1 FROM execution_session s WHERE s.id=t.execution_session_id
                   AND s.generation=t.session_generation AND s.provider=t.provider
                   AND (s.runtime_id IS NULL OR s.runtime_id = @runtime_id::uuid)
+                  -- While unbound, a later manual comment must not give a
+                  -- manual-only machine ownership of a queued automatic run.
+                  -- A retry already has an owner and can follow a queued skill.
+                  AND (s.runtime_id IS NOT NULL OR t.provider <> 'codex'
+                       OR t.source = 'auto' OR t.codex_skill IS NOT NULL OR NOT EXISTS (
+                          SELECT 1 FROM task unattended
+                          WHERE unattended.execution_session_id = s.id
+                            AND unattended.session_generation = s.generation
+                            AND unattended.status = 'queued' AND unattended.source = 'auto'
+                       ))
             ))
             AND t.provider = r.provider
             AND (t.provider <> 'codex' OR (
-                t.source IN ('api', 'cli')
+                (t.source IN ('api', 'cli') OR (
+                    t.source = 'auto' AND t.issue_id IS NOT NULL AND t.conversation_id IS NULL
+                    AND t.codex_skill IS NULL AND r.codex_auto AND @allow_codex_auto::boolean
+                ))
                 AND ((t.conversation_id IS NULL AND t.issue_id IS NULL)
                      OR (@allow_codex_sessions::boolean AND t.execution_session_id IS NOT NULL))
                 AND EXISTS (
@@ -261,6 +274,8 @@ SELECT
     parent.execution_session_id, parent.session_generation, parent.target_runtime_id, parent.codex_skill
 FROM task AS parent
 WHERE parent.id = @parent_task_id
+  AND (parent.source <> 'auto' OR parent.status = 'failed')
+  AND NOT EXISTS (SELECT 1 FROM task prior WHERE prior.parent_task_id = parent.id)
   AND parent.cancel_requested_at IS NULL
   -- History can be confirmed before the daemon reports a terminal result.
   -- Never replay a potentially executed prompt after losing that result.

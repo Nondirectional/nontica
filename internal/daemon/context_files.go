@@ -2,12 +2,15 @@ package daemon
 
 import (
 	"bytes"
+	"crypto/rand"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"image"
 	_ "image/gif" // decoders for collectContextImages' DecodeConfig pass
 	_ "image/jpeg"
 	_ "image/png"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
@@ -20,7 +23,11 @@ import (
 
 // contextDirName is the directory (relative to the task cwd) where the task's
 // context files are materialised before the agent starts.
-const contextDirName = ".nontica/context"
+const (
+	contextParentDirName = ".nontica"
+	contextLeafDirName   = "context"
+	contextDirName       = contextParentDirName + "/" + contextLeafDirName
+)
 
 // contextImageMimes whitelists what may reach the model as an image. The
 // server already rejected other kinds by magic bytes; the daemon re-checks
@@ -56,6 +63,12 @@ var contextImageMimes = map[string]bool{
 // paths: the daemon must not trust the wire shape with filesystem writes. An
 // empty task-level list is a no-op and leaves the task's subdirectory alone.
 //
+// All filesystem access below workDir is anchored through os.Root. A symlink
+// planted by an earlier unattended run cannot redirect a write, cleanup or
+// readback outside cwd. Each file is written to a fresh temp file and renamed
+// into place, which replaces a symlink or hard link at the destination instead
+// of truncating whatever that link points to.
+//
 // images holds an ImageContent per task-level entry whose Kind is "image" and
 // whose written bytes still sniff as a whitelisted image, in context_files
 // order. dropped names the entries that claimed to be images but failed that
@@ -63,15 +76,24 @@ var contextImageMimes = map[string]bool{
 // not fail the whole run) and the brief must not tell the agent it can already
 // see them.
 func writeContextFiles(logger *slog.Logger, workDir string, task protocol.ClaimedTask) (images []agent.ImageContent, dropped map[string]bool, err error) {
-	root := filepath.Join(workDir, contextDirName)
+	if len(task.ProjectContextFiles) == 0 && len(task.ContextFiles) == 0 {
+		images, dropped = collectContextImages(logger, nil, task.ContextFiles)
+		return images, dropped, nil
+	}
+
+	contextRoot, err := openContextDir(workDir)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer func() { _ = contextRoot.Close() }()
 
 	if len(task.ProjectContextFiles) > 0 {
-		if err := writeContextFileSet(root, task.ProjectContextFiles, "project"); err != nil {
+		if err := writeContextFileSet(contextRoot, task.ProjectContextFiles, "project"); err != nil {
 			return nil, nil, err
 		}
 	}
 
-	taskRoot := ""
+	var taskRoot *os.Root
 	if len(task.ContextFiles) > 0 {
 		dirName := contextTaskDirName(task.ID)
 		if dirName == "." || dirName == ".." ||
@@ -81,12 +103,17 @@ func writeContextFiles(logger *slog.Logger, workDir string, task protocol.Claime
 			// every path it touches from the wire.
 			return nil, nil, fmt.Errorf("context files: task id %q is not a safe directory name", task.ID)
 		}
-		taskRoot = filepath.Join(root, dirName)
 		// Remove only this task's subdirectory: a retry must start from a clean
 		// slate, and no other task may lose its attachments.
-		if err := os.RemoveAll(taskRoot); err != nil {
+		if err := contextRoot.RemoveAll(dirName); err != nil {
 			return nil, nil, fmt.Errorf("clear %s/%s: %w", contextDirName, dirName, err)
 		}
+		root, err := openAnchoredDir(contextRoot, dirName)
+		if err != nil {
+			return nil, nil, fmt.Errorf("create %s/%s: %w", contextDirName, dirName, err)
+		}
+		defer func() { _ = root.Close() }()
+		taskRoot = root
 		if err := writeContextFileSet(taskRoot, task.ContextFiles, "task"); err != nil {
 			return nil, nil, err
 		}
@@ -95,7 +122,7 @@ func writeContextFiles(logger *slog.Logger, workDir string, task protocol.Claime
 	images, dropped = collectContextImages(logger, taskRoot, task.ContextFiles)
 	if len(task.ProjectContextFiles) > 0 || len(task.ContextFiles) > 0 {
 		logger.Info("context files written",
-			"dir", root,
+			"dir", filepath.Join(workDir, contextDirName),
 			"project_count", len(task.ProjectContextFiles),
 			"task_count", len(task.ContextFiles),
 			"images", len(images),
@@ -117,6 +144,66 @@ func contextTaskDirName(taskID string) string {
 	return "__task__"
 }
 
+// openContextDir creates <cwd>/.nontica/context one level at a time and
+// refuses a symlink at either level. A link planted inside cwd (for example
+// context -> ../src) would otherwise let a later write overwrite src files or
+// let RemoveAll delete src/<task-id>. The directory is reopened through the
+// parent Root and its identity is checked against the Lstat result so a swap
+// between the check and OpenRoot is also rejected.
+func openContextDir(workDir string) (*os.Root, error) {
+	cwdRoot, err := os.OpenRoot(workDir)
+	if err != nil {
+		return nil, fmt.Errorf("open cwd: %w", err)
+	}
+	defer func() { _ = cwdRoot.Close() }()
+	nonticaRoot, err := openAnchoredDir(cwdRoot, contextParentDirName)
+	if err != nil {
+		return nil, fmt.Errorf("open %s: %w", contextParentDirName, err)
+	}
+	defer func() { _ = nonticaRoot.Close() }()
+	contextRoot, err := openAnchoredDir(nonticaRoot, contextLeafDirName)
+	if err != nil {
+		return nil, fmt.Errorf("open %s: %w", contextDirName, err)
+	}
+	return contextRoot, nil
+}
+
+// openAnchoredDir ensures name is a real directory under parent and returns a
+// Root for it. Lstat rejects links before anything is traversed or created;
+// Stat(".") after OpenRoot catches replacement races with another directory.
+func openAnchoredDir(parent *os.Root, name string) (*os.Root, error) {
+	info, err := parent.Lstat(name)
+	if errors.Is(err, os.ErrNotExist) {
+		if err = parent.Mkdir(name, 0o755); err != nil && !errors.Is(err, os.ErrExist) {
+			return nil, err
+		}
+		info, err = parent.Lstat(name)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return nil, fmt.Errorf("%s is a symlink", name)
+	}
+	if !info.IsDir() {
+		return nil, fmt.Errorf("%s is not a directory", name)
+	}
+	root, err := parent.OpenRoot(name)
+	if err != nil {
+		return nil, err
+	}
+	current, err := root.Stat(".")
+	if err != nil {
+		_ = root.Close()
+		return nil, err
+	}
+	if !os.SameFile(info, current) {
+		_ = root.Close()
+		return nil, fmt.Errorf("%s changed while opening", name)
+	}
+	return root, nil
+}
+
 // maxContextFileWriteBytes / maxContextImageWriteBytes bound what the daemon
 // will put on disk per entry, decoded. They mirror the server's caps
 // (internal/handler/task_context_files.go) and are enforced here again
@@ -131,13 +218,10 @@ const (
 // writeContextFileSet writes one level's files under destRoot, decoding each
 // base64 body and re-validating its path and size. level only appears in
 // error text so a failure names which list (project / task) was at fault.
-func writeContextFileSet(destRoot string, files []protocol.TaskContextFile, level string) error {
-	if err := os.MkdirAll(destRoot, 0o755); err != nil {
-		return fmt.Errorf("create %s: %w", contextDirName, err)
-	}
+func writeContextFileSet(destRoot *os.Root, files []protocol.TaskContextFile, level string) error {
 	for i, f := range files {
 		rel := filepath.Clean(strings.TrimSpace(f.Path))
-		if rel == "" || rel == "." || filepath.IsAbs(rel) || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		if rel == "." || filepath.IsAbs(rel) || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 			return fmt.Errorf("%s context_files[%d]: path %q escapes %s", level, i, f.Path, contextDirName)
 		}
 		raw, err := base64.StdEncoding.DecodeString(f.ContentBase64)
@@ -151,38 +235,121 @@ func writeContextFileSet(destRoot string, files []protocol.TaskContextFile, leve
 		if len(raw) > limit {
 			return fmt.Errorf("%s context_files[%d] (%s): %d bytes exceeds the %d byte cap", level, i, rel, len(raw), limit)
 		}
-		dst := filepath.Join(destRoot, rel)
-		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		parent, base, opened, err := openContextParent(destRoot, rel)
+		if err != nil {
 			return fmt.Errorf("%s context_files[%d] (%s): create dir: %w", level, i, rel, err)
 		}
-		if err := os.WriteFile(dst, raw, 0o644); err != nil {
+		err = writeContextFileAtomic(parent, base, raw)
+		closeRoots(opened)
+		if err != nil {
 			return fmt.Errorf("%s context_files[%d] (%s): %w", level, i, rel, err)
 		}
 	}
 	return nil
 }
 
-// collectContextImages re-reads each task-level image entry from disk and turns
-// it into an ImageContent. Reading the materialised file (instead of trusting
-// the base64 in the claim) verifies what the model will actually be shown:
-// the daemon's own write, at the path the brief quotes.
-//
-// A mismatch is a downgrade, never a failure — the file is already on disk and
-// the agent can still read it; only the vision shortcut is lost.
-// collectContextImages turns the task's kind=image entries into the
-// ImageContent list pi receives. It is a re-check, not a second decoder: the
-// bytes are the ones this process just wrote, so against the current server
-// the magic-number pass sees exactly what the handler already saw. What it
-// does catch is a row from an older server or a hand-edited DB whose content
-// does not even carry a whitelisted signature — and, for png / jpeg / gif
-// (the stdlib decoders), a file whose header parses but whose body does not
-// (a signature followed by garbage). webp has no stdlib decoder, so for it
-// only the signature is checked; a broken webp is then dropped by pi itself
-// (its resize failure becomes an "image omitted" hint in the prompt, not a
-// failed task). Anything rejected stays on disk as an ordinary file and is
-// reported in `dropped` so the brief does not tell the agent it can already
-// see it.
-func collectContextImages(logger *slog.Logger, taskRoot string, files []protocol.TaskContextFile) ([]agent.ImageContent, map[string]bool) {
+// openContextParent walks every parent component as a real directory, so a
+// link such as docs -> ../../src is rejected before any nested directory or
+// file is created through it.
+func openContextParent(root *os.Root, rel string) (*os.Root, string, []*os.Root, error) {
+	parts := strings.Split(rel, string(filepath.Separator))
+	var opened []*os.Root
+	parent := root
+	for _, part := range parts[:len(parts)-1] {
+		next, err := openAnchoredDir(parent, part)
+		if err != nil {
+			closeRoots(opened)
+			return nil, "", nil, err
+		}
+		opened = append(opened, next)
+		parent = next
+	}
+	return parent, parts[len(parts)-1], opened, nil
+}
+
+func closeRoots(roots []*os.Root) {
+	for i := len(roots) - 1; i >= 0; i-- {
+		_ = roots[i].Close()
+	}
+}
+
+// writeContextFileAtomic publishes raw with Rename instead of truncating the
+// destination. A symlink at the destination is replaced, a hard link to a file
+// outside cwd keeps that other link intact, and a reader never sees a partial
+// file. The random temp file is created O_EXCL in the destination's own
+// directory, so Rename replaces only that directory entry and stays on one
+// filesystem.
+func writeContextFileAtomic(parent *os.Root, name string, raw []byte) error {
+	tmp := ".context-" + rand.Text() + ".tmp"
+	file, err := parent.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return fmt.Errorf("create temp: %w", err)
+	}
+	n, writeErr := file.Write(raw)
+	if writeErr == nil && n != len(raw) {
+		writeErr = fmt.Errorf("short write: %d of %d bytes", n, len(raw))
+	}
+	var chmodErr error
+	if writeErr == nil {
+		chmodErr = file.Chmod(0o644)
+	}
+	closeErr := file.Close()
+	if writeErr != nil {
+		_ = parent.Remove(tmp)
+		return writeErr
+	}
+	if chmodErr != nil {
+		_ = parent.Remove(tmp)
+		return chmodErr
+	}
+	if closeErr != nil {
+		_ = parent.Remove(tmp)
+		return closeErr
+	}
+	if err := parent.Rename(tmp, name); err != nil {
+		_ = parent.Remove(tmp)
+		return err
+	}
+	return nil
+}
+
+// A concurrent workspace writer could replace the published file between
+// writing and readback. Only forward the image from this claim.
+func readContextImage(parent *os.Root, name, encoded string) ([]byte, error) {
+	before, err := parent.Lstat(name)
+	if err != nil {
+		return nil, err
+	}
+	if !before.Mode().IsRegular() || before.Size() > maxContextImageWriteBytes {
+		return nil, errors.New("invalid image file")
+	}
+	file, err := parent.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = file.Close() }()
+	opened, err := file.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !os.SameFile(before, opened) {
+		return nil, errors.New("image changed while opening")
+	}
+	raw, err := io.ReadAll(io.LimitReader(file, maxContextImageWriteBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	want, err := base64.StdEncoding.DecodeString(encoded)
+	if err != nil || !bytes.Equal(raw, want) {
+		return nil, errors.New("image differs from task attachment")
+	}
+	return raw, nil
+}
+
+// collectContextImages checks the published bytes and image headers. WebP
+// gets a signature check only. Failed entries stay on disk as ordinary files,
+// and dropped tells the brief to omit the vision shortcut.
+func collectContextImages(logger *slog.Logger, taskRoot *os.Root, files []protocol.TaskContextFile) ([]agent.ImageContent, map[string]bool) {
 	var images []agent.ImageContent
 	var dropped map[string]bool
 	markDropped := func(path string) {
@@ -192,11 +359,23 @@ func collectContextImages(logger *slog.Logger, taskRoot string, files []protocol
 		dropped[path] = true
 	}
 	for _, f := range files {
-		if f.Kind != "image" || taskRoot == "" {
+		if f.Kind != "image" || taskRoot == nil {
 			continue
 		}
 		rel := filepath.Clean(strings.TrimSpace(f.Path))
-		raw, err := os.ReadFile(filepath.Join(taskRoot, rel))
+		if rel == "." || filepath.IsAbs(rel) || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			logger.Warn("context image path invalid, serving as file", "path", f.Path)
+			markDropped(f.Path)
+			continue
+		}
+		parent, base, opened, err := openContextParent(taskRoot, rel)
+		if err != nil {
+			logger.Warn("context image parent invalid, serving as file", "path", f.Path, "error", err)
+			markDropped(f.Path)
+			continue
+		}
+		raw, err := readContextImage(parent, base, f.ContentBase64)
+		closeRoots(opened)
 		if err != nil {
 			logger.Warn("context image unreadable, serving as file", "path", f.Path, "error", err)
 			markDropped(f.Path)

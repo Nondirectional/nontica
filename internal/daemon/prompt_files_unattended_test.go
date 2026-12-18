@@ -132,3 +132,21 @@ func TestIssueBriefNeverScheduledHeader(t *testing.T) {
 		}
 	}
 }
+
+func TestCodexAutoBriefLimitsDelegation(t *testing.T) {
+	task := protocol.ClaimedTask{Provider: protocol.ProviderCodex, IssueID: "target", Source: "auto"}
+	opts := briefOptions{issue: true, issueTools: true, unattended: true}
+	brief := taskBrief(task, opts)
+	for _, want := range []string{"nontica_api", "nontica_run_issue", "闲时预算", "同项目", "同默认 Agent", "工作区可写沙箱", taskBriefUnattended} {
+		if !strings.Contains(brief, want) {
+			t.Fatalf("missing %q in %q", want, brief)
+		}
+	}
+	if strings.Contains(brief, "nontica_create_issue") {
+		t.Fatal("automatic brief offered issue creation")
+	}
+	opts.issueTools = false
+	if strings.Contains(taskBrief(task, opts), "nontica_run_issue") {
+		t.Fatal("automatic brief offered unavailable delegation")
+	}
+}

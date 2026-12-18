@@ -90,11 +90,12 @@ func sweepOfflineRuntimeTasks(ctx context.Context, h *handler.Handler, cfg confi
 	}
 	if len(failed) > 0 {
 		h.NotifyTasksChanged(ctx, taskIDs(failed)...)
+		// Resolve retries before advancing the Issue or pausing its opt-in.
+		requeueFailedTasks(ctx, h, failed)
 		h.AdvanceIssuesForTasks(ctx, failed)
 		h.TouchConversationsForTasks(ctx, failed)
 	}
 
-	requeueFailedTasks(ctx, h, failed)
 }
 
 // sweepStaleActiveTasks reclaims tasks no daemon can still be running: a claim
@@ -116,6 +117,8 @@ func sweepStaleActiveTasks(ctx context.Context, h *handler.Handler, cfg config.C
 	}
 	if len(failed) > 0 {
 		h.NotifyTasksChanged(ctx, taskIDs(failed)...)
+		// Resolve retries before advancing the Issue or pausing its opt-in.
+		requeueFailedTasks(ctx, h, failed)
 		h.AdvanceIssuesForTasks(ctx, failed)
 		h.TouchConversationsForTasks(ctx, failed)
 	}
@@ -127,7 +130,6 @@ func sweepStaleActiveTasks(ctx context.Context, h *handler.Handler, cfg config.C
 			"max_attempts", task.MaxAttempts,
 		)
 	}
-	requeueFailedTasks(ctx, h, failed)
 }
 
 // requeueFailedTasks applies the retry policy to rows a sweep already failed.

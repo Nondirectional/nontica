@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -77,7 +78,14 @@ func (codexBackend) Execute(ctx context.Context, prompt string, opts ExecOptions
 	}
 	startup, stopStartup := context.WithTimeout(runCtx, codexStartupTimeout)
 	defer stopStartup()
-	rpc, err := startCodexRPC(startup, opts.ExecutablePath, opts.Cwd)
+	var guardArgs []string
+	if opts.Source == "auto" {
+		// Process-wide overrides apply only to this Run's own app-server.
+		// They are installed before initialize so configure responses cannot
+		// re-enable hooks, plugins, apps, extras or web search later.
+		guardArgs = codexGuardArgs()
+	}
+	rpc, err := startCodexRPCWithEnv(startup, opts.ExecutablePath, opts.Cwd, filteredEnv(os.Environ(), "NONTICA_"), guardArgs)
 	if err != nil {
 		cancel()
 		return nil, err
@@ -110,6 +118,11 @@ func (codexBackend) Execute(ctx context.Context, prompt string, opts ExecOptions
 }
 
 func (run *codexRun) start(ctx context.Context, prompt string, opts ExecOptions) (string, error) {
+	if opts.Source == "auto" {
+		if err := checkCodexAutoConfig(ctx, run.rpc, opts.Cwd); err != nil {
+			return "", err
+		}
+	}
 	if !opts.CodexPersistent {
 		return run.startTemporary(ctx, prompt, opts)
 	}
@@ -272,6 +285,8 @@ func codexFailure(result Result, err error) Result {
 	case errors.Is(err, ErrCodexCatalogChanged):
 		result.FailureReason = "runtime_recovery"
 	case errors.Is(err, errCodexCapabilityUnsupported):
+		result.FailureReason = "agent_error"
+	case errors.Is(err, errCodexPolicyDenied):
 		result.FailureReason = "agent_error"
 	case errors.Is(err, ErrSessionUnrecoverable):
 		result.FailureReason = SessionUnrecoverableReason

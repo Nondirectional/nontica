@@ -1,7 +1,7 @@
 -- name: GetRunMCPScope :one
 -- Resolve authority in a single snapshot. A live daemon heartbeat renews
 -- freshness, but does not revive a cancelled, terminal or superseded run.
-SELECT t.workspace_id, t.project_id, t.agent_id, t.conversation_id, t.issue_id, t.source
+SELECT t.workspace_id, t.project_id, t.agent_id, t.conversation_id, t.issue_id, t.source, t.provider, r.codex_auto
 FROM task t
 JOIN agent_runtime r ON r.id=t.runtime_id AND r.provider=t.provider
 JOIN agent a ON a.id=t.agent_id AND a.workspace_id=t.workspace_id

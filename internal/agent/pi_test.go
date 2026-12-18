@@ -359,7 +359,7 @@ func TestPiThinkingDeltaBuffered(t *testing.T) {
 	if textFlushIdx < 0 {
 		t.Fatal("flushPiTextBuffer(&textBuffer) not found in pi.go; update this guard")
 	}
-	if strings.Index(source[textFlushIdx:], "flushPiThinkingLines(&thinkingBuffer)") < 0 {
+	if !strings.Contains(source[textFlushIdx:], "flushPiThinkingLines(&thinkingBuffer)") {
 		t.Fatal("end of stream must flush the thinking buffer after flushPiTextBuffer, or the last unterminated thinking line is lost")
 	}
 }

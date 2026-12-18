@@ -73,7 +73,7 @@ func TestIssueShowRendersHistoricalProviderPolicyAndQueuedRuntime(t *testing.T) 
 		"runtime=wait:runtime-",
 		"policy=YOLO",
 		"wait=等待指定执行机 " + originalRuntime,
-		"policy=未开放",
+		"policy=工作区可写",
 		"provider=pi",
 		"policy=Pi",
 		"wait=等待任一在线 pi 执行机",

@@ -143,6 +143,9 @@ func taskBrief(task protocol.ClaimedTask, opts briefOptions) string {
 		// header, no projectless variant (an issue always has a project).
 		if opts.unattended {
 			if opts.issueTools {
+				if task.ExecutionProvider() == protocol.ProviderCodex {
+					return conversationBriefPrefix + "\n本轮仅可用 nontica_api 查询，或用 nontica_run_issue 在闲时预算内推进同项目、同默认 Agent、已开启自动推进且无活跃任务的开放 Issue。委派保持工作区可写沙箱，不能合并或插话。" + taskBriefUnattended
+				}
 				return conversationBriefPrefix + conversationBriefReadOnly + taskBriefUnattended
 			}
 			return conversationBriefPrefix + conversationBriefNoTools + taskBriefUnattended

@@ -104,7 +104,8 @@ export function CommentTimeline({
             </div>
           )
         }
-        if (comment.author_type === 'member') {
+        const delegated = comment.type === 'comment' && comment.author_type === 'agent'
+        if (comment.author_type === 'member' || delegated) {
           const under = runsForComment(comment, runs, comments)
           return (
             // The row wrapper owns the testid and contains BOTH the bubble
@@ -114,7 +115,9 @@ export function CommentTimeline({
               <div className="flex flex-col items-end gap-1">
                 <div className="flex max-w-[85%] items-center gap-2">
                   <span className="text-xs text-fg-subtle">{formatRelativeTime(comment.created_at)}</span>
-                  <span className="text-xs text-fg-muted">我</span>
+                  <span className="text-xs text-fg-muted">
+                    {delegated ? `${agentNames.get(comment.agent_id ?? '') ?? 'Agent'} 自动委派` : '我'}
+                  </span>
                 </div>
                 <div className="whitespace-pre-wrap break-words rounded-lg bg-accent-soft px-3 py-2 text-sm text-fg">
                   {comment.body}

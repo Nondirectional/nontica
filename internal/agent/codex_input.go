@@ -51,10 +51,13 @@ var codexImageMIME = map[string]bool{
 type codexThreadResponse struct {
 	ApprovalPolicy string `json:"approvalPolicy"`
 	Sandbox        struct {
-		Type          string   `json:"type"`
-		NetworkAccess *bool    `json:"networkAccess"`
-		WritableRoots []string `json:"writableRoots"`
+		Type                string   `json:"type"`
+		NetworkAccess       *bool    `json:"networkAccess"`
+		WritableRoots       []string `json:"writableRoots"`
+		ExcludeTmpdirEnvVar *bool    `json:"excludeTmpdirEnvVar"`
+		ExcludeSlashTmp     *bool    `json:"excludeSlashTmp"`
 	} `json:"sandbox"`
+	Cwd    string `json:"cwd"`
 	Thread struct {
 		ID string `json:"id"`
 	} `json:"thread"`
@@ -116,17 +119,24 @@ func checkCodexThread(opts ExecOptions, response json.RawMessage) (threadID, mod
 		return "", "", fmt.Errorf("decode codex thread response: %w", err)
 	}
 	if decoded.ApprovalPolicy != codexApprovalNever {
-		return "", "", fmt.Errorf("codex approvalPolicy = %q, want %q", decoded.ApprovalPolicy, codexApprovalNever)
+		return "", "", codexPolicyDenied("codex approvalPolicy is not %q", codexApprovalNever)
 	}
 	if decoded.Sandbox.Type != wantSandboxType {
-		return "", "", fmt.Errorf("codex sandbox = %q, want %q", decoded.Sandbox.Type, wantSandboxType)
+		return "", "", codexPolicyDenied("codex sandbox does not match the requested policy")
 	}
 	if opts.Source == "auto" {
 		if decoded.Sandbox.NetworkAccess == nil || *decoded.Sandbox.NetworkAccess {
-			return "", "", errors.New("codex auto thread sandbox must report networkAccess false")
+			return "", "", codexPolicyDenied("codex auto thread network access must be disabled")
 		}
-		if len(decoded.Sandbox.WritableRoots) != 0 {
-			return "", "", fmt.Errorf("codex auto thread sandbox has extra writable roots: %v", decoded.Sandbox.WritableRoots)
+		if decoded.Sandbox.ExcludeTmpdirEnvVar == nil || !*decoded.Sandbox.ExcludeTmpdirEnvVar ||
+			decoded.Sandbox.ExcludeSlashTmp == nil || !*decoded.Sandbox.ExcludeSlashTmp {
+			return "", "", codexPolicyDenied("codex auto thread sandbox must exclude temporary directories")
+		}
+		if decoded.Sandbox.WritableRoots == nil || len(decoded.Sandbox.WritableRoots) != 0 {
+			return "", "", codexPolicyDenied("codex auto thread must confirm an empty writableRoots list")
+		}
+		if !codexSamePath(decoded.Cwd, opts.Cwd) {
+			return "", "", codexPolicyDenied("codex thread cwd differs from the task workspace")
 		}
 	}
 
@@ -244,9 +254,11 @@ func codexPermissionsFor(source string) (codexPermissions, error) {
 		return codexPermissions{
 			threadSandbox: "workspace-write",
 			turnSandbox: map[string]any{
-				"type":          "workspaceWrite",
-				"networkAccess": false,
-				"writableRoots": []string{},
+				"type":                "workspaceWrite",
+				"networkAccess":       false,
+				"writableRoots":       []string{},
+				"excludeTmpdirEnvVar": true,
+				"excludeSlashTmp":     true,
 			},
 		}, nil
 	default:

@@ -176,6 +176,18 @@ func (q *Queries) ListWorkspacesWithAutoRun(ctx context.Context) ([]Workspace, e
 	return items, nil
 }
 
+const lockAutoRunBudget = `-- name: LockAutoRunBudget :one
+SELECT auto_run_config FROM workspace WHERE id = $1 FOR NO KEY UPDATE
+`
+
+// Serialize admissions without conflicting with foreign-key key-share locks.
+func (q *Queries) LockAutoRunBudget(ctx context.Context, id pgtype.UUID) ([]byte, error) {
+	row := q.db.QueryRow(ctx, lockAutoRunBudget, id)
+	var auto_run_config []byte
+	err := row.Scan(&auto_run_config)
+	return auto_run_config, err
+}
+
 const updateWorkspace = `-- name: UpdateWorkspace :one
 UPDATE workspace
 SET name = COALESCE($1, name),

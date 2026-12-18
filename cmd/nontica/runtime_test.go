@@ -102,14 +102,14 @@ func TestRuntimeBlockedReasonsAndPolicyCopy(t *testing.T) {
 		t.Fatalf("bound runtime reason = %q, want explicit bound-runtime copy", got)
 	}
 
-	wantCodexPolicy := "人工发起的 Codex 任务使用 YOLO（关闭沙箱与审批，拥有执行机当前用户的文件与网络访问权限）；闲时自动任务尚未开放（后续仅工作区可写）"
+	wantCodexPolicy := "人工发起的 Codex 任务使用 YOLO（关闭沙箱与审批，拥有执行机当前用户的文件与网络访问权限）；闲时自动任务仅工作区可写、无额外网络、不等待人工"
 	if got := runtimePolicyDetail("codex"); got != wantCodexPolicy {
 		t.Fatalf("codex policy = %q, want %q", got, wantCodexPolicy)
 	}
-	if got := taskPolicyShort("codex", "auto"); got != "未开放" {
-		t.Fatalf("auto Codex short policy = %q, want 未开放", got)
+	if got := taskPolicyShort("codex", "auto"); got != "工作区可写" {
+		t.Fatalf("auto Codex short policy = %q, want 工作区可写", got)
 	}
-	wantAutoCodexPolicy := "Codex 闲时自动任务尚未开放（后续仅使用工作区可写沙箱，不等待人工）"
+	wantAutoCodexPolicy := "Codex 闲时自动运行：工作区可写沙箱，无额外网络，不等待人工"
 	if got := taskPolicyDetail("codex", "auto"); got != wantAutoCodexPolicy {
 		t.Fatalf("auto Codex detail = %q, want %q", got, wantAutoCodexPolicy)
 	}
@@ -119,6 +119,14 @@ func TestRuntimeBlockedReasonsAndPolicyCopy(t *testing.T) {
 	wantManualCodexPolicy := "人工 Codex 运行：YOLO（danger-full-access，关闭沙箱与审批，拥有执行机当前用户的文件与网络访问权限）"
 	if got := taskPolicyDetail("codex", "cli"); got != wantManualCodexPolicy {
 		t.Fatalf("manual Codex detail = %q, want %q", got, wantManualCodexPolicy)
+	}
+	for _, unknown := range []string{"", "  ", "future_source"} {
+		if got := taskPolicyShort("codex", unknown); got != "未知来源" {
+			t.Errorf("taskPolicyShort(%q) = %q, want 未知来源", unknown, got)
+		}
+		if got := taskPolicyDetail("codex", unknown); !strings.Contains(got, "权限策略待确认") || strings.Contains(got, "YOLO（") {
+			t.Errorf("taskPolicyDetail(%q) = %q, want undecided policy without YOLO", unknown, got)
+		}
 	}
 }
 
@@ -157,7 +165,7 @@ func TestRuntimeListShowsPolicyBlockedReasonAndModels(t *testing.T) {
 	for _, want := range []string{
 		"rt-codex",
 		"builder",
-		"permissions: 人工发起的 Codex 任务使用 YOLO（关闭沙箱与审批，拥有执行机当前用户的文件与网络访问权限）；闲时自动任务尚未开放（后续仅工作区可写）",
+		"permissions: 人工发起的 Codex 任务使用 YOLO（关闭沙箱与审批，拥有执行机当前用户的文件与网络访问权限）；闲时自动任务仅工作区可写、无额外网络、不等待人工",
 		"blocked_reason: credentials_required —",
 		"gpt-5",
 		"default",

@@ -96,12 +96,12 @@ func displayProvider(provider string) string {
 }
 
 // runtimePolicyDetail states the server-enforced execution policy for the
-// engine. Human Codex runs use YOLO; idle Codex auto-runs are not available
-// yet. When enabled later they will use a workspace-write sandbox.
+// engine. Only api and cli Codex runs use YOLO; idle auto-runs use a
+// workspace-write sandbox without extra network access.
 func runtimePolicyDetail(provider string) string {
 	switch strings.TrimSpace(provider) {
 	case "codex":
-		return "人工发起的 Codex 任务使用 YOLO（关闭沙箱与审批，拥有执行机当前用户的文件与网络访问权限）；闲时自动任务尚未开放（后续仅工作区可写）"
+		return "人工发起的 Codex 任务使用 YOLO（关闭沙箱与审批，拥有执行机当前用户的文件与网络访问权限）；闲时自动任务仅工作区可写、无额外网络、不等待人工"
 	case "pi":
 		return "Pi 运行时现有权限与自动任务策略"
 	case "":
@@ -114,10 +114,14 @@ func runtimePolicyDetail(provider string) string {
 func taskPolicyShort(provider, source string) string {
 	switch strings.TrimSpace(provider) {
 	case "codex":
-		if source == "auto" {
-			return "未开放"
+		switch strings.TrimSpace(source) {
+		case "api", "cli":
+			return "YOLO"
+		case "auto":
+			return "工作区可写"
+		default:
+			return "未知来源"
 		}
-		return "YOLO"
 	case "pi":
 		return "Pi"
 	case "":
@@ -130,10 +134,14 @@ func taskPolicyShort(provider, source string) string {
 func taskPolicyDetail(provider, source string) string {
 	switch strings.TrimSpace(provider) {
 	case "codex":
-		if source == "auto" {
-			return "Codex 闲时自动任务尚未开放（后续仅使用工作区可写沙箱，不等待人工）"
+		switch strings.TrimSpace(source) {
+		case "api", "cli":
+			return "人工 Codex 运行：YOLO（danger-full-access，关闭沙箱与审批，拥有执行机当前用户的文件与网络访问权限）"
+		case "auto":
+			return "Codex 闲时自动运行：工作区可写沙箱，无额外网络，不等待人工"
+		default:
+			return "Codex 任务来源未知（" + valueOr(&source, "-") + "），权限策略待确认，不按人工 YOLO 执行"
 		}
-		return "人工 Codex 运行：YOLO（danger-full-access，关闭沙箱与审批，拥有执行机当前用户的文件与网络访问权限）"
 	case "pi":
 		return "Pi 运行时现有权限策略"
 	case "":

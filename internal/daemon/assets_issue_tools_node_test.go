@@ -610,10 +610,10 @@ emit(runs);
 	// AC2: every operator-only field is an error naming it, with zero requests.
 	for i, key := range []string{"runtime_id", "mcp", "mcp_enabled", "mcp_inherit_pi", "extensions_inherit_pi", "skills"} {
 		for j, action := range []string{"create_agent", "update_agent"} {
-			r := runs[1+i*2+j]
+			rejected := runs[1+i*2+j]
 			want := action + ": " + key + " is not settable through this tool"
-			if !r.IsError || r.Text != want || len(r.Calls) != 0 {
-				t.Fatalf("%s with %s = %+v, want isError %q and no calls", action, key, r, want)
+			if !rejected.IsError || rejected.Text != want || len(rejected.Calls) != 0 {
+				t.Fatalf("%s with %s = %+v, want isError %q and no calls", action, key, rejected, want)
 			}
 		}
 	}
@@ -623,14 +623,14 @@ emit(runs);
 		"update_agent requires: agent_id (string)",
 		"delete_agent requires: agent_id (string)",
 	} {
-		r := runs[13+i]
-		if !r.IsError || r.Text != want || len(r.Calls) != 0 {
-			t.Fatalf("run %d = %+v, want isError %q and no calls", 13+i, r, want)
+		incomplete := runs[13+i]
+		if !incomplete.IsError || incomplete.Text != want || len(incomplete.Calls) != 0 {
+			t.Fatalf("run %d = %+v, want isError %q and no calls", 13+i, incomplete, want)
 		}
 	}
 	// thinking_level is gated against the product's enum.
-	if r := runs[16]; !r.IsError || !strings.Contains(r.Text, "thinking_level must be one of") || len(r.Calls) != 0 {
-		t.Fatalf("create_agent thinking_level = %+v", r)
+	if invalidLevel := runs[16]; !invalidLevel.IsError || !strings.Contains(invalidLevel.Text, "thinking_level must be one of") || len(invalidLevel.Calls) != 0 {
+		t.Fatalf("create_agent thinking_level = %+v", invalidLevel)
 	}
 	// list_agents: workspace agents and the current one are marked; an unset
 	// model / thinking reads as (default) rather than an empty field. The rows
@@ -1056,9 +1056,9 @@ emit(runs);
 		t.Fatalf("get_task running text = %q", r.Text)
 	}
 	// Completed: the output is relayed, and a short one carries no marker.
-	if r := runs[1]; r.IsError || !strings.Contains(r.Text, "output:\ndone") ||
-		strings.Contains(r.Text, "truncated") {
-		t.Fatalf("get_task completed = %+v", r)
+	if completed := runs[1]; completed.IsError || !strings.Contains(completed.Text, "output:\ndone") ||
+		strings.Contains(completed.Text, "truncated") {
+		t.Fatalf("get_task completed = %+v", completed)
 	}
 	// Truncation: 4000 of 5000 chars, with the pointer to the full report.
 	r = runs[2]

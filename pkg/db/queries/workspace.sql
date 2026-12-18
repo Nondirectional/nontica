@@ -56,3 +56,7 @@ SELECT * FROM workspace WHERE id = @id FOR UPDATE;
 SELECT count(*) FROM task
 WHERE workspace_id = @workspace_id
   AND status IN ('queued', 'dispatched', 'running');
+
+-- name: LockAutoRunBudget :one
+-- Serialize admissions without conflicting with foreign-key key-share locks.
+SELECT auto_run_config FROM workspace WHERE id = @id FOR NO KEY UPDATE;

@@ -40,8 +40,8 @@ export function runtimeDot(runtime: Runtime | undefined): StatusDotState {
 }
 
 /** 行悬浮 title：完整信息多行列出（名称 / 项目 / 模型 / Thinking /
- * 引擎 / Runtime / 并发 / 更新时间），Codex 注明当前人工 YOLO 权限和
- * 尚未开放的闲时策略，离线或阻塞 runtime 附带原因。 */
+ * 引擎 / Runtime / 并发 / 更新时间），Codex 注明人工 YOLO 与闲时工作区权限，
+ * 离线或阻塞 runtime 附带原因。 */
 export function agentRowTitle(
   agent: Agent,
   projectName: string | null,

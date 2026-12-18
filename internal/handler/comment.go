@@ -162,18 +162,60 @@ func (h *Handler) CreateComment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// An automatic tool may only create a new, opted-in run. Never let
+	// its input reach manual dispatch (including /note, coalesce or steer).
+	delegated := autoOrigin(ctx)
+	if delegated {
+		grant := ctx.Value(toolOriginKey{}).(toolGrant)
+		if !canAutoDelegate(grant.owner) || !notify || req.ParentID != nil || req.CodexSkill != nil || req.Model != "" || req.ThinkingLevel != "" ||
+			locked.ProjectID != grant.owner.ProjectID || req.AgentID != uuidString(grant.owner.AgentID) {
+			writeError(w, 403, "unattended delegation requires the same project and agent")
+			return
+		}
+		if !locked.AutoRun || locked.Status != service.IssueStatusOpen {
+			writeError(w, 409, "unattended target must be open and opted into auto-run")
+			return
+		}
+		target, resolveErr := autoTargetAgent(ctx, q, locked)
+		if resolveErr != nil || target != grant.owner.AgentID {
+			writeError(w, 409, "unattended target must use the same default agent")
+			return
+		}
+		active, countErr := q.CountActiveRuns(ctx, locked.ID)
+		if countErr != nil || active != 0 {
+			writeError(w, 409, "unattended delegation cannot join an active run")
+			return
+		}
+		if err = service.AdmitAutoRun(ctx, q, ws.ID, time.Now); err != nil {
+			if errors.Is(err, service.ErrAutoWindow) || errors.Is(err, service.ErrAutoBudget) {
+				writeError(w, 409, err.Error())
+			} else {
+				writeError(w, 500, "auto-run budget unavailable")
+			}
+			return
+		}
+	}
+
 	parentID, ok := parseOptionalUUID(w, req.ParentID)
 	if !ok {
 		return
 	}
+	// Delegated prompts must never become the member description used
+	// by a later scheduler tick, even if the source task is deleted.
+	author := service.CommentAuthorMember
+	var authorAgent pgtype.UUID
+	if delegated {
+		author = service.CommentAuthorAgent
+		authorAgent = ctx.Value(toolOriginKey{}).(toolGrant).owner.AgentID
+	}
 	comment, err := q.InsertIssueComment(ctx, db.InsertIssueCommentParams{
 		IssueID:      issue.ID,
 		SourceTaskID: toolOrigin(ctx),
-		AuthorType:   service.CommentAuthorMember,
-		Type:         service.CommentTypeComment,
-		Body:         body,
-		ParentID:     parentID,
-		Dispatch:     service.CommentDispatchNone,
+		AuthorType:   author, AgentID: authorAgent,
+		Type:     service.CommentTypeComment,
+		Body:     body,
+		ParentID: parentID,
+		Dispatch: service.CommentDispatchNone,
 	})
 	if err != nil {
 		slog.Error("insert comment", "error", err, "issue_id", uuidString(issue.ID))
@@ -196,6 +238,27 @@ func (h *Handler) CreateComment(w http.ResponseWriter, r *http.Request) {
 			}
 			slog.Error("dispatch comment", "error", err, "issue_id", uuidString(issue.ID))
 			writeError(w, http.StatusInternalServerError, "failed to dispatch comment")
+			return
+		}
+	}
+
+	if delegated {
+		if task == nil || task.Source != taskSourceAuto || comment.Dispatch != service.CommentDispatchQueued {
+			writeError(w, 409, "unattended delegation requires a new automatic run")
+			return
+		}
+		if err = h.checkAutoCodex(ctx, q, *task); err != nil {
+			var denied *httpError
+			if errors.As(err, &denied) {
+				writeError(w, denied.status, denied.message)
+			} else {
+				writeError(w, 500, "failed to check unattended target")
+			}
+			return
+		}
+		advanced, advanceErr := service.TransitionIssueStatus(q, ctx, locked.ID, service.IssueStatusOpen, service.IssueStatusInProgress)
+		if advanceErr != nil || !advanced {
+			writeError(w, 409, "unattended target is no longer open")
 			return
 		}
 	}
@@ -226,6 +289,9 @@ func (h *Handler) CreateComment(w http.ResponseWriter, r *http.Request) {
 		if task.Status == "running" || task.Status == "dispatched" {
 			h.Notifier.NotifyTaskSupplement(uuidString(task.ID), uuidString(task.RuntimeID))
 		}
+	}
+	if delegated {
+		h.notifyIssueChanged(ctx, locked.ID)
 	}
 	writeJSON(w, http.StatusCreated, resp)
 }
@@ -301,7 +367,7 @@ func (h *Handler) dispatchComment(ctx context.Context, q *db.Queries, ws db.Work
 			t.ExecutionSessionID == owner.ID && t.SessionGeneration == owner.Generation {
 			owner.RuntimeID = t.TargetRuntimeID
 		}
-		if t.Source == taskSourceAuto || t.ExecutionSessionID != owner.ID || t.Provider != owner.Provider ||
+		if autoOrigin(ctx) || t.Source == taskSourceAuto || t.ExecutionSessionID != owner.ID || t.Provider != owner.Provider ||
 			t.SessionGeneration != owner.Generation || (req.Model != "" && req.Model != t.Model.String) ||
 			(req.ThinkingLevel != "" && req.ThinkingLevel != normalizeLevel(t.ThinkingLevel.String)) {
 			continue
@@ -460,9 +526,13 @@ func (h *Handler) createRunFromComment(ctx context.Context, q *db.Queries, ws db
 	if err != nil {
 		return db.Task{}, fmt.Errorf("issue context files: %w", err)
 	}
+	source := taskSourceComment
+	if autoOrigin(ctx) {
+		source = taskSourceAuto
+	}
 	task, err := q.CreateTask(ctx, db.CreateTaskParams{
 		AgentID:       agent.ID,
-		Source:        taskSourceComment,
+		Source:        source,
 		Priority:      0,
 		Prompt:        comment.Body,
 		Cwd:           issue.Cwd,

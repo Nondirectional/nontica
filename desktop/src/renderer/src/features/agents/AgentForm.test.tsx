@@ -906,13 +906,14 @@ describe('AgentForm engine and Nino switching', () => {
     expect(screen.queryByRole('checkbox', { name: /清空目标引擎/ })).toBeNull()
   })
 
-  it('shows Codex YOLO permissions while marking idle auto-runs as not yet open', async () => {
+  it('shows Codex YOLO permissions and workspace-write idle auto-runs', async () => {
     renderForm(null, [runtimeCodex])
     expect(screen.queryByText(/人工发起的 Codex 任务使用 YOLO/)).toBeNull()
     await pickOption(providerCombobox(), 'Codex')
     const notice = screen.getByText(/人工发起的 Codex 任务使用 YOLO/)
-    expect(notice.textContent).toContain('闲时自动任务尚未开放')
-    expect(notice.textContent).toContain('工作区可写沙箱')
+    expect(notice.textContent).toContain('闲时自动任务使用工作区可写沙箱')
+    expect(notice.textContent).toContain('无额外网络，不等待人工')
+    expect(notice.textContent).toContain('来源不明的任务不会按 YOLO 执行')
   })
 
   it('surfaces credentials_required from matching machines even when no runtime is bound', async () => {

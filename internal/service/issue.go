@@ -164,6 +164,9 @@ func (s *Service) AdvanceIssueForTask(ctx context.Context, task db.Task) error {
 	defer func() { _ = tx.Rollback(context.Background()) }()
 
 	q := db.New(tx)
+	if err := pauseExhaustedAutoRun(ctx, q, task); err != nil {
+		return err
+	}
 	if err := advanceIssueOnTerminal(q, ctx, task.IssueID); err != nil {
 		return err
 	}
@@ -175,4 +178,14 @@ func (s *Service) AdvanceIssueForTask(ctx context.Context, task db.Task) error {
 // AdvanceIssueForTask so the issue UPDATE and the task UPDATE commit together.
 func AdvanceIssueForTx(q *db.Queries, ctx context.Context, issueID pgtype.UUID) error {
 	return advanceIssueOnTerminal(q, ctx, issueID)
+}
+
+// A terminal automatic Codex failure reopens the Issue for the operator.
+// Remove its opt-in so a later tick cannot silently reset the attempt count,
+// resubmit an uncertain turn, or undo cancellation.
+func pauseExhaustedAutoRun(ctx context.Context, q *db.Queries, t db.Task) error {
+	if t.IssueID.Valid && t.Provider == "codex" && t.Source == "auto" && (t.Status == "failed" || t.Status == "cancelled") {
+		return q.PauseExhaustedAutoRun(ctx, t.ID)
+	}
+	return nil
 }

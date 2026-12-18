@@ -204,8 +204,22 @@ func TestCodexIssueSessionAndAutoAfterSwitch(t *testing.T) {
 	if _, err = q.CancelQueuedTask(ctx, task.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = h.EnqueueAutoRun(ctx, env.WS, issue); err != errAutoRunCodexDisabled {
-		t.Fatalf("automatic task crossed providers: %v", err)
+	if _, err = pool.Exec(ctx, `UPDATE issue SET auto_run=true WHERE id=$1`, issue.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = pool.Exec(ctx, `UPDATE workspace SET auto_run_config='{"enabled":true}' WHERE id=$1`, env.WS.ID); err != nil {
+		t.Fatal(err)
+	}
+	autoRT := seedRuntimeForProvider(t, q, "codex", []byte(`[{"id":"first"}]`))
+	if _, err = pool.Exec(ctx, `UPDATE agent_runtime SET codex_auto=true WHERE id=$1`, autoRT.ID); err != nil {
+		t.Fatal(err)
+	}
+	resumed, autoErr := h.EnqueueAutoRun(ctx, env.WS, issue)
+	if autoErr != nil || resumed.Provider != "codex" || resumed.Source != "auto" || resumed.ExecutionSessionID != task.ExecutionSessionID {
+		t.Fatalf("automatic task crossed providers: %+v %v", resumed, autoErr)
+	}
+	if _, err = q.CancelQueuedTask(ctx, resumed.ID); err != nil {
+		t.Fatal(err)
 	}
 	if _, err = pool.Exec(ctx, `INSERT INTO issue_context_usage(issue_id,agent_id,context_tokens,context_window) VALUES($1,$2,7200,8000),($1,$3,100,200)`, issue.ID, nino.ID, env.Agent.ID); err != nil {
 		t.Fatal(err)

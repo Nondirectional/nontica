@@ -84,17 +84,19 @@ func newCodexRPC(cmd *exec.Cmd, stdin io.WriteCloser, stdout io.ReadCloser) *cod
 // startCtx bounds initialization only. Once started, cancellation goes
 // through turn/interrupt and group cleanup, never CommandContext's direct kill.
 func startCodexRPC(startCtx context.Context, executable, cwd string) (*codexRPC, error) {
-	return startCodexRPCWithEnv(startCtx, executable, cwd, filteredEnv(os.Environ(), "NONTICA_"))
+	return startCodexRPCWithEnv(startCtx, executable, cwd, filteredEnv(os.Environ(), "NONTICA_"), nil)
 }
 
-func startCodexRPCWithEnv(startCtx context.Context, executable, cwd string, env []string) (*codexRPC, error) {
+func startCodexRPCWithEnv(startCtx context.Context, executable, cwd string, env, extraArgs []string) (*codexRPC, error) {
 	if strings.TrimSpace(executable) == "" {
 		executable = "codex"
 	}
 	if err := startCtx.Err(); err != nil {
 		return nil, err
 	}
-	cmd := exec.Command(executable, "app-server", "--listen", "stdio://")
+	args := []string{"app-server", "--listen", "stdio://"}
+	args = append(args, extraArgs...)
+	cmd := exec.Command(executable, args...)
 	cmd.Dir = cwd
 	cmd.Env = env
 	configureProcessGroup(cmd)

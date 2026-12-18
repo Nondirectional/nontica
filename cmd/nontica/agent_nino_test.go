@@ -120,7 +120,7 @@ func TestAgentNinoConfiguresProviderAndRestoresHint(t *testing.T) {
 	for _, want := range []string{
 		"provider:       codex",
 		"permissions:    人工发起的 Codex 任务使用 YOLO",
-		"闲时自动任务尚未开放",
+		"闲时自动任务仅工作区可写、无额外网络、不等待人工",
 		"切换 Nino 只影响后续新对话、新 Issue 会话和新独立任务",
 	} {
 		if !strings.Contains(out, want) {

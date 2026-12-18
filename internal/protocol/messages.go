@@ -172,6 +172,7 @@ const (
 	CapabilityCodex         = "codex-app-server-v1"
 	CapabilityCodexSessions = "codex-sessions-v1"
 	CapabilityCodexSkills   = "codex-skills-v1"
+	CapabilityCodexAuto     = "codex-auto-v1"
 )
 
 func ValidProvider(provider string) bool {

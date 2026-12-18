@@ -107,7 +107,7 @@ func (q *Queries) FinishCommandProbe(ctx context.Context, arg FinishCommandProbe
 }
 
 const getAgentRuntime = `-- name: GetAgentRuntime :one
-SELECT id, daemon_id, provider, device_name, cli_version, status, last_seen_at, max_concurrent_tasks, created_at, models, daemon_version FROM agent_runtime WHERE id = $1
+SELECT id, daemon_id, provider, device_name, cli_version, status, last_seen_at, max_concurrent_tasks, created_at, models, daemon_version, codex_auto FROM agent_runtime WHERE id = $1
 `
 
 func (q *Queries) GetAgentRuntime(ctx context.Context, id pgtype.UUID) (AgentRuntime, error) {
@@ -125,12 +125,13 @@ func (q *Queries) GetAgentRuntime(ctx context.Context, id pgtype.UUID) (AgentRun
 		&i.CreatedAt,
 		&i.Models,
 		&i.DaemonVersion,
+		&i.CodexAuto,
 	)
 	return i, err
 }
 
 const listAgentRuntimes = `-- name: ListAgentRuntimes :many
-SELECT id, daemon_id, provider, device_name, cli_version, status, last_seen_at, max_concurrent_tasks, created_at, models, daemon_version FROM agent_runtime ORDER BY created_at DESC
+SELECT id, daemon_id, provider, device_name, cli_version, status, last_seen_at, max_concurrent_tasks, created_at, models, daemon_version, codex_auto FROM agent_runtime ORDER BY created_at DESC
 `
 
 func (q *Queries) ListAgentRuntimes(ctx context.Context) ([]AgentRuntime, error) {
@@ -154,6 +155,7 @@ func (q *Queries) ListAgentRuntimes(ctx context.Context) ([]AgentRuntime, error)
 			&i.CreatedAt,
 			&i.Models,
 			&i.DaemonVersion,
+			&i.CodexAuto,
 		); err != nil {
 			return nil, err
 		}
@@ -208,7 +210,7 @@ func (q *Queries) ListLatestRuntimeCommands(ctx context.Context, arg ListLatestR
 }
 
 const listRuntimesByDaemon = `-- name: ListRuntimesByDaemon :many
-SELECT id, daemon_id, provider, device_name, cli_version, status, last_seen_at, max_concurrent_tasks, created_at, models, daemon_version FROM agent_runtime WHERE daemon_id = $1 ORDER BY created_at ASC
+SELECT id, daemon_id, provider, device_name, cli_version, status, last_seen_at, max_concurrent_tasks, created_at, models, daemon_version, codex_auto FROM agent_runtime WHERE daemon_id = $1 ORDER BY created_at ASC
 `
 
 func (q *Queries) ListRuntimesByDaemon(ctx context.Context, daemonID string) ([]AgentRuntime, error) {
@@ -232,6 +234,7 @@ func (q *Queries) ListRuntimesByDaemon(ctx context.Context, daemonID string) ([]
 			&i.CreatedAt,
 			&i.Models,
 			&i.DaemonVersion,
+			&i.CodexAuto,
 		); err != nil {
 			return nil, err
 		}
@@ -263,7 +266,7 @@ UPDATE agent_runtime
 SET status = 'offline'
 WHERE status = 'online'
   AND last_seen_at < now() - make_interval(secs => $1::double precision)
-RETURNING id, daemon_id, provider, device_name, cli_version, status, last_seen_at, max_concurrent_tasks, created_at, models, daemon_version
+RETURNING id, daemon_id, provider, device_name, cli_version, status, last_seen_at, max_concurrent_tasks, created_at, models, daemon_version, codex_auto
 `
 
 func (q *Queries) MarkStaleRuntimesOffline(ctx context.Context, staleSeconds float64) ([]AgentRuntime, error) {
@@ -287,6 +290,7 @@ func (q *Queries) MarkStaleRuntimesOffline(ctx context.Context, staleSeconds flo
 			&i.CreatedAt,
 			&i.Models,
 			&i.DaemonVersion,
+			&i.CodexAuto,
 		); err != nil {
 			return nil, err
 		}
@@ -302,7 +306,7 @@ const touchRuntimeHeartbeat = `-- name: TouchRuntimeHeartbeat :one
 UPDATE agent_runtime
 SET last_seen_at = now(), status = 'online'
 WHERE id = $1
-RETURNING id, daemon_id, provider, device_name, cli_version, status, last_seen_at, max_concurrent_tasks, created_at, models, daemon_version
+RETURNING id, daemon_id, provider, device_name, cli_version, status, last_seen_at, max_concurrent_tasks, created_at, models, daemon_version, codex_auto
 `
 
 func (q *Queries) TouchRuntimeHeartbeat(ctx context.Context, id pgtype.UUID) (AgentRuntime, error) {
@@ -320,6 +324,7 @@ func (q *Queries) TouchRuntimeHeartbeat(ctx context.Context, id pgtype.UUID) (Ag
 		&i.CreatedAt,
 		&i.Models,
 		&i.DaemonVersion,
+		&i.CodexAuto,
 	)
 	return i, err
 }
@@ -342,17 +347,18 @@ func (q *Queries) UpdateRuntimeModels(ctx context.Context, arg UpdateRuntimeMode
 
 const upsertAgentRuntime = `-- name: UpsertAgentRuntime :one
 
-INSERT INTO agent_runtime (daemon_id, provider, device_name, cli_version, daemon_version, status, last_seen_at, max_concurrent_tasks)
-VALUES ($1, $2, $3, $4, $5, 'online', now(), $6)
+INSERT INTO agent_runtime (daemon_id, provider, device_name, cli_version, daemon_version, status, last_seen_at, max_concurrent_tasks, codex_auto)
+VALUES ($1, $2, $3, $4, $5, 'online', now(), $6, $7)
 ON CONFLICT (daemon_id, provider) DO UPDATE
-SET device_name = EXCLUDED.device_name,
+SET codex_auto = EXCLUDED.codex_auto,
+    device_name = EXCLUDED.device_name,
     cli_version = EXCLUDED.cli_version,
     daemon_version = EXCLUDED.daemon_version,
     max_concurrent_tasks = EXCLUDED.max_concurrent_tasks,
     status = 'online',
     last_seen_at = now(),
     models = CASE WHEN EXCLUDED.provider = 'codex' THEN '[]'::jsonb ELSE agent_runtime.models END
-RETURNING id, daemon_id, provider, device_name, cli_version, status, last_seen_at, max_concurrent_tasks, created_at, models, daemon_version
+RETURNING id, daemon_id, provider, device_name, cli_version, status, last_seen_at, max_concurrent_tasks, created_at, models, daemon_version, codex_auto
 `
 
 type UpsertAgentRuntimeParams struct {
@@ -362,6 +368,7 @@ type UpsertAgentRuntimeParams struct {
 	CliVersion         pgtype.Text
 	DaemonVersion      pgtype.Text
 	MaxConcurrentTasks int32
+	CodexAuto          bool
 }
 
 // Queries for the agent_runtime table.
@@ -378,6 +385,7 @@ func (q *Queries) UpsertAgentRuntime(ctx context.Context, arg UpsertAgentRuntime
 		arg.CliVersion,
 		arg.DaemonVersion,
 		arg.MaxConcurrentTasks,
+		arg.CodexAuto,
 	)
 	var i AgentRuntime
 	err := row.Scan(
@@ -392,6 +400,7 @@ func (q *Queries) UpsertAgentRuntime(ctx context.Context, arg UpsertAgentRuntime
 		&i.CreatedAt,
 		&i.Models,
 		&i.DaemonVersion,
+		&i.CodexAuto,
 	)
 	return i, err
 }

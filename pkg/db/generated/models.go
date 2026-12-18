@@ -50,6 +50,7 @@ type AgentRuntime struct {
 	CreatedAt          pgtype.Timestamptz
 	Models             []byte
 	DaemonVersion      pgtype.Text
+	CodexAuto          bool
 }
 
 type Conversation struct {

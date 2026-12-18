@@ -133,9 +133,9 @@ mkdir -p ~/.nontica && cp /tmp/nontica.yaml ~/.nontica/config.yaml
 - 删除为级联：删 workspace 删掉它的 project / agent（含 Nino）/ task / issue / 消息；删 project 删掉它的 task / issue / 消息。任一处还有 queued / dispatched / running 的任务时 409，先取消。
 - daemon runtime（`agent_runtime`）全局共享，不按 workspace 划分；`/api/daemon/*` 路由不变。
 
-`issue` 的状态流：`open` →（任一 run 被领取）→ `in_progress` →（所有 run 结束且最后一次成功）→ `in_review` →（人工）→ `done`；失败的 run **不会**把 issue 退回 `open`，issue 停在 `in_progress` 等人决定。`in_progress → open` 现在也是一个人工转移（无活跃 run 时，否则 409 `issue has active runs`），用来把失败的 issue 还回队列。删 issue 只解除 run 的关联（`issue_id` 置空），run 本身保留。
+`issue` 的状态流：`open` →（任一 run 被领取）→ `in_progress` →（所有 run 结束且最后一次成功）→ `in_review` →（人工）→ `done`；当没有活跃 run 且最新一轮失败或取消时，`in_progress` 会回到 `open`。`in_progress → open` 现在也是一个人工转移（无活跃 run 时，否则 409 `issue has active runs`），用来把失败的 issue 还回队列。删 issue 只解除 run 的关联（`issue_id` 置空），run 本身保留。
 
-**闲时自动推进（idle auto-run）**：workspace 级配置 `auto_run_config`（`PATCH /api/workspaces/{id}`，字段 `enabled` / `timezone` / `max_in_flight`（1–10，缺省 2）/ `busy` 忙时区间；键出现 = 整体替换，非法 → 400，空 `{}` = 关闭）。server 每 30s tick 一次：闲时（配置时区下不在任何 busy 区间）按 `created_at` 升序为 `auto_run=true` 且 `open` 的 issue 入队 `source='auto'` 的 run，在途自动 run 数（含重试）少于 `max_in_flight` 才补；入队即把 issue 推进到 `in_progress`。自动 run 的简报带「无人值守」段（不等人、自己拿主意）；已排队的自动 run 被取消后 issue 停在 `in_progress`，由人工「还回队列」处理。CLI：`issue update --auto-run|--no-auto-run`；桌面端 workspace 切换器里有「闲时推进设置」。时区用 IANA 名称（如 `Asia/Shanghai`），数据库内嵌在二进制里，不依赖宿主/容器的 tzdata。
+**闲时自动推进（idle auto-run）**：workspace 级配置 `auto_run_config`（`PATCH /api/workspaces/{id}`，字段 `enabled` / `timezone` / `max_in_flight`（1–10，缺省 2）/ `busy` 忙时区间；键出现 = 整体替换，非法 → 400，空 `{}` = 关闭）。server 每 30s tick 一次：闲时（配置时区下不在任何 busy 区间）按 `created_at` 升序为 `auto_run=true` 且 `open` 的 issue 入队 `source='auto'` 的 run，在途自动 run 数（含重试）少于 `max_in_flight` 才补；入队即把 issue 推进到 `in_progress`。自动 run 的简报带「无人值守」段（不等人、自己拿主意）；Codex 自动任务取消或失败且没有后续重试时，会关闭该 Issue 的自动推进。检查时间线与原机状态后，可用 `issue update <issue-id> --auto-run` 重新启用。CLI：`issue update --auto-run|--no-auto-run`；桌面端 workspace 切换器里有「闲时推进设置」。时区用 IANA 名称（如 `Asia/Shanghai`），数据库内嵌在二进制里，不依赖宿主/容器的 tzdata。
 
 - **conversation（对话）**：project 内（或 project 之外的**工作区层**——工作区还没有任何项目时，直接和 Nino 聊、让它帮忙建第一个项目）的一串被记住的 task 轮次。每条消息 = 一个普通 task（`conversation_id` 指向对话），Pi 轮次共用会话文件（`~/.nontica/pi-sessions/conversation-<id>.jsonl`），Codex 轮次在原机恢复同一代的线程。agent 在创建时固定；`cwd` 恒为 project 的 `root_path`（工作区对话：`~/.nontica/workspaces/<workspace_id>/`，由 daemon 在首轮运行前创建，server 用 `NONTICA_WORKSPACES_ROOT` 可改，无 HOME 且未配置该变量时发送消息会 503）。同一时刻只允许一个活跃轮次（上一条还在 queued / running 时再发 → 409 `conversation is busy`），不做隐式排队。`GET .../tasks` 默认隐藏对话轮次，可传 `include_conversations=1` 或用 CLI `task list --all` 查看。WS 快照用单独的 `active_turns` 恢复活跃轮次，常规 `tasks` 仍只含非对话任务。对话 task 的 agent 会额外获得工具：`nontica_create_issue`（在本 project 建 issue，描述末尾自动附「来源：对话 <id>」；仅 project 内对话，工作区对话没有 project 可挂）、`nontica_run_issue`（以当前 run 的 agent 在目标 issue 上留一条评论——等同于该 issue 的默认 agent 之外有人在 issue 下发言：与目标 issue 上同 agent 的其它 run 串行，不同 agent 并行；同一 agent 正在跑时评论作为 supplement 注入当前 run，不会另起；返回 run id，可用 `nontica_api` 的 `get_task` 查询该 run 的进度与结果）和 `nontica_api`（本工作区的项目 / agent / issue / run 管理，用 `action` 选一个操作：`create_project`（在本工作区新建项目：`name` + 绝对路径 `root_path`，可选 `instruction`；默认 agent 为当前对话的 agent；目录可以尚不存在；**不会**把当前对话切到新项目，要在新项目下干活请新开对话）、`list_projects`（只读，列出本工作区所有项目 `id — name — root_path`，当前项目标 `(current)`）、`update_project`（按 `project_id` 改 `name` / `root_path` / `instruction`，只传出现的字段，`instruction: ""` 清除指令；不含 default agent / 上下文文件）、`delete_project`（按 `project_id` 删除项目，**级联删除**它下面的全部 task / issue / 对话 / 消息且不可恢复；仍有 queued / running 任务时 409 `project has active tasks`；工作区对话也能用）、`create_agent`（在本工作区新建 agent：`name`，可选 `model` / `thinking_level` / `instruction` / `max_concurrent_tasks` / `followup_suggestions`；可选 `provider` 指定 pi 或 codex，默认 pi。新 agent 不绑定 runtime，可调度到同引擎的在线 runtime；runtime 绑定、skills 与旧版 MCP / 扩展配置**不可**通过该工具设置）、`list_agents`（只读，列出本工作区所有 agent `id — name — model=… thinking=… max=…`，工作区内置 agent 标 `(workspace agent)`，当前 agent 标 `(current)`，未设置的字段显示 `(default)`）、`update_agent`（按 `agent_id` 改 `name` / `model` / `thinking_level` / `instruction` / `max_concurrent_tasks` / `followup_suggestions`，只传出现的字段，`model` / `thinking_level` / `instruction` 传 `""` 清除；`thinking_level` 只接受 off / minimal / low / medium / high / xhigh）、`delete_agent`（按 `agent_id` 删除 agent，**不可恢复**，仍有活跃任务或未归档对话时服务端 409）、`list_issues`（只读，列出 issue，默认只列当前项目的——工作区对话没有项目时列整个工作区——可按 `status` 过滤，支持 `limit` / `offset`；每行 `id — [status] title — auto_run=on|off`）、`update_issue`（按 `issue_id` 改 `title` / `description` / `status` / `default_agent_id` / `auto_run`，只传出现的字段；`cwd` 由 project 派生，不可改；服务端不允许的状态流转返回 409）、`get_task`（只读，按 `task_id`（即 `nontica_run_issue` 返回的 run id）查询一次 run 的状态与结果：运行中只回报状态，终态带最终输出，超长输出截断到 4000 字符并指向 issue 上的 run_result 评论）），通过本次运行的 MCP 通道访问工作区。删除 = 归档（`archived=true`，列表隐藏、不能再发消息）；有活跃轮次时 409。
 
@@ -224,11 +224,27 @@ daemon（`~/.nontica/config.yaml`，CLI 可用 `NONTICA_SERVER_URL` / `NONTICA_D
 | `agent_timeout` | `0` | 单任务上限，0 = 不限 |
 | `pi_executable` | `pi` | pi 可执行文件路径 |
 
-**Codex 任务和持久会话**　先执行迁移至 025、升级 server、设置不同且非空的 `HUMAN_TOKEN` 和 `DAEMON_TOKEN`，再在 daemon 配置中设置 `providers: [codex]` 或 `providers: [pi, codex]`。用运行 daemon 的系统账户配置好 Codex，使用需要 OpenAI 认证的服务时先完成 `codex login`。daemon 会检查账号并分页获取模型，目录经心跳确认后才领取任务。退出登录会在下次探测时清空可用目录，日志提示 `codex login required`。
+**Codex 任务和持久会话**　先执行迁移至 026、升级 server、设置不同且非空的 `HUMAN_TOKEN` 和 `DAEMON_TOKEN`，再在 daemon 配置中设置 `providers: [codex]` 或 `providers: [pi, codex]`。用运行 daemon 的系统账户配置好 Codex，使用需要 OpenAI 认证的服务时先完成 `codex login`。daemon 会检查账号并分页获取模型，目录经心跳确认后才领取任务。退出登录会在下次探测时清空可用目录，日志提示 `codex login required`。
 
 **人工任务使用 YOLO。** 每个任务在自己的工作目录启动独立的 `codex app-server --listen stdio://` 进程。从桌面、API 和 CLI 人工发起的 Codex 任务使用 `never` 和 `danger-full-access`，可直接以执行机账户的权限读写文件、运行命令和访问网络。只把它开放给可信用户和项目。主机及组织策略仍然有效，实际权限不符时任务会报错。
 
-独立人工任务使用临时线程，对话和人工发起的 Issue 运行使用持久线程。模型填目录里的裸 ID 或留空，图片要求实际选中的模型声明支持图片。闲时调度仍跳过 Codex。旧 daemon 不能领取 Codex 持久会话，需要同时上报 `codex-app-server-v1` 和 `codex-sessions-v1`。回退时先排空任务，保留 025 和支持引擎路由的 server，再将 daemon 改为 `providers: [pi]`。
+独立人工任务使用临时线程，对话和 Issue 使用持久线程。模型填目录里的裸 ID 或留空，图片要求实际选中的模型声明支持图片。续接沿用该会话的引擎、代际和原执行机。每一轮按本次任务的来源选择权限，手工接续自动任务时也一样。
+
+**启用闲时 Codex**
+
+1. 先停用闲时调度，排空使用旧凭据的进程，按下方说明清理并轮换凭据。备份数据库、执行机上的会话存储及待上报终态。先用 `make migrate` 升至 `026_codex_auto`，再依次升级 server、daemon、桌面和 CLI。旧 Pi 配置保持有效。
+2. 运行 `./bin/nontica runtime list` 确认引擎、设备和模型。Codex 自动任务需要 daemon 在注册和每次领取时都声明 `codex-app-server-v1`、`codex-sessions-v1` 和 `codex-auto-v1`。重新注册后等待下一次模型上报。旧进程即便复用同一个 daemon ID 也不能接手自动任务。
+3. 在桌面「闲时推进设置」中设置时区、忙时和在途上限，给目标 Issue 选好默认 Agent，用 `./bin/nontica issue update <issue-id> --auto-run` 加入。检查已有的自动推进标记，最后再启用工作区调度。例如以下工作区 PATCH 配置允许上海时间工作日 09:00 至 18:00 以外的时间自动入队，最多同时两项。
+
+```json
+{"auto_run_config":{"enabled":true,"timezone":"Asia/Shanghai","max_in_flight":2,"busy":[{"days":[1,2,3,4,5],"start":"09:00","end":"18:00"}]}}
+```
+
+自动轮次采用 `never` 和 `workspace-write`，命令不开放网络、额外写目录、系统临时目录或 `TMPDIR` 写权限。启动时关闭网页搜索、应用、插件和钩子。若仍发现已启用的外部 MCP、通知命令或其他不兼容配置，任务会在提交输入前失败。请为自动任务使用精简的 Codex 配置，检查项目和执行账号各自的配置。需要人工批准的操作会被拒绝。沙箱限制本轮的命令，模型服务通信和内置 MCP 由受信任的执行进程处理。应为无人值守任务准备独立的受信任系统账号和项目目录，避免在目录中存放密钥。自动轮次写入的文件和对话历史会保留，恢复人工 YOLO 前请检查变更和上下文。
+
+调度、受限委派与自动重试共用同一个工作区预算。窗口结束、关闭调度或撤销 Issue 的自动推进都不会取消已入队的任务。要停止这些任务，请逐一取消。失败后若窗口关闭、预算已满或输入可能已提交，不会再自动补发。自动任务拒绝直接插话，人工评论单独排队。遇到无可用目标时检查服务端 `auto-run enqueue` 日志、引擎能力、模型和绑定。原机离线时保留队列，恢复相同的 daemon 身份和 Codex 存储后继续，其他设备不会接管。历史丢失时按下文「查询和恢复」手动重开。
+
+**回退**　先关闭工作区调度或撤销对应 Issue 的自动推进，保存原有忙时配置。等待在途任务结束或取消并确认终态，检查 daemon 的 `.pending-terminal-reports` 已送达。保留数据库、原机历史和支持引擎路由的 server，将 daemon 改为 `providers: [pi]` 后重启。确认 Pi 心跳正常，再用测试 Issue 验证领取、运行及结果回写。若仍有离线队列，先恢复原机或显式取消。026 的降级迁移会拒绝遗留的活动 Codex 自动任务。不要为回退删除会话、任务或事件。
 
 **桌面配置**　在「设置 → 连接」的本机托管模式填写独立的 human token，选择 Pi、Codex 或两者。按需填写 Codex 可执行文件路径，保存后点「重新连接」。远程模式只控制目标服务器，执行引擎在目标机上配置。切换到新远程地址时须重新填写该站点的令牌，切回本机时留空会恢复本机令牌。点击顶栏「运行时」查看设备、引擎、版本、阻塞原因与模型目录。新建 Agent 时先选引擎，再选执行机、模型和推理强度。普通 Agent 的引擎创建后固定。Nino 切换引擎后先保存，再编辑恢复的配置。
 
@@ -264,9 +280,9 @@ API 在对话消息或触发新运行的 Issue 评论中传入 `codex_skill: {na
 
 - 服务端需设置不同且非空的 `HUMAN_TOKEN` 和 `DAEMON_TOKEN`。如果人类 API 免鉴权或两种凭据相同，服务端关闭内置工具并拒绝 Codex 新任务、领取、启动及插话投递。即使只监听回环地址，本机进程也能向免鉴权 API 提交任务。启用前请检查并清理来源不明的排队任务。工作区对话不能建 Issue。独立任务和辅助调用不注入 nontica 工具。
 - 升级时先停用旧工具并排空、更新所有 daemon，清除旧 daemon 配置中的 `human_token` 和环境中的 `NONTICA_HUMAN_TOKEN`，轮换曾交给旧工具的人工令牌，再启用高权限执行。旧工具和人工客户端持有同一 bearer 时，服务端无法区分两者。回退前先关闭高权限入口、隔离旧凭据。桌面客户端登录仍使用人工令牌。
-- 获授权的对话和 Issue Run 会自动启动随二进制分发的 `nontica mcp`。Pi 使用注册扩展，Codex 使用本进程临时配置。简报会注明本次服务名 `nontica_<编号>`，避免与原生配置中的 `nontica` 冲突。其他原生 MCP、扩展和用户配置继续生效。已获授权的 Codex 运行在首次启动和续聊时都要先发现本次工具，初始化失败会在提交输入前报错。工具名称可能带客户端前缀。
+- 获授权的对话和 Issue Run 会自动启动随二进制分发的 `nontica mcp`。Pi 使用注册扩展，Codex 使用本进程临时配置。简报会注明本次服务名 `nontica_<编号>`，避免与原生配置中的 `nontica` 冲突。人工轮次继续使用其他原生 MCP、扩展和用户配置。已获授权的 Codex 运行在首次启动和续聊时都要先发现本次工具，初始化失败会在提交输入前报错。工具名称可能带客户端前缀。
 - 每次运行使用独立的本机通道和短期密钥，daemon 代为请求 `POST /api/daemon/tasks/{id}/mcp`。服务端核验运行状态、领取记录、运行时心跳、会话代际和工作区归属。取消、结束或换代会使旧授权失效。YOLO 下同一系统账号仍能读取自己的文件和访问网络，请隔离不可信工作负载。
-- 人工运行可调用三个工具。创建 Agent 时可传 `provider`，默认 `pi`，创建后工具不能切换引擎。删除 Agent 或项目需先向用户确认再传 `confirm: true`。自动运行仅能查询 `list_agents`、`list_projects`、`list_issues` 和 `get_task`，不能委派、追加评论或修改工作区。Codex 自动调度仍关闭。
+- 人工运行可调用三个工具。创建 Agent 时可传 `provider`，默认 `pi`，创建后工具不能切换引擎。删除 Agent 或项目需先向用户确认再传 `confirm: true`。自动运行的 `nontica_api` 仅开放 `list_agents`、`list_projects`、`list_issues` 和 `get_task`。Pi 自动运行仅能查询。Codex 自动运行还可通过 `nontica_run_issue` 委派给同项目中使用相同默认 Agent、已选择自动推进且无活跃任务的开放 Issue。目标必须能按 Codex 自动策略运行。委派另起一轮，时间线标明委派 Agent 和来源任务。服务端会拒绝跨引擎、并入人工队列、插话或绕过预算。
 
 **切换 Nino**　新旧工作区均可通过 `POST /api/workspaces/{wid}/agents/nino` 取得 Nino，再向 `PATCH /api/workspaces/{wid}/agents/{id}` 发送 `{"provider":"codex"}` 或 `{"provider":"pi"}`。切换会恢复目标引擎上次保存的模型、推理强度和绑定。首次使用目标引擎时这些字段为空。可同次指定 `model`、`thinking_level`、`runtime_id`，空字符串清除相应设置。新对话、新的 Issue 与 Agent 组合及新独立任务沿用新设置。已有会话和排队、运行、重试中的任务保留原配置。
 

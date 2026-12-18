@@ -177,7 +177,7 @@ func resolveCodexHelperTarget(ctx context.Context, executable, neutralDir, reque
 }
 
 func readCodexHelperConfig(ctx context.Context, executable, cwd string) (*codexHelperConfigResponse, error) {
-	rpc, err := startCodexRPCWithEnv(ctx, executable, cwd, codexHelperConfigEnv())
+	rpc, err := startCodexRPCWithEnv(ctx, executable, cwd, codexHelperConfigEnv(), nil)
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()

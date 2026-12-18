@@ -199,6 +199,7 @@ exec /usr/bin/env -i PATH="$PATH" HOME="$TEST_CODEX_ROOT" CODEX_HOME="$TEST_CODE
 	// Process 2: a new app-server resumes the confirmed thread from disk.
 	secondReports := &codexIntegrationReports{}
 	secondOpts := baseOpts
+	secondOpts.Source = "auto"
 	secondOpts.CodexThreadID = threadID
 	secondOpts.CodexThreadState = "confirmed"
 	secondOpts.OnCodexThread = secondReports.callback
@@ -218,6 +219,40 @@ exec /usr/bin/env -i PATH="$PATH" HOME="$TEST_CODEX_ROOT" CODEX_HOME="$TEST_CODE
 		if id != threadID {
 			t.Fatalf("second report ids = %v, want resumed %q", secondIDs, threadID)
 		}
+	}
+
+	// Resume manually again. checkCodexThread must see full access after the
+	// previous process confirmed the restricted unattended sandbox.
+	thirdOpts := secondOpts
+	thirdOpts.Source = "api"
+	thirdReports := &codexIntegrationReports{}
+	thirdOpts.OnCodexThread = thirdReports.callback
+	thirdSession, err := NewCodexBackend().Execute(ctx, "third", thirdOpts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	thirdResult, thirdText := collectCodexIntegrationSession(t, thirdSession)
+	if thirdResult.Status != StatusCompleted || !strings.Contains(thirdText, "P3_TURN_3") || requestCount.Load() != 3 {
+		t.Fatalf("manual resume after auto: %+v", thirdResult)
+	}
+
+	// An inherited MCP server must be refused before any turn is submitted.
+	configPath := filepath.Join(codexHome, "config.toml")
+	if err = os.WriteFile(configPath, []byte(config+`[mcp_servers.inherited]
+command = "/usr/bin/true"
+`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	denied, err := NewCodexBackend().Execute(ctx, "denied", secondOpts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	refusal, _ := collectCodexIntegrationSession(t, denied)
+	if refusal.FailureReason != "agent_error" || !strings.Contains(refusal.Error, "inherited MCP") || requestCount.Load() != 3 {
+		t.Fatalf("unexpected inherited MCP result: %+v", refusal)
+	}
+	if err = os.WriteFile(configPath, []byte(config), 0600); err != nil {
+		t.Fatal(err)
 	}
 
 	// Move the isolated rollout files away. The next process must prove the

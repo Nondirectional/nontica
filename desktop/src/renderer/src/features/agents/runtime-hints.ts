@@ -6,7 +6,7 @@ import type { Runtime } from '../../../../shared/protocol'
 import { normalizeProvider, providerLabel, runtimeLabel } from './model-options'
 
 export const CODEX_PERMISSION_NOTICE =
-  '人工发起的 Codex 任务使用 YOLO：关闭 Codex 沙箱与审批，命令拥有执行机当前系统用户可访问的文件和网络权限。Codex 闲时自动任务尚未开放；后续开放时仅使用工作区可写沙箱，不默认开放额外网络。'
+  '人工发起的 Codex 任务使用 YOLO：关闭 Codex 沙箱与审批，命令拥有执行机当前系统用户可访问的文件和网络权限。Codex 闲时自动任务使用工作区可写沙箱，无额外网络，不等待人工。来源不明的任务不会按 YOLO 执行。'
 
 const BLOCKED_REASON_SHORT: Readonly<Record<string, string>> = {
   credentials_required: '服务端令牌未分离',
@@ -91,6 +91,6 @@ export function providerAvailabilityHint(provider: string, runtimes: Runtime[]):
 /** Permission line for list-row title; Pi has no YOLO mode. */
 export function providerPermissionLabel(provider?: string | null): string | null {
   return normalizeProvider(provider) === 'codex'
-    ? '人工 YOLO；闲时自动任务尚未开放（后续仅工作区可写）'
+    ? '人工 YOLO；闲时自动任务工作区可写、无额外网络'
     : null
 }

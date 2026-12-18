@@ -130,3 +130,10 @@ RETURNING *;
 -- Every agent's latest sample for one issue; the renderer picks the row for the
 -- agent the composer currently targets.
 SELECT * FROM issue_context_usage WHERE issue_id = @issue_id ORDER BY agent_id;
+
+-- name: PauseExhaustedAutoRun :exec
+UPDATE issue i SET auto_run = false, updated_at = now()
+FROM task t
+WHERE t.id = @task_id AND i.id = t.issue_id AND i.auto_run
+  AND t.provider = 'codex' AND t.source = 'auto' AND t.status IN ('failed', 'cancelled')
+  AND NOT EXISTS (SELECT 1 FROM task child WHERE child.parent_task_id = t.id);

@@ -437,6 +437,19 @@ func (q *Queries) ListTasksByIssue(ctx context.Context, issueID pgtype.UUID) ([]
 	return items, nil
 }
 
+const pauseExhaustedAutoRun = `-- name: PauseExhaustedAutoRun :exec
+UPDATE issue i SET auto_run = false, updated_at = now()
+FROM task t
+WHERE t.id = $1 AND i.id = t.issue_id AND i.auto_run
+  AND t.provider = 'codex' AND t.source = 'auto' AND t.status IN ('failed', 'cancelled')
+  AND NOT EXISTS (SELECT 1 FROM task child WHERE child.parent_task_id = t.id)
+`
+
+func (q *Queries) PauseExhaustedAutoRun(ctx context.Context, taskID pgtype.UUID) error {
+	_, err := q.db.Exec(ctx, pauseExhaustedAutoRun, taskID)
+	return err
+}
+
 const setIssueSessionRef = `-- name: SetIssueSessionRef :execrows
 UPDATE issue
 SET session_ref = jsonb_set(session_ref, ARRAY[$1::text], to_jsonb($2::text))

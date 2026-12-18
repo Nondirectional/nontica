@@ -136,7 +136,7 @@ describe('agentRowTitle', () => {
       },
     )
     expect(title).toContain('引擎：Codex')
-    expect(title).toContain('权限：人工 YOLO；闲时自动任务尚未开放（后续仅工作区可写）')
+    expect(title).toContain('权限：人工 YOLO；闲时自动任务工作区可写、无额外网络')
     expect(title).toContain('Runtime：macbook · Codex（服务端令牌未分离）')
   })
 })

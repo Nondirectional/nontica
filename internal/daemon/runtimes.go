@@ -124,7 +124,7 @@ func probeCLI(ctx context.Context, executable, name string) (string, error) {
 func (d *Daemon) registerRequest(provider, cliVersion string) protocol.DaemonRegisterRequest {
 	rt := protocol.DaemonRegisterRuntime{Provider: provider, CLIVersion: cliVersion, MaxConcurrentTasks: d.cfg.MaxConcurrent}
 	if provider == protocol.ProviderCodex {
-		rt.Capabilities = []string{protocol.CapabilityCodex, protocol.CapabilityCodexSessions, protocol.CapabilityCodexSkills}
+		rt.Capabilities = []string{protocol.CapabilityCodex, protocol.CapabilityCodexSessions, protocol.CapabilityCodexSkills, protocol.CapabilityCodexAuto}
 	}
 	return protocol.DaemonRegisterRequest{
 		DaemonID: d.daemonID, DeviceName: d.cfg.DeviceName, CLIVersion: cliVersion,
@@ -302,7 +302,7 @@ func (d *Daemon) claimTargets() (ids, capabilities []string) {
 			if !rt.models.codexReady("") {
 				continue
 			}
-			capabilities = []string{protocol.CapabilityCodex, protocol.CapabilityCodexSessions, protocol.CapabilityCodexSkills}
+			capabilities = []string{protocol.CapabilityCodex, protocol.CapabilityCodexSessions, protocol.CapabilityCodexSkills, protocol.CapabilityCodexAuto}
 		}
 		ids = append(ids, rt.ID)
 	}
@@ -318,9 +318,7 @@ var errCatalogChanged = agent.ErrCodexCatalogChanged
 // fresh has no id; candidate/submitted/confirmed all carry one. lost is a
 // dead end: the server requires an explicit restart before another run.
 func validateCodexSession(task protocol.ClaimedTask) error {
-	if task.Source != "api" && task.Source != "cli" {
-		return fmt.Errorf("codex persistent session requires an api or cli source")
-	}
+
 	// A confirmed-lost session must be reopened explicitly. Keep the failure
 	// reason distinct so the server stops retrying instead of treating it as
 	// a generic agent_error.
@@ -360,10 +358,14 @@ func (d *Daemon) validateRoute(task protocol.ClaimedTask) error {
 		return fmt.Errorf("runtime %q cannot execute %q tasks", task.RuntimeID, provider)
 	}
 	if provider == protocol.ProviderCodex {
-		// Unattended and unknown sources are never allowed to start a
-		// persistent Codex thread, regardless of session fields.
-		if task.Source != "api" && task.Source != "cli" {
-			return fmt.Errorf("codex requires an api or cli source")
+		switch task.Source {
+		case "api", "cli":
+		case "auto":
+			if task.IssueID == "" || task.ConversationID != "" || task.CodexSkill != nil || !task.RunMCP {
+				return errors.New("unattended Codex requires an Issue and scoped run tools without a skill override")
+			}
+		default:
+			return fmt.Errorf("unsupported codex source %q", task.Source)
 		}
 		// Conversations and issues keep a durable thread across processes;
 		// standalone tasks stay on the temporary-thread path (P2).

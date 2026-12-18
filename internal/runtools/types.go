@@ -8,6 +8,8 @@ import (
 )
 
 type Scope struct {
+	// AutoDelegate is derived from live server authority, never tool arguments.
+	AutoDelegate                                                             bool
 	WorkspaceID, ProjectID, AgentID, TaskID, ConversationID, IssueID, Source string
 }
 

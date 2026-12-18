@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -62,11 +63,11 @@ func (s *Service) ClaimTasksForRuntimes(
 // ClaimTasksWithSessions requires an explicit capability on the current
 // request. A previous registration may have come from a different binary.
 func (s *Service) ClaimTasksWithSessions(ctx context.Context, runtimeIDs []string, maxTasks int, staleSecs float64, allowCodexSessions bool) ([]db.Task, error) {
-	return s.ClaimTasksWithCapabilities(ctx, runtimeIDs, maxTasks, staleSecs, allowCodexSessions, false)
+	return s.ClaimTasksWithCapabilities(ctx, runtimeIDs, maxTasks, staleSecs, allowCodexSessions, false, false)
 }
 
 // ClaimTasksWithCapabilities gates native input independently of thread support.
-func (s *Service) ClaimTasksWithCapabilities(ctx context.Context, runtimeIDs []string, maxTasks int, staleSecs float64, allowCodexSessions, allowCodexSkills bool) ([]db.Task, error) {
+func (s *Service) ClaimTasksWithCapabilities(ctx context.Context, runtimeIDs []string, maxTasks int, staleSecs float64, allowCodexSessions, allowCodexSkills, allowCodexAuto bool) ([]db.Task, error) {
 	if maxTasks <= 0 {
 		return nil, nil
 	}
@@ -77,7 +78,7 @@ func (s *Service) ClaimTasksWithCapabilities(ctx context.Context, runtimeIDs []s
 		if remaining <= 0 {
 			break
 		}
-		tasks, err := s.claimForRuntime(ctx, runtimeID, remaining, staleSecs, allowCodexSessions, allowCodexSkills)
+		tasks, err := s.claimForRuntime(ctx, runtimeID, remaining, staleSecs, allowCodexSessions, allowCodexSkills, allowCodexAuto)
 		claimed = append(claimed, tasks...)
 		if err != nil {
 			return claimed, err
@@ -91,7 +92,7 @@ func (s *Service) claimForRuntime(
 	runtimeID string,
 	limit int,
 	staleSecs float64,
-	allowCodexSessions, allowCodexSkills bool,
+	allowCodexSessions, allowCodexSkills, allowCodexAuto bool,
 ) ([]db.Task, error) {
 	id, err := parseUUID(runtimeID)
 	if err != nil {
@@ -129,6 +130,7 @@ func (s *Service) claimForRuntime(
 			StaleSecs:          staleSecs,
 			AllowCodexSessions: allowCodexSessions,
 			AllowCodexSkills:   allowCodexSkills,
+			AllowCodexAuto:     allowCodexAuto,
 		})
 		if errors.Is(err, pgx.ErrNoRows) {
 			break
@@ -255,7 +257,7 @@ func (s *Service) FailTaskWithRetry(
 	if _, retryable := retryableFailureReasons[task.FailureReason.String]; retryable &&
 		task.FailureReason.Valid && task.Attempt < task.MaxAttempts &&
 		!task.CancelRequestedAt.Valid {
-		child, createErr := q.CreateRetryTask(ctx, task.ID)
+		child, createErr := createRetry(ctx, q, task)
 		if createErr == nil {
 			retry = &child
 		} else if !errors.Is(createErr, pgx.ErrNoRows) {
@@ -281,6 +283,9 @@ func (s *Service) FailTaskWithRetry(
 		}
 	}
 
+	if err := pauseExhaustedAutoRun(ctx, q, task); err != nil {
+		return db.Task{}, false, nil, err
+	}
 	if err := advanceIssueOnTerminal(q, ctx, task.IssueID); err != nil {
 		return db.Task{}, false, nil, err
 	}
@@ -298,9 +303,6 @@ func (s *Service) FailTaskWithRetry(
 // offline-runtime sweeper) has already failed. It applies the same
 // retryable-reason whitelist and attempt budget as FailTaskWithRetry; a nil
 // child means no retry is due.
-//
-// CreateRetryTask is a single INSERT ... SELECT, so the parent row is read and
-// the child inserted atomically without an explicit transaction.
 func (s *Service) RetryFailedTask(ctx context.Context, task db.Task) (*db.Task, error) {
 	// Sweeper / recovery paths have already moved the parent to failed before
 	// reaching here. Clear unconfirmed Codex steers before the retry whitelist
@@ -313,13 +315,25 @@ func (s *Service) RetryFailedTask(ctx context.Context, task db.Task) (*db.Task, 
 		task.CancelRequestedAt.Valid {
 		return nil, nil
 	}
-	child, err := s.DB.CreateRetryTask(ctx, task.ID)
+	tx, err := s.Pool.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	q := db.New(tx)
+	if err = q.LockTaskIssue(ctx, task.ID); err != nil {
+		return nil, err
+	}
+	child, err := createRetry(ctx, q, task)
 	if errors.Is(err, pgx.ErrNoRows) {
 		// The parent disappeared between the sweep and this insert.
 		return nil, nil
 	}
 	if err != nil {
 		return nil, fmt.Errorf("create retry task: %w", err)
+	}
+	if err = tx.Commit(ctx); err != nil {
+		return nil, err
 	}
 	return &child, nil
 }
@@ -330,4 +344,26 @@ func parseUUID(s string) (pgtype.UUID, error) {
 		return pgtype.UUID{}, fmt.Errorf("invalid uuid %q: %w", s, err)
 	}
 	return pgtype.UUID{Bytes: id, Valid: true}, nil
+}
+
+// Sweeper retries run after the failed parent released its slot. In-place
+// retries see their own transition. Both must compete with new admissions.
+func createRetry(ctx context.Context, q *db.Queries, task db.Task) (db.Task, error) {
+	if task.Source == "auto" {
+		issue, err := q.GetIssue(ctx, task.IssueID)
+		if err != nil {
+			return db.Task{}, err
+		}
+		if !issue.AutoRun || issue.WorkspaceID != task.WorkspaceID || (issue.Status != IssueStatusInProgress && issue.Status != IssueStatusOpen) {
+			return db.Task{}, pgx.ErrNoRows
+		}
+		err = AdmitAutoRun(ctx, q, task.WorkspaceID, time.Now)
+		if errors.Is(err, ErrAutoBudget) || errors.Is(err, ErrAutoWindow) {
+			return db.Task{}, pgx.ErrNoRows
+		}
+		if err != nil {
+			return db.Task{}, err
+		}
+	}
+	return q.CreateRetryTask(ctx, task.ID)
 }

@@ -54,16 +54,21 @@ func TestCodexPeerProcess(t *testing.T) {
 		var req struct {
 			ID     any
 			Method string
-			Params struct {
-				ThreadID, TurnID, ExpectedTurnID, ClientUserMessageID string
-				ApprovalPolicy, Sandbox, Model, Effort                string
-				SandboxPolicy                                         struct {
-					Type          string
-					NetworkAccess *bool
-				}
-			}
+			Params json.RawMessage
 		}
 		if json.Unmarshal(scanner.Bytes(), &req) != nil {
+			os.Exit(3)
+		}
+		var params struct {
+			ThreadID, TurnID, ExpectedTurnID, ClientUserMessageID string
+			ApprovalPolicy, Sandbox, Model, Effort                string
+			SandboxPolicy                                         struct {
+				Type          string
+				NetworkAccess *bool
+			}
+			Cwd string
+		}
+		if len(req.Params) != 0 && json.Unmarshal(req.Params, &params) != nil {
 			os.Exit(3)
 		}
 		reply := func(result any) { emit(map[string]any{"id": req.ID, "result": result}) }
@@ -71,23 +76,36 @@ func TestCodexPeerProcess(t *testing.T) {
 		case "initialize":
 			reply(map[string]string{"userAgent": "test"})
 		case "initialized":
+		case "config/read":
+			reply(map[string]any{"config": safeCodexTestConfig()})
 		case "thread/resume":
-			if scenario != "auto" || req.Params.ThreadID != "thread" || req.Params.ApprovalPolicy != "never" || req.Params.Sandbox != "workspace-write" {
+			if scenario != "auto" || params.ThreadID != "thread" || params.ApprovalPolicy != "never" || params.Sandbox != "workspace-write" {
 				os.Exit(7)
 			}
-			reply(map[string]any{"thread": map[string]string{"id": "thread"}, "approvalPolicy": "never", "sandbox": map[string]any{"type": "workspaceWrite", "networkAccess": false}, "model": "demo"})
+			reply(map[string]any{"thread": map[string]string{"id": "thread"}, "cwd": params.Cwd, "approvalPolicy": "never", "sandbox": map[string]any{"type": "workspaceWrite", "networkAccess": false, "writableRoots": []string{}, "excludeTmpdirEnvVar": true, "excludeSlashTmp": true}, "model": "demo"})
 		case "thread/start":
-			if req.Params.ApprovalPolicy != "never" || req.Params.Sandbox != "danger-full-access" || scenario == "auto" {
+			if params.ApprovalPolicy != "never" || (params.Sandbox != "danger-full-access" && params.Sandbox != "workspace-write") {
 				os.Exit(8)
 			}
-			reply(map[string]any{"thread": map[string]string{"id": "thread"}, "approvalPolicy": "never", "sandbox": map[string]string{"type": "dangerFullAccess"}, "model": "demo"})
+			if params.Sandbox == "workspace-write" {
+				sandbox := map[string]any{"type": "workspaceWrite", "networkAccess": false, "writableRoots": []string{}, "excludeTmpdirEnvVar": true, "excludeSlashTmp": true}
+				switch scenario {
+				case "missing_roots":
+					delete(sandbox, "writableRoots")
+				case "null_roots":
+					sandbox["writableRoots"] = nil
+				}
+				reply(map[string]any{"thread": map[string]string{"id": "thread"}, "cwd": params.Cwd, "approvalPolicy": "never", "sandbox": sandbox, "model": "demo"})
+				continue
+			}
+			reply(map[string]any{"thread": map[string]string{"id": "thread"}, "cwd": params.Cwd, "approvalPolicy": "never", "sandbox": map[string]string{"type": "dangerFullAccess"}, "model": "demo"})
 		case "turn/start":
-			if req.Params.ThreadID != "thread" || req.Params.Model != "demo" || req.Params.ApprovalPolicy != "never" {
+			if params.ThreadID != "thread" || params.Model != "demo" || params.ApprovalPolicy != "never" {
 				os.Exit(9)
 			}
-			policy := req.Params.SandboxPolicy
-			if scenario == "auto" {
-				if policy.Type != "workspaceWrite" || policy.NetworkAccess == nil || *policy.NetworkAccess || req.Params.Effort != "high" {
+			policy := params.SandboxPolicy
+			if scenario == "auto" || scenario == "guard" {
+				if policy.Type != "workspaceWrite" || policy.NetworkAccess == nil || *policy.NetworkAccess {
 					os.Exit(10)
 				}
 			} else if policy.Type != "dangerFullAccess" {
@@ -105,13 +123,13 @@ func TestCodexPeerProcess(t *testing.T) {
 				}()
 			case "eof":
 				return
-			case "complete", "auto":
+			case "complete", "auto", "guard":
 				end("completed")
 			case "error":
 				end("failed")
 			}
 		case "turn/steer":
-			if req.Params.ThreadID != "thread" || req.Params.ExpectedTurnID != "turn" || req.Params.ClientUserMessageID == "" {
+			if params.ThreadID != "thread" || params.ExpectedTurnID != "turn" || params.ClientUserMessageID == "" {
 				os.Exit(4)
 			}
 			reply(map[string]string{"turnId": "turn"})
@@ -119,12 +137,12 @@ func TestCodexPeerProcess(t *testing.T) {
 			if scenario == "unconsumed" {
 				turn = "other"
 			}
-			fmt.Printf(`{"method":"item/completed","params":{"threadId":"thread","turnId":%q,"item":{"type":"userMessage","id":"in","clientId":%q,"content":[{"type":"text","text":"next"}]}}}`+"\n", turn, req.Params.ClientUserMessageID)
+			fmt.Printf(`{"method":"item/completed","params":{"threadId":"thread","turnId":%q,"item":{"type":"userMessage","id":"in","clientId":%q,"content":[{"type":"text","text":"next"}]}}}`+"\n", turn, params.ClientUserMessageID)
 			fmt.Println(`{"method":"item/agentMessage/delta","params":{"threadId":"thread","turnId":"turn","itemId":"a","delta":"好"}}`)
 			fmt.Println(`{"method":"item/completed","params":{"threadId":"thread","turnId":"turn","item":{"type":"agentMessage","id":"a","text":"好的"}}}`)
 			end("completed")
 		case "turn/interrupt":
-			if req.Params.ThreadID != "thread" || req.Params.TurnID != "turn" {
+			if params.ThreadID != "thread" || params.TurnID != "turn" {
 				os.Exit(5)
 			}
 			reply(map[string]any{})

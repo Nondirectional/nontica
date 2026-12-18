@@ -38,14 +38,14 @@ func TestCodexSessionCapabilitiesAdvertised(t *testing.T) {
 		t.Fatalf("runtimes: %+v", req.Runtimes)
 	}
 	caps := req.Runtimes[0].Capabilities
-	if !slices.Contains(caps, protocol.CapabilityCodex) || !slices.Contains(caps, protocol.CapabilityCodexSessions) || !slices.Contains(caps, protocol.CapabilityCodexSkills) {
+	if !slices.Contains(caps, protocol.CapabilityCodex) || !slices.Contains(caps, protocol.CapabilityCodexSessions) || !slices.Contains(caps, protocol.CapabilityCodexSkills) || !slices.Contains(caps, protocol.CapabilityCodexAuto) {
 		t.Fatalf("register capabilities = %v", caps)
 	}
 	if caps := d.registerRequest(protocol.ProviderPi, "pi 1.0").Runtimes[0].Capabilities; len(caps) != 0 {
 		t.Fatalf("pi capabilities = %v", caps)
 	}
 	ids, claimCaps := d.claimTargets()
-	if !slices.Contains(ids, "r") || !slices.Contains(claimCaps, protocol.CapabilityCodex) || !slices.Contains(claimCaps, protocol.CapabilityCodexSessions) || !slices.Contains(claimCaps, protocol.CapabilityCodexSkills) {
+	if !slices.Contains(ids, "r") || !slices.Contains(claimCaps, protocol.CapabilityCodex) || !slices.Contains(claimCaps, protocol.CapabilityCodexSessions) || !slices.Contains(claimCaps, protocol.CapabilityCodexSkills) || !slices.Contains(claimCaps, protocol.CapabilityCodexAuto) {
 		t.Fatalf("claim ids=%v caps=%v", ids, claimCaps)
 	}
 }
@@ -89,6 +89,10 @@ func TestValidateCodexSessionRoutes(t *testing.T) {
 		{"standalone-p2", func(task *protocol.ClaimedTask) {
 			task.ConversationID, task.SessionGeneration, task.CodexThreadState = "", 0, ""
 		}, true},
+		{"auto-issue", func(task *protocol.ClaimedTask) {
+			task.Source, task.IssueID, task.ConversationID, task.RunMCP = "auto", "issue", "", true
+		}, true},
+		{"auto-no-tools", func(task *protocol.ClaimedTask) { task.Source, task.IssueID, task.ConversationID = "auto", "issue", "" }, false},
 		{"auto-source", func(task *protocol.ClaimedTask) { task.Source = "auto" }, false},
 		{"unknown-source", func(task *protocol.ClaimedTask) { task.Source = "unknown" }, false},
 		{"empty-source", func(task *protocol.ClaimedTask) { task.Source = "" }, false},

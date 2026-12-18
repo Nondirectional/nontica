@@ -23,6 +23,7 @@
 - [ ] 新增或修改事件 `kind`、JSONL 记录、WS `ui:*` 帧、RPC / HTTP payload 字段：读 [guides/cross-layer-thinking-guide.md](./guides/cross-layer-thinking-guide.md)
 - [ ] 改技能、命令探测、标题或后续建议时，读 [Codex 输入与辅助隔离](./backend/quality-guidelines.md#codex-skills-and-isolated-helpers)、[目录与领取](./backend/database-guidelines.md#skill-catalogs-and-dispatch) 和 [桌面目录分区](./frontend/state-management.md)。
 
+- [ ] 改闲时调度、自动委派、失败重试或原机恢复时，读 [自动入队与预算](./backend/database-guidelines.md#unattended-issue-admission) 和 [进程与权限](./backend/quality-guidelines.md#codex-app-server-execution)。
 - [ ] 改 MCP 注册、工作区工具、凭据或自动运行权限时，读 [Pi 与 Codex 共用工具](./backend/quality-guidelines.md#shared-pi-and-codex-run-tools) 及 [数据库锁与领取规则](./backend/database-guidelines.md)。
 - [ ] 改桌面引擎选择、历史归属或会话重开时，读 [引擎和会话](./frontend/component-guidelines.md#execution-engines-and-sessions) 与 [重连回放](./frontend/state-management.md#reconnect--resume-realtimewsts)。
 - [ ] 改执行引擎、Nino 切换、会话恢复、模型上报或任务领取时，读 [Codex 会话与重放](./backend/quality-guidelines.md#persistent-codex-sessions)、 [运行时路由与模型目录](./backend/quality-guidelines.md#runtime-routing-and-model-lists) 和 [入队快照与调度约束](./backend/database-guidelines.md#task-routing)

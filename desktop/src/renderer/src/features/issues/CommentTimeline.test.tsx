@@ -106,6 +106,16 @@ describe('runsForComment (pure)', () => {
 describe('CommentTimeline (render)', () => {
   const agentNames = new Map([['a1', 'coder']])
 
+  it('keeps delegated runs under their agent comment', () => {
+    const comments = [comment({ id: 'delegation', author_type: 'agent', agent_id: 'a1', source_task_id: 'origin' })]
+    const runs = [run({ id: 'child', source: 'auto', trigger_comment_id: 'delegation' })]
+    render(<CommentTimeline comments={comments} runs={runs} agentNames={agentNames} />)
+    const row = within(screen.getByTestId('comment-row-delegation'))
+    expect(row.getByText('coder 自动委派')).toBeTruthy()
+    expect(row.getByTestId('run-block-child')).toBeTruthy()
+    expect(row.queryByText('我')).toBeNull()
+  })
+
   it('places trigger + coalesced runs under the right member rows, oldest → newest rows', () => {
     const comments = [
       comment({ id: 'c-early', created_at: '2026-11-28T10:00:00Z' }),

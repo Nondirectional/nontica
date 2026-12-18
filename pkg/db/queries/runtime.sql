@@ -6,10 +6,11 @@
 -- 旧 daemon 不发该字段 → NULL，降级后同样回到 NULL（覆盖写入是有意行为）。
 -- codex 重新注册表示执行机正在重新初始化，先清空上一次的模型列表，避免本轮
 -- 探测未完成时按旧目录错误领取；pi 保持只在模型变化时更新。
-INSERT INTO agent_runtime (daemon_id, provider, device_name, cli_version, daemon_version, status, last_seen_at, max_concurrent_tasks)
-VALUES (@daemon_id, @provider, @device_name, @cli_version, @daemon_version, 'online', now(), @max_concurrent_tasks)
+INSERT INTO agent_runtime (daemon_id, provider, device_name, cli_version, daemon_version, status, last_seen_at, max_concurrent_tasks, codex_auto)
+VALUES (@daemon_id, @provider, @device_name, @cli_version, @daemon_version, 'online', now(), @max_concurrent_tasks, @codex_auto)
 ON CONFLICT (daemon_id, provider) DO UPDATE
-SET device_name = EXCLUDED.device_name,
+SET codex_auto = EXCLUDED.codex_auto,
+    device_name = EXCLUDED.device_name,
     cli_version = EXCLUDED.cli_version,
     daemon_version = EXCLUDED.daemon_version,
     max_concurrent_tasks = EXCLUDED.max_concurrent_tasks,
