@@ -8,7 +8,7 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-1.md`
-- **Total Sessions**: 19
+- **Total Sessions**: 20
 - **Last Active**: 2026-12-18
 <!-- @@@/auto:current-status -->
 
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-1.md` | ~838 | Active |
+| `journal-1.md` | ~875 | Active |
 <!-- @@@/auto:active-documents -->
 
 ---
@@ -29,6 +29,7 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 20 | 2026-12-18 | Codex 运行时与 Pi 共存 · 七阶段验收 | `5d0e47b` | `main` |
 | 19 | 2026-12-18 | Codex 7/7 · 闲时自动推进、混合运行回归与发布验收 | `63f4187` | `main` |
 | 18 | 2026-12-18 | Codex 6/7 · Codex 技能目录、会话标题与后续建议 | `4edbe15` | `main` |
 | 17 | 2026-12-18 | Codex 5/7 · 桌面端、CLI 与 API 的运行时体验 | `1ba569c` | `main` |

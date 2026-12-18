@@ -836,3 +836,40 @@ Codex daemon 通过独立 stdio App Server 运行人工独立任务，按来源�
 ### Next Steps
 
 - 汇总七阶段交付和父任务归档。
+
+
+## Session 20: Codex 运行时与 Pi 共存 · 七阶段验收
+<!-- nonllis:session 20 -->
+
+**Date**: 2026-12-18
+**Task**: 12-17-codex-runtime
+**Branch**: `main`
+
+### Summary
+
+核对七个子任务共 41 个实施分片，汇总交付证据、执行权限与发布边界。
+
+### Decisions
+
+- dispatch: worker=0 reviewer=1(~1m)，父任务仅汇总。c4f624e7539f 独立只读核验分片、提交、归档链接与权限边界 PASS。
+- 各子任务实现、校验和规范已在 Session 13–19 记录。工作提交依次为 fa58ccf、b4326bd、0e00893、73820e8、1ba569c、4edbe15、63f4187。
+- 人工 Codex 采用 YOLO，自动轮次以工作区可写沙箱执行。同策略委派保留自动来源及预算。发布前需迁移至 026，按 README 升级并显式启用。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `5d0e47b` | docs(codex): 汇总七阶段运行时验收与归档索引 |
+
+### Testing
+
+- [OK] 检查七个归档子任务状态、父子关系、计划、git 历史、会话记录和 59 条本地文档链接，git diff --check 通过。
+- [OK] 沿用 P7 发布验收结果。Go 全量 lint 0、竞态 13 包 692 项及独立 Pi 实机通过。桌面 1193 + 9 项及构建通过。模型采用本地模拟服务，未操作生产环境。
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- 如需上线按 README 的迁移、凭据、闲时推进与回退手册执行。
