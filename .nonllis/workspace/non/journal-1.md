@@ -796,3 +796,43 @@ Codex daemon 通过独立 stdio App Server 运行人工独立任务，按来源�
 ### Next Steps
 
 - P7 闲时自动推进、混合运行回归与发布验收待启动。
+
+
+## Session 19: Codex 7/7 · 闲时自动推进、混合运行回归与发布验收
+<!-- nonllis:session 19 -->
+
+**Date**: 2026-12-18
+**Task**: 12-17-codex-07-autorun
+**Branch**: `main`
+
+### Summary
+
+开放受工作区预算和沙箱约束的 Codex 闲时推进与同策略委派，完成混合运行、原机恢复和 Pi 回退验收。
+
+### Decisions
+
+- dispatch: worker=5(~62m) reviewer=5(~34m)，按并行线程累计估算，含同线程复验。d53f7c6af959 客户端约 2m，69b53932ec64 执行器约 24m，484aff28f18c 恢复约 13m，7a0b2ff9ef2c 上下文约 10m，a7460c97b143 冒烟探索约 13m。
+- 主线程负责跨层实现、集成和验收。执行器初版未通过全部负例，主线程收敛配置校验并补真实 CLI 三轮恢复。早期探索未能确认回环隔离，不能排除个人网关请求，已停止且未计入验收。最终仅采信隔离回环记录。
+- 761b58add133 复核预算、自动停止、混合能力首次归属和技能重试互阻，91cbee79f29a 复核委派作者、拒绝写入与时间线。15ee075b9533 复核权限缺失时在提交前拒绝，f12c7aecae53 复核落盘链接、原子替换与附件读回，efbcc27bf933 复核验收说明、构建与全量 lint。各项修复和复验后均 PASS。
+- 同项目同默认 Agent 的已授权目标才可接收受限委派。失败或取消且无重试子任务时撤销该 Issue 的自动推进，需人工重新启用。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `63f4187` | feat(codex): 开放受限闲时推进与同策略委派 |
+
+### Testing
+
+- [OK] 独立 PostgreSQL 升级至 026，验证活动时拒绝降级及排空后降级再升级。sqlc 生成一致，go build、go vet、darwin 和 windows CLI vet 通过。清理既有变量遮蔽和等价断言后全量 golangci-lint 0。
+- [OK] NONTICA_CODEX_INTEGRATION=1 go test -race -p 1 -count=1 -v ./... 通过 13 包 692 个顶层用例，数据库用例零跳过。另在隔离回环服务上通过唯一跳过的 TestPiExecuteIntegration。
+- [OK] Codex CLI 0.178.0、Pi 1.10.0，纯 Codex、双引擎、原机离线与重启、人工→自动→人工同线程、受限工具、Pi 回退通过。使用同机临时身份和本地模拟模型，未测试跨物理机或生产模型。
+- [OK] 桌面 tsc、1193 项常规测试、9 项 supervisor 集成、build-desktop 和 pnpm build 通过。未人工操作 Electron。
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- 汇总七阶段交付和父任务归档。
